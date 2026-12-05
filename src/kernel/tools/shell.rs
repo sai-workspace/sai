@@ -31,7 +31,7 @@ impl ShellFlavor {
     ///
     /// 返回:
     /// - Windows 未知 Shell 默认按 PowerShell 语法处理，避免误走 cmd 导致静默错解
-    #[cfg(any(windows, test))]
+    #[cfg(test)]
     pub const fn uses_powershell_syntax(self) -> bool {
         matches!(self, Self::PowerShell | Self::Unknown)
     }
