@@ -265,7 +265,7 @@ pub async fn run_builtin_kernel(
                 let sid = tree.header.id.clone();
                 let file_path = store.as_ref().and_then(|s| s.create(&tree).ok());
                 let model = registry.default_model();
-                let thinking = registry.default_thinking();
+                let thinking = model.clamp_thinking(registry.default_thinking());
                 let sess = Arc::new(AsyncMutex::new(BuiltinSession::with_mode(
                     tree,
                     file_path,
@@ -327,7 +327,9 @@ pub async fn run_builtin_kernel(
                             .as_ref()
                             .and_then(|(p, m)| registry.find_or_derive(&format!("{p}/{m}")))
                             .unwrap_or_else(|| registry.default_model());
-                        let thinking = ctx.thinking.unwrap_or_else(|| registry.default_thinking());
+                        let thinking = model.clamp_thinking(
+                            ctx.thinking.unwrap_or_else(|| registry.default_thinking()),
+                        );
                         let updates = tree.replay_updates();
                         let est_used = tree.estimate_context_tokens();
                         let sess = Arc::new(AsyncMutex::new(BuiltinSession::with_mode(

@@ -261,3 +261,72 @@ fn heuristics_url_normalization_and_badges_work_offline() {
 
     assert_eq!(resolve_key_for_probe("  sk-demo  "), "sk-demo");
 }
+
+#[test]
+fn parses_magpie_reasoning_levels_supported_levels_and_modalities() {
+    let body = json!({
+        "data": [
+            {
+                "id": "workbuddy/deepseek-v4.1-flash",
+                "display_name": "DeepSeek-V4.1-Flash",
+                "context_window": 1000000,
+                "max_output_tokens": 128000,
+                "reasoning": true,
+                "reasoning_levels": ["none", "low", "high", "max"],
+                "supported_reasoning_levels": [
+                    { "effort": "none" },
+                    { "effort": "low" },
+                    { "effort": "high" },
+                    { "effort": "max" }
+                ],
+                "modalities": { "input": ["text", "image"], "output": ["text"] },
+                "tool_call": true
+            },
+            {
+                "id": "workbuddy/hy4flash-free",
+                "display_name": "Hy4 flash (FREE)",
+                "max_input_tokens": 960000,
+                "max_output_tokens": 64000,
+                "reasoning": true,
+                "supported_reasoning_levels": [
+                    { "effort": "high" }
+                ],
+                "modalities": { "input": ["text", "image"] },
+                "tool_call": true
+            }
+        ]
+    })
+    .to_string();
+
+    let parsed = parse_models_response(&body, "local").expect("应成功解析 magpie 模型响应");
+    let ds = parsed
+        .metadata
+        .get("workbuddy/deepseek-v4.1-flash")
+        .expect("应含 deepseek-v4.1-flash");
+    assert_eq!(ds.reasoning, Some(true));
+    assert_eq!(
+        ds.thinking_levels,
+        vec![
+            ThinkingLevel::Off,
+            ThinkingLevel::Low,
+            ThinkingLevel::High,
+            ThinkingLevel::Max
+        ]
+    );
+    assert_eq!(ds.supports_images, Some(true));
+    assert_eq!(ds.supports_tools, Some(true));
+
+    let hy4 = parsed
+        .metadata
+        .get("workbuddy/hy4flash-free")
+        .expect("应含 hy4flash-free");
+    assert_eq!(hy4.context_window, Some(960_000));
+    assert_eq!(hy4.reasoning, Some(true));
+    assert_eq!(hy4.thinking_levels, vec![ThinkingLevel::High]);
+    assert_eq!(hy4.supports_images, Some(true));
+
+    // 验证扩展后的中转站命名启发式（claude-4-sonnet / openai-gpt-5 / deepseek-v4）
+    assert_eq!(infer_heuristic_metadata("claude-4.5-sonnet").reasoning, Some(true));
+    assert_eq!(infer_heuristic_metadata("openai-gpt-5").reasoning, Some(true));
+    assert_eq!(infer_heuristic_metadata("workbuddy/deepseek-v4.1-flash").reasoning, Some(true));
+}

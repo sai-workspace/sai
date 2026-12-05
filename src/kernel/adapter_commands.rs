@@ -64,6 +64,8 @@ pub(super) async fn handle_kernel_slash_command(
         "/session" => {
             let guard = session.lock().await;
             let base = guard.tree.stats_summary(guard.file_path.as_deref());
+            let eff_thinking = guard.model.clamp_thinking(guard.thinking);
+            let wire_preview = guard.model.thinking_wire_preview(eff_thinking);
             let instr = match runtime.instruction_file.as_deref() {
                 Some(cfg_path) => match load_configured_instruction_file(
                     cfg_path,
@@ -76,7 +78,14 @@ pub(super) async fn handle_kernel_slash_command(
                 },
                 None => "未配置".to_string(),
             };
-            format!("{base}\n- 执行模式：`{}`\n- 指令注入文件：{instr}", guard.mode.as_str())
+            format!(
+                "{base}\n- 激活模型：`{}`（协议 `{}` · reasoning={}）\n- 思考等级：`{}`（请求字段：{wire_preview}）\n- 执行模式：`{}`\n- 指令注入文件：{instr}",
+                guard.model.full_key(),
+                guard.model.api.as_str(),
+                guard.model.reasoning,
+                eff_thinking.as_str(),
+                guard.mode.as_str()
+            )
         }
         "/tree" => {
             let mut guard = session.lock().await;

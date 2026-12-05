@@ -77,7 +77,7 @@ impl ThinkingLevel {
             "low" => Some(Self::Low),
             "medium" | "med" => Some(Self::Medium),
             "high" => Some(Self::High),
-            "xhigh" | "extra-high" => Some(Self::XHigh),
+            "xhigh" | "extra-high" | "extra_high" => Some(Self::XHigh),
             "max" => Some(Self::Max),
             _ => None,
         }
@@ -122,14 +122,29 @@ impl ThinkingLevel {
         }
     }
 
-    /// 映射为 OpenAI 协议的 `reasoning_effort` 字符串值。
+    /// 返回思考强度的单调递增序号（用于跨模型就近档位收敛）。
+    pub const fn rank(self) -> usize {
+        match self {
+            Self::Off => 0,
+            Self::Minimal => 1,
+            Self::Low => 2,
+            Self::Medium => 3,
+            Self::High => 4,
+            Self::XHigh => 5,
+            Self::Max => 6,
+        }
+    }
+
+    /// 映射为 OpenAI 协议的通用 `reasoning_effort` 字符串值（精确模型适配请使用 `ModelSpec::resolve_openai_effort`）。
     pub const fn openai_effort(self) -> Option<&'static str> {
         match self {
             Self::Off => None,
-            Self::Minimal | Self::Low => Some("low"),
+            Self::Minimal => Some("minimal"),
+            Self::Low => Some("low"),
             Self::Medium => Some("medium"),
             Self::High => Some("high"),
-            Self::XHigh | Self::Max => Some("high"),
+            Self::XHigh => Some("xhigh"),
+            Self::Max => Some("max"),
         }
     }
 
@@ -258,18 +273,93 @@ impl ModelSpec {
         if allowed.contains(&requested) {
             return requested;
         }
-        let all = ThinkingLevel::all();
-        let req_rank = all.iter().position(|x| *x == requested).unwrap_or(0);
+        let req_rank = requested.rank();
         allowed
             .iter()
             .copied()
             .min_by_key(|cand| {
-                let r = all.iter().position(|x| x == cand).unwrap_or(0);
-                // 当用户显式要求开启思考且两个变体等距时，优先收敛到非 Off 变体而非静默关闭思考
+                // 当用户显式要求开启思考且目标模型存在非 Off 档位时，优先收敛到最近非 Off 档位
                 let penalize_off = requested != ThinkingLevel::Off && *cand == ThinkingLevel::Off;
-                (r.abs_diff(req_rank), penalize_off)
+                (penalize_off, cand.rank().abs_diff(req_rank))
             })
             .unwrap_or(ThinkingLevel::Off)
+    }
+
+    /// 计算 OpenAI Chat Completions / Responses 协议下实际应下发的 `reasoning_effort` 值。
+    ///
+    /// 参数:
+    /// - `requested`: 当前会话请求的思考等级
+    ///
+    /// 返回:
+    /// - 需要写入请求体的 `effort` 字符串，不需要附加时返回 `None`
+    pub fn resolve_openai_effort(&self, requested: ThinkingLevel) -> Option<&'static str> {
+        if !self.reasoning {
+            return None;
+        }
+        let level = self.clamp_thinking(requested);
+        let bare_id = self
+            .id
+            .rsplit_once('/')
+            .map(|(_, b)| b)
+            .unwrap_or(&self.id)
+            .to_ascii_lowercase();
+        let is_legacy_o =
+            bare_id.starts_with("o1") || bare_id.starts_with("o3") || bare_id.starts_with("o4");
+        let base_lower = self.base_url.to_ascii_lowercase();
+        let is_official_openai = base_lower.contains("api.openai.com");
+        let is_official_deepseek = base_lower.contains("api.deepseek.com");
+
+        match level {
+            ThinkingLevel::Off => {
+                // 模型显式声明支持关闭思考时发送 `"none"`，避免服务端回落默认自适应思考
+                if !is_legacy_o
+                    && !(is_official_deepseek && bare_id.contains("reasoner"))
+                    && self.thinking_levels.contains(&ThinkingLevel::Off)
+                {
+                    Some("none")
+                } else {
+                    None
+                }
+            }
+            ThinkingLevel::Minimal if is_legacy_o => Some("low"),
+            ThinkingLevel::XHigh if is_legacy_o => Some("high"),
+            ThinkingLevel::Max if is_legacy_o => Some("high"),
+            ThinkingLevel::Max if is_official_openai => Some("xhigh"),
+            other => other.openai_effort(),
+        }
+    }
+
+    /// 返回当前模型与思考等级在对应线协议下实际写入请求体的字段预览（供 `/session` 核验）。
+    pub fn thinking_wire_preview(&self, requested: ThinkingLevel) -> String {
+        if !self.reasoning {
+            return "未附加（模型 reasoning=false）".to_string();
+        }
+        let level = self.clamp_thinking(requested);
+        match self.api {
+            WireApi::OpenAiCompletions => match self.resolve_openai_effort(level) {
+                Some(effort) => format!("`reasoning_effort=\"{effort}\"`"),
+                None => "未附加".to_string(),
+            },
+            WireApi::OpenAiResponses => match self.resolve_openai_effort(level) {
+                Some("none") => "`reasoning={\"effort\":\"none\"}`".to_string(),
+                Some(effort) => {
+                    format!("`reasoning={{\"effort\":\"{effort}\",\"summary\":\"auto\"}}`")
+                }
+                None => "未附加".to_string(),
+            },
+            WireApi::AnthropicMessages => match level.budget_tokens() {
+                Some(budget) => {
+                    format!("`thinking={{\"type\":\"enabled\",\"budget_tokens\":{budget}}}`")
+                }
+                None => "未附加".to_string(),
+            },
+            WireApi::GoogleGenerativeAi => match level.budget_tokens() {
+                Some(budget) => format!(
+                    "`thinkingConfig={{\"includeThoughts\":true,\"thinkingBudget\":{budget}}}`"
+                ),
+                None => "未附加".to_string(),
+            },
+        }
     }
 }
 

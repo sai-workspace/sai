@@ -28,6 +28,7 @@ type MockStep = Box<
 struct ScriptedLlm {
     steps: Mutex<VecDeque<MockStep>>,
     seen_contexts: Mutex<Vec<LlmContext>>,
+    seen_options: Mutex<Vec<StreamOptions>>,
 }
 
 impl ScriptedLlm {
@@ -35,6 +36,7 @@ impl ScriptedLlm {
         Self {
             steps: Mutex::new(steps.into()),
             seen_contexts: Mutex::new(Vec::new()),
+            seen_options: Mutex::new(Vec::new()),
         }
     }
 
@@ -103,11 +105,12 @@ impl LlmClient for ScriptedLlm {
         &'a self,
         model: &'a ModelSpec,
         context: &'a LlmContext,
-        _options: &'a StreamOptions,
+        options: &'a StreamOptions,
         delta_tx: Option<mpsc::UnboundedSender<StreamDelta>>,
         _cancel: watch::Receiver<bool>,
     ) -> StreamFuture<'a> {
         self.seen_contexts.lock().unwrap().push(context.clone());
+        self.seen_options.lock().unwrap().push(options.clone());
         let step = self.steps.lock().unwrap().pop_front();
         Box::pin(async move {
             match step {
@@ -531,6 +534,110 @@ async fn yolo_mode_auto_approves_tools_and_only_injects_configured_instruction_f
         assert!(!sys.contains("SHOULD_NOT_BE_AUTO_LOADED"));
         assert!(!sys.contains("ALSO_NOT_AUTO_LOADED"));
     }
+
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&ws);
+    let _ = std::fs::remove_dir_all(&sessions_dir);
+}
+
+#[tokio::test]
+async fn new_session_clamps_fixed_thinking_model_and_reports_wire_preview_in_session_cmd() {
+    use crate::kernel::ai::ThinkingLevel;
+
+    let ws = temp_workspace("fixed-thinking");
+    let sessions_dir = temp_workspace("fixed-thinking-sessions");
+    let models_path = ws.join("models.json");
+    std::fs::write(
+        &models_path,
+        serde_json::json!({
+            "defaultProvider": "local",
+            "defaultModel": "workbuddy/hy4flash-free",
+            "providers": {
+                "local": {
+                    "baseUrl": "http://127.0.0.1:3425",
+                    "api": "openai-completions",
+                    "models": [
+                        {
+                            "id": "workbuddy/hy4flash-free",
+                            "name": "Hy4 flash (FREE)",
+                            "reasoning": true,
+                            "thinkingLevels": ["high"]
+                        }
+                    ]
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let llm = Arc::new(ScriptedLlm::new(vec![ScriptedLlm::text_reply("ok")]));
+    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+    let launch = BuiltinLaunchConfig {
+        models_path: Some(models_path),
+        sessions_dir: Some(sessions_dir.clone()),
+        ..BuiltinLaunchConfig::default()
+    };
+    let backend = BuiltinBackend::spawn_with_client(
+        ws.to_string_lossy().into_owned(),
+        Vec::new(),
+        launch,
+        llm.clone(),
+        ev_tx,
+    );
+
+    let _ = recv_event(&mut ev_rx).await;
+    backend.send(AcpCommand::NewSession {
+        cwd: ws.to_string_lossy().into_owned(),
+    });
+    let sid = loop {
+        if let AcpEvent::SessionReady { session_id, .. } = recv_event(&mut ev_rx).await {
+            break session_id;
+        }
+    };
+
+    // 1. 不手动切换思考等级直接发起对话，首轮传入 LlmClient 的 thinking_level 必须是收敛后的 High（而非 Off）
+    backend.send(AcpCommand::Prompt {
+        prompt_id: 201,
+        session_id: sid.clone(),
+        text: "测试首轮思考档位".into(),
+        images: Vec::new(),
+    });
+    loop {
+        if matches!(
+            recv_event(&mut ev_rx).await,
+            AcpEvent::PromptFinished { prompt_id: 201, .. }
+        ) {
+            break;
+        }
+    }
+    {
+        let opts = llm.seen_options.lock().unwrap();
+        assert_eq!(opts.len(), 1);
+        assert_eq!(opts[0].thinking_level, ThinkingLevel::High);
+    }
+
+    // 2. `/session` 应输出当前激活模型、协议、思考等级与实际下发字段预览
+    backend.send(AcpCommand::Prompt {
+        prompt_id: 202,
+        session_id: sid.clone(),
+        text: "/session".into(),
+        images: Vec::new(),
+    });
+    let mut session_reply = String::new();
+    loop {
+        match recv_event(&mut ev_rx).await {
+            AcpEvent::Update {
+                update: SessionUpdate::AgentMessageChunk(chunk),
+                ..
+            } => session_reply.push_str(&chunk),
+            AcpEvent::PromptFinished { prompt_id: 202, .. } => break,
+            _ => {}
+        }
+    }
+    assert!(session_reply.contains("workbuddy/hy4flash-free"));
+    assert!(session_reply.contains("思考等级：`high`"));
+    assert!(session_reply.contains("reasoning_effort=\"high\""));
 
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&ws);

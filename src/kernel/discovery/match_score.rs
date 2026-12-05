@@ -251,6 +251,7 @@ pub fn infer_heuristic_metadata(model_id: &str) -> ModelMetadataPatch {
     if bare.contains("claude") {
         let reasoning = bare.contains("3-7")
             || bare.contains("3.7")
+            || bare.contains("claude-4")
             || bare.contains("sonnet-4")
             || bare.contains("opus-4")
             || bare.contains("haiku-4");
@@ -277,10 +278,17 @@ pub fn infer_heuristic_metadata(model_id: &str) -> ModelMetadataPatch {
         };
     }
 
-    if bare.starts_with("gpt-5") || bare.starts_with("o1") || bare.starts_with("o3") || bare.starts_with("o4") {
+    if bare.contains("gpt-5")
+        || bare.starts_with("o1")
+        || bare.starts_with("o3")
+        || bare.starts_with("o4")
+        || bare.contains("-o1")
+        || bare.contains("-o3")
+        || bare.contains("-o4")
+    {
         return ModelMetadataPatch {
             provider_family: "openai".into(),
-            context_window: Some(if bare.starts_with("gpt-5") { 256_000 } else { 200_000 }),
+            context_window: Some(if bare.contains("gpt-5") { 256_000 } else { 200_000 }),
             max_tokens: Some(16_384),
             reasoning: Some(true),
             thinking_levels: vec![
@@ -346,7 +354,11 @@ pub fn infer_heuristic_metadata(model_id: &str) -> ModelMetadataPatch {
     }
 
     if bare.contains("deepseek") {
-        let reasoning = bare.contains("reasoner") || bare.contains("r1");
+        let reasoning = bare.contains("reasoner")
+            || bare.contains("r1")
+            || bare.contains("v3.1")
+            || bare.contains("v3.2")
+            || bare.contains("v4");
         let thinking_levels = if reasoning {
             vec![ThinkingLevel::Off, ThinkingLevel::Medium, ThinkingLevel::High]
         } else {

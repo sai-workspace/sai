@@ -11,7 +11,7 @@ use super::retry::{RetryPolicy, RetryResponse, send_with_retry};
 use super::sse::{SseEvent, SseReadOutcome, read_sse_stream};
 use super::{
     AssistantMessage, CacheRetention, ContentBlock, LlmContext, LlmMessage, LlmUsage, ModelSpec,
-    StopReason, StreamDelta, StreamOptions, ThinkingLevel,
+    StopReason, StreamDelta, StreamOptions,
 };
 
 #[derive(Default)]
@@ -345,14 +345,17 @@ pub fn build_request_body(
     if !context.system_prompt.trim().is_empty() {
         body["instructions"] = json!(context.system_prompt);
     }
-    if model.reasoning
-        && options.thinking_level != ThinkingLevel::Off
-        && let Some(effort) = options.thinking_level.openai_effort()
-    {
-        body["reasoning"] = json!({
-            "effort": effort,
-            "summary": "auto",
-        });
+    if let Some(effort) = model.resolve_openai_effort(options.thinking_level) {
+        if effort == "none" {
+            body["reasoning"] = json!({
+                "effort": effort,
+            });
+        } else {
+            body["reasoning"] = json!({
+                "effort": effort,
+                "summary": "auto",
+            });
+        }
     }
     if options.cache_retention != CacheRetention::None
         && let Some(sid) = &options.session_id

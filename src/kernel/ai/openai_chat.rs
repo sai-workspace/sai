@@ -10,7 +10,7 @@ use super::retry::{RetryPolicy, RetryResponse, send_with_retry};
 use super::sse::{SseEvent, SseReadOutcome, read_sse_stream};
 use super::{
     AssistantMessage, ContentBlock, LlmContext, LlmMessage, LlmUsage, ModelSpec, StopReason,
-    StreamDelta, StreamOptions, ThinkingLevel,
+    StreamDelta, StreamOptions,
 };
 
 #[derive(Default)]
@@ -97,10 +97,11 @@ impl OpenAiChatAccumulator {
             return true;
         };
 
-        // 2. 兼容 DeepSeek / OpenRouter / vLLM 的思考增量字段
+        // 2. 兼容 DeepSeek / OpenRouter / vLLM / 中转站的思考增量字段
         let reasoning_chunk = delta
             .get("reasoning_content")
             .or_else(|| delta.get("reasoning"))
+            .or_else(|| delta.get("thinking"))
             .and_then(Value::as_str);
         if let Some(chunk) = reasoning_chunk
             && !chunk.is_empty()
@@ -246,10 +247,16 @@ pub fn build_request_body(
             }
             LlmMessage::Assistant(asst) => {
                 let mut text_parts = Vec::new();
+                let mut thinking_parts = Vec::new();
                 let mut tool_calls = Vec::new();
                 for block in &asst.content {
                     match block {
                         ContentBlock::Text { text } => text_parts.push(text.as_str()),
+                        ContentBlock::Thinking { thinking, .. } => {
+                            if !thinking.is_empty() {
+                                thinking_parts.push(thinking.as_str());
+                            }
+                        }
                         ContentBlock::ToolCall {
                             id,
                             name,
@@ -266,7 +273,7 @@ pub fn build_request_body(
                                 }
                             }));
                         }
-                        ContentBlock::Thinking { .. } | ContentBlock::Image { .. } => {}
+                        ContentBlock::Image { .. } => {}
                     }
                 }
                 let joined = text_parts.join("");
@@ -276,6 +283,10 @@ pub fn build_request_body(
                     obj.insert("content".into(), Value::Null);
                 } else {
                     obj.insert("content".into(), json!(joined));
+                }
+                // 多轮工具调用保留同源推理内容，避免 DeepSeek / Qwen / Kimi / Hy4 等思考模型退化
+                if !thinking_parts.is_empty() && !tool_calls.is_empty() {
+                    obj.insert("reasoning_content".into(), json!(thinking_parts.join("")));
                 }
                 if !tool_calls.is_empty() {
                     obj.insert("tool_calls".into(), Value::Array(tool_calls));
@@ -314,10 +325,7 @@ pub fn build_request_body(
     {
         body["temperature"] = json!(temp);
     }
-    if model.reasoning
-        && options.thinking_level != ThinkingLevel::Off
-        && let Some(effort) = options.thinking_level.openai_effort()
-    {
+    if let Some(effort) = model.resolve_openai_effort(options.thinking_level) {
         body["reasoning_effort"] = json!(effort);
     }
     if !context.tools.is_empty() {

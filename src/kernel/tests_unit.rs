@@ -622,3 +622,136 @@ fn tree_session_jsonl_branching_fork_and_compaction_cut_work() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn openai_effort_mapping_supports_max_xhigh_off_none_and_tool_reasoning_content() {
+    // 1. magpie / workbuddy/deepseek-v4.1-flash（支持 off/low/high/max）
+    let mut ds = sample_model(
+        "local",
+        "workbuddy/deepseek-v4.1-flash",
+        WireApi::OpenAiCompletions,
+    );
+    ds.base_url = "http://127.0.0.1:3425".into();
+    ds.thinking_levels = vec![
+        ThinkingLevel::Off,
+        ThinkingLevel::Low,
+        ThinkingLevel::High,
+        ThinkingLevel::Max,
+    ];
+    let ctx = LlmContext {
+        system_prompt: "sys".into(),
+        messages: vec![
+            LlmMessage::User {
+                content: vec![ContentBlock::Text { text: "hi".into() }],
+                timestamp: 1,
+            },
+            LlmMessage::Assistant(AssistantMessage {
+                content: vec![
+                    ContentBlock::Thinking {
+                        thinking: "先检查文件".into(),
+                        signature: None,
+                    },
+                    ContentBlock::ToolCall {
+                        id: "call_1".into(),
+                        name: "read".into(),
+                        arguments: json!({"path": "a.rs"}),
+                    },
+                ],
+                api: WireApi::OpenAiCompletions,
+                provider: "local".into(),
+                model: ds.id.clone(),
+                usage: LlmUsage::default(),
+                stop_reason: StopReason::ToolUse,
+                error_message: None,
+                timestamp: 2,
+            }),
+            LlmMessage::ToolResult {
+                tool_call_id: "call_1".into(),
+                tool_name: "read".into(),
+                content: vec![ContentBlock::Text { text: "ok".into() }],
+                is_error: false,
+                timestamp: 3,
+            },
+        ],
+        tools: Vec::new(),
+    };
+
+    let body_max = openai_chat::build_request_body(
+        &ds,
+        &ctx,
+        &StreamOptions {
+            thinking_level: ThinkingLevel::Max,
+            ..StreamOptions::default()
+        },
+    );
+    assert_eq!(body_max["reasoning_effort"], "max");
+    // 多轮工具调用中的 assistant 消息应保留同源 reasoning_content
+    assert_eq!(body_max["messages"][2]["reasoning_content"], "先检查文件");
+
+    let body_off = openai_chat::build_request_body(
+        &ds,
+        &ctx,
+        &StreamOptions {
+            thinking_level: ThinkingLevel::Off,
+            ..StreamOptions::default()
+        },
+    );
+    assert_eq!(body_off["reasoning_effort"], "none");
+
+    // 2. 仅支持 high 的固定思考模型（如 workbuddy/hy4flash-free）即使传入 Off 也应收敛并带 high
+    let mut hy4 = sample_model(
+        "local",
+        "workbuddy/hy4flash-free",
+        WireApi::OpenAiCompletions,
+    );
+    hy4.base_url = "http://127.0.0.1:3425".into();
+    hy4.thinking_levels = vec![ThinkingLevel::High];
+    let body_hy4 = openai_chat::build_request_body(
+        &hy4,
+        &ctx,
+        &StreamOptions {
+            thinking_level: ThinkingLevel::Off,
+            ..StreamOptions::default()
+        },
+    );
+    assert_eq!(body_hy4["reasoning_effort"], "high");
+
+    // 3. 官方 OpenAI Responses：Max 收敛为 xhigh，Off 显式发 none 且不带 summary；旧版 o3 降级为 high 且 Off 不发
+    let mut gpt5 = sample_model("openai", "gpt-5", WireApi::OpenAiResponses);
+    gpt5.base_url = "https://api.openai.com/v1".into();
+    gpt5.thinking_levels = vec![
+        ThinkingLevel::Off,
+        ThinkingLevel::Minimal,
+        ThinkingLevel::Low,
+        ThinkingLevel::Medium,
+        ThinkingLevel::High,
+        ThinkingLevel::Max,
+    ];
+    let resp_max = openai_resp::build_request_body(
+        &gpt5,
+        &ctx,
+        &StreamOptions {
+            thinking_level: ThinkingLevel::Max,
+            ..StreamOptions::default()
+        },
+    );
+    assert_eq!(resp_max["reasoning"]["effort"], "xhigh");
+    assert_eq!(resp_max["reasoning"]["summary"], "auto");
+
+    let resp_off = openai_resp::build_request_body(
+        &gpt5,
+        &ctx,
+        &StreamOptions {
+            thinking_level: ThinkingLevel::Off,
+            ..StreamOptions::default()
+        },
+    );
+    assert_eq!(resp_off["reasoning"]["effort"], "none");
+    assert!(resp_off["reasoning"].get("summary").is_none());
+
+    let mut o3 = sample_model("openai", "o3-mini", WireApi::OpenAiCompletions);
+    o3.base_url = "https://api.openai.com/v1".into();
+    o3.thinking_levels = vec![ThinkingLevel::Off, ThinkingLevel::Low, ThinkingLevel::High];
+    assert_eq!(o3.resolve_openai_effort(ThinkingLevel::Off), None);
+    assert_eq!(o3.resolve_openai_effort(ThinkingLevel::Max), Some("high"));
+}

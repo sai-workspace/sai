@@ -350,3 +350,97 @@ fn thought_level_preference_persists_and_auto_applies_on_session_ready_and_model
         serde_json::from_str(r#"{"theme":"nord","thought_level":"xhigh"}"#).unwrap();
     assert_eq!(saved.thought_level.as_deref(), Some("xhigh"));
 }
+
+#[test]
+fn thought_level_preference_clamps_to_nearest_available_option_across_models() {
+    use crate::acp::{ConfigChoice, ConfigOption};
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut app = App::new(
+        Some(BackendHandle::dummy_for_test(tx)),
+        "/tmp/sai".into(),
+        None,
+        true,
+        false,
+    );
+    app.preferred_thought_level = Some("xhigh".into());
+
+    let make_opts = |model_val: &str, effort_val: &str, levels: &[(&str, &str)]| {
+        vec![
+            ConfigOption {
+                id: "model".into(),
+                name: "Model".into(),
+                category: "model".into(),
+                current_value: model_val.into(),
+                options: vec![ConfigChoice {
+                    value: model_val.into(),
+                    name: model_val.into(),
+                    description: String::new(),
+                }],
+            },
+            ConfigOption {
+                id: "thought_level".into(),
+                name: "Thinking".into(),
+                category: "thought_level".into(),
+                current_value: effort_val.into(),
+                options: levels
+                    .iter()
+                    .map(|(v, n)| ConfigChoice {
+                        value: (*v).into(),
+                        name: (*n).into(),
+                        description: String::new(),
+                    })
+                    .collect(),
+            },
+        ]
+    };
+
+    // 1. 持久化偏好为 xhigh，目标模型仅支持 off/low/high/max（如 deepseek-v4.1-flash）时，不应静默跳过而应就近收敛到 high
+    app.handle_acp_event(AcpEvent::SessionReady {
+        session_id: "sess-ds".into(),
+        config_options: make_opts(
+            "local/workbuddy/deepseek-v4.1-flash",
+            "off",
+            &[
+                ("off", "Off"),
+                ("low", "Low"),
+                ("high", "High"),
+                ("max", "Max"),
+            ],
+        ),
+        modes: Vec::new(),
+        current_mode: None,
+        current_model_name: None,
+        tier: None,
+        is_load: false,
+    });
+    let mut cmds = Vec::new();
+    while let Ok(cmd) = rx.try_recv() {
+        cmds.push(cmd);
+    }
+    assert!(
+        cmds.iter().any(|c| matches!(
+            c,
+            AcpCommand::SetConfigOption { session_id, config_id, value }
+                if session_id == "sess-ds" && config_id == "thought_level" && value == "high"
+        )),
+        "xhigh preference must clamp to nearest non-off level (high), got: {cmds:?}"
+    );
+
+    // 2. 偏好为 minimal 且模型仅有 off/high 时，应优先收敛至非 Off 的 high 而非静默关闭
+    app.preferred_thought_level = Some("minimal".into());
+    app.handle_acp_event(AcpEvent::ConfigUpdated(make_opts(
+        "local/workbuddy/custom",
+        "off",
+        &[("off", "Off"), ("high", "High")],
+    )));
+    match rx.try_recv() {
+        Ok(AcpCommand::SetConfigOption {
+            config_id, value, ..
+        }) => {
+            assert_eq!(config_id, "thought_level");
+            assert_eq!(value, "high");
+        }
+        other => panic!("minimal preference must prefer non-off high, got: {other:?}"),
+    }
+}

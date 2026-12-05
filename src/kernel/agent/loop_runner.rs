@@ -141,8 +141,9 @@ pub async fn run_agent_turn(
                 messages: context_messages,
                 tools: runtime.tools.schemas(),
             };
+            let effective_thinking = model.clamp_thinking(thinking);
             let stream_opts = StreamOptions {
-                thinking_level: thinking,
+                thinking_level: effective_thinking,
                 max_tokens: Some(model.max_tokens),
                 temperature: None,
                 session_id: Some(session_id.clone()),

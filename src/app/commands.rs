@@ -598,7 +598,7 @@ impl App {
         }) else {
             return;
         };
-        // 1. 优先精确匹配 value，其次忽略大小写匹配 value/name，确保跨模型兼容
+        // 1. 优先精确匹配 value / name，未命中时按思考强度就近收敛，避免跨模型档位差异导致回退为 Off
         let matched = opt
             .options
             .iter()
@@ -608,6 +608,7 @@ impl App {
                     .iter()
                     .find(|o| o.value.eq_ignore_ascii_case(pref) || o.name.eq_ignore_ascii_case(pref))
             })
+            .or_else(|| match_nearest_thought_choice(pref, &opt.options))
             .map(|o| o.value.clone());
         let Some(target_value) = matched else {
             self.last_auto_applied_thought = Some(key);
@@ -727,4 +728,26 @@ impl App {
         self.sync_wechat_state();
     }
 
+}
+
+/// 当持久化思考偏好在当前模型选项中无精确匹配时，按思考强度序号选取距离最近的可用项。
+fn match_nearest_thought_choice<'a>(
+    pref: &str,
+    choices: &'a [crate::acp::ConfigChoice],
+) -> Option<&'a crate::acp::ConfigChoice> {
+    use crate::kernel::ai::ThinkingLevel;
+
+    let requested = ThinkingLevel::parse(pref)?;
+    let req_rank = requested.rank();
+    choices
+        .iter()
+        .filter_map(|choice| {
+            let level = ThinkingLevel::parse(&choice.value)
+                .or_else(|| ThinkingLevel::parse(&choice.name))?;
+            // 非 Off 偏好优先收敛至最近的非 Off 档位，避免切换模型时静默关闭思考
+            let penalize_off = requested != ThinkingLevel::Off && level == ThinkingLevel::Off;
+            Some((penalize_off, level.rank().abs_diff(req_rank), choice))
+        })
+        .min_by_key(|(penalize_off, dist, _)| (*penalize_off, *dist))
+        .map(|(_, _, choice)| choice)
 }

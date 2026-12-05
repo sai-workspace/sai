@@ -55,6 +55,43 @@ impl ReasoningField {
     }
 }
 
+/// 兼容 `supported_reasoning_levels` 中的字符串或 `{ "effort": "high" }` 对象条目。
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SupportedReasoningLevelEntry {
+    Text(String),
+    Object {
+        #[serde(default)]
+        effort: Option<String>,
+        #[serde(default)]
+        level: Option<String>,
+        #[serde(default)]
+        value: Option<String>,
+    },
+}
+
+impl SupportedReasoningLevelEntry {
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::Text(s) => Some(s.as_str()),
+            Self::Object {
+                effort,
+                level,
+                value,
+            } => effort
+                .as_deref()
+                .or(level.as_deref())
+                .or(value.as_deref()),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct OpenAiModalities {
+    #[serde(default)]
+    input: Vec<String>,
+}
+
 #[derive(Deserialize)]
 struct OpenAiModelEntry {
     id: String,
@@ -66,6 +103,8 @@ struct OpenAiModelEntry {
     context_length: Option<u64>,
     #[serde(default)]
     context_window: Option<u64>,
+    #[serde(default)]
+    max_input_tokens: Option<u64>,
     #[serde(default)]
     max_model_len: Option<u64>,
     #[serde(default)]
@@ -79,9 +118,17 @@ struct OpenAiModelEntry {
     #[serde(default)]
     architecture: Option<OpenAiArchitecture>,
     #[serde(default)]
+    modalities: Option<OpenAiModalities>,
+    #[serde(default)]
     top_provider: Option<OpenAiTopProvider>,
     #[serde(default)]
     reasoning: Option<ReasoningField>,
+    #[serde(default)]
+    reasoning_levels: Vec<String>,
+    #[serde(default)]
+    supported_reasoning_levels: Vec<SupportedReasoningLevelEntry>,
+    #[serde(default)]
+    tool_call: Option<bool>,
     #[serde(default)]
     pricing: Option<OpenAiPricing>,
 }
@@ -150,6 +197,7 @@ pub fn parse_models_response(body: &str, provider_id: &str) -> Result<ParsedProv
             entry
                 .context_length
                 .or(entry.context_window)
+                .or(entry.max_input_tokens)
                 .or(entry.max_model_len)
                 .or_else(|| entry.top_provider.as_ref().and_then(|t| t.context_length)),
         );
@@ -166,21 +214,42 @@ pub fn parse_models_response(body: &str, provider_id: &str) -> Result<ParsedProv
         )
         .and_then(|v| u32::try_from(v).ok());
 
-        let thinking_levels = entry
+        let mut thinking_levels = entry
             .reasoning
             .as_ref()
             .map(ReasoningField::thinking_levels)
             .unwrap_or_default();
+        if thinking_levels.is_empty() && !entry.reasoning_levels.is_empty() {
+            thinking_levels = sort_thinking_levels(
+                entry
+                    .reasoning_levels
+                    .iter()
+                    .filter_map(|s| map_catalog_thinking_level(s))
+                    .collect(),
+            );
+        }
+        if thinking_levels.is_empty() && !entry.supported_reasoning_levels.is_empty() {
+            thinking_levels = sort_thinking_levels(
+                entry
+                    .supported_reasoning_levels
+                    .iter()
+                    .filter_map(|item| item.as_str().and_then(map_catalog_thinking_level))
+                    .collect(),
+            );
+        }
         let has_reasoning = entry
             .reasoning
             .as_ref()
             .map(ReasoningField::supports_thinking)
             .or_else(|| {
-                let cap = entry.capabilities.iter().any(|c| {
-                    matches!(c.as_str(), "reasoning" | "thinking")
-                }) || entry.supported_parameters.iter().any(|p| {
-                    matches!(p.as_str(), "reasoning" | "include_reasoning" | "thinking")
-                });
+                let cap = !thinking_levels.is_empty()
+                    || entry
+                        .capabilities
+                        .iter()
+                        .any(|c| matches!(c.as_str(), "reasoning" | "thinking"))
+                    || entry.supported_parameters.iter().any(|p| {
+                        matches!(p.as_str(), "reasoning" | "include_reasoning" | "thinking")
+                    });
                 cap.then_some(true)
             });
         let has_vision = if entry
@@ -189,6 +258,13 @@ pub fn parse_models_response(body: &str, provider_id: &str) -> Result<ParsedProv
             .any(|c| matches!(c.as_str(), "vision" | "image" | "multimodal"))
         {
             Some(true)
+        } else if let Some(mod_in) = entry.modalities.as_ref().filter(|m| !m.input.is_empty()) {
+            Some(
+                mod_in
+                    .input
+                    .iter()
+                    .any(|m| m.eq_ignore_ascii_case("image")),
+            )
         } else if let Some(arch) = &entry.architecture {
             let img = arch.input_modalities.iter().any(|m| m == "image")
                 || arch
@@ -203,7 +279,9 @@ pub fn parse_models_response(body: &str, provider_id: &str) -> Result<ParsedProv
         } else {
             None
         };
-        let has_tools = if entry
+        let has_tools = if let Some(tc) = entry.tool_call {
+            Some(tc)
+        } else if entry
             .capabilities
             .iter()
             .any(|c| matches!(c.as_str(), "tools" | "tool_calling" | "function_calling"))
