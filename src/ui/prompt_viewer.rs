@@ -12,11 +12,14 @@ use crate::acp::SystemPromptSnapshot;
 use crate::app::prompt_viewer::{PromptViewerState, PromptViewerTab};
 use crate::kernel::context_budget::format_context_tokens;
 use crate::linebreak;
+use crate::term_image::{self, ImagePlacement};
 use crate::theme;
 
 use super::HoverTarget;
 use super::overlay_hits::{PromptViewerAction, PromptViewerHits};
-pub use super::prompt_viewer_doc::{RenderedPromptDoc, build_tab_markdown, render_prompt_document};
+pub use super::prompt_viewer_doc::{
+    RenderedPromptDoc, build_tab_markdown, render_markdown_document, render_prompt_document,
+};
 use super::prompt_viewer_doc::md_line_to_ratatui_line;
 use super::pulse_line::draw_scrollbar_styled;
 
@@ -46,17 +49,17 @@ pub fn compute_text_width(full: Rect) -> u16 {
 /// - `toast`: 可选底栏短暂反馈消息
 ///
 /// 返回:
-/// - `(鼠标热区与滚动元数据, 搜索模式下的硬件光标坐标)`
+/// - `(鼠标热区与滚动元数据, 搜索模式下的硬件光标坐标, 可见原生图像/公式放置列表)`
 pub fn draw(
     frame: &mut Frame,
     full: Rect,
     viewer: &PromptViewerState,
     hover: &HoverTarget,
     toast: Option<(&str, bool)>,
-) -> (PromptViewerHits, Option<(u16, u16)>) {
+) -> (PromptViewerHits, Option<(u16, u16)>, Vec<ImagePlacement>) {
     let p = theme::palette();
     if full.width < 12 || full.height < 5 {
-        return (PromptViewerHits::default(), None);
+        return (PromptViewerHits::default(), None, Vec::new());
     }
 
     // 1. 铺设独立离屏背景，完全隔绝下层对话与侧栏
@@ -129,6 +132,17 @@ pub fn draw(
             is_current_match,
         ));
     }
+    let allow_native = term_image::detect_protocol().uses_native_graphics();
+    let image_placements = super::zorder::collect_body_image_placements(
+        &viewer.cached_doc.images,
+        &mut rendered,
+        text_area,
+        text_width,
+        scroll,
+        visible_rows,
+        None,
+        allow_native,
+    );
     frame.render_widget(Paragraph::new(rendered), text_area);
 
     // 6. 右侧常驻可交互滚动条（支持点击跳定位、按住拖拽及悬停高亮，2 列宽热区防误触）
@@ -173,7 +187,7 @@ pub fn draw(
         max_scroll,
         text_width,
     };
-    (hits, cursor_pos)
+    (hits, cursor_pos, image_placements)
 }
 
 fn draw_header_row(frame: &mut Frame, area: Rect, snap: &SystemPromptSnapshot) {

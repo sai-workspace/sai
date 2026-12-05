@@ -87,7 +87,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
 
     // 0. `/system-prompt` 全屏离屏阅读器：独占整帧画布渲染，完全隔离首页、对话区与侧栏
     if let Some(viewer) = view.prompt_viewer {
-        let (pv_hits, cursor_pos) =
+        let (pv_hits, cursor_pos, image_placements) =
             prompt_viewer::draw(frame, full, viewer, view.hover, view.toast);
         let clamped_cursor = cursor_pos.filter(|&(cx, cy)| {
             cx >= full.x && cx < full.right() && cy >= full.y && cy < full.bottom()
@@ -101,6 +101,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
             main_area: full,
             body: full,
             cursor_pos: clamped_cursor,
+            image_placements,
             screen_snapshot,
             ..FrameHits::default()
         };

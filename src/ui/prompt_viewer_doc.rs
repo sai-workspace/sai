@@ -10,11 +10,14 @@ use crate::app::prompt_viewer::PromptViewerTab;
 use crate::markdown::{self, MdLine};
 use crate::theme;
 
-/// 离屏阅读器文档渲染结果（同时保存带语法着色的 `MdLine` 与纯文本索引供 O(N) 增量搜索）。
+use super::rows::BodyImageBlock;
+
+/// 离屏阅读器文档渲染结果（保存带语法着色的 `MdLine`、纯文本索引与原生公式/图片锚点）。
 #[derive(Debug, Clone, Default)]
 pub struct RenderedPromptDoc {
     pub lines: Vec<MdLine>,
     pub plain_lines: Vec<String>,
+    pub images: Vec<BodyImageBlock>,
 }
 
 /// 【界面层】【渲染离屏阅读器 Markdown 文档】将快照组装为结构化 Markdown（含 XML/JSON 围栏代码块），
@@ -37,6 +40,24 @@ pub fn render_prompt_document(
     text_width: u16,
 ) -> RenderedPromptDoc {
     let md = build_tab_markdown(snap, tab, expand_schemas);
+    render_markdown_document(&md, wrap_lines, text_width)
+}
+
+/// 【界面层】【通用 Markdown 离屏文档渲染】复用 `crate::markdown::render_rich` 生成带语法着色的
+/// `MdLine` 序列与纯文本行索引，供 `/system-prompt`、`/skills` 与 `/memory` 离屏预览共用。
+///
+/// 参数:
+/// - `md`: 原始 Markdown 文本
+/// - `wrap_lines`: 是否按目标列宽自动软折行
+/// - `text_width`: 正文视口可用列宽
+///
+/// 返回:
+/// - 渲染后的 `RenderedPromptDoc`
+pub fn render_markdown_document(
+    md: &str,
+    wrap_lines: bool,
+    text_width: u16,
+) -> RenderedPromptDoc {
     let render_width = if wrap_lines {
         text_width.max(16)
     } else {
@@ -45,9 +66,32 @@ pub fn render_prompt_document(
             .unwrap_or(512)
             .clamp(text_width.max(16), 512)
     };
-    let lines = markdown::render_rich(&md, render_width).lines;
-    let plain_lines = lines.iter().map(extract_md_line_plain_text).collect();
-    RenderedPromptDoc { lines, plain_lines }
+    let res = markdown::render_rich(md, render_width);
+    let plain_lines = res.lines.iter().map(extract_md_line_plain_text).collect();
+    let images = res
+        .images
+        .into_iter()
+        .enumerate()
+        .map(|(idx, img)| BodyImageBlock {
+            slot_key: format!(
+                "offscreen-md-{}-{idx}-{}",
+                img.kind_label, img.content_hash
+            ),
+            row_index: img.row_index,
+            col_offset: img.col_offset,
+            cols: img.cols,
+            rows: img.rows,
+            source: img.source,
+            content_hash: img.content_hash,
+            placement_kind: img.placement_kind,
+            clear_halfblocks: img.clear_halfblocks,
+        })
+        .collect();
+    RenderedPromptDoc {
+        lines: res.lines,
+        plain_lines,
+        images,
+    }
 }
 
 /// 提取单行 `MdLine` 的纯文本内容（用于搜索匹配与行号定位）。
