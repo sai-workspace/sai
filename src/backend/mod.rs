@@ -77,6 +77,14 @@ impl BackendHandle {
         }
     }
 
+    /// 判断当前后端句柄是否为进程内运行的内置 Agent 内核。
+    ///
+    /// 返回:
+    /// - 内置内核返回 `true`，外部 ACP 子进程返回 `false`
+    pub fn is_builtin(&self) -> bool {
+        matches!(self, Self::Builtin(_))
+    }
+
     /// 构造测试专用模拟句柄，仅转发命令到测试接收通道。
     #[cfg(test)]
     pub fn dummy_for_test(cmd_tx: mpsc::UnboundedSender<AcpCommand>) -> Self {

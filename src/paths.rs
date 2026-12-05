@@ -146,6 +146,17 @@ pub fn kernel_sessions_dir() -> PathBuf {
         .unwrap_or_else(|| std::env::temp_dir().join(APP_DIR_NAME).join("sessions"))
 }
 
+/// 返回内置内核跨会话持久化记忆存储根目录。
+///
+/// 返回:
+/// - Unix: `$XDG_CONFIG_HOME/sai-agent/memories` 或 `~/.config/sai-agent/memories`
+/// - Windows: `%APPDATA%\sai-agent\memories`（回退系统临时目录）
+pub fn kernel_memories_dir() -> PathBuf {
+    config_dir()
+        .map(|d| d.join("memories"))
+        .unwrap_or_else(|| std::env::temp_dir().join(APP_DIR_NAME).join("memories"))
+}
+
 /// 返回内置内核工具长输出落盘临时目录（命令或文件超长截断时写入完整日志）。
 ///
 /// 返回:

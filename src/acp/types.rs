@@ -48,6 +48,44 @@ pub struct PermissionOption {
     pub kind: String,
 }
 
+/// Jev 自动权限审计未能直接放行/拦截而降级至人工确认的归因类别。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuditEscalationKind {
+    /// 审计请求超过硬超时上限
+    Timeout,
+    /// 审计明确弃权或未达概率/置信度双阈值
+    Abstain,
+    /// 审计网络请求失败或返回格式无效
+    Error,
+}
+
+impl AuditEscalationKind {
+    /// 返回用于 TUI 权限抽屉顶栏的紧凑状态标签。
+    pub const fn drawer_badge(self) -> &'static str {
+        match self {
+            Self::Timeout => "Jev审计超时",
+            Self::Abstain => "Jev审计降级",
+            Self::Error => "Jev审计异常",
+        }
+    }
+
+    /// 返回用于微信权限转发卡片首行的前缀标签。
+    pub const fn wechat_prefix(self) -> &'static str {
+        match self {
+            Self::Timeout => "[Jev审计超时 · 权限确认]",
+            Self::Abstain => "[Jev审计降级 · 权限确认]",
+            Self::Error => "[Jev审计异常 · 权限确认]",
+        }
+    }
+}
+
+/// 附着在 `PermissionRequest` 上的 Jev 审计降级说明（用于 TUI 抽屉与微信转发卡片展示）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditEscalation {
+    pub kind: AuditEscalationKind,
+    pub summary: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct PermissionRequest {
     pub rpc_id: Value,
@@ -57,6 +95,8 @@ pub struct PermissionRequest {
     pub kind: String,
     pub raw_input: Option<Value>,
     pub options: Vec<PermissionOption>,
+    /// 可选 Jev 审计超时或降级归因说明（由内置内核在 fail-closed 回退人工审批时填充）
+    pub audit_escalation: Option<AuditEscalation>,
 }
 
 /// Elicitation 表单单选/多选候选项。
@@ -361,6 +401,10 @@ pub enum AcpCommand {
         session_id: String,
         op: GoalCommandOp,
     },
+    /// 请求内置内核导出当前会话的系统提示词与工具定义快照（供 TUI `/system-prompt` 离屏阅读器展示）
+    InspectSystemPrompt {
+        session_id: String,
+    },
     AnswerPermission {
         rpc_id: Value,
         option_id: Option<String>,
@@ -405,6 +449,10 @@ pub enum AcpEvent {
         message: String,
     },
     ConfigUpdated(Vec<ConfigOption>),
+    /// 内核 `reload_config` 完成后通知前端宿主热重载 `prefs.json`、自定义主题与补全缓存
+    HostConfigReloaded,
+    /// 内置内核导出当前会话的系统提示词与工具定义完整快照，触发全屏离屏阅读器
+    SystemPromptSnapshot(super::SystemPromptSnapshot),
     Error(String),
     Disconnected(String),
 }
