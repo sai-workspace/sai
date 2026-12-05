@@ -22,6 +22,8 @@ use super::agent::loop_runner::{LoopRuntime, persist_entry_best_effort, run_agen
 use super::agent::{ActiveTurnHandle, BuiltinSession, QueuedPromptEntry, TurnQueues};
 use super::ai::{ContentBlock, LlmClient, LlmMessage, ThinkingLevel};
 use super::config::ModelRegistry;
+use super::config_store::save_model_context_limit;
+use super::context_budget::parse_context_tokens;
 use super::session::compaction::CompactionSettings;
 use super::session::jsonl_store::JsonlSessionStore;
 use super::session::{SessionEntryKind, SessionTree};
@@ -387,7 +389,7 @@ pub async fn run_builtin_kernel(
                                 session_id: real_sid.clone(),
                                 update: SessionUpdate::Usage {
                                     used: est_used,
-                                    size: model.context_window,
+                                    size: model.effective_context_window(),
                                 },
                             });
                         }
@@ -492,6 +494,16 @@ pub async fn run_builtin_kernel(
                         model_id: target.id,
                     });
                     persist_entry_best_effort(&store, guard.file_path.as_deref(), &entry);
+                    let est = guard.tree.estimate_context_tokens();
+                    if est > 0 {
+                        let _ = event_tx.send(AcpEvent::Update {
+                            session_id: session_id.clone(),
+                            update: SessionUpdate::Usage {
+                                used: est,
+                                size: guard.model.effective_context_window(),
+                            },
+                        });
+                    }
                     updated = true;
                 } else if config_id == "model" {
                     if let Some(new_model) = registry.find_or_derive(&value) {
@@ -502,6 +514,16 @@ pub async fn run_builtin_kernel(
                             model_id: new_model.id,
                         });
                         persist_entry_best_effort(&store, guard.file_path.as_deref(), &entry);
+                        let est = guard.tree.estimate_context_tokens();
+                        if est > 0 {
+                            let _ = event_tx.send(AcpEvent::Update {
+                                session_id: session_id.clone(),
+                                update: SessionUpdate::Usage {
+                                    used: est,
+                                    size: guard.model.effective_context_window(),
+                                },
+                            });
+                        }
                         updated = true;
                     } else {
                         let _ = event_tx.send(AcpEvent::Error(format!(
@@ -517,6 +539,39 @@ pub async fn run_builtin_kernel(
                             .append(SessionEntryKind::ThinkingLevelChange { level: clamped });
                         persist_entry_best_effort(&store, guard.file_path.as_deref(), &entry);
                         updated = true;
+                    }
+                } else if config_id == "context_limit" || config_id == "context" {
+                    match parse_context_tokens(&value) {
+                        Ok(limit) => {
+                            guard.model.context_limit = limit;
+                            let full_key = guard.model.full_key();
+                            registry.set_context_limit(&full_key, limit);
+                            let save_path = launch.models_path.clone().or_else(|| {
+                                (!launch.ephemeral)
+                                    .then(crate::paths::kernel_models_path)
+                                    .flatten()
+                            });
+                            if let Some(path) = save_path {
+                                let _ = save_model_context_limit(
+                                    &path,
+                                    &guard.model.provider,
+                                    &guard.model.id,
+                                    limit,
+                                );
+                            }
+                            let est = guard.tree.estimate_context_tokens();
+                            let _ = event_tx.send(AcpEvent::Update {
+                                session_id: session_id.clone(),
+                                update: SessionUpdate::Usage {
+                                    used: est,
+                                    size: guard.model.effective_context_window(),
+                                },
+                            });
+                            updated = true;
+                        }
+                        Err(err) => {
+                            let _ = event_tx.send(AcpEvent::Error(err));
+                        }
                     }
                 } else if config_id == "mode"
                     && let Some(m) = ExecutionMode::parse(&value)

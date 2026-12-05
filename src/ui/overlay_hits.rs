@@ -78,10 +78,28 @@ pub struct CompletionHits {
     pub footer_actions: Vec<(Rect, OverlayFooterAction)>,
 }
 
+/// 模型/上下文配置弹窗鼠标热区（支持单栏 `/context` 与双栏「思考等级 + 上下文窗口」）。
+#[derive(Default, Debug, Clone)]
+pub struct ModelConfigHits {
+    /// 弹窗外框整体区域（点击外部关闭）
+    pub popup: Rect,
+    /// 思考等级列区域（用于滚轮定位）
+    pub thinking_col: Rect,
+    /// 上下文窗口列区域（用于滚轮定位）
+    pub context_col: Rect,
+    /// 思考等级可点击项热区：`(行区域, thinking_choices 下标)`
+    pub thinking_items: Vec<(Rect, usize)>,
+    /// 上下文窗口可点击项热区：`(行区域, 上下文选项 0..6 下标)`
+    pub context_items: Vec<(Rect, usize)>,
+    /// 底部边框动作按钮热区（`Enter 确认` / `Esc 跳过`）
+    pub footer_actions: Vec<(Rect, OverlayFooterAction)>,
+}
+
 /// 单帧内所有活跃浮层与抽屉的鼠标命中热区汇总。
 #[derive(Default, Debug, Clone)]
 pub struct OverlayHits {
     pub picker: PickerHits,
+    pub model_config: ModelConfigHits,
     pub permission: PermissionHits,
     pub elicitation: ElicitationHits,
     pub completion: CompletionHits,

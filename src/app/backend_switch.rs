@@ -256,6 +256,8 @@ impl App {
         self.queued_messages.clear();
         self.permission = None;
         self.elicitation = None;
+        self.model_config_modal = None;
+        self.pending_model_config_followup = None;
         self.background.clear();
         self.todo_call_ids.clear();
         self.async_turn_last_event = None;

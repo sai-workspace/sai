@@ -7,6 +7,7 @@ pub mod agent;
 pub mod ai;
 pub mod config;
 pub mod config_store;
+pub mod context_budget;
 pub mod discovery;
 pub mod session;
 pub mod tools;

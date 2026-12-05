@@ -89,6 +89,10 @@ impl App {
                 self.open_config_picker("thought_level", "选择思考等级", PickerKind::Effort);
                 true
             }
+            "context" | "ctx" => {
+                self.handle_context_command(arg);
+                true
+            }
             "mode" => {
                 self.handle_mode_command(arg);
                 true
@@ -561,7 +565,7 @@ impl App {
     }
 
     /// 返回当前主会话与当前模型的组合标识，用于去重自动恢复思考等级的请求。
-    fn current_session_model_key(&self) -> Option<(String, String)> {
+    pub(super) fn current_session_model_key(&self) -> Option<(String, String)> {
         let sid = self.transcript.session_id.clone()?;
         let model = self
             .config_options
@@ -731,7 +735,7 @@ impl App {
 }
 
 /// 当持久化思考偏好在当前模型选项中无精确匹配时，按思考强度序号选取距离最近的可用项。
-fn match_nearest_thought_choice<'a>(
+pub(super) fn match_nearest_thought_choice<'a>(
     pref: &str,
     choices: &'a [crate::acp::ConfigChoice],
 ) -> Option<&'a crate::acp::ConfigChoice> {

@@ -173,7 +173,18 @@ impl App {
                     {
                         self.current_mode = m.current_value.clone();
                     }
-                    self.apply_preferred_thought_level_if_needed();
+                    if let Some(followup) = self.pending_model_config_followup.take() {
+                        // 标记已处理本模型思考等级同步，交由随后的交互配置弹窗决定，避免后台并发抢写
+                        self.last_auto_applied_thought = self.current_session_model_key();
+                        let label = if followup.model_label.trim().is_empty() {
+                            followup.target_model
+                        } else {
+                            followup.model_label
+                        };
+                        self.open_post_model_config(&label);
+                    } else {
+                        self.apply_preferred_thought_level_if_needed();
+                    }
                 }
                 self.sync_wechat_state();
                 self.on_wechat_config_updated();
@@ -197,6 +208,8 @@ impl App {
                     self.async_turn_saw_usage = false;
                     self.permission = None;
                     self.elicitation = None;
+                    self.model_config_modal = None;
+                    self.pending_model_config_followup = None;
                     self.background.clear();
                     self.subagents.clear();
                     self.todo_call_ids.clear();

@@ -8,6 +8,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use super::ai::{ModelCost, ThinkingLevel, WireApi};
+use super::context_budget::deserialize_optional_context_tokens;
 use super::discovery::DiscoveredModel;
 
 /// `models.json` 根配置文档结构（兼容 pi 与 sai-agent 格式）。
@@ -21,6 +22,9 @@ pub struct ModelsFile {
     /// 可选显式指定的单个系统指令文件路径（不配置时默认不自动读取任何 AGENT.md / CLAUDE.md）
     #[serde(default, alias = "instruction_file", skip_serializing_if = "Option::is_none")]
     pub instruction_file: Option<String>,
+    /// 按 `provider/model` 键保存的上下文窗口甜点上限覆盖（覆盖内置目录模型或未单独写入 providers 的模型）
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub context_limits: HashMap<String, u64>,
     #[serde(default)]
     pub providers: HashMap<String, ProviderFileEntry>,
 }
@@ -60,6 +64,15 @@ pub struct ModelFileEntry {
     pub input: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
+    /// 用户为该模型配置的上下文使用上限（甜点窗口，空表示使用模型最大容量 `contextWindow`）
+    #[serde(
+        default,
+        alias = "context_limit_tokens",
+        alias = "contextLimitTokens",
+        deserialize_with = "deserialize_optional_context_tokens",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub context_limit: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u32>,
     #[serde(default)]
@@ -136,6 +149,20 @@ pub fn upsert_provider_models(
         .get(provider_id)
         .map(|p| p.headers.clone())
         .unwrap_or_default();
+    let existing_limits: HashMap<String, u64> = doc
+        .providers
+        .get(provider_id)
+        .map(|p| {
+            p.models
+                .iter()
+                .filter_map(|m| {
+                    m.context_limit
+                        .filter(|&v| v > 0)
+                        .map(|v| (m.id.to_ascii_lowercase(), v))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
 
     let model_entries: Vec<ModelFileEntry> = selected_models
         .iter()
@@ -152,6 +179,17 @@ pub fn upsert_provider_models(
                 .map(|u| u.trim().trim_end_matches('/'))
                 .filter(|u| !u.is_empty() && *u != norm_provider_base)
                 .map(String::from);
+            let full_key = format!("{provider_id}/{}", m.id);
+            let preserved_limit = existing_limits
+                .get(&m.id.to_ascii_lowercase())
+                .copied()
+                .or_else(|| {
+                    doc.context_limits
+                        .iter()
+                        .find(|(k, _)| k.eq_ignore_ascii_case(&full_key))
+                        .map(|(_, &v)| v)
+                })
+                .filter(|&v| v > 0);
             ModelFileEntry {
                 id: m.id.clone(),
                 name: (m.name != m.id).then(|| m.name.clone()),
@@ -161,6 +199,7 @@ pub fn upsert_provider_models(
                 thinking_levels: m.thinking_levels.clone(),
                 input,
                 context_window: Some(m.context_window),
+                context_limit: preserved_limit,
                 max_tokens: Some(m.max_tokens),
                 cost: m.cost,
             }
@@ -191,4 +230,62 @@ pub fn upsert_provider_models(
     std::fs::write(path, json_text)
         .with_context(|| format!("写入配置文件失败 {}", path.display()))?;
     Ok(path.to_path_buf())
+}
+
+/// 【内置内核】【持久化模型上下文上限】更新单个模型的上下文窗口甜点上限，不覆盖原始容量与其余配置。
+///
+/// 参数:
+/// - `path`: `models.json` 目标路径
+/// - `provider_id`: 供应商 ID
+/// - `model_id`: 模型 ID
+/// - `limit`: 正数 Token 上限；`None` 或 `Some(0)` 表示清除覆盖、恢复使用模型最大容量
+///
+/// 返回:
+/// - 写盘成功返回 `Ok(())`
+pub fn save_model_context_limit(
+    path: &Path,
+    provider_id: &str,
+    model_id: &str,
+    limit: Option<u64>,
+) -> Result<()> {
+    let provider_id = provider_id.trim();
+    let model_id = model_id.trim();
+    if provider_id.is_empty() || model_id.is_empty() {
+        return Ok(());
+    }
+    let normalized = limit.filter(|&v| v > 0);
+    let mut doc = read_models_file(path).unwrap_or_default();
+    let full_key = format!("{provider_id}/{model_id}");
+
+    // 1. 优先写回对应 provider.models 条目中的 contextLimit，避免重复存储
+    let mut stored_in_provider = false;
+    if let Some(prov) = doc
+        .providers
+        .iter_mut()
+        .find(|(k, _)| k.eq_ignore_ascii_case(provider_id))
+        .map(|(_, v)| v)
+        && let Some(model_entry) = prov
+            .models
+            .iter_mut()
+            .find(|m| m.id.eq_ignore_ascii_case(model_id))
+    {
+        model_entry.context_limit = normalized;
+        stored_in_provider = true;
+    }
+
+    // 2. 清理大小写不一致的历史键；若模型来自内置目录（不在 providers.models 中），写入根级 contextLimits
+    doc.context_limits
+        .retain(|k, _| !k.eq_ignore_ascii_case(&full_key));
+    if !stored_in_provider && let Some(val) = normalized {
+        doc.context_limits.insert(full_key, val);
+    }
+
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("无法创建配置目录 {}", parent.display()))?;
+    }
+    let json_text = serde_json::to_string_pretty(&doc)?;
+    std::fs::write(path, json_text)
+        .with_context(|| format!("写入配置文件失败 {}", path.display()))?;
+    Ok(())
 }

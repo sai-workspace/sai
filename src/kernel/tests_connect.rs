@@ -42,6 +42,7 @@ fn model_spec_effective_thinking_levels_and_nearest_clamp() {
         ],
         supports_images: false,
         context_window: 128_000,
+        context_limit: None,
         max_tokens: 16_384,
         cost: ModelCost::default(),
         headers: HashMap::new(),

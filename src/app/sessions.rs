@@ -191,6 +191,8 @@ impl App {
         self.selection = None;
         self.dragging = false;
         self.dragging_scrollbar = false;
+        self.model_config_modal = None;
+        self.pending_model_config_followup = None;
     }
 
     /// 【并行会话】【无缝切换或按需恢复】已激活会话直接零延迟切换，冷会话保留当前后台会话并按需加载。

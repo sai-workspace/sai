@@ -326,8 +326,17 @@ impl App {
         opts: Vec<ConfigOption>,
     ) {
         let ready_now = if is_fg {
-            if !opts.is_empty() {
+            let had_opts = !opts.is_empty();
+            if had_opts {
                 self.config_options = opts;
+            }
+            if had_opts && let Some(followup) = self.pending_model_config_followup.take() {
+                let label = if followup.model_label.trim().is_empty() {
+                    followup.target_model
+                } else {
+                    followup.model_label
+                };
+                self.open_post_model_config(&label);
             }
             if let Some(w) = &mut self.active_worker {
                 w.pending_config_acks = w.pending_config_acks.saturating_sub(1);

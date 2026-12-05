@@ -191,7 +191,25 @@ impl App {
         match kind {
             PickerKind::Model => {
                 self.set_config_option("model", &item.id);
-                self.toast(format!("已切换模型：{}", item.label), false);
+                let has_local_followup_opts = self.config_options.iter().any(|c| {
+                    c.id == "thought_level"
+                        || c.category == "thought_level"
+                        || c.id == "reasoning_effort"
+                        || c.id == "context_limit"
+                        || c.category == "context_limit"
+                });
+                if item.active && has_local_followup_opts {
+                    // 重新选中当前激活模型时直接弹出后续配置（避免部分外部后端对同模型跳过 ConfigUpdated）
+                    self.pending_model_config_followup = None;
+                    self.toast(format!("当前模型：{}", item.label), false);
+                    self.open_post_model_config(&item.label);
+                } else {
+                    self.pending_model_config_followup = Some(super::PendingModelFollowup {
+                        target_model: item.id.clone(),
+                        model_label: item.label.clone(),
+                    });
+                    self.toast(format!("已切换模型：{}", item.label), false);
+                }
             }
             PickerKind::Effort => {
                 self.set_config_option("thought_level", &item.id);
@@ -227,6 +245,7 @@ impl App {
                     }
                 }
                 "model" => self.open_config_picker("model", "选择模型", PickerKind::Model),
+                "context" => self.open_context_modal(),
                 _ => {}
             },
             PickerKind::Queue => match item.id.as_str() {
@@ -494,7 +513,7 @@ impl App {
             .unwrap_or("未连接")
             .to_string();
 
-        let items = vec![
+        let mut items = vec![
             PickerItem::simple(
                 "compact",
                 "压缩上下文 (/compact)",
@@ -517,8 +536,25 @@ impl App {
                 ),
                 false,
             ),
-            PickerItem::simple("copy_id", "复制完整会话 ID", sid, false),
         ];
+        if let Some((_, limit, capacity)) = self.current_context_option_info() {
+            let eff = crate::kernel::context_budget::effective_context_tokens(limit, capacity);
+            let eff_s = crate::kernel::context_budget::format_context_tokens(eff);
+            let cap_s = crate::kernel::context_budget::format_context_tokens(capacity);
+            let detail = match limit {
+                Some(_) if eff < capacity => {
+                    format!("当前生效 {eff_s}（甜点覆盖 · 模型最大 {cap_s}）· 回车调整")
+                }
+                _ => format!("当前按模型最大容量 {cap_s} 生效 · 长上下文推荐 300k/400k"),
+            };
+            items.push(PickerItem::simple(
+                "context",
+                "配置上下文窗口 (/context)",
+                detail,
+                false,
+            ));
+        }
+        items.push(PickerItem::simple("copy_id", "复制完整会话 ID", sid, false));
         self.picker = Some(PickerState::new(
             PickerKind::Status,
             "上下文与会话状态",

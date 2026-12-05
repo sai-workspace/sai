@@ -128,7 +128,7 @@ pub async fn run_agent_turn(
                     guard.thinking,
                     guard.cwd.clone(),
                     built.messages,
-                    guard.model.context_window,
+                    guard.model.effective_context_window(),
                     guard.mode,
                 )
             };
@@ -599,7 +599,8 @@ async fn maybe_auto_compact(
     let (should, model, tree_snapshot) = {
         let guard = session.lock().await;
         let est = guard.tree.estimate_context_tokens();
-        let flag = should_auto_compact(est, guard.model.context_window, runtime.compaction);
+        let eff_window = guard.model.effective_context_window();
+        let flag = should_auto_compact(est, eff_window, runtime.compaction);
         (flag, guard.model.clone(), flag.then(|| guard.tree.clone()))
     };
     let (true, Some(snapshot)) = (should, tree_snapshot) else {
@@ -629,7 +630,7 @@ async fn maybe_auto_compact(
             session_id: session_id.to_string(),
             update: SessionUpdate::Usage {
                 used: new_est,
-                size: guard.model.context_window,
+                size: guard.model.effective_context_window(),
             },
         });
     }

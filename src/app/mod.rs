@@ -11,6 +11,7 @@ mod elicitation;
 mod events;
 mod keyboard;
 mod mode_commands;
+pub mod model_config;
 mod mouse;
 mod mouse_overlay;
 mod picker;
@@ -39,6 +40,7 @@ pub use acp_pool::WorkerManager;
 pub use backend_switch::PrimaryBackendHost;
 pub use connect::{ConnectEvent, ConnectModalState, ConnectPreset, ConnectStep};
 pub use elicitation::ElicitationState;
+pub use model_config::{ModelConfigModalState, PendingModelFollowup};
 pub use queue::{InFlightPrompt, QueuedMessage, QueuedMode};
 pub use session_slot::{
     SessionLiveStatus, SessionSlot, SidebarSessionItem, SidebarWorkerItem, WorkerMeta,
@@ -162,8 +164,9 @@ impl UserPrefs {
 const LOCAL_COMMANDS: &[(&str, &str)] = &[
     ("connect", "接入模型供应商并自动拉取模型与上下文/思考变体"),
     ("acp", "切换主后端 (builtin / agy / codex / claude / 自定义命令)"),
-    ("model", "切换模型"),
+    ("model", "切换模型（自动联动配置思考等级；内置内核同步配置上下文窗口）"),
     ("effort", "切换思考等级 (low/medium/high/xhigh)"),
+    ("context", "配置当前模型的上下文窗口甜点上限 (200k/300k/400k/500k/自定义/最大)"),
     ("mode", "切换执行模式 (default/accept-edits/yolo/plan)"),
     ("yolo", "开启 / 关闭 YOLO 全自动免审批执行模式"),
     ("plan", "开启 / 关闭 Plan 只读规划模式"),
@@ -262,6 +265,8 @@ pub struct App {
     pub dragging: bool,
     pub dragging_scrollbar: bool,
     pub picker: Option<PickerState>,
+    pub model_config_modal: Option<ModelConfigModalState>,
+    pub pending_model_config_followup: Option<PendingModelFollowup>,
     pub connect_modal: Option<ConnectModalState>,
     pub connect_tx: Option<mpsc::UnboundedSender<ConnectEvent>>,
     pub theme_preview_origin: Option<(String, bool)>,
@@ -354,6 +359,8 @@ impl App {
             dragging: false,
             dragging_scrollbar: false,
             picker: None,
+            model_config_modal: None,
+            pending_model_config_followup: None,
             connect_modal: None,
             connect_tx: None,
             theme_preview_origin: None,
@@ -662,6 +669,7 @@ impl App {
             selection: self.selection,
             hover: &self.hover,
             picker: self.picker.as_ref(),
+            model_config_modal: self.model_config_modal.as_ref(),
             connect_modal: self.connect_modal.as_ref(),
             permission,
             elicitation: self.elicitation.as_ref(),

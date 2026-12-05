@@ -206,6 +206,9 @@ pub struct ModelSpec {
     pub supports_images: bool,
     #[serde(default = "default_context_window")]
     pub context_window: u64,
+    /// 用户配置的生效上下文甜点上限（`None` 表示使用模型原始最大容量 `context_window`）
+    #[serde(default, rename = "contextLimit", skip_serializing_if = "Option::is_none")]
+    pub context_limit: Option<u64>,
     #[serde(default = "default_max_tokens")]
     pub max_tokens: u32,
     #[serde(default)]
@@ -228,6 +231,14 @@ impl ModelSpec {
     /// 返回形如 `provider/id` 的唯一复合键。
     pub fn full_key(&self) -> String {
         format!("{}/{}", self.provider, self.id)
+    }
+
+    /// 返回当前生效的上下文窗口上限（用户甜点上限夹紧至模型最大容量；未设时返回模型最大容量）。
+    pub fn effective_context_window(&self) -> u64 {
+        crate::kernel::context_budget::effective_context_tokens(
+            self.context_limit,
+            self.context_window,
+        )
     }
 
     /// 按优先级动态解析本模型本次请求使用的 API Key（支持 `$ENV_VAR` 与 `$env:ENV_VAR` 写法）。

@@ -8,6 +8,7 @@ use crate::acp::{ConfigChoice, ConfigOption};
 use super::BuiltinLaunchConfig;
 use super::ai::{ModelCost, ModelSpec, ThinkingLevel, WireApi};
 use super::config_store::{ProviderFileEntry, read_models_file};
+use super::context_budget::{CONTEXT_PRESETS, effective_context_tokens, format_context_tokens};
 
 /// 内置内核可用的全部模型目录与默认解析器。
 #[derive(Debug, Clone)]
@@ -47,6 +48,7 @@ impl ModelRegistry {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty());
             merge_custom_providers(&mut models, parsed.providers);
+            apply_root_context_limits(&mut models, &parsed.context_limits);
         }
 
         // 2. 按优先级选定默认模型（CLI 覆盖 > models.json 默认 > 当前有 API Key 的首个模型 > 目录首项）
@@ -84,6 +86,22 @@ impl ModelRegistry {
     /// 返回从启动模型简写中解析出的默认思考等级。
     pub const fn default_thinking(&self) -> ThinkingLevel {
         self.default_thinking
+    }
+
+    /// 运行期更新指定模型在内存目录中的上下文窗口甜点上限（切换模型来回切时保持一致）。
+    ///
+    /// 参数:
+    /// - `full_key`: 形如 `provider/model` 的唯一模型键
+    /// - `limit`: 正数 Token 上限，或 `None` 表示恢复模型最大容量
+    pub fn set_context_limit(&mut self, full_key: &str, limit: Option<u64>) {
+        let normalized = limit.filter(|&v| v > 0);
+        if let Some(slot) = self
+            .models
+            .iter_mut()
+            .find(|m| m.full_key().eq_ignore_ascii_case(full_key))
+        {
+            slot.context_limit = normalized;
+        }
     }
 
     /// 按 `provider/id`、裸 `id` 或忽略大小写的名称检索模型规格。
@@ -161,14 +179,21 @@ impl ModelRegistry {
                     "未配置凭据"
                 };
                 let think_tag = if m.reasoning { " · 思考" } else { "" };
+                let ctx_tag = match m.context_limit.filter(|&v| v > 0) {
+                    Some(lim) if lim < m.context_window => format!(
+                        "{}/{} ctx",
+                        format_context_tokens(lim),
+                        format_context_tokens(m.context_window)
+                    ),
+                    _ => format!("{} ctx", format_context_tokens(m.context_window)),
+                };
                 ConfigChoice {
                     value: m.full_key(),
                     name: m.name.clone(),
                     description: format!(
-                        "{} [{}] · {}k ctx{think_tag} · {}",
+                        "{} [{}] · {ctx_tag}{think_tag} · {}",
                         m.provider,
                         m.api.as_str(),
-                        m.context_window / 1000,
                         auth_tag
                     ),
                 }
@@ -213,6 +238,52 @@ impl ModelRegistry {
             },
         ];
 
+        let current_ctx_limit = current_model.context_limit.filter(|&v| v > 0);
+        let cap = current_model.context_window;
+        let cap_label = format_context_tokens(cap);
+        let mut context_choices: Vec<ConfigChoice> = CONTEXT_PRESETS
+            .iter()
+            .map(|&preset| {
+                let eff = effective_context_tokens(Some(preset), cap);
+                let sweet_tag = if matches!(preset, 300_000 | 400_000) && cap > preset {
+                    " · 甜点推荐"
+                } else {
+                    ""
+                };
+                let desc = if cap > 0 && preset > cap {
+                    format!("模型最大 {cap_label}，实际按 {cap_label} 生效")
+                } else {
+                    format!(
+                        "生效上下文 {} · 模型容量 {cap_label}{sweet_tag}",
+                        format_context_tokens(eff)
+                    )
+                };
+                ConfigChoice {
+                    value: preset.to_string(),
+                    name: format_context_tokens(preset),
+                    description: desc,
+                }
+            })
+            .collect();
+        if let Some(custom) = current_ctx_limit
+            && !CONTEXT_PRESETS.contains(&custom)
+        {
+            let eff = effective_context_tokens(Some(custom), cap);
+            context_choices.push(ConfigChoice {
+                value: custom.to_string(),
+                name: format!("{} (自定义)", format_context_tokens(custom)),
+                description: format!(
+                    "生效上下文 {} · 模型容量 {cap_label}",
+                    format_context_tokens(eff)
+                ),
+            });
+        }
+        context_choices.push(ConfigChoice {
+            value: "max".into(),
+            name: format!("最大 ({cap_label})"),
+            description: format!("使用模型原始最大容量 {cap_label}，不设覆盖上限"),
+        });
+
         vec![
             ConfigOption {
                 id: "model".into(),
@@ -227,6 +298,15 @@ impl ModelRegistry {
                 category: "thought_level".into(),
                 current_value: effective_thinking.as_str().into(),
                 options: thought_choices,
+            },
+            ConfigOption {
+                id: "context_limit".into(),
+                name: "Context".into(),
+                category: "context_limit".into(),
+                current_value: current_ctx_limit
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "max".into()),
+                options: context_choices,
             },
             ConfigOption {
                 id: "mode".into(),
@@ -341,6 +421,7 @@ fn merge_custom_providers(
                 thinking_levels: m.thinking_levels.clone(),
                 supports_images,
                 context_window: m.context_window.unwrap_or(128_000),
+                context_limit: m.context_limit.filter(|&v| v > 0),
                 max_tokens: m.max_tokens.unwrap_or(8_192),
                 cost: m.cost,
             };
@@ -352,6 +433,21 @@ fn merge_custom_providers(
             } else {
                 catalog.push(spec);
             }
+        }
+    }
+}
+
+fn apply_root_context_limits(catalog: &mut [ModelSpec], limits: &HashMap<String, u64>) {
+    for (key, &limit) in limits {
+        if limit == 0 {
+            continue;
+        }
+        if let Some(model) = catalog
+            .iter_mut()
+            .find(|m| m.full_key().eq_ignore_ascii_case(key))
+            && model.context_limit.is_none()
+        {
+            model.context_limit = Some(limit);
         }
     }
 }
@@ -459,6 +555,7 @@ fn builtin_catalog() -> Vec<ModelSpec> {
             ],
             supports_images: true,
             context_window: 200_000,
+            context_limit: None,
             max_tokens: 16_384,
             cost: ModelCost {
                 input: 3.0,
@@ -486,6 +583,7 @@ fn builtin_catalog() -> Vec<ModelSpec> {
             ],
             supports_images: true,
             context_window: 200_000,
+            context_limit: None,
             max_tokens: 16_384,
             cost: ModelCost {
                 input: 15.0,
@@ -513,6 +611,7 @@ fn builtin_catalog() -> Vec<ModelSpec> {
             ],
             supports_images: true,
             context_window: 256_000,
+            context_limit: None,
             max_tokens: 16_384,
             cost: ModelCost {
                 input: 1.25,
@@ -534,6 +633,7 @@ fn builtin_catalog() -> Vec<ModelSpec> {
             thinking_levels: Vec::new(),
             supports_images: true,
             context_window: 1_000_000,
+            context_limit: None,
             max_tokens: 16_384,
             cost: ModelCost {
                 input: 2.0,
@@ -561,6 +661,7 @@ fn builtin_catalog() -> Vec<ModelSpec> {
             ],
             supports_images: true,
             context_window: 1_000_000,
+            context_limit: None,
             max_tokens: 16_384,
             cost: ModelCost {
                 input: 1.25,
@@ -588,6 +689,7 @@ fn builtin_catalog() -> Vec<ModelSpec> {
             ],
             supports_images: true,
             context_window: 1_000_000,
+            context_limit: None,
             max_tokens: 16_384,
             cost: ModelCost {
                 input: 0.15,
@@ -609,6 +711,7 @@ fn builtin_catalog() -> Vec<ModelSpec> {
             thinking_levels: vec![ThinkingLevel::Off, ThinkingLevel::Medium, ThinkingLevel::High],
             supports_images: false,
             context_window: 128_000,
+            context_limit: None,
             max_tokens: 8_192,
             cost: ModelCost {
                 input: 0.55,
@@ -630,6 +733,7 @@ fn builtin_catalog() -> Vec<ModelSpec> {
             thinking_levels: Vec::new(),
             supports_images: false,
             context_window: 128_000,
+            context_limit: None,
             max_tokens: 8_192,
             cost: ModelCost {
                 input: 0.27,
@@ -657,6 +761,7 @@ fn builtin_catalog() -> Vec<ModelSpec> {
             ],
             supports_images: true,
             context_window: 200_000,
+            context_limit: None,
             max_tokens: 16_384,
             cost: ModelCost {
                 input: 3.0,

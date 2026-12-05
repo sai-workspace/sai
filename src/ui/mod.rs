@@ -9,6 +9,7 @@ pub mod footer_hits;
 pub mod format;
 pub mod home;
 mod input_box;
+mod model_config_modal;
 #[cfg(test)]
 mod fold_tests;
 #[cfg(test)]
@@ -41,8 +42,8 @@ use ratatui::widgets::{Block, Paragraph};
 
 use crate::acp::{PermissionRequest, SessionSummary};
 use crate::app::{
-    ConnectModalState, ElicitationState, PendingImage, QueuedMode, SidebarSessionItem,
-    SidebarWorkerItem, WechatLoginOverlay,
+    ConnectModalState, ElicitationState, ModelConfigModalState, PendingImage, QueuedMode,
+    SidebarSessionItem, SidebarWorkerItem, WechatLoginOverlay,
 };
 use crate::background::BackgroundTask;
 use crate::completion::CompletionMenu;
@@ -221,6 +222,7 @@ pub struct ViewState<'a> {
     pub selection: Option<TextSelection>,
     pub hover: &'a HoverTarget,
     pub picker: Option<&'a PickerState>,
+    pub model_config_modal: Option<&'a ModelConfigModalState>,
     pub permission: Option<(&'a PermissionRequest, usize)>,
     pub elicitation: Option<&'a ElicitationState>,
     pub wechat_login: Option<&'a WechatLoginOverlay>,
@@ -243,6 +245,15 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     let is_home = view.transcript.entries.is_empty() && !view.busy && view.parallel_count <= 1;
     if is_home {
         let mut hits = home::draw(frame, full, view);
+        if let Some(mc) = view.model_config_modal {
+            let (mc_hits, cur) = model_config_modal::draw(frame, full, mc, view.hover);
+            hits.overlay.model_config = mc_hits;
+            hits.image_placements.clear();
+            hits.cursor_pos = cur;
+            if let Some((cx, cy)) = cur {
+                frame.set_cursor_position((cx, cy));
+            }
+        }
         if let Some(cm) = view.connect_modal {
             let cur = connect_modal::draw(frame, full, cm);
             hits.image_placements.clear();
@@ -639,6 +650,15 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     }
     if let Some(picker) = view.picker {
         overlay_hits.picker = overlay::draw_picker(frame, full, picker, view.hover);
+    }
+    if let Some(mc) = view.model_config_modal {
+        let (mc_hits, cur) = model_config_modal::draw(frame, full, mc, view.hover);
+        overlay_hits.model_config = mc_hits;
+        image_placements.clear();
+        input_layout.cursor_pos = cur;
+        if let Some((cx, cy)) = cur {
+            frame.set_cursor_position((cx, cy));
+        }
     }
     if let Some(cm) = view.connect_modal {
         let cur = connect_modal::draw(frame, full, cm);

@@ -10,6 +10,7 @@ use crate::acp::{AcpEvent, SessionUpdate, SlashCommandInfo};
 use super::agent::BuiltinSession;
 use super::agent::loop_runner::{LoopRuntime, persist_entry_best_effort};
 use super::agent::prompt::load_configured_instruction_file;
+use super::context_budget::format_context_tokens;
 use super::session::SessionEntryKind;
 use super::session::compaction::run_compaction;
 use super::session::jsonl_store::JsonlSessionStore;
@@ -79,8 +80,17 @@ pub(super) async fn handle_kernel_slash_command(
                 None => "未配置".to_string(),
             };
             let bg_summary = runtime.background_tasks.running_summary_for_session(&session_id);
+            let eff_ctx = guard.model.effective_context_window();
+            let ctx_summary = match guard.model.context_limit.filter(|&v| v > 0) {
+                Some(_) if eff_ctx < guard.model.context_window => format!(
+                    "`{}`（上限覆盖 · 模型容量 `{}`）",
+                    format_context_tokens(eff_ctx),
+                    format_context_tokens(guard.model.context_window)
+                ),
+                _ => format!("`{}`（模型最大容量）", format_context_tokens(eff_ctx)),
+            };
             format!(
-                "{base}\n- 激活模型：`{}`（协议 `{}` · reasoning={}）\n- 思考等级：`{}`（请求字段：{wire_preview}）\n- 执行模式：`{}`\n- 后台任务：{bg_summary}\n- 指令注入文件：{instr}",
+                "{base}\n- 激活模型：`{}`（协议 `{}` · reasoning={}）\n- 思考等级：`{}`（请求字段：{wire_preview}）\n- 上下文窗口：{ctx_summary}\n- 执行模式：`{}`\n- 后台任务：{bg_summary}\n- 指令注入文件：{instr}",
                 guard.model.full_key(),
                 guard.model.api.as_str(),
                 guard.model.reasoning,
@@ -101,7 +111,7 @@ pub(super) async fn handle_kernel_slash_command(
                             session_id: session_id.clone(),
                             update: SessionUpdate::Usage {
                                 used: est,
-                                size: guard.model.context_window,
+                                size: guard.model.effective_context_window(),
                             },
                         });
                         format!(
@@ -172,7 +182,7 @@ pub(super) async fn handle_kernel_slash_command(
                         session_id: session_id.clone(),
                         update: SessionUpdate::Usage {
                             used: after,
-                            size: guard.model.context_window,
+                            size: guard.model.effective_context_window(),
                         },
                     });
                     format!(

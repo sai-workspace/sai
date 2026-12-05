@@ -78,6 +78,7 @@ fn sample_model(provider: &str, id: &str, api: WireApi) -> ModelSpec {
         thinking_levels: Vec::new(),
         supports_images: true,
         context_window: 200_000,
+        context_limit: None,
         max_tokens: 8_192,
         cost: ModelCost {
             input: 3.0,
@@ -1139,4 +1140,124 @@ fn tool_result_images_forwarded_across_all_protocols_and_gated_by_capability() {
         ""
     );
     assert_eq!(gem_only["contents"][0]["parts"][2]["inlineData"]["data"], "WVlZ");
+}
+
+#[test]
+fn context_budget_parsing_clamping_persistence_and_compaction_threshold() {
+    use crate::kernel::config_store::{
+        read_models_file, save_model_context_limit, upsert_provider_models,
+    };
+    use crate::kernel::context_budget::{
+        effective_context_tokens, format_context_tokens, parse_capacity_from_max_label,
+        parse_context_tokens,
+    };
+    use crate::kernel::discovery::DiscoveredModel;
+
+    // 1. 单位解析、无损格式化与容量提取
+    assert_eq!(parse_context_tokens("300k").unwrap(), Some(300_000));
+    assert_eq!(parse_context_tokens("400K").unwrap(), Some(400_000));
+    assert_eq!(parse_context_tokens("1.5m").unwrap(), Some(1_500_000));
+    assert_eq!(parse_context_tokens("350_000").unwrap(), Some(350_000));
+    assert_eq!(parse_context_tokens("max").unwrap(), None);
+    assert_eq!(parse_context_tokens("最大").unwrap(), None);
+    assert_eq!(parse_context_tokens("0").unwrap(), None);
+    assert!(parse_context_tokens("abc").is_err());
+    assert!(parse_context_tokens("1g").is_err());
+
+    for cap in [128_000u64, 131_072, 200_000, 300_000, 1_000_000, 1_048_576] {
+        let label = format!("最大 ({})", format_context_tokens(cap));
+        assert_eq!(parse_capacity_from_max_label(&label), Some(cap));
+    }
+
+    assert_eq!(effective_context_tokens(Some(300_000), 1_000_000), 300_000);
+    assert_eq!(effective_context_tokens(Some(500_000), 200_000), 200_000);
+    assert_eq!(effective_context_tokens(None, 1_000_000), 1_000_000);
+
+    // 2. models.json 持久化（自定义模型与内置目录模型）且 /connect 重同步保留甜点上限
+    let dir = temp_test_dir("context-limit");
+    let models_path = dir.join("models.json");
+    let discovered = vec![DiscoveredModel {
+        id: "gemini-3-pro".into(),
+        name: "Gemini 3 Pro".into(),
+        api: Some(WireApi::OpenAiCompletions),
+        base_url: None,
+        reasoning: true,
+        thinking_levels: vec![ThinkingLevel::Off, ThinkingLevel::High],
+        supports_images: true,
+        context_window: 1_000_000,
+        max_tokens: 16_384,
+        cost: ModelCost::default(),
+        selected: true,
+        is_non_chat: false,
+    }];
+    upsert_provider_models(
+        &models_path,
+        "relay",
+        "https://relay.example.com/v1",
+        WireApi::OpenAiCompletions,
+        Some("test-key".into()),
+        &discovered,
+        Some("gemini-3-pro"),
+    )
+    .unwrap();
+
+    save_model_context_limit(&models_path, "relay", "gemini-3-pro", Some(300_000)).unwrap();
+    save_model_context_limit(&models_path, "google", "gemini-2.5-pro", Some(400_000)).unwrap();
+
+    // 重新执行 /connect 写入相同供应商时，不能冲掉用户为 gemini-3-pro 设置的 300k 上限
+    upsert_provider_models(
+        &models_path,
+        "relay",
+        "https://relay.example.com/v1",
+        WireApi::OpenAiCompletions,
+        Some("test-key".into()),
+        &discovered,
+        Some("gemini-3-pro"),
+    )
+    .unwrap();
+
+    let reg = ModelRegistry::load(&BuiltinLaunchConfig {
+        models_path: Some(models_path.clone()),
+        ..BuiltinLaunchConfig::default()
+    });
+    let relay_model = reg.find("relay/gemini-3-pro").unwrap();
+    assert_eq!(relay_model.context_window, 1_000_000);
+    assert_eq!(relay_model.context_limit, Some(300_000));
+    assert_eq!(relay_model.effective_context_window(), 300_000);
+
+    let builtin_gem = reg.find("google/gemini-2.5-pro").unwrap();
+    assert_eq!(builtin_gem.context_window, 1_000_000);
+    assert_eq!(builtin_gem.context_limit, Some(400_000));
+    assert_eq!(builtin_gem.effective_context_window(), 400_000);
+
+    // 3. 自动压缩阈值应按生效甜点窗口（300k）而非原始容量（1m）触发
+    assert!(should_auto_compact(
+        250_000,
+        relay_model.effective_context_window(),
+        CompactionSettings::default()
+    ));
+    assert!(!should_auto_compact(
+        250_000,
+        relay_model.context_window,
+        CompactionSettings::default()
+    ));
+
+    // 4. build_config_options 输出 context_limit 选项及最大容量标签，清除后恢复 max
+    let opts = reg.build_config_options(relay_model, ThinkingLevel::High, "default");
+    let ctx_opt = opts.iter().find(|c| c.id == "context_limit").unwrap();
+    assert_eq!(ctx_opt.current_value, "300000");
+    assert!(ctx_opt.options.iter().any(|o| o.value == "max" && o.name == "最大 (1m)"));
+    let model_opt = opts.iter().find(|c| c.id == "model").unwrap();
+    let relay_choice = model_opt
+        .options
+        .iter()
+        .find(|o| o.value == "relay/gemini-3-pro")
+        .unwrap();
+    assert!(relay_choice.description.contains("300k/1m ctx"));
+
+    save_model_context_limit(&models_path, "relay", "gemini-3-pro", None).unwrap();
+    let doc = read_models_file(&models_path).unwrap();
+    assert_eq!(doc.providers["relay"].models[0].context_limit, None);
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

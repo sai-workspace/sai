@@ -39,6 +39,13 @@ impl App {
             return;
         }
 
+        // 0.6 `/context` 及切模型后联动的「思考等级 + 上下文窗口」弹窗捕获按键
+        if self.model_config_modal.is_some() {
+            self.windows_paste.reset();
+            self.handle_model_config_key(key);
+            return;
+        }
+
         // 1. 权限审批抽屉与代理提问表单优先
         if self.permission.is_some() {
             self.windows_paste.reset();
@@ -440,6 +447,9 @@ impl App {
     pub fn handle_paste(&mut self, text: String) {
         self.windows_paste.reset();
         if self.handle_connect_paste(&text) {
+            return;
+        }
+        if self.handle_model_config_paste(&text) {
             return;
         }
         if let Some(picker) = &mut self.picker {
