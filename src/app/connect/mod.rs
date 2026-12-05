@@ -189,6 +189,16 @@ pub fn build_connect_presets() -> Vec<ConnectPreset> {
             is_existing: false,
         },
         ConnectPreset {
+            label: "OpenCode Go".into(),
+            detail: "https://opencode.ai/zen/go/v1 · 多协议自动路由（每会话自动带 x-opencode-session）".into(),
+            badge: "订阅".into(),
+            provider_id: "opencode-go".into(),
+            base_url: "https://opencode.ai/zen/go/v1".into(),
+            protocol: ProtocolChoice::Auto,
+            api_key: String::new(),
+            is_existing: false,
+        },
+        ConnectPreset {
             label: "本地推理 (Ollama / vLLM / llama.cpp)".into(),
             detail: "http://127.0.0.1:11434/v1 · 无需 API Key".into(),
             badge: "本地".into(),

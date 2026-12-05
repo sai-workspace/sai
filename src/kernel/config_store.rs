@@ -50,6 +50,8 @@ pub struct ModelFileEntry {
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api: Option<WireApi>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
     #[serde(default)]
     pub reasoning: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -143,10 +145,18 @@ pub fn upsert_provider_models(
             } else {
                 vec!["text".into()]
             };
+            let norm_provider_base = base_url.trim_end_matches('/');
+            let per_model_base = m
+                .base_url
+                .as_deref()
+                .map(|u| u.trim().trim_end_matches('/'))
+                .filter(|u| !u.is_empty() && *u != norm_provider_base)
+                .map(String::from);
             ModelFileEntry {
                 id: m.id.clone(),
                 name: (m.name != m.id).then(|| m.name.clone()),
-                api: None,
+                api: m.api.filter(|&a| a != api),
+                base_url: per_model_base,
                 reasoning: m.reasoning,
                 thinking_levels: m.thinking_levels.clone(),
                 input,

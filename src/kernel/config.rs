@@ -327,7 +327,13 @@ fn merge_custom_providers(
                 name: m.name.clone().unwrap_or_else(|| m.id.clone()),
                 provider: prov_name.clone(),
                 api: m.api.unwrap_or(default_api),
-                base_url: default_base.clone(),
+                base_url: m
+                    .base_url
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .unwrap_or_else(|| default_base.clone()),
                 api_key_env: default_env_for_provider(&prov_name),
                 api_key_literal: entry.api_key.clone(),
                 headers: resolved_headers.clone(),

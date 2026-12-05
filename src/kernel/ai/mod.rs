@@ -743,6 +743,55 @@ impl LlmClient for HttpLlmClient {
     }
 }
 
+/// 判断目标基础地址是否为 OpenCode 托管推理端点（需附带每会话稳定的 `x-opencode-session`）。
+pub(crate) fn is_opencode_endpoint(base_url: &str) -> bool {
+    let lower = base_url.to_ascii_lowercase();
+    lower.contains("://opencode.ai/")
+        || lower.ends_with("://opencode.ai")
+        || lower.contains(".opencode.ai/")
+        || lower.ends_with(".opencode.ai")
+}
+
+/// 为底层模型 HTTP 请求统一附加 `User-Agent`、OpenCode 会话亲和头与自定义 Header。
+///
+/// 参数:
+/// - `req`: 已填入鉴权与基础 Content-Type 的请求构造器
+/// - `model`: 目标模型规格（含 `base_url` 与自定义 `headers`）
+/// - `options`: 本次调用流式选项（含会话级 `session_id`）
+///
+/// 返回:
+/// - 附加通用与自定义请求头后的 `RequestBuilder`
+pub(crate) fn apply_common_headers(
+    mut req: reqwest::RequestBuilder,
+    model: &ModelSpec,
+    options: &StreamOptions,
+) -> reqwest::RequestBuilder {
+    let has_custom_ua = model
+        .headers
+        .keys()
+        .any(|k| k.eq_ignore_ascii_case("user-agent"));
+    if !has_custom_ua {
+        req = req.header("user-agent", concat!("sai/", env!("CARGO_PKG_VERSION")));
+    }
+    let has_custom_oc_session = model
+        .headers
+        .keys()
+        .any(|k| k.eq_ignore_ascii_case("x-opencode-session"));
+    if is_opencode_endpoint(&model.base_url) && !has_custom_oc_session {
+        let sid = options
+            .session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("sai-ephemeral");
+        req = req.header("x-opencode-session", sid);
+    }
+    for (k, v) in &model.headers {
+        req = req.header(k.as_str(), v.as_str());
+    }
+    req
+}
+
 /// 判断是否为本机回环推理地址（如 Ollama / vLLM / llama.cpp，允许无 API Key 访问）。
 fn is_local_base_url(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();

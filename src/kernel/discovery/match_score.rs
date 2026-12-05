@@ -10,6 +10,9 @@ use crate::kernel::ai::{ModelCost, ThinkingLevel, WireApi};
 pub struct ModelMetadataPatch {
     pub display_name: Option<String>,
     pub provider_family: String,
+    pub api: Option<WireApi>,
+    pub base_url: Option<String>,
+    pub is_non_chat: Option<bool>,
     pub context_window: Option<u64>,
     pub max_tokens: Option<u32>,
     pub reasoning: Option<bool>,
@@ -198,6 +201,12 @@ pub fn derive_provider_id_from_url(base_url: &str) -> String {
     }
     if host == "localhost" || host == "127.0.0.1" {
         return "local".into();
+    }
+    let lower_full = trimmed.to_ascii_lowercase();
+    if (host == "opencode.ai" || host.ends_with(".opencode.ai"))
+        && (lower_full.contains("/go/") || lower_full.ends_with("/go"))
+    {
+        return "opencode-go".into();
     }
     let parts: Vec<&str> = host.split('.').filter(|s| !s.is_empty()).collect();
     let core = match parts.as_slice() {

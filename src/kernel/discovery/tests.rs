@@ -252,6 +252,7 @@ fn heuristics_url_normalization_and_badges_work_offline() {
         cost: ModelCost::default(),
         is_non_chat: false,
         selected: true,
+        ..DiscoveredModel::default()
     }
     .metadata_badge();
     assert!(badge.contains("200k ctx"));
@@ -329,4 +330,147 @@ fn parses_magpie_reasoning_levels_supported_levels_and_modalities() {
     assert_eq!(infer_heuristic_metadata("claude-4.5-sonnet").reasoning, Some(true));
     assert_eq!(infer_heuristic_metadata("openai-gpt-5").reasoning, Some(true));
     assert_eq!(infer_heuristic_metadata("workbuddy/deepseek-v4.1-flash").reasoning, Some(true));
+}
+
+#[test]
+fn parses_opencode_go_object_capabilities_multi_protocol_and_cost() {
+    let body = json!({
+        "object": "list",
+        "data": [
+            {
+                "id": "deepseek-v4.1-flash",
+                "name": "DeepSeek V4.1 Flash 1017",
+                "type": "chat",
+                "recommended_api": "chat-completions",
+                "api": {
+                    "chat-completions": { "base_url": "https://opencode.ai/inference/go/openai/v1" }
+                },
+                "limit": { "context": 1000000, "output": 384000 },
+                "cost": {
+                    "text": {
+                        "input": { "price": 0.15, "cache": { "read": 0.003 } },
+                        "output": { "price": 0.6 }
+                    }
+                },
+                "modalities": { "input": ["text", "image/jpeg", "image/png"], "output": ["text"] },
+                "capabilities": {
+                    "tools": { "supported": true },
+                    "reasoning": { "supported": true, "effort": ["low", "high", "max"] }
+                }
+            },
+            {
+                "id": "gpt-6-luna",
+                "name": "GPT-6 Luna",
+                "type": "chat",
+                "recommended_api": "responses",
+                "api": {
+                    "responses": { "base_url": "https://opencode.ai/inference/go/openai/v1" }
+                },
+                "limit": { "context": 1050000, "output": 128000 },
+                "capabilities": {
+                    "tools": { "supported": true },
+                    "reasoning": { "supported": true, "effort": ["none", "low", "medium", "high", "xhigh", "max"] }
+                }
+            },
+            {
+                "id": "qwen4-max",
+                "name": "Qwen4 Max",
+                "type": "chat",
+                "recommended_api": "messages",
+                "api": {
+                    "messages": { "base_url": "https://opencode.ai/inference/go/anthropic/v1" }
+                },
+                "limit": { "context": 1000000, "output": 262144 },
+                "modalities": { "input": ["text", "image/webp"] },
+                "capabilities": {
+                    "tools": { "supported": true },
+                    "reasoning": { "supported": true, "toggle": true, "effort": ["low", "high", "xhigh"] }
+                }
+            },
+            {
+                "id": "gemini-4-argon",
+                "name": "Gemini 4 Argon",
+                "type": "chat",
+                "recommended_api": "interactions",
+                "api": {
+                    "interactions": { "base_url": "https://opencode.ai/inference/go/google/v1beta" },
+                    "generate-content": { "base_url": "https://opencode.ai/inference/go/google/v1beta" }
+                },
+                "limit": { "context": 1048576, "output": 65536 },
+                "capabilities": {
+                    "tools": { "supported": true },
+                    "reasoning": { "supported": true, "effort": ["low", "medium", "high"] }
+                }
+            },
+            {
+                "id": "custom-embed",
+                "type": "embedding"
+            }
+        ]
+    })
+    .to_string();
+
+    let parsed = parse_models_response(&body, "opencode-go").expect("应成功解析 OpenCode Go 模型列表");
+    assert_eq!(parsed.ids.len(), 5);
+
+    let ds = parsed.metadata.get("deepseek-v4.1-flash").unwrap();
+    assert_eq!(ds.api, Some(WireApi::OpenAiCompletions));
+    assert_eq!(
+        ds.base_url.as_deref(),
+        Some("https://opencode.ai/inference/go/openai/v1")
+    );
+    assert_eq!(ds.context_window, Some(1_000_000));
+    assert_eq!(ds.max_tokens, Some(384_000));
+    assert_eq!(ds.reasoning, Some(true));
+    assert_eq!(
+        ds.thinking_levels,
+        vec![ThinkingLevel::Low, ThinkingLevel::High, ThinkingLevel::Max]
+    );
+    assert_eq!(ds.supports_images, Some(true));
+    assert_eq!(ds.supports_tools, Some(true));
+    let cost = ds.cost.expect("应解析出 cost.text 单价");
+    assert!((cost.input - 0.15).abs() < 1e-6);
+    assert!((cost.output - 0.6).abs() < 1e-6);
+    assert!((cost.cache_read - 0.003).abs() < 1e-6);
+
+    let gpt = parsed.metadata.get("gpt-6-luna").unwrap();
+    assert_eq!(gpt.api, Some(WireApi::OpenAiResponses));
+    assert_eq!(gpt.thinking_levels.first(), Some(&ThinkingLevel::Off));
+    assert_eq!(gpt.thinking_levels.last(), Some(&ThinkingLevel::Max));
+
+    let qw = parsed.metadata.get("qwen4-max").unwrap();
+    assert_eq!(qw.api, Some(WireApi::AnthropicMessages));
+    assert_eq!(
+        qw.base_url.as_deref(),
+        Some("https://opencode.ai/inference/go/anthropic/v1")
+    );
+    // toggle=true 应自动包含 Off 档位
+    assert_eq!(
+        qw.thinking_levels,
+        vec![
+            ThinkingLevel::Off,
+            ThinkingLevel::Low,
+            ThinkingLevel::High,
+            ThinkingLevel::XHigh
+        ]
+    );
+
+    let gm = parsed.metadata.get("gemini-4-argon").unwrap();
+    assert_eq!(gm.api, Some(WireApi::GoogleGenerativeAi));
+    assert_eq!(
+        gm.base_url.as_deref(),
+        Some("https://opencode.ai/inference/go/google/v1beta")
+    );
+
+    let emb = parsed.metadata.get("custom-embed").unwrap();
+    assert_eq!(emb.is_non_chat, Some(true));
+
+    assert_eq!(
+        derive_provider_id_from_url("https://opencode.ai/zen/go/v1"),
+        "opencode-go"
+    );
+    assert_eq!(
+        derive_provider_id_from_url("https://opencode.ai/inference/go/openai/v1"),
+        "opencode-go"
+    );
 }

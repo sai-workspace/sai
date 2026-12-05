@@ -109,6 +109,7 @@ fn upsert_provider_models_preserves_other_providers_and_headers() {
         },
         is_non_chat: false,
         selected: true,
+        ..DiscoveredModel::default()
     }];
     upsert_provider_models(
         &path,
@@ -202,6 +203,7 @@ async fn builtin_backend_hot_reloads_connected_models_without_losing_session() {
         cost: ModelCost::default(),
         is_non_chat: false,
         selected: true,
+        ..DiscoveredModel::default()
     }];
     upsert_provider_models(
         &models_path,
@@ -243,5 +245,92 @@ async fn builtin_backend_hot_reloads_connected_models_without_losing_session() {
     assert_eq!(effort_values, vec!["off", "low", "high"]);
 
     backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn upsert_and_registry_preserve_per_model_api_and_base_url_overrides() {
+    use crate::kernel::config::ModelRegistry;
+
+    let dir = temp_test_dir("opencode-go-multi-proto");
+    let models_path = dir.join("models.json");
+    let models = vec![
+        DiscoveredModel {
+            id: "deepseek-v4.1-flash".into(),
+            name: "DeepSeek V4.1 Flash".into(),
+            api: Some(WireApi::OpenAiCompletions),
+            base_url: Some("https://opencode.ai/inference/go/openai/v1".into()),
+            context_window: 1_000_000,
+            max_tokens: 384_000,
+            reasoning: true,
+            thinking_levels: vec![ThinkingLevel::Low, ThinkingLevel::High, ThinkingLevel::Max],
+            supports_images: true,
+            cost: ModelCost::default(),
+            is_non_chat: false,
+            selected: true,
+        },
+        DiscoveredModel {
+            id: "qwen4-max".into(),
+            name: "Qwen4 Max".into(),
+            api: Some(WireApi::AnthropicMessages),
+            base_url: Some("https://opencode.ai/inference/go/anthropic/v1".into()),
+            context_window: 1_000_000,
+            max_tokens: 262_144,
+            reasoning: true,
+            thinking_levels: vec![
+                ThinkingLevel::Off,
+                ThinkingLevel::Low,
+                ThinkingLevel::High,
+                ThinkingLevel::XHigh,
+            ],
+            supports_images: true,
+            cost: ModelCost::default(),
+            is_non_chat: false,
+            selected: true,
+        },
+        DiscoveredModel {
+            id: "gemini-4-argon".into(),
+            name: "Gemini 4 Argon".into(),
+            api: Some(WireApi::GoogleGenerativeAi),
+            base_url: Some("https://opencode.ai/inference/go/google/v1beta".into()),
+            context_window: 1_048_576,
+            max_tokens: 65_536,
+            reasoning: true,
+            thinking_levels: vec![ThinkingLevel::Low, ThinkingLevel::Medium, ThinkingLevel::High],
+            supports_images: true,
+            cost: ModelCost::default(),
+            is_non_chat: false,
+            selected: true,
+        },
+    ];
+
+    upsert_provider_models(
+        &models_path,
+        "opencode-go",
+        "https://opencode.ai/zen/go/v1",
+        WireApi::OpenAiCompletions,
+        Some("oc_sk_demo".into()),
+        &models,
+        Some("deepseek-v4.1-flash"),
+    )
+    .expect("应成功写入多协议 opencode-go 配置");
+
+    let launch = BuiltinLaunchConfig {
+        models_path: Some(models_path),
+        ..BuiltinLaunchConfig::default()
+    };
+    let reg = ModelRegistry::load(&launch);
+    let ds = reg.find("opencode-go/deepseek-v4.1-flash").unwrap();
+    assert_eq!(ds.api, WireApi::OpenAiCompletions);
+    assert_eq!(ds.base_url, "https://opencode.ai/inference/go/openai/v1");
+
+    let qw = reg.find("opencode-go/qwen4-max").unwrap();
+    assert_eq!(qw.api, WireApi::AnthropicMessages);
+    assert_eq!(qw.base_url, "https://opencode.ai/inference/go/anthropic/v1");
+
+    let gm = reg.find("opencode-go/gemini-4-argon").unwrap();
+    assert_eq!(gm.api, WireApi::GoogleGenerativeAi);
+    assert_eq!(gm.base_url, "https://opencode.ai/inference/go/google/v1beta");
+
     let _ = std::fs::remove_dir_all(&dir);
 }

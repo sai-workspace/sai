@@ -87,6 +87,15 @@ pub fn merge_metadata_patch(
     if entry.provider_family.trim().is_empty() {
         entry.provider_family = patch.provider_family;
     }
+    if entry.api.is_none() {
+        entry.api = patch.api;
+    }
+    if entry.base_url.is_none() {
+        entry.base_url = patch.base_url;
+    }
+    if entry.is_non_chat.is_none() {
+        entry.is_non_chat = patch.is_non_chat;
+    }
     if entry.context_window.is_none() {
         entry.context_window = patch.context_window;
     }
@@ -227,6 +236,7 @@ pub fn find_models_dev_model(catalog: &Value, model: &str) -> Option<ModelMetada
                 supports_images,
                 supports_tools,
                 cost,
+                ..ModelMetadataPatch::default()
             };
             let ranked = rank_catalog_match(score, provider_id);
             if best.as_ref().is_none_or(|(b, _)| ranked > *b) {
@@ -314,6 +324,7 @@ pub fn find_openrouter_model(catalog: &Value, model: &str) -> Option<ModelMetada
             supports_images,
             supports_tools,
             cost,
+            ..ModelMetadataPatch::default()
         };
         let ranked = rank_catalog_match(score, &provider_family);
         if best.as_ref().is_none_or(|(b, _)| ranked > *b) {
@@ -372,6 +383,7 @@ pub fn find_litellm_model(catalog: &Value, model: &str) -> Option<ModelMetadataP
             supports_images,
             supports_tools,
             cost,
+            ..ModelMetadataPatch::default()
         };
         let ranked = rank_catalog_match(score, &provider_family);
         if best.as_ref().is_none_or(|(b, _)| ranked > *b) {

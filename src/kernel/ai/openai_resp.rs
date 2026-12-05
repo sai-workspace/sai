@@ -403,9 +403,7 @@ pub async fn stream_openai_responses(
         if !api_key.is_empty() {
             req = req.bearer_auth(api_key);
         }
-        for (k, v) in &model.headers {
-            req = req.header(k.as_str(), v.as_str());
-        }
+        req = super::apply_common_headers(req, model, options);
         req.json(&body)
     })
     .await

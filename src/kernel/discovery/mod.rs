@@ -77,10 +77,14 @@ impl ProtocolChoice {
 }
 
 /// 单条自动拉取并补全元信息后的模型候选。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct DiscoveredModel {
     pub id: String,
     pub name: String,
+    /// 可选单模型独立线协议覆盖（如 OpenCode Go 同 Key 下混用 Chat/Responses/Anthropic/Gemini）
+    pub api: Option<WireApi>,
+    /// 可选单模型独立 Base URL 覆盖（与供应商默认地址不同时持久化到 `models.json`）
+    pub base_url: Option<String>,
     pub context_window: u64,
     pub max_tokens: u32,
     pub reasoning: bool,
@@ -112,6 +116,15 @@ impl DiscoveredModel {
         }
         if self.supports_images {
             parts.push("图片".into());
+        }
+        if let Some(api) = self.api {
+            let tag = match api {
+                WireApi::OpenAiCompletions => "chat",
+                WireApi::OpenAiResponses => "responses",
+                WireApi::AnthropicMessages => "anthropic",
+                WireApi::GoogleGenerativeAi => "gemini",
+            };
+            parts.push(tag.into());
         }
         if self.is_non_chat {
             parts.push("非对话".into());
@@ -287,7 +300,7 @@ pub async fn fetch_provider_models(
         let heuristic = infer_heuristic_metadata(id);
         merge_metadata_patch(&mut raw.metadata, id, heuristic);
         let meta = raw.metadata.get(id).cloned().unwrap_or_default();
-        let non_chat = is_non_chat_model(id);
+        let non_chat = is_non_chat_model(id) || meta.is_non_chat == Some(true);
         // 对话类模型默认勾选（若总量极大则默认勾选前 20 个，避免一次塞入数百模型）
         let selected = if non_chat {
             false
@@ -299,6 +312,8 @@ pub async fn fetch_provider_models(
         models.push(DiscoveredModel {
             id: id.clone(),
             name: meta.display_name.unwrap_or_else(|| id.clone()),
+            api: meta.api,
+            base_url: meta.base_url,
             context_window: meta.context_window.unwrap_or(128_000),
             max_tokens: meta.max_tokens.unwrap_or(8_192),
             reasoning,
@@ -338,6 +353,8 @@ pub async fn build_manual_model_entry(model_id: &str) -> DiscoveredModel {
     DiscoveredModel {
         id: id.clone(),
         name: meta.display_name.unwrap_or(id),
+        api: meta.api,
+        base_url: meta.base_url,
         context_window: meta.context_window.unwrap_or(128_000),
         max_tokens: meta.max_tokens.unwrap_or(8_192),
         reasoning,

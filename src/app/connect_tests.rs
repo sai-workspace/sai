@@ -167,6 +167,7 @@ fn connect_modal_full_flow_paste_tweak_save_and_render() {
                     cost: ModelCost::default(),
                     is_non_chat: false,
                     selected: true,
+                    ..DiscoveredModel::default()
                 },
                 DiscoveredModel {
                     id: "text-embedding-3-small".into(),
@@ -179,6 +180,7 @@ fn connect_modal_full_flow_paste_tweak_save_and_render() {
                     cost: ModelCost::default(),
                     is_non_chat: true,
                     selected: false,
+                    ..DiscoveredModel::default()
                 },
             ],
         }),

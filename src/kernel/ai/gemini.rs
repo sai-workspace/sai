@@ -330,6 +330,16 @@ pub fn build_request_body(
     body
 }
 
+/// 根据 `base_url` 与模型 ID 构造 Gemini SSE 端点 URL（避免尾部已含 `/v1beta` 或 `/v1` 时重复拼接）。
+pub fn resolve_stream_url(base_url: &str, model_id: &str) -> String {
+    let base = base_url.trim_end_matches('/');
+    if base.ends_with("/v1beta") || base.ends_with("/v1") {
+        format!("{base}/models/{model_id}:streamGenerateContent?alt=sse")
+    } else {
+        format!("{base}/v1beta/models/{model_id}:streamGenerateContent?alt=sse")
+    }
+}
+
 /// 【内置内核】【发起 Gemini 流式请求】发送请求并消费 SSE 事件流。
 #[allow(clippy::too_many_arguments)]
 pub async fn stream_gemini(
@@ -342,11 +352,7 @@ pub async fn stream_gemini(
     delta_tx: Option<mpsc::UnboundedSender<StreamDelta>>,
     mut cancel: watch::Receiver<bool>,
 ) -> AssistantMessage {
-    let url = format!(
-        "{}/v1beta/models/{}:streamGenerateContent?alt=sse",
-        model.base_url.trim_end_matches('/'),
-        model.id
-    );
+    let url = resolve_stream_url(&model.base_url, &model.id);
     let body = build_request_body(model, context, options);
 
     let resp = match send_with_retry(retry, &mut cancel, || {
@@ -357,9 +363,7 @@ pub async fn stream_gemini(
         if !api_key.is_empty() {
             req = req.header("x-goog-api-key", api_key);
         }
-        for (k, v) in &model.headers {
-            req = req.header(k.as_str(), v.as_str());
-        }
+        req = super::apply_common_headers(req, model, options);
         req.json(&body)
     })
     .await

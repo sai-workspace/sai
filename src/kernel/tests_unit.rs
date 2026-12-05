@@ -755,3 +755,31 @@ fn openai_effort_mapping_supports_max_xhigh_off_none_and_tool_reasoning_content(
     assert_eq!(o3.resolve_openai_effort(ThinkingLevel::Off), None);
     assert_eq!(o3.resolve_openai_effort(ThinkingLevel::Max), Some("high"));
 }
+
+#[test]
+fn opencode_endpoint_detection_and_protocol_url_dedup() {
+    use crate::kernel::ai::is_opencode_endpoint;
+
+    assert!(is_opencode_endpoint("https://opencode.ai/zen/go/v1"));
+    assert!(is_opencode_endpoint("https://opencode.ai/inference/go/anthropic/v1"));
+    assert!(is_opencode_endpoint("https://api.opencode.ai/v1"));
+    assert!(!is_opencode_endpoint("https://api.openai.com/v1"));
+    assert!(!is_opencode_endpoint("http://127.0.0.1:3425"));
+
+    assert_eq!(
+        anthropic::resolve_messages_url("https://api.anthropic.com"),
+        "https://api.anthropic.com/v1/messages"
+    );
+    assert_eq!(
+        anthropic::resolve_messages_url("https://opencode.ai/inference/go/anthropic/v1"),
+        "https://opencode.ai/inference/go/anthropic/v1/messages"
+    );
+    assert_eq!(
+        gemini::resolve_stream_url("https://generativelanguage.googleapis.com", "gemini-2.5-pro"),
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse"
+    );
+    assert_eq!(
+        gemini::resolve_stream_url("https://opencode.ai/inference/go/google/v1beta", "gemini-4-argon"),
+        "https://opencode.ai/inference/go/google/v1beta/models/gemini-4-argon:streamGenerateContent?alt=sse"
+    );
+}

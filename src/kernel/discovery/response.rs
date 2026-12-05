@@ -1,13 +1,13 @@
 //! 【供应商接入】【多协议模型响应解析】兼容解析 OpenAI/OpenRouter `/models`、
 //! Anthropic `/v1/models` 与 Google Gemini `/v1beta/models`，逐条容错并支持 `reasoning` 布尔/对象双形态。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use anyhow::{Result, bail};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::kernel::ai::{ModelCost, ThinkingLevel};
+use crate::kernel::ai::{ModelCost, ThinkingLevel, WireApi};
 
 use super::match_score::{
     ModelMetadataPatch, map_catalog_thinking_level, sort_thinking_levels,
@@ -92,6 +92,188 @@ struct OpenAiModalities {
     input: Vec<String>,
 }
 
+/// 兼容标准数组形式（`["vision", "tools"]`）与 OpenCode Go 对象形式（`{"tools":{"supported":true}, "reasoning":{"supported":true, "effort":[...]}}`）。
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum CapabilitiesField {
+    List(Vec<String>),
+    Object(CapabilitiesObject),
+}
+
+#[derive(Deserialize)]
+struct CapabilitiesObject {
+    #[serde(default)]
+    tools: Option<CapabilitySupport>,
+    #[serde(default)]
+    reasoning: Option<CapabilityReasoning>,
+    #[serde(default)]
+    vision: Option<CapabilitySupport>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum CapabilitySupport {
+    Flag(bool),
+    Detail {
+        #[serde(default)]
+        supported: Option<bool>,
+    },
+}
+
+impl CapabilitySupport {
+    fn is_supported(&self) -> Option<bool> {
+        match self {
+            Self::Flag(b) => Some(*b),
+            Self::Detail { supported } => *supported,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum CapabilityReasoning {
+    Flag(bool),
+    Detail {
+        #[serde(default)]
+        supported: Option<bool>,
+        #[serde(default)]
+        toggle: Option<bool>,
+        #[serde(default)]
+        effort: Vec<String>,
+        #[serde(default)]
+        supported_efforts: Vec<String>,
+    },
+}
+
+impl CapabilityReasoning {
+    fn is_supported(&self) -> Option<bool> {
+        match self {
+            Self::Flag(b) => Some(*b),
+            Self::Detail {
+                supported,
+                effort,
+                supported_efforts,
+                ..
+            } => (*supported)
+                .or_else(|| (!effort.is_empty() || !supported_efforts.is_empty()).then_some(true)),
+        }
+    }
+
+    fn thinking_levels(&self) -> Vec<ThinkingLevel> {
+        let Self::Detail {
+            toggle,
+            effort,
+            supported_efforts,
+            ..
+        } = self
+        else {
+            return Vec::new();
+        };
+        let raw = if !effort.is_empty() {
+            effort
+        } else {
+            supported_efforts
+        };
+        let mut levels: Vec<ThinkingLevel> = raw
+            .iter()
+            .filter_map(|s| map_catalog_thinking_level(s))
+            .collect();
+        if *toggle == Some(true) && !levels.is_empty() {
+            levels.push(ThinkingLevel::Off);
+        }
+        sort_thinking_levels(levels)
+    }
+}
+
+impl CapabilitiesField {
+    fn has_tag(&self, names: &[&str]) -> bool {
+        match self {
+            Self::List(tags) => tags.iter().any(|t| names.iter().any(|n| t == n)),
+            Self::Object(_) => false,
+        }
+    }
+
+    fn reasoning_support(&self) -> Option<bool> {
+        match self {
+            Self::List(_) => self.has_tag(&["reasoning", "thinking"]).then_some(true),
+            Self::Object(obj) => obj.reasoning.as_ref().and_then(CapabilityReasoning::is_supported),
+        }
+    }
+
+    fn reasoning_levels(&self) -> Vec<ThinkingLevel> {
+        match self {
+            Self::List(_) => Vec::new(),
+            Self::Object(obj) => obj
+                .reasoning
+                .as_ref()
+                .map(CapabilityReasoning::thinking_levels)
+                .unwrap_or_default(),
+        }
+    }
+
+    fn tools_support(&self) -> Option<bool> {
+        match self {
+            Self::List(_) => self
+                .has_tag(&["tools", "tool_calling", "function_calling"])
+                .then_some(true),
+            Self::Object(obj) => obj.tools.as_ref().and_then(CapabilitySupport::is_supported),
+        }
+    }
+
+    fn vision_support(&self) -> Option<bool> {
+        match self {
+            Self::List(_) => self
+                .has_tag(&["vision", "image", "multimodal"])
+                .then_some(true),
+            Self::Object(obj) => obj.vision.as_ref().and_then(CapabilitySupport::is_supported),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct OpenAiModelLimit {
+    #[serde(default)]
+    context: Option<u64>,
+    #[serde(default)]
+    input: Option<u64>,
+    #[serde(default)]
+    output: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct OpenAiModelCost {
+    #[serde(default)]
+    text: Option<OpenAiTextCost>,
+}
+
+#[derive(Deserialize)]
+struct OpenAiTextCost {
+    #[serde(default)]
+    input: Option<OpenAiCostDirection>,
+    #[serde(default)]
+    output: Option<OpenAiCostDirection>,
+}
+
+#[derive(Deserialize)]
+struct OpenAiCostDirection {
+    #[serde(default)]
+    price: Option<Value>,
+    #[serde(default)]
+    cache: Option<OpenAiCostCache>,
+}
+
+#[derive(Deserialize)]
+struct OpenAiCostCache {
+    #[serde(default)]
+    read: Option<Value>,
+}
+
+#[derive(Deserialize)]
+struct OpenAiApiEndpoint {
+    #[serde(default)]
+    base_url: Option<String>,
+}
+
 #[derive(Deserialize)]
 struct OpenAiModelEntry {
     id: String,
@@ -99,6 +281,8 @@ struct OpenAiModelEntry {
     name: Option<String>,
     #[serde(default)]
     display_name: Option<String>,
+    #[serde(default, rename = "type")]
+    model_type: Option<String>,
     #[serde(default)]
     context_length: Option<u64>,
     #[serde(default)]
@@ -112,7 +296,9 @@ struct OpenAiModelEntry {
     #[serde(default)]
     max_completion_tokens: Option<u64>,
     #[serde(default)]
-    capabilities: Vec<String>,
+    limit: Option<OpenAiModelLimit>,
+    #[serde(default)]
+    capabilities: Option<CapabilitiesField>,
     #[serde(default)]
     supported_parameters: Vec<String>,
     #[serde(default)]
@@ -131,6 +317,12 @@ struct OpenAiModelEntry {
     tool_call: Option<bool>,
     #[serde(default)]
     pricing: Option<OpenAiPricing>,
+    #[serde(default)]
+    cost: Option<OpenAiModelCost>,
+    #[serde(default)]
+    recommended_api: Option<String>,
+    #[serde(default)]
+    api: Option<HashMap<String, OpenAiApiEndpoint>>,
 }
 
 #[derive(Deserialize)]
@@ -199,12 +391,14 @@ pub fn parse_models_response(body: &str, provider_id: &str) -> Result<ParsedProv
                 .or(entry.context_window)
                 .or(entry.max_input_tokens)
                 .or(entry.max_model_len)
+                .or_else(|| entry.limit.as_ref().and_then(|l| l.context.or(l.input)))
                 .or_else(|| entry.top_provider.as_ref().and_then(|t| t.context_length)),
         );
         let max_tokens = positive_u64(
             entry
                 .max_output_tokens
                 .or(entry.max_completion_tokens)
+                .or_else(|| entry.limit.as_ref().and_then(|l| l.output))
                 .or_else(|| {
                     entry
                         .top_provider
@@ -237,34 +431,34 @@ pub fn parse_models_response(body: &str, provider_id: &str) -> Result<ParsedProv
                     .collect(),
             );
         }
+        if thinking_levels.is_empty()
+            && let Some(caps) = &entry.capabilities
+        {
+            thinking_levels = caps.reasoning_levels();
+        }
         let has_reasoning = entry
             .reasoning
             .as_ref()
             .map(ReasoningField::supports_thinking)
+            .or_else(|| entry.capabilities.as_ref().and_then(CapabilitiesField::reasoning_support))
             .or_else(|| {
                 let cap = !thinking_levels.is_empty()
-                    || entry
-                        .capabilities
-                        .iter()
-                        .any(|c| matches!(c.as_str(), "reasoning" | "thinking"))
                     || entry.supported_parameters.iter().any(|p| {
                         matches!(p.as_str(), "reasoning" | "include_reasoning" | "thinking")
                     });
                 cap.then_some(true)
             });
-        let has_vision = if entry
+        let has_vision = if let Some(v) = entry
             .capabilities
-            .iter()
-            .any(|c| matches!(c.as_str(), "vision" | "image" | "multimodal"))
+            .as_ref()
+            .and_then(CapabilitiesField::vision_support)
         {
-            Some(true)
+            Some(v)
         } else if let Some(mod_in) = entry.modalities.as_ref().filter(|m| !m.input.is_empty()) {
-            Some(
-                mod_in
-                    .input
-                    .iter()
-                    .any(|m| m.eq_ignore_ascii_case("image")),
-            )
+            Some(mod_in.input.iter().any(|m| {
+                let lower = m.to_ascii_lowercase();
+                lower == "image" || lower.starts_with("image/")
+            }))
         } else if let Some(arch) = &entry.architecture {
             let img = arch.input_modalities.iter().any(|m| m == "image")
                 || arch
@@ -281,20 +475,36 @@ pub fn parse_models_response(body: &str, provider_id: &str) -> Result<ParsedProv
         };
         let has_tools = if let Some(tc) = entry.tool_call {
             Some(tc)
-        } else if entry
+        } else if let Some(t) = entry
             .capabilities
+            .as_ref()
+            .and_then(CapabilitiesField::tools_support)
+        {
+            Some(t)
+        } else if entry
+            .supported_parameters
             .iter()
-            .any(|c| matches!(c.as_str(), "tools" | "tool_calling" | "function_calling"))
-            || entry
-                .supported_parameters
-                .iter()
-                .any(|p| matches!(p.as_str(), "tools" | "tool_choice"))
+            .any(|p| matches!(p.as_str(), "tools" | "tool_choice"))
         {
             Some(true)
         } else {
             None
         };
-        let cost = entry.pricing.as_ref().and_then(parse_per_token_pricing);
+        let cost = entry
+            .pricing
+            .as_ref()
+            .and_then(parse_per_token_pricing)
+            .or_else(|| entry.cost.as_ref().and_then(parse_per_million_cost));
+        let (model_api, model_base_url) = resolve_model_api_and_base(
+            entry.recommended_api.as_deref(),
+            entry.api.as_ref(),
+        );
+        let is_non_chat = entry
+            .model_type
+            .as_deref()
+            .map(|t| t.trim().to_ascii_lowercase())
+            .filter(|t| !t.is_empty() && t != "chat" && t != "model")
+            .map(|_| true);
         let display_name = entry
             .display_name
             .or(entry.name)
@@ -306,6 +516,9 @@ pub fn parse_models_response(body: &str, provider_id: &str) -> Result<ParsedProv
             ModelMetadataPatch {
                 display_name,
                 provider_family: provider_id.to_string(),
+                api: model_api,
+                base_url: model_base_url,
+                is_non_chat,
                 context_window,
                 max_tokens,
                 reasoning: has_reasoning,
@@ -362,6 +575,9 @@ fn parse_gemini_models(arr: &[Value], provider_id: &str) -> Result<ParsedProvide
             ModelMetadataPatch {
                 display_name,
                 provider_family: provider_id.to_string(),
+                api: None,
+                base_url: None,
+                is_non_chat: None,
                 context_window,
                 max_tokens,
                 reasoning,
@@ -375,6 +591,84 @@ fn parse_gemini_models(arr: &[Value], provider_id: &str) -> Result<ParsedProvide
     }
     out.ids.sort();
     Ok(out)
+}
+
+fn map_model_api_name(raw: &str) -> Option<WireApi> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "chat-completions" | "openai-completions" => Some(WireApi::OpenAiCompletions),
+        "responses" | "openai-responses" => Some(WireApi::OpenAiResponses),
+        "messages" | "anthropic-messages" => Some(WireApi::AnthropicMessages),
+        "generate-content" | "google-generative-ai" => Some(WireApi::GoogleGenerativeAi),
+        _ => None,
+    }
+}
+
+fn resolve_model_api_and_base(
+    recommended: Option<&str>,
+    api_map: Option<&HashMap<String, OpenAiApiEndpoint>>,
+) -> (Option<WireApi>, Option<String>) {
+    let clean_base = |ep: &OpenAiApiEndpoint| {
+        ep.base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.trim_end_matches('/').to_string())
+    };
+    if let Some(rec) = recommended
+        && let Some(wire) = map_model_api_name(rec)
+    {
+        let base = api_map.and_then(|m| {
+            m.iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(rec))
+                .and_then(|(_, ep)| clean_base(ep))
+        });
+        return (Some(wire), base);
+    }
+    let Some(map) = api_map else {
+        return (None, None);
+    };
+    for pref in [
+        "chat-completions",
+        "responses",
+        "messages",
+        "generate-content",
+    ] {
+        if let Some((k, ep)) = map.iter().find(|(k, _)| k.eq_ignore_ascii_case(pref))
+            && let Some(wire) = map_model_api_name(k)
+        {
+            return (Some(wire), clean_base(ep));
+        }
+    }
+    (None, None)
+}
+
+fn parse_per_million_cost(c: &OpenAiModelCost) -> Option<ModelCost> {
+    let text = c.text.as_ref()?;
+    let input = text
+        .input
+        .as_ref()
+        .and_then(|d| parse_json_f64(d.price.as_ref()))
+        .unwrap_or(0.0);
+    let output = text
+        .output
+        .as_ref()
+        .and_then(|d| parse_json_f64(d.price.as_ref()))
+        .unwrap_or(0.0);
+    let cache_read = text
+        .input
+        .as_ref()
+        .and_then(|d| d.cache.as_ref())
+        .and_then(|cache| parse_json_f64(cache.read.as_ref()))
+        .unwrap_or(0.0);
+    if input <= 0.0 && output <= 0.0 {
+        return None;
+    }
+    Some(ModelCost {
+        input,
+        output,
+        cache_read,
+        cache_write: 0.0,
+    })
 }
 
 fn parse_per_token_pricing(p: &OpenAiPricing) -> Option<ModelCost> {
