@@ -1,49 +1,52 @@
-//! 【内置内核】【滞回 Stage-1 微压缩、工作集防震荡与 L4 零 LLM Snip 急救】
-//! 融合三篇调研的核心结论：
-//! 1. 零损去重：同工具同规范化目标（含 `cwd` 归一化与安全只读命令）仅留最新完整结果，旧的替换为短指针；
-//! 2. 滞回结构卡片折叠：仅在压力达标或闲置缓存过期时批量冻结提交，避免逐轮滑动改写击穿 KV Prompt Cache；
-//! 3. 工作集防震荡：同一文件被反复重读 >= 2 次自动升级为 Working-Set Pin，保护其最新副本不被折叠；
-//! 4. L4 Snip 急救裁剪：摘要 LLM 失败/超时/仍溢出时，零模型调用确定性提取 `[tool_evidence]` 并安全裁剪最旧轮次。
+//! 【内置内核】【冷缓存与应急 0-LLM 微压缩、工作集防震荡与双水位图片卸载规划】
+//! 严格恪守前缀缓存优先原则：
+//! 1. 热缓存活跃期绝不原地折叠历史工具输出（避免击穿 100k+ 热 KV 前缀）；
+//! 2. 仅在真实闲置过期（上游缓存已失效）或溢出急救（`Emergency`）时执行 0-LLM 去重与 6 级高熵结构索引卡片折叠；
+//! 3. 双水位图片卸载采用 `16 MiB -> <= 8 MiB` 字节低水位滞回，彻底杜绝大图逐轮击穿前缀。
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::acp::ThreadGoal;
 use crate::kernel::ai::{ContentBlock, LlmMessage};
 
-use super::compaction::{CompactionOutput, extract_file_operations, find_safe_cut_index};
+pub use super::snip::{
+    archived_range_metadata, build_emergency_snip_compaction, collect_verbatim_user_anchors,
+    extract_deterministic_tool_evidence,
+};
+use super::snip::join_text_blocks;
 use super::tool_preview::{
     build_structural_tool_card, looks_like_tool_failure, plan_image_offload,
 };
-use super::{SessionEntry, SessionEntryKind, SessionTree, estimate_message_tokens};
+use super::{SessionEntry, SessionEntryKind, SessionTree};
 
 /// 热尾部默认原样保留的最近工具结果条数（模型大概率正在引用它们）。
 pub const KEEP_RECENT_TOOL_RESULTS: usize = 4;
-/// 压力期 Stage-1 卡片折叠单条字符门槛（对齐 Weave `observationMaskThresholdChars = 4000`）。
+/// 压力期卡片折叠单条字符门槛（仅显式调用时生效）。
 pub const PRESSURE_FOLD_MIN_CHARS: usize = 4_000;
-/// 闲置期（缓存已过期）轻压缩折叠单条字符门槛（对齐 Weave `2000`）。
+/// 闲置期（缓存已过期）轻压缩折叠单条字符门槛。
 pub const IDLE_FOLD_MIN_CHARS: usize = 2_000;
 /// 紧急期折叠单条字符门槛。
 pub const EMERGENCY_FOLD_MIN_CHARS: usize = 1_024;
-/// 压力期独立触发微压缩的水位比例（65% 有效上下文窗口）。
-pub const PRESSURE_MICROCOMPACT_RATIO: f64 = 0.65;
-/// 压力期单次批量冻结微压缩的最小绝对回收量（避免省 2k 击穿 150k KV Cache）。
+/// 压力期单次批量冻结微压缩的最小绝对回收量。
 pub const PRESSURE_MIN_NET_SAVED_TOKENS: u64 = 20_000;
 /// 压力期单次批量冻结微压缩的最小比例回收量。
 pub const PRESSURE_MIN_SAVED_RATIO: f64 = 0.15;
-/// 默认闲置微压缩门槛（分钟）：上游缓存大概率已过期后先做 0-LLM 轻压缩。
+/// 默认闲置微压缩门槛（分钟）：真实最后一次 LLM 响应后超过该时长（上游缓存已过期）才执行 0-LLM 轻压缩。
 pub const DEFAULT_IDLE_MICROCOMPACT_MINUTES: u64 = 30;
+/// `CacheRetention::Long`（1h+ 长缓存）下的闲置微压缩门槛（分钟），防止在 1 小时热窗内误触发。
+pub const LONG_CACHE_IDLE_MICROCOMPACT_MINUTES: u64 = 65;
 
 /// Stage-1 微压缩运行模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MicroCompactMode {
-    /// 压力期（热缓存期间）：要求较高净回收门槛或足以拦截 LLM 压缩才提交冻结纪元
+    /// 压力期（保留枚举以兼容显式调用与单测；主循环热缓存期间不再自动触发）
+    #[allow(dead_code)]
     Pressure,
-    /// 闲置恢复期（上游 KV Cache 大概率已失效）：更积极去重与折叠（>2000 字）
+    /// 闲置恢复期（上游 KV Cache 已真实过期）：执行 0-LLM 去重与结构卡片折叠（>2000 字）
     Idle,
-    /// 紧急兜底期（溢出或 L2 失败前夕）：最大化 0-LLM 回收
+    /// 紧急兜底期（上下文溢出恢复前夕）：最大化 0-LLM 回收
     Emergency,
 }
 
@@ -93,24 +96,23 @@ impl MicroCompactPlan {
 /// 工具调用元信息（供去重与结构索引卡片使用）。
 #[derive(Debug, Clone)]
 struct CallMeta {
-    /// 规范化去重键（仅对幂等只读工具生成）
     dedupe_key: Option<String>,
-    /// 面向展示/卡片定位的路径或命令提示
     target_hint: Option<String>,
-    /// 若为 `read` 工具，记录规范化文件路径（用于识别 Working-Set 重读与全文件覆盖局部读取）
     read_norm_path: Option<String>,
-    /// 若为 `read` 工具且未传 `offset`/`limit`，标记为全文件读取
     read_is_full: bool,
 }
 
-/// 规划一次 0-LLM 滞回 Stage-1 微压缩（去重 + 6 级高熵结构卡片 + 工作集防震荡 + 双水位图片卸载）。
+/// 规划一次 0-LLM 微压缩（去重 + 6 级高熵结构卡片 + 工作集防震荡 + 双水位图片卸载）。
 ///
 /// 参数:
 /// - `tree`: 当前会话树
 /// - `cwd`: 当前工作目录（用于路径归一化）
 /// - `context_window`: 模型有效上下文窗口
-/// - `mode`: 运行模式（压力 / 闲置 / 紧急）
-/// - `at_auto_trigger`: 是否已达 L2 自动压缩触发线（用于放宽 Stage-1 拦停摘要的净省门槛）
+/// - `mode`: 运行模式（闲置 / 紧急 / 显式压力）
+/// - `at_auto_trigger`: 是否已达 L2 自动压缩触发线
+///
+/// 返回:
+/// - 满足门禁时返回 `Some(MicroCompactPlan)`，否则返回 `None`
 pub fn plan_microcompact(
     tree: &SessionTree,
     cwd: &str,
@@ -162,14 +164,14 @@ pub fn plan_microcompact(
         }
     }
 
-    // 任何在同一活跃跨度被重读 >= 2 次的文件，其最新版本自动升级为 Working-Set Pin（防反复重读震荡）
+    // 同一活跃跨度被重读 >= 2 次的文件自动升级为 Working-Set Pin
     let working_set_paths: BTreeSet<String> = read_path_counts
         .into_iter()
         .filter(|(_, cnt)| *cnt >= 2)
         .map(|(p, _)| p)
         .collect();
 
-    // 3. 收集所有尚未折叠的纯文本工具结果节点（保留时间顺序）
+    // 3. 收集所有纯文本工具结果节点（保留时间顺序）
     struct ToolResultRow<'a> {
         entry_id: &'a str,
         call_id: &'a str,
@@ -213,11 +215,9 @@ pub fn plan_microcompact(
     let mut deduped_count = 0usize;
     let mut card_folded_count = 0usize;
 
-    // 4. Pass 1A：同目标零损去重（从新到旧扫描，最新一次保留完整，较早同类调用替换为短指针）
-    //    - 严格跳过失败输出、含图片输出以及已折叠项；
-    //    - 若后续存在同一文件的全量 `read`，也一并取代更早的同文件局部/全量 `read`。
-    let mut seen_dedupe: HashMap<String, String> = HashMap::new(); // dedupe_key -> latest entry_id
-    let mut seen_full_read: HashMap<String, String> = HashMap::new(); // norm_path -> latest full read entry_id
+    // 4. Pass 1A：同目标零损去重（从新到旧扫描，最新保留完整，较早替换为短指针）
+    let mut seen_dedupe: HashMap<String, String> = HashMap::new();
+    let mut seen_full_read: HashMap<String, String> = HashMap::new();
 
     for row in rows.iter().rev() {
         if row.failed || row.has_images {
@@ -251,10 +251,7 @@ pub fn plan_microcompact(
             && !already_folded.contains(row.call_id)
             && row.text.len() >= 256
         {
-            let target_label = meta
-                .target_hint
-                .as_deref()
-                .unwrap_or(row.tool_name);
+            let target_label = meta.target_hint.as_deref().unwrap_or(row.tool_name);
             let replacement = format!(
                 "[superseded] earlier `{}` on `{}` replaced by newer call (entry `{latest_eid}`); \
                  original preserved at entry `{}` (`history_read(entry_id=\"{}\")`).",
@@ -288,7 +285,6 @@ pub fn plan_microcompact(
             continue;
         }
         let meta = call_meta.get(row.call_id);
-        // 工作集防震荡：被反复重读 >= 2 次的文件，在非紧急模式下保护其最新完整副本不被折叠
         if mode != MicroCompactMode::Emergency
             && let Some(m) = meta
             && let Some(ref rp) = m.read_norm_path
@@ -307,7 +303,7 @@ pub fn plan_microcompact(
         }
     }
 
-    // 6. 同步检查双水位图片卸载（>16 MiB 或 >24 张图片 -> 批量卸载较早图片，保留最新 6 张）
+    // 6. 同步检查双水位图片卸载（带 <= 8 MiB 低水位滞回）
     let mut offloaded_images = Vec::new();
     if let Some((img_ids, img_saved)) = plan_image_offload(active_slice, &already_offloaded_images)
     {
@@ -319,16 +315,14 @@ pub fn plan_microcompact(
         return None;
     }
 
-    // 7. 缓存友好净回收门禁：热缓存压力期绝不为省一点点 Token 击穿大前缀 KV Cache
+    // 7. 净回收门禁校验
     let passes_gate = match mode {
         MicroCompactMode::Pressure => {
-            if !offloaded_images.is_empty() {
-                true
-            } else if at_auto_trigger {
-                saved_tokens >= 4_096
+            let ratio_floor = (context_window as f64 * PRESSURE_MIN_SAVED_RATIO) as u64;
+            let required = ratio_floor.max(PRESSURE_MIN_NET_SAVED_TOKENS);
+            if at_auto_trigger {
+                saved_tokens >= required.min(16_384)
             } else {
-                let ratio_floor = (context_window as f64 * PRESSURE_MIN_SAVED_RATIO) as u64;
-                let required = ratio_floor.max(PRESSURE_MIN_NET_SAVED_TOKENS);
                 saved_tokens >= required
             }
         }
@@ -351,7 +345,7 @@ pub fn plan_microcompact(
     })
 }
 
-/// 仅检查是否触发双水位图片卸载（不折叠任何文本工具结果，用于常态低压力下的多模态防爆窗）。
+/// 仅检查是否触发双水位图片卸载（不折叠任何文本工具结果，仅在超过 16 MiB 或 24 张硬上限时触发一次滞回批卸载）。
 pub fn plan_image_only_offload(tree: &SessionTree) -> Option<MicroCompactPlan> {
     let path = tree.path_to_leaf();
     let active_start = active_span_start_after_compaction(&path);
@@ -380,312 +374,7 @@ pub fn plan_image_only_offload(tree: &SessionTree) -> Option<MicroCompactPlan> {
     })
 }
 
-/// 从待压缩历史中纯机械提取确定性 `[tool_evidence]` 事实清单（0 LLM 成本，作为信息保全底线）。
-///
-/// 覆盖：编辑/写入过的文件、近期关键 `bash` 构建/测试命令与退出状态、目标变更动作。
-pub fn extract_deterministic_tool_evidence(entries: &[&SessionEntry]) -> Vec<String> {
-    let mut call_desc: HashMap<String, (String, String)> = HashMap::new();
-    let mut evidence: Vec<String> = Vec::new();
-    let mut seen_lines: HashSet<String> = HashSet::new();
-
-    for entry in entries {
-        let SessionEntryKind::Message { message } = &entry.kind else {
-            continue;
-        };
-        match message {
-            LlmMessage::Assistant(asst) => {
-                for (cid, name, args) in asst.tool_calls() {
-                    let detail = match name.as_str() {
-                        "edit" | "write" => args["path"].as_str().unwrap_or("").trim().to_string(),
-                        "bash" => args["command"]
-                            .as_str()
-                            .unwrap_or("")
-                            .split_whitespace()
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                            .chars()
-                            .take(100)
-                            .collect(),
-                        "update_goal" => args["status"].as_str().unwrap_or("").to_string(),
-                        _ => String::new(),
-                    };
-                    if !detail.is_empty() {
-                        call_desc.insert(cid, (name, detail));
-                    }
-                }
-            }
-            LlmMessage::ToolResult {
-                tool_call_id,
-                content,
-                is_error,
-                ..
-            } => {
-                let Some((name, detail)) = call_desc.get(tool_call_id) else {
-                    continue;
-                };
-                let text = join_text_blocks(content);
-                let failed = looks_like_tool_failure(&text, *is_error);
-                let line = match name.as_str() {
-                    "edit" => format!(
-                        "- edit `{detail}` -> {}",
-                        if failed { "FAILED" } else { "ok" }
-                    ),
-                    "write" => format!(
-                        "- write `{detail}` -> {}",
-                        if failed { "FAILED" } else { "ok" }
-                    ),
-                    "bash" => {
-                        let status = if failed { "FAILED" } else { "ok" };
-                        let test_hint = text
-                            .lines()
-                            .rev()
-                            .find(|l| {
-                                let lo = l.to_ascii_lowercase();
-                                lo.contains("test result:")
-                                    || lo.contains("passed")
-                                    || lo.contains("failed")
-                                    || lo.contains("finished ")
-                            })
-                            .map(|l| format!(" ({})", l.trim().chars().take(80).collect::<String>()))
-                            .unwrap_or_default();
-                        format!("- bash `{detail}` -> {status}{test_hint}")
-                    }
-                    "update_goal" => format!("- update_goal -> `{detail}`"),
-                    _ => continue,
-                };
-                if seen_lines.insert(line.clone()) {
-                    evidence.push(line);
-                }
-            }
-            LlmMessage::User { .. } => {}
-        }
-    }
-
-    // 保留最新的 18 条确定性操作证据，控制总占用 <= ~350 tokens
-    if evidence.len() > 18 {
-        evidence.drain(..evidence.len() - 18);
-    }
-    evidence
-}
-
-/// 【L4 零 LLM Snip 急救裁剪】当 LLM 摘要超时、报错或上下文仍超限时，
-/// 纯确定性提取 `[tool_evidence]`、近期用户原话与归档区间指针，构造严格缩小的检查点，确保会话永不死锁。
-pub fn build_emergency_snip_compaction(
-    tree: &SessionTree,
-    active_goal: Option<&ThreadGoal>,
-    keep_recent_tokens: u64,
-) -> Result<CompactionOutput, String> {
-    let path = tree.path_to_leaf();
-    let tokens_before = tree.estimate_context_tokens();
-    let cut_idx = find_safe_cut_index(&path, keep_recent_tokens.min(8_192))
-        .ok_or_else(|| "历史过短，无法执行 Snip 急救裁剪".to_string())?;
-
-    let prefix = &path[..cut_idx];
-    let (read_files, modified_files) = extract_file_operations(prefix);
-    let tool_evidence = extract_deterministic_tool_evidence(prefix);
-
-    // 提取跨度内最后一条有实质正文的助手结论（作为工作记忆衔接）
-    let last_conclusion = prefix.iter().rev().find_map(|e| match &e.kind {
-        SessionEntryKind::Message {
-            message: LlmMessage::Assistant(asst),
-        } => {
-            let t = asst.joined_text();
-            let trimmed = t.trim();
-            if trimmed.is_empty() {
-                None
-            } else {
-                Some(trimmed.chars().take(600).collect::<String>())
-            }
-        }
-        _ => None,
-    });
-
-    // 提取跨度内最近 4 条有效用户原话（剔除内部 `<goal-context>` 与纯催促词）
-    let anchors = collect_verbatim_user_anchors(prefix, 4, 960, 6_144, 2_304);
-
-    let mut summary = String::new();
-    summary.push_str(
-        "[Emergency Snip Checkpoint — generated deterministically without LLM after compaction fallback]\n\n",
-    );
-    summary.push_str("## 1. Active Constraints and Parameters\n");
-    if let Some(goal) = active_goal {
-        summary.push_str(&format!(
-            "- Active Thread Goal (`{}`): {}\n",
-            goal.status.display_label(),
-            goal.objective.lines().next().unwrap_or("").trim()
-        ));
-    } else {
-        summary.push_str("(see verbatim user anchors below; verify full earlier rules via `history_search` if needed)\n");
-    }
-
-    summary.push_str("\n## 2. Verified State and Artifacts\n");
-    if !tool_evidence.is_empty() {
-        summary.push_str("[tool_evidence] Deterministic action ledger (historical snapshot):\n");
-        summary.push_str(&tool_evidence.join("\n"));
-        summary.push('\n');
-    } else {
-        summary.push_str("(none)\n");
-    }
-
-    summary.push_str("\n## 3. Decisions, Open Issues and Next\n");
-    if let Some(concl) = last_conclusion {
-        summary.push_str(&format!("Latest assistant note before snip:\n{concl}\n"));
-    } else {
-        summary.push_str("Continue directly from the retained recent messages below.\n");
-    }
-
-    summary.push_str("\n## 4. Verbatim User Anchors\n");
-    if anchors.is_empty() {
-        summary.push_str("(none)\n");
-    } else {
-        for (eid, quote) in &anchors {
-            summary.push_str(&format!("> User (`{eid}`):\n"));
-            for line in quote.lines() {
-                summary.push_str(&format!("> {line}\n"));
-            }
-        }
-    }
-
-    let (archived_from_id, archived_to_id, archived_msg_count) = archived_range_metadata(prefix);
-    if let (Some(from), Some(to)) = (&archived_from_id, &archived_to_id) {
-        summary.push_str(&format!(
-            "\nHistory archive: entries `{from}`..`{to}` ({archived_msg_count} messages preserved losslessly; use `history_search` / `history_read` if exact earlier details are needed)."
-        ));
-    }
-
-    let shadowed_tokens: u64 = prefix
-        .iter()
-        .filter_map(|e| match &e.kind {
-            SessionEntryKind::Message { message } => Some(estimate_message_tokens(message)),
-            _ => None,
-        })
-        .sum();
-    let summary_tokens = (summary.len() as u64 / 4).max(1);
-    if shadowed_tokens > 0 && summary_tokens >= shadowed_tokens {
-        return Err("Snip 摘要体积未小于原跨度，跳过急救裁剪".into());
-    }
-
-    Ok(CompactionOutput {
-        summary,
-        first_kept_entry_id: path.get(cut_idx).map(|e| e.id.clone()),
-        tokens_before,
-        read_files,
-        modified_files,
-        incremental: false,
-        archived_from_id,
-        archived_to_id,
-        is_snip: true,
-        audit_pinned_count: 0,
-    })
-}
-
-/// 按时间顺序收集近期有效用户原话锚点（供 v2 第 4 节与 Snip 共用，跳过纯催促语与内部 `<goal-context>`）。
-pub fn collect_verbatim_user_anchors(
-    entries: &[&SessionEntry],
-    max_messages: usize,
-    max_tokens: u64,
-    max_total_bytes: usize,
-    max_single_bytes: usize,
-) -> Vec<(String, String)> {
-    let mut selected_rev: Vec<(String, String)> = Vec::new();
-    let mut used_tokens = 0u64;
-    let mut used_bytes = 0usize;
-
-    for entry in entries.iter().rev() {
-        if selected_rev.len() >= max_messages {
-            break;
-        }
-        let SessionEntryKind::Message {
-            message: LlmMessage::User { content, .. },
-        } = &entry.kind
-        else {
-            continue;
-        };
-        let raw = join_text_blocks(content);
-        let trimmed = raw.trim();
-        if trimmed.is_empty()
-            || crate::kernel::goal::steering::is_internal_goal_context(trimmed)
-            || is_trivial_nudge_message(trimmed)
-        {
-            continue;
-        }
-        // 单条超长粘贴（如 >2304 B）裁剪保留有界原话，避免挤爆第 4 节净空
-        let bounded = if trimmed.len() > max_single_bytes {
-            let mut end = max_single_bytes;
-            while end > 0 && !trimmed.is_char_boundary(end) {
-                end -= 1;
-            }
-            format!("{}… [trimmed; full text in entry `{}`]", &trimmed[..end], entry.id)
-        } else {
-            trimmed.to_string()
-        };
-        let tok = (bounded.len() as u64 / 4).max(1);
-        if !selected_rev.is_empty()
-            && (used_tokens + tok > max_tokens || used_bytes + bounded.len() > max_total_bytes)
-        {
-            break;
-        }
-        used_tokens += tok;
-        used_bytes += bounded.len();
-        selected_rev.push((entry.id.clone(), bounded));
-    }
-
-    selected_rev.reverse();
-    selected_rev
-}
-
-/// 识别纯催促/礼貌确认短消息（不占用第 4 节近期关键原话配额）。
-pub fn is_trivial_nudge_message(trimmed: &str) -> bool {
-    if trimmed.chars().count() > 24 {
-        return false;
-    }
-    let lower = trimmed.trim_matches(|c: char| {
-        c.is_whitespace() || matches!(c, '.' | '。' | '!' | '！' | ',' | '，' | '?' | '？')
-    }).to_ascii_lowercase();
-    matches!(
-        lower.as_str(),
-        "continue"
-            | "go on"
-            | "ok"
-            | "okay"
-            | "yes"
-            | "y"
-            | "sure"
-            | "thanks"
-            | "thank you"
-            | "lgtm"
-            | "proceed"
-            | "继续"
-            | "好的"
-            | "好"
-            | "行"
-            | "可以"
-            | "嗯"
-            | "谢谢"
-            | "收到"
-            | "继续吧"
-            | "下一步"
-    )
-}
-
-/// 提取路径切片中被归档消息的首尾节点 ID 及消息条数。
-pub fn archived_range_metadata(entries: &[&SessionEntry]) -> (Option<String>, Option<String>, usize) {
-    let mut first_id: Option<String> = None;
-    let mut last_id: Option<String> = None;
-    let mut count = 0usize;
-    for e in entries {
-        if matches!(e.kind, SessionEntryKind::Message { .. }) {
-            if first_id.is_none() {
-                first_id = Some(e.id.clone());
-            }
-            last_id = Some(e.id.clone());
-            count += 1;
-        }
-    }
-    (first_id, last_id, count)
-}
-
-/// 计算活跃区段起点（从最后一条 `Compaction` 检查点之后的第一个节点算起；若其带有 `first_kept_entry_id` 则从该保留起点算起）。
+/// 计算活跃区段起点（从最后一条 `Compaction` 检查点的 `first_kept_entry_id` 算起；无则从其后首节点算起）。
 pub fn active_span_start_after_compaction(path: &[&SessionEntry]) -> usize {
     let Some(comp_idx) = path
         .iter()
@@ -855,15 +544,4 @@ pub fn normalize_tool_path(cwd: &str, raw: &str) -> String {
     } else {
         normalized
     }
-}
-
-fn join_text_blocks(blocks: &[ContentBlock]) -> String {
-    blocks
-        .iter()
-        .filter_map(|b| match b {
-            ContentBlock::Text { text } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
 }

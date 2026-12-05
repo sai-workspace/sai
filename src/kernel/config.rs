@@ -6,9 +6,13 @@ use std::collections::HashMap;
 use crate::acp::{ConfigChoice, ConfigOption};
 
 use super::BuiltinLaunchConfig;
-use super::ai::{ModelCost, ModelSpec, ThinkingLevel, WireApi};
+use super::ai::{CacheRetention, ModelSpec, ThinkingLevel, WireApi};
+use super::config_catalog::{builtin_catalog, default_base_url_for};
 use super::config_store::{ProviderFileEntry, read_models_file};
 use super::context_budget::{CONTEXT_PRESETS, effective_context_tokens, format_context_tokens};
+use super::jev::JevConfig;
+use super::tools::exposure::ToolPolicyConfig;
+use super::tools::skill_policy::SkillPolicyConfig;
 
 /// 内置内核可用的全部模型目录与默认解析器。
 #[derive(Debug, Clone)]
@@ -17,6 +21,9 @@ pub struct ModelRegistry {
     default_model_key: String,
     default_thinking: ThinkingLevel,
     instruction_file: Option<String>,
+    jev: JevConfig,
+    tool_policy: ToolPolicyConfig,
+    skill_policy: SkillPolicyConfig,
 }
 
 impl ModelRegistry {
@@ -32,6 +39,9 @@ impl ModelRegistry {
         let mut file_default_provider: Option<String> = None;
         let mut file_default_model: Option<String> = None;
         let mut file_instruction_file: Option<String> = None;
+        let mut file_jev = JevConfig::default();
+        let mut file_tool_policy = ToolPolicyConfig::default();
+        let mut file_skill_policy = SkillPolicyConfig::default();
 
         // 1. 叠加读取用户 `models.json`，支持新增供应商、覆写默认地址/凭据与可选单文件指令路径
         let config_path = launch
@@ -47,7 +57,21 @@ impl ModelRegistry {
                 .instruction_file
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty());
-            merge_custom_providers(&mut models, parsed.providers);
+            if let Some(jev_cfg) = parsed.jev {
+                file_jev = jev_cfg;
+            }
+            if let Some(tools_cfg) = parsed.tools {
+                file_tool_policy = tools_cfg;
+            }
+            if let Some(skills_cfg) = parsed.skills {
+                file_skill_policy = skills_cfg;
+            }
+            if let Some(root_ret) = parsed.cache_retention {
+                for m in &mut models {
+                    m.cache_retention = root_ret;
+                }
+            }
+            merge_custom_providers(&mut models, parsed.providers, parsed.cache_retention);
             apply_root_context_limits(&mut models, &parsed.context_limits);
         }
 
@@ -68,12 +92,35 @@ impl ModelRegistry {
             default_model_key: default_key,
             default_thinking: cli_thinking.unwrap_or(ThinkingLevel::Off),
             instruction_file: file_instruction_file,
+            jev: file_jev,
+            tool_policy: file_tool_policy,
+            skill_policy: file_skill_policy,
         }
     }
 
     /// 返回 `models.json` 中显式配置的单个指令文件路径（未配置时返回 `None`）。
     pub fn instruction_file(&self) -> Option<&str> {
         self.instruction_file.as_deref()
+    }
+
+    /// 返回从 `models.json` 读取的 Jev 路由与审核配置。
+    pub fn jev_config(&self) -> &JevConfig {
+        &self.jev
+    }
+
+    /// 返回从 `models.json` 读取的工具暴露策略与 Code Mode 配置。
+    pub fn tool_policy(&self) -> &ToolPolicyConfig {
+        &self.tool_policy
+    }
+
+    /// 返回从 `models.json` 读取的技能暴露与路由策略配置。
+    pub fn skill_policy(&self) -> &SkillPolicyConfig {
+        &self.skill_policy
+    }
+
+    /// 返回当前已注册的可用模型总数（含内置目录与 `models.json` 自定义模型）。
+    pub fn model_count(&self) -> usize {
+        self.models.len()
     }
 
     /// 返回当前默认模型规格。
@@ -363,6 +410,7 @@ pub fn parse_model_shorthand(
 fn merge_custom_providers(
     catalog: &mut Vec<ModelSpec>,
     providers: HashMap<String, ProviderFileEntry>,
+    root_cache_retention: Option<CacheRetention>,
 ) {
     let mut names: Vec<String> = providers.keys().cloned().collect();
     names.sort();
@@ -394,6 +442,9 @@ fn merge_custom_providers(
                     for (hk, hv) in &resolved_headers {
                         existing.headers.insert(hk.clone(), hv.clone());
                     }
+                    if let Some(ret) = entry.cache_retention {
+                        existing.cache_retention = ret;
+                    }
                 }
             }
             continue;
@@ -424,6 +475,11 @@ fn merge_custom_providers(
                 context_limit: m.context_limit.filter(|&v| v > 0),
                 max_tokens: m.max_tokens.unwrap_or(8_192),
                 cost: m.cost,
+                cache_retention: m
+                    .cache_retention
+                    .or(entry.cache_retention)
+                    .or(root_cache_retention)
+                    .unwrap_or(CacheRetention::Short),
             };
             if let Some(slot) = catalog.iter_mut().find(|c| {
                 c.provider.eq_ignore_ascii_case(&spec.provider)
@@ -504,271 +560,4 @@ fn default_env_for_provider(provider: &str) -> Option<String> {
         "openrouter" => Some("OPENROUTER_API_KEY".into()),
         _ => None,
     }
-}
-
-fn default_base_url_for(provider: &str, api: WireApi) -> String {
-    match (provider.to_ascii_lowercase().as_str(), api) {
-        ("anthropic", _) | (_, WireApi::AnthropicMessages) => std::env::var("ANTHROPIC_BASE_URL")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "https://api.anthropic.com".into()),
-        ("google" | "gemini", _) | (_, WireApi::GoogleGenerativeAi) => {
-            std::env::var("GEMINI_BASE_URL")
-                .ok()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| "https://generativelanguage.googleapis.com".into())
-        }
-        ("deepseek", _) => "https://api.deepseek.com/v1".into(),
-        ("openrouter", _) => "https://openrouter.ai/api/v1".into(),
-        _ => std::env::var("OPENAI_BASE_URL")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "https://api.openai.com/v1".into()),
-    }
-}
-
-/// 内置主流模型基线目录（环境变量就绪即可零配置调用，亦可由 `models.json` 任意扩充）。
-fn builtin_catalog() -> Vec<ModelSpec> {
-    let anthropic_url = default_base_url_for("anthropic", WireApi::AnthropicMessages);
-    let openai_url = default_base_url_for("openai", WireApi::OpenAiResponses);
-    let gemini_url = default_base_url_for("google", WireApi::GoogleGenerativeAi);
-    let deepseek_url = default_base_url_for("deepseek", WireApi::OpenAiCompletions);
-    let openrouter_url = default_base_url_for("openrouter", WireApi::OpenAiCompletions);
-
-    vec![
-        ModelSpec {
-            id: "claude-sonnet-4-6".into(),
-            name: "Claude Sonnet 4.6".into(),
-            provider: "anthropic".into(),
-            api: WireApi::AnthropicMessages,
-            base_url: anthropic_url.clone(),
-            api_key_env: Some("ANTHROPIC_API_KEY".into()),
-            api_key_literal: None,
-            headers: HashMap::new(),
-            reasoning: true,
-            thinking_levels: vec![
-                ThinkingLevel::Off,
-                ThinkingLevel::Low,
-                ThinkingLevel::Medium,
-                ThinkingLevel::High,
-                ThinkingLevel::Max,
-            ],
-            supports_images: true,
-            context_window: 200_000,
-            context_limit: None,
-            max_tokens: 16_384,
-            cost: ModelCost {
-                input: 3.0,
-                output: 15.0,
-                cache_read: 0.3,
-                cache_write: 3.75,
-            },
-        },
-        ModelSpec {
-            id: "claude-opus-4-6".into(),
-            name: "Claude Opus 4.6".into(),
-            provider: "anthropic".into(),
-            api: WireApi::AnthropicMessages,
-            base_url: anthropic_url,
-            api_key_env: Some("ANTHROPIC_API_KEY".into()),
-            api_key_literal: None,
-            headers: HashMap::new(),
-            reasoning: true,
-            thinking_levels: vec![
-                ThinkingLevel::Off,
-                ThinkingLevel::Low,
-                ThinkingLevel::Medium,
-                ThinkingLevel::High,
-                ThinkingLevel::Max,
-            ],
-            supports_images: true,
-            context_window: 200_000,
-            context_limit: None,
-            max_tokens: 16_384,
-            cost: ModelCost {
-                input: 15.0,
-                output: 75.0,
-                cache_read: 1.5,
-                cache_write: 18.75,
-            },
-        },
-        ModelSpec {
-            id: "gpt-5".into(),
-            name: "GPT-5".into(),
-            provider: "openai".into(),
-            api: WireApi::OpenAiResponses,
-            base_url: openai_url.clone(),
-            api_key_env: Some("OPENAI_API_KEY".into()),
-            api_key_literal: None,
-            headers: HashMap::new(),
-            reasoning: true,
-            thinking_levels: vec![
-                ThinkingLevel::Off,
-                ThinkingLevel::Low,
-                ThinkingLevel::Medium,
-                ThinkingLevel::High,
-                ThinkingLevel::Max,
-            ],
-            supports_images: true,
-            context_window: 256_000,
-            context_limit: None,
-            max_tokens: 16_384,
-            cost: ModelCost {
-                input: 1.25,
-                output: 10.0,
-                cache_read: 0.125,
-                cache_write: 0.0,
-            },
-        },
-        ModelSpec {
-            id: "gpt-4.1".into(),
-            name: "GPT-4.1".into(),
-            provider: "openai".into(),
-            api: WireApi::OpenAiCompletions,
-            base_url: openai_url,
-            api_key_env: Some("OPENAI_API_KEY".into()),
-            api_key_literal: None,
-            headers: HashMap::new(),
-            reasoning: false,
-            thinking_levels: Vec::new(),
-            supports_images: true,
-            context_window: 1_000_000,
-            context_limit: None,
-            max_tokens: 16_384,
-            cost: ModelCost {
-                input: 2.0,
-                output: 8.0,
-                cache_read: 0.5,
-                cache_write: 0.0,
-            },
-        },
-        ModelSpec {
-            id: "gemini-2.5-pro".into(),
-            name: "Gemini 2.5 Pro".into(),
-            provider: "google".into(),
-            api: WireApi::GoogleGenerativeAi,
-            base_url: gemini_url.clone(),
-            api_key_env: Some("GEMINI_API_KEY".into()),
-            api_key_literal: None,
-            headers: HashMap::new(),
-            reasoning: true,
-            thinking_levels: vec![
-                ThinkingLevel::Off,
-                ThinkingLevel::Low,
-                ThinkingLevel::Medium,
-                ThinkingLevel::High,
-                ThinkingLevel::Max,
-            ],
-            supports_images: true,
-            context_window: 1_000_000,
-            context_limit: None,
-            max_tokens: 16_384,
-            cost: ModelCost {
-                input: 1.25,
-                output: 10.0,
-                cache_read: 0.31,
-                cache_write: 0.0,
-            },
-        },
-        ModelSpec {
-            id: "gemini-2.5-flash".into(),
-            name: "Gemini 2.5 Flash".into(),
-            provider: "google".into(),
-            api: WireApi::GoogleGenerativeAi,
-            base_url: gemini_url,
-            api_key_env: Some("GEMINI_API_KEY".into()),
-            api_key_literal: None,
-            headers: HashMap::new(),
-            reasoning: true,
-            thinking_levels: vec![
-                ThinkingLevel::Off,
-                ThinkingLevel::Low,
-                ThinkingLevel::Medium,
-                ThinkingLevel::High,
-                ThinkingLevel::Max,
-            ],
-            supports_images: true,
-            context_window: 1_000_000,
-            context_limit: None,
-            max_tokens: 16_384,
-            cost: ModelCost {
-                input: 0.15,
-                output: 0.6,
-                cache_read: 0.0375,
-                cache_write: 0.0,
-            },
-        },
-        ModelSpec {
-            id: "deepseek-reasoner".into(),
-            name: "DeepSeek Reasoner".into(),
-            provider: "deepseek".into(),
-            api: WireApi::OpenAiCompletions,
-            base_url: deepseek_url.clone(),
-            api_key_env: Some("DEEPSEEK_API_KEY".into()),
-            api_key_literal: None,
-            headers: HashMap::new(),
-            reasoning: true,
-            thinking_levels: vec![ThinkingLevel::Off, ThinkingLevel::Medium, ThinkingLevel::High],
-            supports_images: false,
-            context_window: 128_000,
-            context_limit: None,
-            max_tokens: 8_192,
-            cost: ModelCost {
-                input: 0.55,
-                output: 2.19,
-                cache_read: 0.14,
-                cache_write: 0.0,
-            },
-        },
-        ModelSpec {
-            id: "deepseek-chat".into(),
-            name: "DeepSeek Chat".into(),
-            provider: "deepseek".into(),
-            api: WireApi::OpenAiCompletions,
-            base_url: deepseek_url,
-            api_key_env: Some("DEEPSEEK_API_KEY".into()),
-            api_key_literal: None,
-            headers: HashMap::new(),
-            reasoning: false,
-            thinking_levels: Vec::new(),
-            supports_images: false,
-            context_window: 128_000,
-            context_limit: None,
-            max_tokens: 8_192,
-            cost: ModelCost {
-                input: 0.27,
-                output: 1.1,
-                cache_read: 0.07,
-                cache_write: 0.0,
-            },
-        },
-        ModelSpec {
-            id: "anthropic/claude-sonnet-4.6".into(),
-            name: "OpenRouter Claude Sonnet 4.6".into(),
-            provider: "openrouter".into(),
-            api: WireApi::OpenAiCompletions,
-            base_url: openrouter_url,
-            api_key_env: Some("OPENROUTER_API_KEY".into()),
-            api_key_literal: None,
-            headers: HashMap::new(),
-            reasoning: true,
-            thinking_levels: vec![
-                ThinkingLevel::Off,
-                ThinkingLevel::Low,
-                ThinkingLevel::Medium,
-                ThinkingLevel::High,
-                ThinkingLevel::Max,
-            ],
-            supports_images: true,
-            context_window: 200_000,
-            context_limit: None,
-            max_tokens: 16_384,
-            cost: ModelCost {
-                input: 3.0,
-                output: 15.0,
-                cache_read: 0.3,
-                cache_write: 3.75,
-            },
-        },
-    ]
 }

@@ -32,6 +32,7 @@ pub fn transform_messages(
                     && asst.content.iter().all(|b| match b {
                         ContentBlock::Text { text } => text.trim().is_empty(),
                         ContentBlock::Thinking { thinking, .. } => thinking.trim().is_empty(),
+                        ContentBlock::OpaqueReasoning { data, .. } => data.trim().is_empty(),
                         _ => false,
                     })
                 {
@@ -57,10 +58,33 @@ pub fn transform_messages(
                                 });
                             }
                         }
+                        ContentBlock::OpaqueReasoning {
+                            kind,
+                            id,
+                            data,
+                            summary,
+                        } => {
+                            if same_backend {
+                                new_blocks.push(ContentBlock::OpaqueReasoning {
+                                    kind: kind.clone(),
+                                    id: id.clone(),
+                                    data: data.clone(),
+                                    summary: summary.clone(),
+                                });
+                            } else if let Some(sum) = summary.as_deref()
+                                && !sum.trim().is_empty()
+                            {
+                                // 跨供应商切换时丢弃加密不透明负载，仅回退可见推理摘要文本
+                                new_blocks.push(ContentBlock::Text {
+                                    text: format!("<thinking>\n{sum}\n</thinking>"),
+                                });
+                            }
+                        }
                         ContentBlock::ToolCall {
                             id,
                             name,
                             arguments,
+                            raw_arguments,
                         } => {
                             let clean_id = sanitize_tool_call_id(id, target_api);
                             if clean_id != *id {
@@ -70,6 +94,11 @@ pub fn transform_messages(
                                 id: clean_id,
                                 name: name.clone(),
                                 arguments: arguments.clone(),
+                                raw_arguments: if same_backend {
+                                    raw_arguments.clone()
+                                } else {
+                                    None
+                                },
                             });
                         }
                         other => new_blocks.push(other.clone()),

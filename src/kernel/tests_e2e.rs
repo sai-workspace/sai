@@ -81,6 +81,7 @@ impl ScriptedLlm {
                         id: cid.clone(),
                         name: nm.clone(),
                         arguments: args.clone(),
+                        raw_arguments: None,
                     },
                 ],
                 api: model.api,
@@ -529,10 +530,26 @@ async fn yolo_mode_auto_approves_tools_and_only_injects_configured_instruction_f
         let contexts = llm.seen_contexts.lock().unwrap();
         assert!(contexts.len() >= 3, "应捕获至少 3 次模型调用上下文");
         let sys = &contexts[0].system_prompt;
-        assert!(sys.contains("Execution Mode: YOLO"));
+        assert!(
+            !sys.contains("Execution Mode: YOLO"),
+            "执行模式应通过尾部 <runtime-context> 注入以保静态 system_prompt 前缀缓存"
+        );
         assert!(sys.contains("EXPLICIT_CONFIGURED_INSTRUCTION"));
         assert!(!sys.contains("SHOULD_NOT_BE_AUTO_LOADED"));
         assert!(!sys.contains("ALSO_NOT_AUTO_LOADED"));
+        let has_yolo_runtime_ctx = contexts[0].messages.iter().any(|m| match m {
+            crate::kernel::ai::LlmMessage::User { content, .. } => content.iter().any(|b| match b {
+                ContentBlock::Text { text } => {
+                    text.contains("<runtime-context") && text.contains("Execution Mode: YOLO")
+                }
+                _ => false,
+            }),
+            _ => false,
+        });
+        assert!(
+            has_yolo_runtime_ctx,
+            "YOLO 执行模式指令应出现在首轮 <runtime-context> 消息中"
+        );
     }
 
     backend.shutdown().await;
@@ -842,6 +859,7 @@ async fn goal_idle_continuation_budget_steering_tools_and_precedence_e2e() {
                 id: cid.clone(),
                 name: nm.clone(),
                 arguments: args.clone(),
+                raw_arguments: None,
             }],
             api: model.api,
             provider: model.provider.clone(),
@@ -1150,6 +1168,7 @@ async fn compaction_v2_a1_retry_pin_and_lossless_history_recall_e2e() {
                     "entry_id": target_entry,
                     "pattern": "unique_needle_98765"
                 }),
+                raw_arguments: None,
             }],
             api: model.api,
             provider: model.provider.clone(),
@@ -1291,17 +1310,27 @@ async fn compaction_v2_a1_retry_pin_and_lossless_history_recall_e2e() {
         "检查点应附带归档定位指针: {compact_reply}"
     );
 
-    // 验证第 2 次重试请求将反馈放在末条 user 的第 2 个文本块（保 KV 前缀断点）
+    // 验证共享前缀压缩与第 2 次重试请求：复用主会话 system_prompt / tools，并将反馈追加在末条 user 第 2 块
     {
         let contexts = llm.seen_contexts.lock().unwrap();
+        let live_ctx = &contexts[2];
         let retry_ctx = &contexts[4];
-        let crate::kernel::ai::LlmMessage::User { content, .. } = &retry_ctx.messages[0] else {
-            panic!("summary prompt must be User");
+        assert_eq!(
+            retry_ctx.system_prompt, live_ctx.system_prompt,
+            "共享前缀压缩必须复用主会话冻结 system_prompt"
+        );
+        assert_eq!(
+            retry_ctx.tools, live_ctx.tools,
+            "共享前缀压缩必须复用主会话工具定义以命中前缀缓存"
+        );
+        let Some(crate::kernel::ai::LlmMessage::User { content, .. }) = retry_ctx.messages.last()
+        else {
+            panic!("trailing compaction prompt must be User");
         };
         assert_eq!(
             content.len(),
             2,
-            "重试反馈应作为第 2 个 content block 追加以保护第 1 块前缀缓存"
+            "重试反馈应作为末条 user 的第 2 个 content block 追加以保护前置 KV 缓存断点"
         );
     }
 

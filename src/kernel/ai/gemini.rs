@@ -120,6 +120,11 @@ impl GeminiAccumulator {
                             id: id.clone(),
                             name: name.to_string(),
                         });
+                        let _ = tx.send(StreamDelta::ToolCallReady {
+                            id: id.clone(),
+                            name: name.to_string(),
+                            arguments: args.clone(),
+                        });
                     }
                     self.tool_calls.push((id, name.to_string(), args));
                 }
@@ -145,6 +150,7 @@ impl GeminiAccumulator {
                 id,
                 name,
                 arguments,
+                raw_arguments: None,
             });
         }
         if content
@@ -202,6 +208,10 @@ pub fn build_request_body(
             LlmMessage::Assistant(asst) => {
                 let mut parts = Vec::new();
                 let mut pending_sig: Option<&str> = None;
+                let has_tool_call = asst
+                    .content
+                    .iter()
+                    .any(|b| matches!(b, ContentBlock::ToolCall { .. }));
                 for block in &asst.content {
                     match block {
                         ContentBlock::Thinking {
@@ -220,12 +230,23 @@ pub fn build_request_body(
                             }
                         }
                         ContentBlock::Text { text } if !text.is_empty() => {
-                            parts.push(json!({ "text": text }));
+                            let mut obj = json!({ "text": text });
+                            // 纯文本推理回合若无 thought 块与 ToolCall，保留 thoughtSignature 附着在正文块上防静默丢失
+                            let sig_not_attached =
+                                parts.iter().all(|p| p.get("thoughtSignature").is_none());
+                            if !has_tool_call
+                                && sig_not_attached
+                                && let Some(sig) = pending_sig.take()
+                            {
+                                obj["thoughtSignature"] = json!(sig);
+                            }
+                            parts.push(obj);
                         }
                         ContentBlock::ToolCall {
                             id,
                             name,
                             arguments,
+                            ..
                         } => {
                             let mut obj = json!({
                                 "functionCall": {

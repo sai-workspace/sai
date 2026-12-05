@@ -11,7 +11,7 @@ use super::retry::{RetryPolicy, RetryResponse, send_with_retry};
 use super::sse::{SseEvent, SseReadOutcome, read_sse_stream};
 use super::{
     AssistantMessage, CacheRetention, ContentBlock, LlmContext, LlmMessage, LlmUsage, ModelSpec,
-    StopReason, StreamDelta, StreamOptions,
+    OPAQUE_REASONING_OPENAI_RESPONSES, StopReason, StreamDelta, StreamOptions, ThinkingLevel,
 };
 
 #[derive(Default)]
@@ -19,13 +19,15 @@ struct PendingFnCall {
     call_id: String,
     name: String,
     args_buf: String,
+    ready_emitted: bool,
 }
 
-/// OpenAI Responses 流式 SSE 累积器。
+/// OpenAI Responses 流式 SSE 累积器（原生捕获 `reasoning.encrypted_content` 与原始函数参数）。
 #[derive(Default)]
 pub struct OpenAiResponsesAccumulator {
     text: String,
     thinking: String,
+    reasoning_items: Vec<ContentBlock>,
     fn_order: Vec<String>,
     fn_calls: HashMap<String, PendingFnCall>,
     stop_reason: StopReason,
@@ -101,6 +103,7 @@ impl OpenAiResponsesAccumulator {
                                 call_id: call_id.clone(),
                                 name: name.clone(),
                                 args_buf: item["arguments"].as_str().unwrap_or("").to_string(),
+                                ready_emitted: false,
                             },
                         );
                         if !name.is_empty()
@@ -118,41 +121,109 @@ impl OpenAiResponsesAccumulator {
                     entry.args_buf.push_str(delta);
                 }
             }
+            "response.function_call_arguments.done" => {
+                let item_id = payload["item_id"].as_str().unwrap_or("");
+                let args = payload["arguments"].as_str().unwrap_or("");
+                if let Some(entry) = self.fn_calls.get_mut(item_id) {
+                    if !args.is_empty() {
+                        entry.args_buf = args.to_string();
+                    }
+                    if !entry.ready_emitted
+                        && !entry.name.is_empty()
+                        && let Some(tx) = delta_tx
+                    {
+                        let parsed = if entry.args_buf.trim().is_empty() {
+                            Some(json!({}))
+                        } else {
+                            serde_json::from_str::<Value>(&entry.args_buf).ok()
+                        };
+                        if let Some(arguments) = parsed {
+                            entry.ready_emitted = true;
+                            let _ = tx.send(StreamDelta::ToolCallReady {
+                                id: entry.call_id.clone(),
+                                name: entry.name.clone(),
+                                arguments,
+                            });
+                        }
+                    }
+                }
+            }
             "response.output_item.done" => {
                 let item = &payload["item"];
-                if item["type"].as_str() == Some("function_call") {
-                    let item_id = item["id"]
-                        .as_str()
-                        .or_else(|| item["call_id"].as_str())
-                        .unwrap_or("")
-                        .to_string();
-                    let call_id = item["call_id"]
-                        .as_str()
-                        .unwrap_or(&item_id)
-                        .to_string();
-                    let name = item["name"].as_str().unwrap_or("").to_string();
-                    let args = item["arguments"].as_str().unwrap_or("").to_string();
-                    if let Some(entry) = self.fn_calls.get_mut(&item_id) {
-                        if !call_id.is_empty() {
-                            entry.call_id = call_id;
+                match item["type"].as_str().unwrap_or("") {
+                    "reasoning" => {
+                        if let Some(enc) =
+                            item["encrypted_content"].as_str().filter(|s| !s.is_empty())
+                        {
+                            let id = item["id"]
+                                .as_str()
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string);
+                            let summary = extract_reasoning_summary_text(item)
+                                .or_else(|| (!self.thinking.is_empty()).then(|| self.thinking.clone()));
+                            self.reasoning_items.push(ContentBlock::OpaqueReasoning {
+                                kind: OPAQUE_REASONING_OPENAI_RESPONSES.into(),
+                                id,
+                                data: enc.to_string(),
+                                summary,
+                            });
                         }
-                        if !name.is_empty() {
-                            entry.name = name;
-                        }
-                        if !args.is_empty() {
-                            entry.args_buf = args;
-                        }
-                    } else if !item_id.is_empty() {
-                        self.fn_order.push(item_id.clone());
-                        self.fn_calls.insert(
-                            item_id,
-                            PendingFnCall {
-                                call_id,
-                                name,
-                                args_buf: args,
-                            },
-                        );
                     }
+                    "function_call" => {
+                        let item_id = item["id"]
+                            .as_str()
+                            .or_else(|| item["call_id"].as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let call_id = item["call_id"]
+                            .as_str()
+                            .unwrap_or(&item_id)
+                            .to_string();
+                        let name = item["name"].as_str().unwrap_or("").to_string();
+                        let args = item["arguments"].as_str().unwrap_or("").to_string();
+                        if let Some(entry) = self.fn_calls.get_mut(&item_id) {
+                            if !call_id.is_empty() {
+                                entry.call_id = call_id;
+                            }
+                            if !name.is_empty() {
+                                entry.name = name;
+                            }
+                            if !args.is_empty() {
+                                entry.args_buf = args;
+                            }
+                        } else if !item_id.is_empty() {
+                            self.fn_order.push(item_id.clone());
+                            self.fn_calls.insert(
+                                item_id.clone(),
+                                PendingFnCall {
+                                    call_id,
+                                    name,
+                                    args_buf: args,
+                                    ready_emitted: false,
+                                },
+                            );
+                        }
+                        if let Some(entry) = self.fn_calls.get_mut(&item_id)
+                            && !entry.ready_emitted
+                            && !entry.name.is_empty()
+                            && let Some(tx) = delta_tx
+                        {
+                            let parsed = if entry.args_buf.trim().is_empty() {
+                                Some(json!({}))
+                            } else {
+                                serde_json::from_str::<Value>(&entry.args_buf).ok()
+                            };
+                            if let Some(arguments) = parsed {
+                                entry.ready_emitted = true;
+                                let _ = tx.send(StreamDelta::ToolCallReady {
+                                    id: entry.call_id.clone(),
+                                    name: entry.name.clone(),
+                                    arguments,
+                                });
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             }
             "response.completed" | "response.incomplete" => {
@@ -206,7 +277,9 @@ impl OpenAiResponsesAccumulator {
     /// 将累积内容收口为标准 `AssistantMessage`。
     pub fn finish(mut self, model: &ModelSpec) -> AssistantMessage {
         let mut content = Vec::new();
-        if !self.thinking.is_empty() {
+        if !self.reasoning_items.is_empty() {
+            content.extend(self.reasoning_items);
+        } else if !self.thinking.is_empty() {
             content.push(ContentBlock::Thinking {
                 thinking: self.thinking,
                 signature: None,
@@ -217,10 +290,13 @@ impl OpenAiResponsesAccumulator {
         }
         for key in self.fn_order {
             if let Some(fc) = self.fn_calls.remove(&key) {
+                let raw_arguments = (!fc.args_buf.is_empty()).then_some(fc.args_buf);
+                let arguments = parse_tool_args_lenient(raw_arguments.as_deref().unwrap_or(""));
                 content.push(ContentBlock::ToolCall {
                     id: fc.call_id,
                     name: fc.name,
-                    arguments: parse_tool_args_lenient(&fc.args_buf),
+                    arguments,
+                    raw_arguments,
                 });
             }
         }
@@ -281,6 +357,32 @@ pub fn build_request_body(
                 let mut text_parts = Vec::new();
                 for block in &asst.content {
                     match block {
+                        ContentBlock::OpaqueReasoning {
+                            kind,
+                            id,
+                            data,
+                            summary,
+                        } if kind == OPAQUE_REASONING_OPENAI_RESPONSES && !data.is_empty() => {
+                            if !text_parts.is_empty() {
+                                input_items.push(json!({
+                                    "role": "assistant",
+                                    "content": std::mem::take(&mut text_parts),
+                                }));
+                            }
+                            let summary_arr: Vec<Value> = summary
+                                .as_deref()
+                                .filter(|s| !s.is_empty())
+                                .map(|s| vec![json!({ "type": "summary_text", "text": s })])
+                                .unwrap_or_default();
+                            let mut obj = serde_json::Map::new();
+                            obj.insert("type".into(), json!("reasoning"));
+                            if let Some(item_id) = id.as_deref().filter(|s| !s.is_empty()) {
+                                obj.insert("id".into(), json!(item_id));
+                            }
+                            obj.insert("summary".into(), Value::Array(summary_arr));
+                            obj.insert("encrypted_content".into(), json!(data));
+                            input_items.push(Value::Object(obj));
+                        }
                         ContentBlock::Text { text } => {
                             text_parts.push(json!({ "type": "output_text", "text": text }));
                         }
@@ -288,6 +390,7 @@ pub fn build_request_body(
                             id,
                             name,
                             arguments,
+                            raw_arguments,
                         } => {
                             if !text_parts.is_empty() {
                                 input_items.push(json!({
@@ -295,8 +398,10 @@ pub fn build_request_body(
                                     "content": std::mem::take(&mut text_parts),
                                 }));
                             }
-                            let args_str = serde_json::to_string(arguments)
-                                .unwrap_or_else(|_| "{}".to_string());
+                            let args_str = raw_arguments.clone().unwrap_or_else(|| {
+                                serde_json::to_string(arguments)
+                                    .unwrap_or_else(|_| "{}".to_string())
+                            });
                             input_items.push(json!({
                                 "type": "function_call",
                                 "call_id": id,
@@ -402,10 +507,18 @@ pub fn build_request_body(
             });
         }
     }
-    if options.cache_retention != CacheRetention::None
-        && let Some(sid) = &options.session_id
-    {
-        body["prompt_cache_key"] = json!(sid);
+    if model.reasoning && options.thinking_level != ThinkingLevel::Off {
+        body["include"] = json!(["reasoning.encrypted_content"]);
+    }
+    if options.cache_retention != CacheRetention::None {
+        if let Some(sid) = &options.session_id {
+            body["prompt_cache_key"] = json!(sid);
+        }
+        if options.cache_retention == CacheRetention::Long
+            && super::is_official_openai_endpoint(model)
+        {
+            body["prompt_cache_retention"] = json!("24h");
+        }
     }
     if !context.tools.is_empty() {
         let tools: Vec<Value> = context
@@ -473,4 +586,16 @@ pub async fn stream_openai_responses(
         }
         SseReadOutcome::Error(err) => AssistantMessage::failure(model, err, false),
     }
+}
+
+/// 从 OpenAI Responses `reasoning` 输出项的 `summary` 数组提取可读推理摘要文本。
+fn extract_reasoning_summary_text(item: &Value) -> Option<String> {
+    let arr = item["summary"].as_array()?;
+    let joined: String = arr
+        .iter()
+        .filter_map(|part| part["text"].as_str())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    (!joined.is_empty()).then_some(joined)
 }

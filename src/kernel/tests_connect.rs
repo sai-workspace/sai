@@ -44,6 +44,7 @@ fn model_spec_effective_thinking_levels_and_nearest_clamp() {
         context_window: 128_000,
         context_limit: None,
         max_tokens: 16_384,
+        cache_retention: crate::kernel::ai::CacheRetention::Short,
         cost: ModelCost::default(),
         headers: HashMap::new(),
         api_key_env: None,

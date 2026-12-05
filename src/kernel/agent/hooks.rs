@@ -5,7 +5,10 @@ use std::collections::HashSet;
 
 use serde_json::Value;
 
-use crate::acp::{ModeInfo, PermissionOption, PermissionRequest};
+use crate::acp::{AuditEscalation, ModeInfo, PermissionOption, PermissionRequest};
+use crate::kernel::jev::{
+    AuditFacts, AuditOutcome, JevAuditConfig, JevEvaluator, review_permission_outcome,
+};
 use crate::kernel::tools::{InteractiveHost, KernelTool, ToolRisk};
 
 /// 内置内核支持的四种执行模式（与前端 `Shift+Tab` / `/mode` / `/yolo` 切换完全对齐）。
@@ -82,20 +85,18 @@ pub enum PreflightDecision {
     Block(String),
 }
 
-/// 【内置内核】【工具前置权限评估】在工具执行前依次校验模式限制、会话记忆与人工/Worker 审批。
-///
-/// 参数:
-/// - `session_id`: 当前会话 ID
-/// - `call_id`: 本次工具调用 ID
-/// - `tool`: 目标工具实现
-/// - `args`: 本次工具入参 JSON
-/// - `mode`: 当前会话执行模式
-/// - `always_allowed`: 当前会话已记住永久放行的工具类别集合
-/// - `host`: 宿主交互桥接接口
-///
-/// 返回:
-/// - `PreflightDecision`
-pub async fn preflight_tool_call(
+/// 传给前置权限钩子的 Jev 自动审计上下文。
+pub struct JevAuditContext<'a> {
+    pub evaluator: &'a dyn JevEvaluator,
+    pub config: &'a JevAuditConfig,
+    pub cwd: &'a str,
+    pub recent_dialogue: &'a str,
+}
+
+/// 【内置内核】【带 Jev 审计的工具前置权限评估】在模式与会话记忆之后、人工弹窗之前插入
+/// Jev 三态 Choice 审核：高置信放行直接执行、高置信拒绝直接拦截、弃权/低置信/异常 fail-closed 回退人工审批。
+#[allow(clippy::too_many_arguments)]
+pub async fn preflight_tool_call_with_audit(
     session_id: &str,
     call_id: &str,
     tool: &dyn KernelTool,
@@ -103,6 +104,7 @@ pub async fn preflight_tool_call(
     mode: ExecutionMode,
     always_allowed: &HashSet<String>,
     host: &dyn InteractiveHost,
+    jev_audit: Option<JevAuditContext<'_>>,
 ) -> PreflightDecision {
     let risk = tool.risk();
 
@@ -135,7 +137,7 @@ pub async fn preflight_tool_call(
         };
     }
 
-    // 4. 若用户在本会话中已选择同类工具“始终允许”，直接放行
+    // 5. 若用户在本会话中已选择同类工具“始终允许”，直接放行
     let kind_str = risk.acp_kind();
     if always_allowed.contains(kind_str) {
         return PreflightDecision::Allow {
@@ -143,7 +145,38 @@ pub async fn preflight_tool_call(
         };
     }
 
-    // 5. 发起标准 ACP PermissionRequest，交由 TUI 卡片、微信远程审批或 Worker 护栏策略裁决
+    // 6. 可选 Jev System One 三态 Choice 自动权限审计（硬超时/abstain/低置信/异常均带归因安全回退人工与微信审批）
+    let mut audit_escalation: Option<AuditEscalation> = None;
+    if let Some(audit) = jev_audit
+        && audit.config.enabled
+    {
+        let args_json = serde_json::to_string(args).unwrap_or_default();
+        let facts = AuditFacts {
+            tool: tool.name(),
+            arguments_json: &args_json,
+            recent_context: audit.recent_dialogue,
+            workdir: audit.cwd,
+            policy: audit.config.effective_policy(),
+        };
+        match review_permission_outcome(audit.evaluator, &facts, audit.config).await {
+            AuditOutcome::Allow(_) => {
+                return PreflightDecision::Allow {
+                    remember_kind: None,
+                };
+            }
+            AuditOutcome::Deny(reason) => {
+                return PreflightDecision::Block(format!(
+                    "Jev 安全审计已拒绝执行 `{}`：{reason}",
+                    tool.name()
+                ));
+            }
+            AuditOutcome::Escalate(esc) => {
+                audit_escalation = Some(esc);
+            }
+        }
+    }
+
+    // 7. 发起标准 ACP PermissionRequest，交由 TUI 卡片、微信远程审批或 Worker 护栏策略裁决
     let title = format!("{}: {}", tool.name(), tool.title_for_args(args));
     let req = PermissionRequest {
         rpc_id: Value::String(format!("perm_{call_id}")),
@@ -169,6 +202,7 @@ pub async fn preflight_tool_call(
                 kind: "reject_once".into(),
             },
         ],
+        audit_escalation,
     };
 
     match host.request_permission(req).await.as_deref() {

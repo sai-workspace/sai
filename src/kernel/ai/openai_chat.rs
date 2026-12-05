@@ -6,11 +6,13 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
+use crate::kernel::session::is_compaction_checkpoint_text;
+
 use super::retry::{RetryPolicy, RetryResponse, send_with_retry};
 use super::sse::{SseEvent, SseReadOutcome, read_sse_stream};
 use super::{
-    AssistantMessage, ContentBlock, LlmContext, LlmMessage, LlmUsage, ModelSpec, StopReason,
-    StreamDelta, StreamOptions,
+    AssistantMessage, CacheRetention, ContentBlock, LlmContext, LlmMessage, LlmUsage, ModelSpec,
+    StopReason, StreamDelta, StreamOptions,
 };
 
 #[derive(Default)]
@@ -19,6 +21,7 @@ struct PendingToolCall {
     name: String,
     args_buf: String,
     announced: bool,
+    ready_sent: bool,
 }
 
 /// OpenAI Chat Completions 流式 SSE 累积器（便于单元测试直接驱动分块解析）。
@@ -68,6 +71,7 @@ impl OpenAiChatAccumulator {
             let completion = u["completion_tokens"].as_u64().unwrap_or(0);
             let cached = u
                 .pointer("/prompt_tokens_details/cached_tokens")
+                .or_else(|| u.get("prompt_cache_hit_tokens"))
                 .and_then(Value::as_u64)
                 .unwrap_or(0);
             let reasoning = u
@@ -92,6 +96,11 @@ impl OpenAiChatAccumulator {
         };
         if let Some(reason) = choice["finish_reason"].as_str() {
             self.stop_reason = map_finish_reason(reason);
+            if self.stop_reason == StopReason::ToolUse
+                && let Some(tx) = delta_tx
+            {
+                self.flush_ready_tool_calls(usize::MAX, tx);
+            }
         }
         let Some(delta) = choice.get("delta").filter(|v| v.is_object()) else {
             return true;
@@ -122,10 +131,15 @@ impl OpenAiChatAccumulator {
             }
         }
 
-        // 4. 按 `index` 拼装增量函数调用参数片段
+        // 4. 按 `index` 拼装增量函数调用参数片段（新 index 出现时即说明前序调用参数已完整）
         if let Some(calls) = delta["tool_calls"].as_array() {
             for tc in calls {
                 let idx = tc["index"].as_u64().unwrap_or(0) as usize;
+                if idx > 0
+                    && let Some(tx) = delta_tx
+                {
+                    self.flush_ready_tool_calls(idx, tx);
+                }
                 let entry = self.tool_calls.entry(idx).or_default();
                 if let Some(id) = tc["id"].as_str()
                     && !id.is_empty()
@@ -159,6 +173,39 @@ impl OpenAiChatAccumulator {
         true
     }
 
+    /// 将所有 `index < before_idx` 且参数已成合法 JSON 对象的工具调用推送 `ToolCallReady`。
+    fn flush_ready_tool_calls(
+        &mut self,
+        before_idx: usize,
+        tx: &mpsc::UnboundedSender<StreamDelta>,
+    ) {
+        for (&idx, tc) in &mut self.tool_calls {
+            if idx >= before_idx || tc.ready_sent || tc.name.is_empty() {
+                continue;
+            }
+            let parsed = if tc.args_buf.trim().is_empty() {
+                Some(json!({}))
+            } else {
+                serde_json::from_str::<Value>(&tc.args_buf)
+                    .ok()
+                    .filter(|v| v.is_object())
+            };
+            if let Some(arguments) = parsed {
+                tc.ready_sent = true;
+                let id = if tc.id.is_empty() {
+                    format!("call_{idx}")
+                } else {
+                    tc.id.clone()
+                };
+                let _ = tx.send(StreamDelta::ToolCallReady {
+                    id,
+                    name: tc.name.clone(),
+                    arguments,
+                });
+            }
+        }
+    }
+
     /// 将累积状态收口为标准 `AssistantMessage`。
     ///
     /// 参数:
@@ -183,11 +230,13 @@ impl OpenAiChatAccumulator {
             } else {
                 tc.id
             };
-            let arguments = parse_tool_args_lenient(&tc.args_buf);
+            let raw_arguments = (!tc.args_buf.is_empty()).then_some(tc.args_buf);
+            let arguments = parse_tool_args_lenient(raw_arguments.as_deref().unwrap_or(""));
             content.push(ContentBlock::ToolCall {
                 id,
                 name: tc.name,
                 arguments,
+                raw_arguments,
             });
         }
         let has_tools = content
@@ -237,13 +286,16 @@ pub fn build_request_body(
         }));
     }
 
+    let enable_openrouter_cache = options.cache_retention != CacheRetention::None
+        && super::supports_openrouter_cache_control(model);
+
     let mut idx = 0usize;
     while idx < context.messages.len() {
         match &context.messages[idx] {
             LlmMessage::User { content, .. } => {
                 messages.push(json!({
                     "role": "user",
-                    "content": serialize_user_content(content, model.supports_images),
+                    "content": serialize_user_content(content, model.supports_images, enable_openrouter_cache),
                 }));
                 idx += 1;
             }
@@ -263,9 +315,13 @@ pub fn build_request_body(
                             id,
                             name,
                             arguments,
+                            raw_arguments,
                         } => {
-                            let args_str = serde_json::to_string(arguments)
-                                .unwrap_or_else(|_| "{}".to_string());
+                            // 优先原样回放模型产出的原始 arguments 字符串，避免 JSON 键序重排击穿前缀缓存
+                            let args_str = raw_arguments.clone().unwrap_or_else(|| {
+                                serde_json::to_string(arguments)
+                                    .unwrap_or_else(|_| "{}".to_string())
+                            });
                             tool_calls.push(json!({
                                 "id": id,
                                 "type": "function",
@@ -275,7 +331,7 @@ pub fn build_request_body(
                                 }
                             }));
                         }
-                        ContentBlock::Image { .. } => {}
+                        ContentBlock::OpaqueReasoning { .. } | ContentBlock::Image { .. } => {}
                     }
                 }
                 let joined = text_parts.join("");
@@ -345,6 +401,10 @@ pub fn build_request_body(
         }
     }
 
+    if enable_openrouter_cache {
+        apply_openrouter_cache_breakpoints(&mut messages);
+    }
+
     let max_tokens = options.max_tokens.unwrap_or(model.max_tokens);
     let mut body = json!({
         "model": model.id,
@@ -364,6 +424,18 @@ pub fn build_request_body(
     }
     if let Some(effort) = model.resolve_openai_effort(options.thinking_level) {
         body["reasoning_effort"] = json!(effort);
+    }
+    if options.cache_retention != CacheRetention::None
+        && super::supports_openai_prompt_cache_key(model)
+    {
+        if let Some(sid) = &options.session_id {
+            body["prompt_cache_key"] = json!(sid);
+        }
+        if options.cache_retention == CacheRetention::Long
+            && super::is_official_openai_endpoint(model)
+        {
+            body["prompt_cache_retention"] = json!("24h");
+        }
     }
     if !context.tools.is_empty() {
         let tools: Vec<Value> = context
@@ -435,10 +507,19 @@ pub async fn stream_openai_chat(
     }
 }
 
-fn serialize_user_content(content: &[ContentBlock], supports_images: bool) -> Value {
+fn serialize_user_content(
+    content: &[ContentBlock],
+    supports_images: bool,
+    preserve_checkpoint_blocks: bool,
+) -> Value {
     let has_images =
         supports_images && content.iter().any(|b| matches!(b, ContentBlock::Image { .. }));
-    if !has_images {
+    let has_checkpoint = preserve_checkpoint_blocks
+        && content.iter().any(|b| match b {
+            ContentBlock::Text { text } => is_compaction_checkpoint_text(text),
+            _ => false,
+        });
+    if !has_images && !has_checkpoint {
         return Value::String(flatten_blocks_to_text(content));
     }
     let mut parts = Vec::with_capacity(content.len());
@@ -447,7 +528,7 @@ fn serialize_user_content(content: &[ContentBlock], supports_images: bool) -> Va
             ContentBlock::Text { text } => {
                 parts.push(json!({ "type": "text", "text": text }));
             }
-            ContentBlock::Image { mime_type, data } => {
+            ContentBlock::Image { mime_type, data } if supports_images => {
                 parts.push(json!({
                     "type": "image_url",
                     "image_url": { "url": format!("data:{mime_type};base64,{data}") }
@@ -457,6 +538,85 @@ fn serialize_user_content(content: &[ContentBlock], supports_images: bool) -> Va
         }
     }
     Value::Array(parts)
+}
+
+/// 为经由 OpenRouter 访问 Claude/Gemini 的消息注入至多 4 个显式 `cache_control` 断点。
+fn apply_openrouter_cache_breakpoints(messages: &mut [Value]) {
+    let cc = json!({ "type": "ephemeral" });
+
+    // 1. 系统提示词首条消息断点
+    if let Some(first) = messages.first_mut()
+        && matches!(first["role"].as_str(), Some("system" | "developer"))
+    {
+        mark_chat_message_last_part(first, &cc);
+    }
+
+    let user_indices: Vec<usize> = messages
+        .iter()
+        .enumerate()
+        .filter_map(|(i, m)| (m["role"].as_str() == Some("user")).then_some(i))
+        .collect();
+    let first_user_idx = user_indices.first().copied();
+    let last_user_idx = user_indices.last().copied();
+    let prev_user_idx = (user_indices.len() >= 2).then(|| user_indices[user_indices.len() - 2]);
+
+    // 2. 若首条 user 消息包含压缩检查点块，锁定最后一个检查点块
+    let mut cp_target: Option<(usize, usize)> = None;
+    if let Some(fu_idx) = first_user_idx
+        && let Some(arr) = messages[fu_idx]["content"].as_array_mut()
+        && let Some(cp_pos) = arr.iter().rposition(|blk| {
+            blk["type"].as_str() == Some("text")
+                && blk["text"]
+                    .as_str()
+                    .is_some_and(is_compaction_checkpoint_text)
+        })
+    {
+        if arr[cp_pos].is_object() {
+            arr[cp_pos]["cache_control"] = cc.clone();
+            cp_target = Some((fu_idx, cp_pos));
+        }
+    }
+
+    // 3. 滚动锚定倒数第 2 条 user 消息
+    if let Some(pu_idx) = prev_user_idx {
+        let last_len = messages[pu_idx]["content"]
+            .as_array()
+            .map(Vec::len)
+            .unwrap_or(0);
+        let same_as_cp = last_len > 0 && cp_target == Some((pu_idx, last_len - 1));
+        if !same_as_cp {
+            mark_chat_message_last_part(&mut messages[pu_idx], &cc);
+        }
+    }
+
+    // 4. 滚动锚定最后 1 条 user 消息
+    if let Some(lu_idx) = last_user_idx {
+        let last_len = messages[lu_idx]["content"]
+            .as_array()
+            .map(Vec::len)
+            .unwrap_or(0);
+        let same_as_cp = last_len > 0 && cp_target == Some((lu_idx, last_len - 1));
+        if !same_as_cp {
+            mark_chat_message_last_part(&mut messages[lu_idx], &cc);
+        }
+    }
+}
+
+fn mark_chat_message_last_part(msg: &mut Value, cc: &Value) {
+    if let Some(text) = msg["content"].as_str().map(str::to_string) {
+        if !text.is_empty() {
+            msg["content"] = json!([{
+                "type": "text",
+                "text": text,
+                "cache_control": cc,
+            }]);
+        }
+    } else if let Some(arr) = msg["content"].as_array_mut()
+        && let Some(last) = arr.last_mut()
+        && last.is_object()
+    {
+        last["cache_control"] = cc.clone();
+    }
 }
 
 fn flatten_blocks_to_text(content: &[ContentBlock]) -> String {

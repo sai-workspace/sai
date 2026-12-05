@@ -1,24 +1,40 @@
 //! 【内置内核】【会话运行时状态】封装单个内置会话的树状历史、模型/思考等级/执行模式、
-//! 永久放行类别集合以及在途回合控制句柄（取消信号与 steer/followUp 双队列）。
+//! 冻结系统提示词快照、运行期上下文差异基线、永久放行类别集合以及在途回合控制句柄。
 
+pub mod compaction_driver;
 pub mod hooks;
+pub mod jev_bridge;
 pub mod loop_runner;
 pub mod prompt;
+mod runtime_bridge;
+pub mod runtime_config;
+pub mod runtime_context;
+mod streamed_tools;
+mod tool_events;
+mod tool_executor;
 
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tokio::sync::watch;
 
 use crate::acp::PlanItem;
 use crate::kernel::ai::{LlmMessage, ModelSpec, ThinkingLevel};
+use crate::kernel::code_mode::CodeModeService;
 use crate::kernel::goal::runtime::GoalRuntimeHandle;
 use crate::kernel::session::SessionTree;
+use crate::kernel::tools::ToolRegistry;
+use crate::kernel::tools::exposure::{
+    COMPACTION_RECALL_TOOLS, DynamicToolGates, GOAL_TOOLS, SessionToolVisibility, ToolPolicyConfig,
+};
 use crate::kernel::tools::history::SessionHistoryHandle;
+use crate::kernel::tools::router::ToolRouter;
+use crate::kernel::tools::skill_policy::SkillPolicyConfig;
 
 use hooks::ExecutionMode;
+use runtime_context::{FrozenSystemPrompt, RuntimeContextBaseline};
 
 /// 单条排队或插话的在途用户输入项。
 #[derive(Debug, Clone)]
@@ -28,19 +44,49 @@ pub struct QueuedPromptEntry {
 }
 
 /// 运行中回合共享的 `steer`（回合间插话）与 `follow_up`（停机前续跑）双队列。
-#[derive(Default)]
 pub struct TurnQueues {
     steering: Mutex<VecDeque<QueuedPromptEntry>>,
     follow_up: Mutex<VecDeque<QueuedPromptEntry>>,
+    /// 仅在真实用户主动插话（`prompt_id > 0`，如 `Ctrl+S`）时递增代数，用于即时唤醒阻塞中的前台工具
+    user_steer_tx: watch::Sender<u64>,
+}
+
+impl Default for TurnQueues {
+    fn default() -> Self {
+        let (user_steer_tx, _) = watch::channel(0u64);
+        Self {
+            steering: Mutex::new(VecDeque::new()),
+            follow_up: Mutex::new(VecDeque::new()),
+            user_steer_tx,
+        }
+    }
 }
 
 impl TurnQueues {
-    /// 压入一条运行中插话消息（将在当前工具批结束后立即注入模型）。
+    /// 压入一条运行中插话消息（真实用户插话将同步触发前台阻塞工具的即时让出信号）。
     pub fn push_steer(&self, entry: QueuedPromptEntry) {
+        let is_user_steer = entry.prompt_id > 0;
         self.steering
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push_back(entry);
+        if is_user_steer {
+            self.user_steer_tx.send_modify(|seq| *seq = seq.wrapping_add(1));
+        }
+    }
+
+    /// 订阅真实用户插话代数变更通知（用于唤醒正在前台阻塞执行的 `bash` / `manage_task(wait)`）。
+    pub fn subscribe_user_steer(&self) -> watch::Receiver<u64> {
+        self.user_steer_tx.subscribe()
+    }
+
+    /// 检查当前插话队列中是否已有尚未消费的真实用户插话（`prompt_id > 0`）。
+    pub fn has_pending_user_steer(&self) -> bool {
+        self.steering
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|e| e.prompt_id > 0)
     }
 
     /// 压入一条回合结束后的后续消息。
@@ -108,12 +154,39 @@ pub struct BuiltinSession {
     pub history_handle: Option<SessionHistoryHandle>,
     /// 最近一次任务规划待办列表（供 Goal/Plan 感知压缩注入聚焦上下文）
     pub latest_plan: Vec<PlanItem>,
-    /// 最近一次用户/模型活动时间戳（用于超期闲置缓存过期后触发 0-LLM 微压缩）
+    /// 最近一次实际 LLM 调用结束时间戳（严格衡量真实闲置窗口，避免长回合误判缓存过期）
     pub last_activity_at: Instant,
+    /// 从磁盘恢复久置历史会话时预先推导的初始闲置秒数（首轮判断后清零）
+    pub restored_idle_secs: u64,
+    /// 会话级冻结系统提示词快照（首轮构建并落盘后，整个会话期间永不改写）
+    pub frozen_system_prompt: Option<FrozenSystemPrompt>,
+    /// 当前上下文窗口已下发的运行期状态基线（模式/日期/磁盘指令与 Skills 指纹）
+    pub runtime_context: RuntimeContextBaseline,
+    /// 当前会话已解锁延迟工具/已加载技能/已预告记忆状态（随分支持久化）
+    pub tool_visibility: SessionToolVisibility,
+    /// 当前会话冻结生效的 6 态工具路由器（不可变快照，仅在用户主动切换模式时重建）
+    pub tool_router: Arc<ToolRouter>,
+    /// 当前会话生效的工具暴露面与 Code Mode 策略配置
+    pub tool_policy: ToolPolicyConfig,
+    /// 当前会话生效的技能 4 态暴露与 Jev 路由策略配置
+    pub skill_policy: SkillPolicyConfig,
+    /// 本会话是否启用 Jev System One 语义前导路由（开启时静态前缀不倾倒全量 Skills XML）
+    pub jev_routing_enabled: bool,
+    /// 本会话是否启用 Jev System One 权限自动审计
+    pub jev_audit_enabled: bool,
+    /// 本会话专属的 Code Mode 持久 JS Cell 与跨 Cell `store` 服务
+    pub code_mode: CodeModeService,
+    /// 当前激活分支路径是否已发生至少一次压缩或微压缩（控制上下文回查工具的自动注入）
+    pub has_compacted: bool,
+    /// 当前激活分支路径是否存在用户或工具启用的长程 Goal（控制 Goal 工具的自动注入）
+    pub has_goal: bool,
+    /// `reload_config` 触发后的待刷新标记：通知下一次内层 LLM 步立即检测指令文件与技能盘面变化
+    pub pending_disk_context_refresh: bool,
 }
 
 impl BuiltinSession {
-    /// 构建指定初始执行模式的内置会话运行时实例。
+    /// 构建指定初始执行模式的内置会话运行时实例（使用默认工具策略，兼容既有测试与调用方）。
+    #[allow(dead_code)]
     pub fn with_mode(
         tree: SessionTree,
         file_path: Option<PathBuf>,
@@ -122,6 +195,53 @@ impl BuiltinSession {
         thinking: ThinkingLevel,
         mode: ExecutionMode,
     ) -> Self {
+        let default_tools = ToolRegistry::default_coding_tools();
+        Self::with_runtime_policy(
+            tree,
+            file_path,
+            cwd,
+            model,
+            thinking,
+            mode,
+            &default_tools,
+            ToolPolicyConfig::default(),
+            SkillPolicyConfig::default(),
+            false,
+            false,
+        )
+    }
+
+    /// 【内置内核】【带路由策略构建会话】复用已构建的 `ToolRegistry` 组装会话路由器、
+    /// 恢复持久化的工具可见性快照，并绑定 Jev 路由/审计开关与独立 Code Mode 服务。
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_runtime_policy(
+        tree: SessionTree,
+        file_path: Option<PathBuf>,
+        cwd: String,
+        model: ModelSpec,
+        thinking: ThinkingLevel,
+        mode: ExecutionMode,
+        tools: &ToolRegistry,
+        tool_policy: ToolPolicyConfig,
+        skill_policy: SkillPolicyConfig,
+        jev_routing_enabled: bool,
+        jev_audit_enabled: bool,
+    ) -> Self {
+        let path = tree.path_to_leaf();
+        let restored_idle_secs = infer_restored_idle_secs(&tree);
+        let frozen_system_prompt = runtime_context::restore_frozen_system_prompt(&path);
+        let tool_visibility = jev_bridge::restore_tool_visibility(&path);
+        let has_compacted = tree.has_compaction_history();
+        let has_goal = tree.build_context().goal.is_some();
+        let tool_router = Arc::new(ToolRouter::build_with_gates(
+            tools,
+            &tool_policy,
+            jev_routing_enabled,
+            DynamicToolGates {
+                has_compacted,
+                has_goal,
+            },
+        ));
         Self {
             tree,
             file_path,
@@ -135,7 +255,104 @@ impl BuiltinSession {
             history_handle: None,
             latest_plan: Vec::new(),
             last_activity_at: Instant::now(),
+            restored_idle_secs,
+            frozen_system_prompt,
+            runtime_context: RuntimeContextBaseline::default(),
+            tool_visibility,
+            tool_router,
+            tool_policy,
+            skill_policy,
+            jev_routing_enabled,
+            jev_audit_enabled,
+            code_mode: CodeModeService::new(),
+            has_compacted,
+            has_goal,
+            pending_disk_context_refresh: false,
         }
+    }
+
+    /// 使用当前会话策略、Jev 路由开关与动态门控态（压缩/Goal）原地重建不可变 `ToolRouter` 快照
+    /// （供 `/codemode`、`/jev`、`reload_config`、首轮压缩与 Goal 启停后使用）。
+    pub fn rebuild_tool_router(&mut self, tools: &ToolRegistry) {
+        self.tool_router = Arc::new(ToolRouter::build_with_gates(
+            tools,
+            &self.tool_policy,
+            self.jev_routing_enabled,
+            DynamicToolGates {
+                has_compacted: self.has_compacted,
+                has_goal: self.has_goal,
+            },
+        ));
+    }
+
+    /// 根据当前激活分支是否已包含压缩/微压缩节点同步 `has_compacted`；状态翻转时自动重建 `ToolRouter`
+    /// 以实现“未压缩隐藏、首轮压缩后自动注入上下文回查工具”。
+    ///
+    /// 参数:
+    /// - `tools`: 内核工具注册表
+    ///
+    /// 返回:
+    /// - 压缩状态发生变化并已重建 `ToolRouter` 时返回 `true`
+    pub fn sync_compaction_state(&mut self, tools: &ToolRegistry) -> bool {
+        let now_compacted = self.tree.has_compaction_history();
+        if now_compacted != self.has_compacted {
+            self.has_compacted = now_compacted;
+            self.rebuild_tool_router(tools);
+            return true;
+        }
+        false
+    }
+
+    /// 根据当前激活分支是否存在持久化 Goal 同步 `has_goal`；状态翻转时自动重建 `ToolRouter`，
+    /// 以实现“默认隐藏（开启 Jev 时由 Jev 延迟暴露），用户启用 Goal 后自动注入直连”。
+    ///
+    /// 参数:
+    /// - `tools`: 内核工具注册表
+    ///
+    /// 返回:
+    /// - Goal 激活状态发生变化并已重建 `ToolRouter` 时返回 `true`
+    pub fn sync_goal_state(&mut self, tools: &ToolRegistry) -> bool {
+        let now_has_goal = self.tree.build_context().goal.is_some();
+        if now_has_goal != self.has_goal {
+            self.has_goal = now_has_goal;
+            self.rebuild_tool_router(tools);
+            return true;
+        }
+        false
+    }
+
+    /// 判断当前会话是否已向模型暴露上下文压缩回查工具（顶层直连或已解锁延迟工具）。
+    pub fn has_exposed_history_recall_tools(&self) -> bool {
+        COMPACTION_RECALL_TOOLS.iter().any(|name| {
+            self.tool_router
+                .get(name)
+                .is_some_and(|e| e.exposure.is_direct() || self.tool_visibility.is_tool_loaded(name))
+        })
+    }
+
+    /// 判断当前会话是否已向模型暴露 Goal 工具（用户已启用 Goal / 策略直连，或已由 Jev 预选/能力申请解锁）。
+    pub fn has_exposed_goal_tools(&self) -> bool {
+        GOAL_TOOLS.iter().any(|name| {
+            self.tool_router
+                .get(name)
+                .is_some_and(|e| e.exposure.is_direct() || self.tool_visibility.is_tool_loaded(name))
+        })
+    }
+
+    /// 返回自上次真实 LLM 响应（或恢复会话末条历史节点）以来经过的闲置时长。
+    pub fn idle_elapsed(&self) -> Duration {
+        let local = self.last_activity_at.elapsed();
+        if self.restored_idle_secs > 0 {
+            local.saturating_add(Duration::from_secs(self.restored_idle_secs))
+        } else {
+            local
+        }
+    }
+
+    /// 刷新真实活动时间戳并清除恢复态闲置基线（在每次 LLM 响应结束与回合收尾时调用）。
+    pub fn touch_activity(&mut self) {
+        self.last_activity_at = Instant::now();
+        self.restored_idle_secs = 0;
     }
 
     /// 取消当前在途回合（如存在）。
@@ -144,4 +361,17 @@ impl BuiltinSession {
             let _ = turn.cancel_tx.send(true);
         }
     }
+}
+
+/// 根据恢复会话路径末条节点的持久化时间戳推导真实闲置秒数（新建空白会话返回 0）。
+fn infer_restored_idle_secs(tree: &SessionTree) -> u64 {
+    let path = tree.path_to_leaf();
+    let Some(last) = path.last() else {
+        return 0;
+    };
+    let Ok(dt) = chrono::DateTime::parse_from_rfc3339(&last.timestamp) else {
+        return 0;
+    };
+    let now = chrono::Utc::now().timestamp();
+    now.saturating_sub(dt.timestamp()).max(0) as u64
 }

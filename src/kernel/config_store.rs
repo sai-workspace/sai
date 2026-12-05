@@ -7,9 +7,12 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use super::ai::{ModelCost, ThinkingLevel, WireApi};
+use super::ai::{CacheRetention, ModelCost, ThinkingLevel, WireApi};
 use super::context_budget::deserialize_optional_context_tokens;
 use super::discovery::DiscoveredModel;
+use super::jev::JevConfig;
+use super::tools::exposure::ToolPolicyConfig;
+use super::tools::skill_policy::SkillPolicyConfig;
 
 /// `models.json` 根配置文档结构（兼容 pi 与 sai-agent 格式）。
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -25,6 +28,18 @@ pub struct ModelsFile {
     /// 按 `provider/model` 键保存的上下文窗口甜点上限覆盖（覆盖内置目录模型或未单独写入 providers 的模型）
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub context_limits: HashMap<String, u64>,
+    /// 可选根级默认 Prompt Cache 保留策略（`short` / `long` / `none`）
+    #[serde(default, alias = "cache_retention", skip_serializing_if = "Option::is_none")]
+    pub cache_retention: Option<CacheRetention>,
+    /// 可选 Jev System One 路由与权限审核配置
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jev: Option<JevConfig>,
+    /// 可选工具暴露策略与 Code Mode 配置
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<ToolPolicyConfig>,
+    /// 可选技能暴露与 Jev 路由策略配置（控制内置/外部及单技能的 index/name_only/jev_route/hidden）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills: Option<SkillPolicyConfig>,
     #[serde(default)]
     pub providers: HashMap<String, ProviderFileEntry>,
 }
@@ -41,6 +56,9 @@ pub struct ProviderFileEntry {
     pub api: Option<WireApi>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub headers: HashMap<String, String>,
+    /// 可选供应商级 Prompt Cache 保留策略覆盖
+    #[serde(default, alias = "cache_retention", skip_serializing_if = "Option::is_none")]
+    pub cache_retention: Option<CacheRetention>,
     #[serde(default)]
     pub models: Vec<ModelFileEntry>,
 }
@@ -77,6 +95,9 @@ pub struct ModelFileEntry {
     pub max_tokens: Option<u32>,
     #[serde(default)]
     pub cost: ModelCost,
+    /// 可选单模型级 Prompt Cache 保留策略覆盖
+    #[serde(default, alias = "cache_retention", skip_serializing_if = "Option::is_none")]
+    pub cache_retention: Option<CacheRetention>,
 }
 
 /// 供 `/connect` 预设列表展示的已配置供应商摘要。
@@ -91,8 +112,21 @@ pub struct ConfiguredProviderSummary {
 
 /// 读取并解析 `models.json`；文件不存在或损坏时返回 `None`。
 pub fn read_models_file(path: &Path) -> Option<ModelsFile> {
-    let text = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str::<ModelsFile>(&text).ok()
+    parse_models_file_strict(path).ok()
+}
+
+/// 严格读取并校验 `models.json`；当文件读取失败或 JSON 语法/字段不合法时返回明确中文错误信息。
+///
+/// 参数:
+/// - `path`: `models.json` 绝对路径
+///
+/// 返回:
+/// - 校验通过返回 `Ok(ModelsFile)`，否则返回包含文件路径与解析原因的 `Err(String)`
+pub fn parse_models_file_strict(path: &Path) -> std::result::Result<ModelsFile, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("读取配置文件 {} 失败: {e}", path.display()))?;
+    serde_json::from_str::<ModelsFile>(&text)
+        .map_err(|e| format!("解析配置文件 {} 失败: {e}", path.display()))
 }
 
 /// 列出 `models.json` 中已保存的全部自定义供应商摘要（按名称排序）。
@@ -202,6 +236,7 @@ pub fn upsert_provider_models(
                 context_limit: preserved_limit,
                 max_tokens: Some(m.max_tokens),
                 cost: m.cost,
+                cache_retention: None,
             }
         })
         .collect();
@@ -213,6 +248,7 @@ pub fn upsert_provider_models(
             api_key: api_key.filter(|k| !k.trim().is_empty()),
             api: Some(api),
             headers: existing_headers,
+            cache_retention: None,
             models: model_entries,
         },
     );

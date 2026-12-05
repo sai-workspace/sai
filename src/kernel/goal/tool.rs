@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::acp::{ThreadGoal, ThreadGoalStatus};
+use crate::kernel::tools::exposure::ToolSearchMeta;
 use crate::kernel::tools::{
     BoxFuture, KernelTool, ToolContext, ToolExecutionMode, ToolOutput, ToolRisk,
 };
@@ -99,6 +100,24 @@ impl KernelTool for GetGoalTool {
         ToolRisk::Read
     }
 
+    fn search_meta(&self) -> ToolSearchMeta {
+        ToolSearchMeta {
+            namespace: "goal",
+            keywords: &[
+                "goal",
+                "objective",
+                "budget",
+                "progress",
+                "status",
+                "autonomous",
+                "目标",
+                "长程目标",
+                "预算",
+                "进度",
+            ],
+        }
+    }
+
     fn title_for_args(&self, _args: &Value) -> String {
         "get_goal".into()
     }
@@ -166,6 +185,24 @@ impl KernelTool for CreateGoalTool {
 
     fn execution_mode(&self) -> ToolExecutionMode {
         ToolExecutionMode::Sequential
+    }
+
+    fn search_meta(&self) -> ToolSearchMeta {
+        ToolSearchMeta {
+            namespace: "goal",
+            keywords: &[
+                "goal",
+                "create_goal",
+                "objective",
+                "budget",
+                "autonomous",
+                "long-running",
+                "创建目标",
+                "设定目标",
+                "长程目标",
+                "预算",
+            ],
+        }
     }
 
     fn title_for_args(&self, args: &Value) -> String {
@@ -245,6 +282,24 @@ impl KernelTool for UpdateGoalTool {
 
     fn execution_mode(&self) -> ToolExecutionMode {
         ToolExecutionMode::Sequential
+    }
+
+    fn search_meta(&self) -> ToolSearchMeta {
+        ToolSearchMeta {
+            namespace: "goal",
+            keywords: &[
+                "goal",
+                "update_goal",
+                "complete",
+                "blocked",
+                "paused",
+                "status",
+                "更新目标",
+                "完成目标",
+                "暂停目标",
+                "目标阻塞",
+            ],
+        }
     }
 
     fn title_for_args(&self, args: &Value) -> String {

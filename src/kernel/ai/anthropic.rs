@@ -6,12 +6,14 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
+use crate::kernel::session::is_compaction_checkpoint_text;
+
 use super::openai_chat::parse_tool_args_lenient;
 use super::retry::{RetryPolicy, RetryResponse, send_with_retry};
 use super::sse::{SseEvent, SseReadOutcome, read_sse_stream};
 use super::{
     AssistantMessage, CacheRetention, ContentBlock, LlmContext, LlmMessage, LlmUsage, ModelSpec,
-    StopReason, StreamDelta, StreamOptions, ThinkingLevel,
+    OPAQUE_REASONING_ANTHROPIC_REDACTED, StopReason, StreamDelta, StreamOptions, ThinkingLevel,
 };
 
 enum ActiveBlock {
@@ -20,6 +22,7 @@ enum ActiveBlock {
         thinking: String,
         signature: String,
     },
+    RedactedThinking(String),
     ToolUse {
         id: String,
         name: String,
@@ -95,6 +98,10 @@ impl AnthropicAccumulator {
                             },
                         );
                     }
+                    "redacted_thinking" => {
+                        let data = cb["data"].as_str().unwrap_or("").to_string();
+                        self.blocks.insert(idx, ActiveBlock::RedactedThinking(data));
+                    }
                     "tool_use" => {
                         let id = cb["id"].as_str().unwrap_or("").to_string();
                         let name = cb["name"].as_str().unwrap_or("").to_string();
@@ -165,6 +172,26 @@ impl AnthropicAccumulator {
                     _ => {}
                 }
             }
+            "content_block_stop" => {
+                let idx = payload["index"].as_u64().unwrap_or(0) as usize;
+                if let Some(ActiveBlock::ToolUse { id, name, args_buf }) = self.blocks.get(&idx)
+                    && !name.is_empty()
+                    && let Some(tx) = delta_tx
+                {
+                    let parsed = if args_buf.trim().is_empty() {
+                        Some(json!({}))
+                    } else {
+                        serde_json::from_str::<Value>(args_buf).ok()
+                    };
+                    if let Some(arguments) = parsed {
+                        let _ = tx.send(StreamDelta::ToolCallReady {
+                            id: id.clone(),
+                            name: name.clone(),
+                            arguments,
+                        });
+                    }
+                }
+            }
             "message_delta" => {
                 if let Some(reason) = payload.pointer("/delta/stop_reason").and_then(Value::as_str)
                 {
@@ -216,11 +243,24 @@ impl AnthropicAccumulator {
                         signature: (!signature.is_empty()).then_some(signature),
                     });
                 }
+                ActiveBlock::RedactedThinking(data) => {
+                    if !data.is_empty() {
+                        content.push(ContentBlock::OpaqueReasoning {
+                            kind: OPAQUE_REASONING_ANTHROPIC_REDACTED.into(),
+                            id: None,
+                            data,
+                            summary: None,
+                        });
+                    }
+                }
                 ActiveBlock::ToolUse { id, name, args_buf } => {
+                    let raw_arguments = (!args_buf.is_empty()).then_some(args_buf);
+                    let arguments = parse_tool_args_lenient(raw_arguments.as_deref().unwrap_or(""));
                     content.push(ContentBlock::ToolCall {
                         id,
                         name,
-                        arguments: parse_tool_args_lenient(&args_buf),
+                        arguments,
+                        raw_arguments,
                     });
                 }
             }
@@ -284,6 +324,14 @@ pub fn build_request_body(
                                 "signature": sig,
                             }));
                         }
+                        ContentBlock::OpaqueReasoning { kind, data, .. }
+                            if kind == OPAQUE_REASONING_ANTHROPIC_REDACTED && !data.is_empty() =>
+                        {
+                            blocks.push(json!({
+                                "type": "redacted_thinking",
+                                "data": data,
+                            }));
+                        }
                         ContentBlock::Text { text } if !text.is_empty() => {
                             blocks.push(json!({ "type": "text", "text": text }));
                         }
@@ -291,6 +339,7 @@ pub fn build_request_body(
                             id,
                             name,
                             arguments,
+                            ..
                         } => {
                             blocks.push(json!({
                                 "type": "tool_use",
@@ -343,18 +392,21 @@ pub fn build_request_body(
         }
     }
 
-    // 为最后一条用户消息块附加 ephemeral cache_control 断点，提升多轮缓存命中率
+    // 分配至多 4 个缓存断点：存在压缩检查点时合并 tools+system 为 1 个断点以腾出检查点锚位，
+    // 并同时滚动锚定倒数第 2 条与最后 1 条 user 消息，防止 >20 块并行工具批次穿透回看窗口。
     let enable_cache = options.cache_retention != CacheRetention::None;
-    if enable_cache
-        && let Some(last_user) = api_messages
-            .iter_mut()
-            .rev()
-            .find(|m| m["role"].as_str() == Some("user"))
-        && let Some(arr) = last_user["content"].as_array_mut()
-        && let Some(last_block) = arr.last_mut()
-        && last_block.is_object()
-    {
-        last_block["cache_control"] = cache_control_value(options.cache_retention);
+    let checkpoint_block_idx = if enable_cache {
+        find_last_compaction_checkpoint_block(&api_messages)
+    } else {
+        None
+    };
+    let has_system = !context.system_prompt.trim().is_empty();
+    if enable_cache {
+        apply_anthropic_message_breakpoints(
+            &mut api_messages,
+            checkpoint_block_idx,
+            options.cache_retention,
+        );
     }
 
     let mut max_tokens = options.max_tokens.unwrap_or(model.max_tokens);
@@ -375,7 +427,7 @@ pub fn build_request_body(
         "messages": api_messages,
         "stream": true,
     });
-    if !context.system_prompt.trim().is_empty() {
+    if has_system {
         let mut sys_block = json!({
             "type": "text",
             "text": context.system_prompt,
@@ -405,7 +457,9 @@ pub fn build_request_body(
                 })
             })
             .collect();
-        if enable_cache && let Some(last_tool) = tools.last_mut() {
+        // 当存在压缩检查点且已有 system 断点时，tools 与 system 共享 system[0] 断点以确保全局 <= 4 断点
+        let mark_tools_bp = enable_cache && (checkpoint_block_idx.is_none() || !has_system);
+        if mark_tools_bp && let Some(last_tool) = tools.last_mut() {
             last_tool["cache_control"] = cache_control_value(options.cache_retention);
         }
         body["tools"] = Value::Array(tools);
@@ -478,6 +532,70 @@ fn cache_control_value(retention: CacheRetention) -> Value {
     match retention {
         CacheRetention::Long => json!({ "type": "ephemeral", "ttl": "1h" }),
         CacheRetention::Short | CacheRetention::None => json!({ "type": "ephemeral" }),
+    }
+}
+
+/// 在首条 `user` 消息中定位最后一个压缩检查点文本块索引（供增量检查点前缀锁定）。
+fn find_last_compaction_checkpoint_block(api_messages: &[Value]) -> Option<usize> {
+    let first = api_messages.first()?;
+    if first["role"].as_str() != Some("user") {
+        return None;
+    }
+    let arr = first["content"].as_array()?;
+    arr.iter().rposition(|blk| {
+        blk["type"].as_str() == Some("text")
+            && blk["text"]
+                .as_str()
+                .is_some_and(is_compaction_checkpoint_text)
+    })
+}
+
+/// 为 Anthropic `messages` 注入检查点锚点 + 倒数第 2 条/最后 1 条 `user` 滚动断点（全局保证不超 4 断点）。
+fn apply_anthropic_message_breakpoints(
+    api_messages: &mut [Value],
+    checkpoint_block_idx: Option<usize>,
+    retention: CacheRetention,
+) {
+    let cc = cache_control_value(retention);
+    let user_indices: Vec<usize> = api_messages
+        .iter()
+        .enumerate()
+        .filter_map(|(i, m)| (m["role"].as_str() == Some("user")).then_some(i))
+        .collect();
+    let last_user_idx = user_indices.last().copied();
+    let prev_user_idx = (user_indices.len() >= 2).then(|| user_indices[user_indices.len() - 2]);
+
+    // 1. 锚定活跃压缩检查点链尾块，增量压缩后该前缀保持 100% 缓存命中
+    if let Some(cp_blk_idx) = checkpoint_block_idx
+        && let Some(arr) = api_messages[0]["content"].as_array_mut()
+        && let Some(blk) = arr.get_mut(cp_blk_idx)
+        && blk.is_object()
+    {
+        blk["cache_control"] = cc.clone();
+    }
+
+    // 2. 锚定倒数第 2 条 user 消息尾块（避免单轮 >20 个工具结果块越过 Anthropic 20-block 回看上限）
+    if let Some(pu_idx) = prev_user_idx
+        && let Some(arr) = api_messages[pu_idx]["content"].as_array_mut()
+        && !arr.is_empty()
+    {
+        let last_pos = arr.len() - 1;
+        let same_as_checkpoint = pu_idx == 0 && checkpoint_block_idx == Some(last_pos);
+        if !same_as_checkpoint && arr[last_pos].is_object() {
+            arr[last_pos]["cache_control"] = cc.clone();
+        }
+    }
+
+    // 3. 锚定最后 1 条 user 消息尾块，覆盖当前整段活跃对话前缀
+    if let Some(lu_idx) = last_user_idx
+        && let Some(arr) = api_messages[lu_idx]["content"].as_array_mut()
+        && !arr.is_empty()
+    {
+        let last_pos = arr.len() - 1;
+        let same_as_checkpoint = lu_idx == 0 && checkpoint_block_idx == Some(last_pos);
+        if !same_as_checkpoint && arr[last_pos].is_object() {
+            arr[last_pos]["cache_control"] = cc;
+        }
     }
 }
 

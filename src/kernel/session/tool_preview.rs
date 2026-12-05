@@ -18,8 +18,9 @@ pub const MAX_PREVIEW_SCAN_LINES: usize = 8_000;
 /// JSON 浅层大纲解析字节上限（160 KiB）。
 pub const MAX_JSON_PREVIEW_BYTES: usize = 160 * 1024;
 
-/// 双水位图片卸载阈值（对齐 Weave v0.8.0：`>16 MiB` 或 `>24` 张触发，保留最新 `6` 张热图）。
+/// 双水位图片卸载阈值（对齐 Weave v0.8.0：`>16 MiB` 或 `>24` 张触发，保留最新 `6` 张且总字节回落至 `<= 8 MiB` 低水位防逐轮震荡）。
 pub const IMAGE_OFFLOAD_MAX_BYTES: usize = 16 * 1024 * 1024;
+pub const IMAGE_OFFLOAD_LOW_BYTES: usize = 8 * 1024 * 1024;
 pub const IMAGE_OFFLOAD_MAX_COUNT: usize = 24;
 pub const IMAGE_OFFLOAD_KEEP_RECENT: usize = 6;
 
@@ -550,11 +551,21 @@ pub fn plan_image_offload(
         return None;
     }
 
-    // 从尾向前保留最新 IMAGE_OFFLOAD_KEEP_RECENT 张图片，卸载更早的整批节点
+    // 1. 从尾向前按数量与低字节水位双重约束保留最新热图（至少保留最新 1 条图片节点），
+    //    确保卸载后剩余字节严格回落至 IMAGE_OFFLOAD_LOW_BYTES 以下，避免高分大图每新增 1 张就击穿前缀缓存
     let mut kept_images = 0usize;
+    let mut kept_bytes = 0usize;
     let mut keep_from_idx = image_entries.len();
-    for (idx, (_, cnt, _)) in image_entries.iter().enumerate().rev() {
+    for (idx, (_, cnt, bytes)) in image_entries.iter().enumerate().rev() {
+        let is_newest = idx + 1 == image_entries.len();
+        if !is_newest
+            && (kept_images >= IMAGE_OFFLOAD_KEEP_RECENT
+                || kept_bytes.saturating_add(*bytes) > IMAGE_OFFLOAD_LOW_BYTES)
+        {
+            break;
+        }
         kept_images += *cnt;
+        kept_bytes = kept_bytes.saturating_add(*bytes);
         keep_from_idx = idx;
         if kept_images >= IMAGE_OFFLOAD_KEEP_RECENT {
             break;

@@ -139,7 +139,9 @@ pub fn extract_constraint_ledger(entries: &[&SessionEntry]) -> DeterministicCons
             .collect::<Vec<_>>()
             .join("\n");
         let trimmed = raw.trim();
-        if trimmed.is_empty() || crate::kernel::goal::steering::is_internal_goal_context(trimmed) {
+        if trimmed.is_empty()
+            || crate::kernel::agent::runtime_context::is_internal_context_message(trimmed)
+        {
             continue;
         }
         let trusted = extract_trusted_user_prose(trimmed);
