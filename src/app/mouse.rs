@@ -104,6 +104,9 @@ impl App {
                     return true;
                 }
                 if let Some(sel) = &mut self.selection {
+                    if sel.head == (col, row) {
+                        return false;
+                    }
                     if (col, row) != sel.anchor {
                         self.dragging = true;
                     }
@@ -459,7 +462,9 @@ impl App {
                     self.open_config_picker("thought_level", "选择思考等级", PickerKind::Effort)
                 }
                 crate::ui::FooterChip::Mode => self.open_mode_picker(),
-                crate::ui::FooterChip::Queue => self.open_queue_picker(),
+                crate::ui::FooterChip::QueueMode | crate::ui::FooterChip::Queue => {
+                    self.open_queue_picker()
+                }
                 crate::ui::FooterChip::Goal => self.open_goal_panel(),
             }
             return;

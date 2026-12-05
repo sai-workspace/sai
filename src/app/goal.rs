@@ -43,9 +43,9 @@ impl GoalViewState {
         }
     }
 
-    /// 计算包含当前在途回合流逝在内的实时累计秒数（对齐 Codex `GoalStatusState::indicator`）。
-    pub fn live_time_used_seconds(&self, now: Instant, busy: bool) -> u64 {
-        if self.goal.status == ThreadGoalStatus::Active && busy {
+    /// 计算包含当前在途与活跃推进流逝在内的实时累计秒数（与内核 `GoalWallClockAccounting` 单调对齐）。
+    pub fn live_time_used_seconds(&self, now: Instant, _busy: bool) -> u64 {
+        if self.goal.status == ThreadGoalStatus::Active {
             let delta = now.saturating_duration_since(self.observed_at).as_secs();
             self.goal.time_used_seconds.saturating_add(delta)
         } else {
@@ -69,10 +69,10 @@ impl GoalViewState {
                 };
                 (format!("◎ Goal {usage}"), GoalBadgeTone::Active)
             }
-            ThreadGoalStatus::Paused => ("⏸ Goal paused".into(), GoalBadgeTone::Paused),
-            ThreadGoalStatus::Blocked => ("⚠ Goal stalled".into(), GoalBadgeTone::Warning),
+            ThreadGoalStatus::Paused => ("‖ Goal paused".into(), GoalBadgeTone::Paused),
+            ThreadGoalStatus::Blocked => ("△ Goal stalled".into(), GoalBadgeTone::Warning),
             ThreadGoalStatus::UsageLimited => {
-                ("⚠ Goal usage limited".into(), GoalBadgeTone::Warning)
+                ("△ Goal usage limited".into(), GoalBadgeTone::Warning)
             }
             ThreadGoalStatus::BudgetLimited => {
                 let text = match self.goal.token_budget {
@@ -271,9 +271,9 @@ impl App {
                 self.toast("已清空当前目标", false);
             }
             "edit" if rest.is_empty() && images.is_empty() => {
+                self.picker = None;
+                self.model_config_modal = None;
                 if let Some(state) = &self.current_goal {
-                    self.picker = None;
-                    self.model_config_modal = None;
                     self.goal_modal = Some(GoalModalState::edit_form(&state.goal));
                 } else {
                     self.goal_modal = Some(GoalModalState::new_form());

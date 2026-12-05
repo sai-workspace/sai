@@ -52,6 +52,22 @@ impl App {
                     .map(|o| o.option_id.clone());
                 self.answer_permission(opt_id);
             }
+            KeyCode::PageUp => {
+                let step = usize::from(self.last_hits.overlay.permission.detail_area.height)
+                    .saturating_sub(1)
+                    .max(3);
+                self.permission_detail_scroll = self.permission_detail_scroll.saturating_sub(step);
+            }
+            KeyCode::PageDown => {
+                let max_s = self.last_hits.overlay.permission.detail_max_scroll;
+                if max_s > 0 {
+                    let step = usize::from(self.last_hits.overlay.permission.detail_area.height)
+                        .saturating_sub(1)
+                        .max(3);
+                    self.permission_detail_scroll =
+                        self.permission_detail_scroll.saturating_add(step).min(max_s);
+                }
+            }
             KeyCode::Char(c) if ('1'..='9').contains(&c) => {
                 let idx = (c as usize) - ('1' as usize);
                 if let Some(opt) = req.options.get(idx) {
@@ -64,6 +80,7 @@ impl App {
     }
 
     pub(super) fn answer_permission(&mut self, option_id: Option<String>) {
+        self.permission_detail_scroll = 0;
         if let Some((req, _)) = self.permission.take()
             && let Some(client) = self.active_client()
         {

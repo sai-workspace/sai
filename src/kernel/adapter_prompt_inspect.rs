@@ -1,0 +1,188 @@
+//! 【内置内核】【系统提示词与工具定义检视导出】零副作用读取当前会话冻结（或首轮前实时预览）的
+//! 系统提示词、激活分支中的运行期上下文增量以及顶层直连/延迟工具 Schema，供 TUI `/system-prompt` 离屏阅读器展示。
+
+use std::path::Path;
+
+use crate::acp::{SystemPromptSnapshot, ToolDefinitionSnapshot};
+use crate::completion::discover_kernel_skills;
+
+use super::agent::BuiltinSession;
+use super::agent::loop_runner::LoopRuntime;
+use super::agent::prompt::load_configured_instruction_file;
+use super::agent::runtime_context::{
+    RuntimeContextBaseline, RuntimeToolGuides, capture_frozen_system_prompt_with_options,
+    diff_runtime_context_message_with_options, is_internal_context_message,
+};
+use super::ai::{ContentBlock, LlmMessage, ToolSchema};
+use super::session::estimate_fixed_prefix_tokens;
+
+/// 【内置内核】【导出系统提示词快照】以严格只读、零副作用方式收集当前会话实际载入的系统提示词与工具定义。
+/// 若会话尚未进入首轮对话，实时计算预览快照但不提前冻结或写入会话树，避免影响首轮前的配置修改。
+///
+/// 参数:
+/// - `session`: 目标会话只读引用
+/// - `runtime`: 内核共享运行时依赖
+///
+/// 返回:
+/// - 供 TUI 全屏离屏阅读器渲染的 `SystemPromptSnapshot`
+pub(super) fn build_system_prompt_snapshot(
+    session: &BuiltinSession,
+    runtime: &LoopRuntime,
+) -> SystemPromptSnapshot {
+    let direct_names = session.tool_router.direct_names();
+    let direct_schemas = session.tool_router.direct_schemas();
+    let instr_path = runtime.instruction_file();
+
+    // 1. 获取已冻结的系统提示词；首轮前则无副作用生成实时预览
+    let (frozen, frozen_prompt) = match &session.frozen_system_prompt {
+        Some(existing) => (true, existing.clone()),
+        None => (
+            false,
+            capture_frozen_system_prompt_with_options(
+                &session.cwd,
+                &direct_names,
+                instr_path.as_deref(),
+                &session.skill_policy,
+                session.jev_routing_enabled,
+            ),
+        ),
+    };
+
+    // 2. 汇总当前激活分支中的内部运行期增量消息；首轮前预演初始 `<runtime-context>`
+    let mut runtime_contexts = collect_branch_internal_contexts(session);
+    if runtime_contexts.is_empty() && !frozen {
+        let mut preview_baseline = RuntimeContextBaseline::default();
+        let tool_guides = RuntimeToolGuides {
+            history_recall_exposed: session.has_exposed_history_recall_tools(),
+            goal_tools_exposed: session.has_exposed_goal_tools(),
+        };
+        if let Some(msg) = diff_runtime_context_message_with_options(
+            &mut preview_baseline,
+            &frozen_prompt,
+            &session.cwd,
+            session.mode,
+            instr_path.as_deref(),
+            false,
+            &session.skill_policy,
+            session.jev_routing_enabled,
+            tool_guides,
+        ) && let Some(text) = extract_user_text(&msg)
+        {
+            runtime_contexts.push(format!("<!-- 首轮发送时将追加以下运行期上下文 -->\n{text}"));
+        }
+    }
+
+    // 3. 构造顶层直接暴露工具定义清单（严格保持发送给 LLM 的线序）
+    let direct_tools: Vec<ToolDefinitionSnapshot> = direct_schemas
+        .iter()
+        .map(|schema| {
+            let namespace = session.tool_router.tool_namespace(&schema.name).to_string();
+            build_tool_snapshot(schema, namespace, true, true)
+        })
+        .collect();
+
+    // 4. 构造延迟按需发现工具定义清单并标注当前会话解锁状态
+    let deferred_tools: Vec<ToolDefinitionSnapshot> = session
+        .tool_router
+        .deferred_entries()
+        .into_iter()
+        .map(|entry| {
+            let unlocked = session.tool_visibility.loaded_tools.contains(&entry.name);
+            build_tool_snapshot(&entry.schema, entry.namespace.to_string(), false, unlocked)
+        })
+        .collect();
+
+    // 5. 采集指令文件、Skills 暴露面统计与固定前缀 Token 估算
+    let instruction_file = instr_path.as_deref().map(|cfg_path| {
+        match load_configured_instruction_file(cfg_path, Path::new(&session.cwd)) {
+            Some((resolved, text)) => {
+                format!("{} ({} 字符)", resolved.display(), text.chars().count())
+            }
+            None => format!("{} (文件不存在或为空)", cfg_path.display()),
+        }
+    });
+    let all_skills = discover_kernel_skills(&session.cwd);
+    let counts = session
+        .skill_policy
+        .summarize_counts(&all_skills, session.jev_routing_enabled);
+    let skills_summary = format!(
+        "共 {} (索引 {} · 仅名 {} · Jev路由 {} · 隐藏 {})",
+        all_skills.len(),
+        counts.index,
+        counts.name_only,
+        counts.jev_route,
+        counts.hidden
+    );
+    let system_prompt_tokens = (frozen_prompt.text.len() as u64 / 4).max(1);
+    let direct_tools_tokens = if direct_schemas.is_empty() {
+        0
+    } else {
+        estimate_fixed_prefix_tokens("", &direct_schemas)
+    };
+
+    SystemPromptSnapshot {
+        session_id: session.tree.header.id.clone(),
+        model_label: session.model.full_key(),
+        api_protocol: session.model.api.as_str().to_string(),
+        execution_mode: session.mode.as_str().to_string(),
+        tool_mode: session.tool_router.mode().as_str().to_string(),
+        cwd: session.cwd.clone(),
+        frozen,
+        instruction_file,
+        system_prompt: frozen_prompt.text,
+        system_prompt_tokens,
+        direct_tools_tokens,
+        runtime_contexts,
+        direct_tools,
+        deferred_tools,
+        skills_summary,
+    }
+}
+
+fn build_tool_snapshot(
+    schema: &ToolSchema,
+    namespace: String,
+    direct: bool,
+    unlocked: bool,
+) -> ToolDefinitionSnapshot {
+    let compact_len = serde_json::to_string(&schema.parameters).map_or(2, |s| s.len());
+    let estimated_tokens =
+        ((schema.name.len() + schema.description.len() + compact_len + 32) as u64 / 4).max(1);
+    let parameters_json =
+        serde_json::to_string_pretty(&schema.parameters).unwrap_or_else(|_| "{}".to_string());
+    ToolDefinitionSnapshot {
+        name: schema.name.clone(),
+        namespace,
+        description: schema.description.clone(),
+        parameters_json,
+        estimated_tokens,
+        direct,
+        unlocked,
+    }
+}
+
+fn collect_branch_internal_contexts(session: &BuiltinSession) -> Vec<String> {
+    let built = session.tree.build_context();
+    built
+        .messages
+        .iter()
+        .filter_map(extract_user_text)
+        .filter(|text| is_internal_context_message(text))
+        .collect()
+}
+
+fn extract_user_text(msg: &LlmMessage) -> Option<String> {
+    let LlmMessage::User { content, .. } = msg else {
+        return None;
+    };
+    let mut parts = Vec::new();
+    for block in content {
+        if let ContentBlock::Text { text } = block {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                parts.push(trimmed);
+            }
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("\n"))
+}

@@ -18,20 +18,35 @@ mod mouse;
 mod mouse_overlay;
 mod picker;
 mod picker_info;
+mod prefs;
+pub mod prompt_viewer;
+#[cfg(test)]
+mod prompt_viewer_tests;
 mod queue;
 mod session_slot;
 mod sessions;
 #[cfg(test)]
 mod sessions_tests;
 mod wechat;
+mod wechat_audit;
+#[cfg(test)]
+mod wechat_audit_tests;
 mod wechat_commands;
+mod wechat_insights;
+#[cfg(test)]
+mod wechat_insights_tests;
 mod wechat_sessions;
 #[cfg(test)]
 mod wechat_tests;
 mod worker_batch;
+mod worker_commands;
+mod worker_convert;
+#[cfg(test)]
+mod worker_convert_tests;
 mod worker_events;
 mod worker_lifecycle;
 mod worker_reply;
+mod worker_topology;
 mod workers;
 #[cfg(test)]
 mod workers_orchestration_tests;
@@ -44,6 +59,8 @@ pub use connect::{ConnectEvent, ConnectModalState, ConnectPreset, ConnectStep};
 pub use elicitation::ElicitationState;
 pub use goal::{GoalBadgeTone, GoalModalState, GoalViewState};
 pub use model_config::{ModelConfigModalState, PendingModelFollowup};
+pub use prefs::UserPrefs;
+pub use prompt_viewer::PromptViewerState;
 pub use queue::{InFlightPrompt, QueuedMessage, QueuedMode};
 pub use session_slot::{
     SessionLiveStatus, SessionSlot, SidebarSessionItem, SidebarWorkerItem, WorkerMeta,
@@ -53,7 +70,6 @@ pub use wechat::{WechatLoginOverlay, WechatRuntime};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 use crate::acp::{
@@ -65,112 +81,22 @@ use crate::clipboard::LoadedImage;
 use crate::completion::{CompletionCache, CompletionMenu};
 use crate::input::InputEditor;
 use crate::paste::WindowsPasteState;
-use crate::theme::{self, ThemePreset};
+use crate::theme;
 use crate::transcript::Transcript;
 use crate::ui::overlay::PickerState;
 use crate::ui::rows::{MdCache, ToolLabelStyle};
 use crate::ui::{FrameHits, HoverTarget, TextSelection, ViewState};
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct UserPrefs {
-    #[serde(default = "default_theme_id")]
-    pub theme: String,
-    #[serde(default = "default_true")]
-    pub paint_bg: bool,
-    #[serde(default = "default_true")]
-    pub show_sidebar: bool,
-    #[serde(default)]
-    pub queued_mode: QueuedMode,
-    #[serde(default)]
-    pub tool_labels: ToolLabelStyle,
-    /// 是否将思考块默认收起为单行（默认 `false`，即展示末尾 3 行预览）
-    #[serde(default)]
-    pub thought_compact: bool,
-    /// 是否将待办清单（Todos）默认收起为单行（默认 `true`）
-    #[serde(default = "default_true")]
-    pub todos_compact: bool,
-    /// 持久化的模型思考等级偏好（如 `low` / `medium` / `high` / `xhigh`，新建/恢复会话及切换模型后自动恢复）
-    #[serde(default)]
-    pub thought_level: Option<String>,
-    #[serde(default)]
-    pub wechat_enabled: bool,
-    /// 可选显式指定的单个系统指令文件路径（不配置时默认不注入任何指令文件）
-    #[serde(default, alias = "instructionFile", skip_serializing_if = "Option::is_none")]
-    pub instruction_file: Option<String>,
-}
-
-fn default_theme_id() -> String {
-    ThemePreset::MiyuLavender.id().to_string()
-}
-
-fn default_true() -> bool {
-    true
-}
-
-impl Default for UserPrefs {
-    fn default() -> Self {
-        Self {
-            theme: default_theme_id(),
-            paint_bg: true,
-            show_sidebar: true,
-            queued_mode: QueuedMode::default(),
-            tool_labels: ToolLabelStyle::default(),
-            thought_compact: false,
-            todos_compact: true,
-            thought_level: None,
-            wechat_enabled: false,
-            instruction_file: None,
-        }
-    }
-}
-
-impl UserPrefs {
-    /// 读取用户偏好配置，缺失时依次兼容迁移旧版配置路径。
-    ///
-    /// 返回:
-    /// - 读取并解析成功返回对应 `UserPrefs`，否则返回默认偏好
-    pub fn load() -> Self {
-        // 1. 优先读取独立配置路径（$XDG_CONFIG_HOME/agy-tui/prefs.json 或 %APPDATA%\agy-tui\prefs.json）
-        if let Some(p) = crate::paths::prefs_path()
-            && let Ok(s) = std::fs::read_to_string(&p)
-            && let Ok(prefs) = serde_json::from_str::<Self>(&s)
-        {
-            return prefs;
-        }
-        // 2. 依次兼容读取旧版 litemiyu-acp 配置，并自动落盘迁移到新配置路径
-        for legacy in crate::paths::legacy_prefs_paths() {
-            if let Ok(s) = std::fs::read_to_string(&legacy)
-                && let Ok(prefs) = serde_json::from_str::<Self>(&s)
-            {
-                prefs.save();
-                return prefs;
-            }
-        }
-        Self::default()
-    }
-
-    pub fn save(&self) {
-        if cfg!(test) {
-            return;
-        }
-        if let Some(p) = crate::paths::prefs_path() {
-            if let Some(parent) = p.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            if let Ok(json) = serde_json::to_string_pretty(self) {
-                let _ = std::fs::write(p, json);
-            }
-        }
-    }
-}
+use crate::worker::worktree::WorktreeHandle;
 
 const LOCAL_COMMANDS: &[(&str, &str)] = &[
     ("connect", "接入模型供应商并自动拉取模型与上下文/思考变体"),
     ("acp", "切换主后端 (builtin / agy / codex / claude / 自定义命令)"),
+    ("worker", "会话与 Worker 双向转换 (/worker attach ... | /worker detach [target])"),
     ("goal", "长程自主目标管理 (/goal [目标 [--budget 500k]|edit|pause|resume|clear])"),
     ("model", "切换模型（自动联动配置思考等级；内置内核同步配置上下文窗口）"),
     ("effort", "切换思考等级 (low/medium/high/xhigh)"),
     ("context", "配置当前模型的上下文窗口甜点上限 (200k/300k/400k/500k/自定义/最大)"),
+    ("system-prompt", "在全屏离屏阅读器中查看当前系统提示词与工具定义"),
     ("mode", "切换执行模式 (default/accept-edits/yolo/plan)"),
     ("yolo", "开启 / 关闭 YOLO 全自动免审批执行模式"),
     ("plan", "开启 / 关闭 Plan 只读规划模式"),
@@ -207,6 +133,8 @@ pub struct App {
     pub active_backend_id: u64,
     /// 当前前台若正在查看 Worker 会话则携带其编排元数据
     pub active_worker: Option<WorkerMeta>,
+    /// 当前前台会话若绑定隔离 Git Worktree 则持有的工作树句柄（脱离 Worker 后保留）
+    pub active_worktree: Option<WorktreeHandle>,
     /// 多 ACP Worker 运行时管理器（独立后端池、控制通道环境与 `--wait` 等待者）
     pub workers: WorkerManager,
     pub transcript: Transcript,
@@ -255,7 +183,6 @@ pub struct App {
     pub mouse_toggle_pending: Option<bool>,
     pub external_editor_pending: bool,
     pub all_expanded: bool,
-    pub tick: usize,
     pub started_at: Instant,
     pub toast: Option<(String, bool, Instant)>,
     pub completion_cache: CompletionCache,
@@ -275,8 +202,11 @@ pub struct App {
     pub goal_modal: Option<GoalModalState>,
     pub connect_modal: Option<ConnectModalState>,
     pub connect_tx: Option<mpsc::UnboundedSender<ConnectEvent>>,
+    /// `/system-prompt` 全屏离屏系统提示词与工具定义阅读器状态
+    pub prompt_viewer: Option<PromptViewerState>,
     pub theme_preview_origin: Option<(String, bool)>,
     pub permission: Option<(PermissionRequest, usize)>,
+    pub permission_detail_scroll: usize,
     pub elicitation: Option<ElicitationState>,
     pub wechat: WechatRuntime,
     pub last_ctrl_c: Option<Instant>,
@@ -302,6 +232,7 @@ impl App {
             },
             active_backend_id: 0,
             active_worker: None,
+            active_worktree: None,
             workers: WorkerManager::default(),
             transcript: Transcript::new(),
             editor: InputEditor::new(),
@@ -351,7 +282,6 @@ impl App {
             mouse_toggle_pending: None,
             external_editor_pending: false,
             all_expanded: false,
-            tick: 0,
             started_at: Instant::now(),
             toast: None,
             completion_cache: CompletionCache::default(),
@@ -371,8 +301,10 @@ impl App {
             goal_modal: None,
             connect_modal: None,
             connect_tx: None,
+            prompt_viewer: None,
             theme_preview_origin: None,
             permission: None,
+            permission_detail_scroll: 0,
             elicitation: None,
             wechat: WechatRuntime::default(),
             last_ctrl_c: None,
@@ -390,15 +322,34 @@ impl App {
         self.toast = Some((msg.into(), is_error, Instant::now()));
     }
 
-    /// 判断当前会话是否存在正在运行的后台任务（供主循环驱动轻量刷新节拍）。
+    /// 判断当前会话是否存在正在运行的后台任务（供主循环驱动轻量 250ms 刷新节拍）。
     ///
     /// 返回:
-    /// - 有后台任务运行时返回 `true`
+    /// - 有后台任务、活跃子代理、运行中并行会话、前台配置中 Worker 或待处理编排时返回 `true`
     pub fn has_background_tasks(&self) -> bool {
+        let has_running_subagent = self.subagents.agents.iter().any(|agent| {
+            matches!(
+                agent.phase,
+                crate::subagent::Phase::Launching | crate::subagent::Phase::Running
+            )
+        });
+        let fg_worker_pending_cfg = self
+            .active_worker
+            .as_ref()
+            .is_some_and(|w| !w.closed && w.pending_config_acks > 0);
         self.background.has_running()
-            || (!self.connecting && self.subagents.watching())
+            || (!self.connecting && (self.subagents.watching() || has_running_subagent))
+            || fg_worker_pending_cfg
             || self.has_running_parallel_session()
             || self.workers.has_pending_orchestration()
+    }
+
+    /// 判断当前是否存在待用户回答的代理提问抽屉（供主循环驱动 32ms Ember 心跳动效）。
+    ///
+    /// 返回:
+    /// - 存在前台提问抽屉时返回 `true`
+    pub fn has_active_question(&self) -> bool {
+        self.elicitation.is_some()
     }
 
     /// 判断当前是否处于生成动效活跃态（包含前台回合与后台任务唤醒后的异步续答）。
@@ -409,7 +360,7 @@ impl App {
         self.busy || self.async_turn_last_event.is_some()
     }
 
-    /// 返回下一次应用内定时事件（Toast 过期或异步续答静默收尾）的剩余等待时长。
+    /// 返回下一次应用内定时事件（Toast 过期、异步续答静默收尾、Goal 秒表推进等）的剩余等待时长。
     ///
     /// 返回:
     /// - 有待触发定时器时返回 `Some(Duration)`，完全无定时需求时返回 `None`
@@ -428,6 +379,8 @@ impl App {
         if let Some(last_ev) = self.async_turn_last_event
             && !self.busy
             && !self.background.has_foreground_tool()
+            && self.elicitation.is_none()
+            && self.permission.is_none()
         {
             let limit = if self.async_turn_saw_usage {
                 Duration::from_millis(500)
@@ -435,6 +388,13 @@ impl App {
                 Duration::from_millis(1500)
             };
             consider(limit.saturating_sub(last_ev.elapsed()));
+        }
+        if let Some(gv) = &self.current_goal
+            && gv.goal.status == crate::acp::ThreadGoalStatus::Active
+        {
+            let elapsed_ms = gv.observed_at.elapsed().as_millis() as u64;
+            let rem_ms = 1000 - (elapsed_ms % 1000);
+            consider(Duration::from_millis(rem_ms.max(50)));
         }
         if let Some(bg_delay) = self.next_parallel_timer_delay() {
             consider(bg_delay);
@@ -462,10 +422,12 @@ impl App {
             self.toast = None;
             changed = true;
         }
-        // 2. 服务端异步续答无 PromptFinished，静默超时且无前台工具时自动收尾补全 ▣ 结束行
+        // 2. 服务端异步续答无 PromptFinished，静默超时且无前台工具/抽屉等待时自动收尾补全 ▣ 结束行
         if let Some(last_ev) = self.async_turn_last_event
             && !self.busy
             && !self.background.has_foreground_tool()
+            && self.elicitation.is_none()
+            && self.permission.is_none()
         {
             let idle_limit = if self.async_turn_saw_usage {
                 Duration::from_millis(500)
@@ -579,6 +541,10 @@ impl App {
     /// 返回:
     /// - 触发且未被本次 `Esc` 关闭时返回 `Some(CompletionMenu)`，否则返回 `None`
     pub fn active_completion_menu(&mut self) -> Option<CompletionMenu> {
+        if self.editor.is_empty() {
+            self.completion_dismissed_text = None;
+            return None;
+        }
         let full = self.editor.text().to_string();
         if let Some(dismissed) = &self.completion_dismissed_text {
             if dismissed == &full {
@@ -611,6 +577,10 @@ impl App {
     }
 
     pub fn render(&mut self, frame: &mut ratatui::Frame) {
+        if let Some(viewer) = &mut self.prompt_viewer {
+            let text_w = crate::ui::prompt_viewer::compute_text_width(frame.area());
+            viewer.ensure_rendered(text_w);
+        }
         let completion_menu = self.active_completion_menu();
         if let Some(menu) = &completion_menu {
             self.completion_selected = self
@@ -627,16 +597,28 @@ impl App {
             (at.elapsed() < Duration::from_secs(3)).then_some((m.as_str(), *err))
         });
         let permission = self.permission.as_ref().map(|(r, s)| (r, *s));
-        let active_pending_images: Vec<PendingImage> = self
+        let active_pending_images: Vec<&PendingImage> = self
             .pending_images
             .iter()
             .filter(|img| self.editor.text().contains(&img.label))
-            .cloned()
             .collect();
         let background_tasks = self.background.running_tasks();
-        let sidebar_workers = self.build_sidebar_workers();
-        let sidebar_sessions = self.build_sidebar_sessions();
-        let active_worker_header = self.active_worker_header_info();
+        let need_sidebar = self.show_sidebar && frame.area().width >= 115;
+        let sidebar_workers = if need_sidebar {
+            self.build_sidebar_workers()
+        } else {
+            Vec::new()
+        };
+        let sidebar_sessions = if need_sidebar {
+            self.build_sidebar_sessions()
+        } else {
+            Vec::new()
+        };
+        let active_worker_header = if need_sidebar {
+            self.active_worker_header_info()
+        } else {
+            None
+        };
         let parallel_count = self.parallel_session_count();
         let queued_head_preview = self.queued_messages.front().map(QueuedMessage::preview);
         let view = ViewState {
@@ -658,7 +640,6 @@ impl App {
             todo_bar_expanded: self.todo_bar_expanded,
             dragging_scrollbar: self.dragging_scrollbar,
             tool_labels: self.tool_labels,
-            tick: self.tick,
             started_at: self.started_at,
             toast,
             background_tasks: &background_tasks,
@@ -681,7 +662,9 @@ impl App {
             current_goal: self.current_goal.as_ref(),
             goal_modal: self.goal_modal.as_ref(),
             connect_modal: self.connect_modal.as_ref(),
+            prompt_viewer: self.prompt_viewer.as_ref(),
             permission,
+            permission_detail_scroll: self.permission_detail_scroll,
             elicitation: self.elicitation.as_ref(),
             wechat_login: self.wechat.login_overlay.as_ref(),
         };
@@ -697,6 +680,17 @@ impl App {
             self.scroll = self.scroll.min(max_s);
         }
         self.sidebar_scroll = self.sidebar_scroll.min(hits.sidebar.max_scroll);
+        self.permission_detail_scroll = self
+            .permission_detail_scroll
+            .min(hits.overlay.permission.detail_max_scroll);
+        if let Some(viewer) = &mut self.prompt_viewer {
+            viewer.visible_rows = hits.overlay.prompt_viewer.visible_rows.max(1);
+            viewer.max_scroll = hits.overlay.prompt_viewer.max_scroll;
+            if hits.overlay.prompt_viewer.text_width > 0 {
+                viewer.last_text_width = hits.overlay.prompt_viewer.text_width;
+            }
+            viewer.scroll = viewer.scroll.min(viewer.max_scroll);
+        }
         self.last_hits = hits;
     }
 

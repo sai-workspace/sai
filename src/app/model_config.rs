@@ -329,6 +329,7 @@ impl App {
             return;
         };
         self.picker = None;
+        self.goal_modal = None;
         self.model_config_modal = Some(ModelConfigModalState {
             model_label: self.model_label(),
             thinking_config_id: None,
@@ -369,6 +370,7 @@ impl App {
                 ModelConfigColumn::Context
             };
             self.picker = None;
+            self.goal_modal = None;
             self.model_config_modal = Some(ModelConfigModalState {
                 model_label: model_label.to_string(),
                 thinking_config_id,

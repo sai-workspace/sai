@@ -21,6 +21,9 @@ impl App {
     /// - `Some(redraw)` 表示事件已被浮层消费（`redraw` 指示是否需要重绘）
     /// - `None` 表示当前无活跃浮层拦截，交由主界面鼠标逻辑继续处理
     pub(super) fn handle_overlay_mouse(&mut self, mouse: MouseEvent) -> Option<bool> {
+        if self.prompt_viewer.is_some() {
+            return Some(self.handle_prompt_viewer_mouse(mouse));
+        }
         if self.wechat.login_overlay.is_some() {
             // 微信扫码模态层全量拦截鼠标事件，防止点击/拖拽/滚轮穿透到底层对话与侧栏
             let changed = self.selection.take().is_some() || self.hover != HoverTarget::None;
@@ -46,11 +49,11 @@ impl App {
             }
             return Some(changed);
         }
-        if self.model_config_modal.is_some() {
-            return Some(self.handle_model_config_mouse(mouse));
-        }
         if self.goal_modal.is_some() {
             return Some(self.handle_goal_modal_mouse(mouse));
+        }
+        if self.model_config_modal.is_some() {
+            return Some(self.handle_model_config_mouse(mouse));
         }
         if self.picker.is_some() {
             return Some(self.handle_picker_mouse(mouse));
@@ -217,9 +220,17 @@ impl App {
             .find(|(rect, _)| rect_contains(*rect, col, row))
             .map(|(_, a)| *a);
 
+        let in_detail = rect_contains(hits.detail_area, col, row);
+
         let redraw = match mouse.kind {
             MouseEventKind::ScrollUp => {
                 self.hover = HoverTarget::None;
+                if in_detail && hits.detail_max_scroll > 0 {
+                    let next = self.permission_detail_scroll.saturating_sub(2);
+                    let changed = next != self.permission_detail_scroll;
+                    self.permission_detail_scroll = next;
+                    return Some(changed);
+                }
                 if let Some((req, sel)) = &mut self.permission
                     && !req.options.is_empty()
                 {
@@ -231,6 +242,15 @@ impl App {
             }
             MouseEventKind::ScrollDown => {
                 self.hover = HoverTarget::None;
+                if in_detail && hits.detail_max_scroll > 0 {
+                    let next = self
+                        .permission_detail_scroll
+                        .saturating_add(2)
+                        .min(hits.detail_max_scroll);
+                    let changed = next != self.permission_detail_scroll;
+                    self.permission_detail_scroll = next;
+                    return Some(changed);
+                }
                 if let Some((req, sel)) = &mut self.permission
                     && !req.options.is_empty()
                 {
@@ -257,6 +277,11 @@ impl App {
                 hover_changed || sel_changed
             }
             MouseEventKind::Up(MouseButton::Left) => {
+                let cleared_drag = self.dragging
+                    || self.dragging_scrollbar
+                    || self.selection.take().is_some();
+                self.dragging = false;
+                self.dragging_scrollbar = false;
                 self.hover = HoverTarget::None;
                 if let Some(action) = footer_hit {
                     match action {
@@ -295,7 +320,7 @@ impl App {
                     self.answer_permission(opt_id);
                     return Some(true);
                 }
-                false
+                cleared_drag
             }
             _ => false,
         };
@@ -362,6 +387,11 @@ impl App {
                 hover_changed || sel_changed
             }
             MouseEventKind::Up(MouseButton::Left) => {
+                let cleared_drag = self.dragging
+                    || self.dragging_scrollbar
+                    || self.selection.take().is_some();
+                self.dragging = false;
+                self.dragging_scrollbar = false;
                 self.hover = HoverTarget::None;
                 if let Some(action) = footer_hit {
                     match action {
@@ -421,7 +451,7 @@ impl App {
                     self.toast("已在浏览器打开确认链接", false);
                     return Some(true);
                 }
-                false
+                cleared_drag
             }
             _ => false,
         };
@@ -512,13 +542,15 @@ impl App {
         let in_input = rect_contains(self.last_hits.input_area, col, row);
 
         if !in_menu {
-            if matches!(self.hover, HoverTarget::OverlayAction(_)) {
-                self.hover = HoverTarget::None;
-            }
             if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) && !in_input {
                 self.completion_dismissed_text = Some(self.editor.text().to_string());
                 self.completion_selected = 0;
+                if matches!(self.hover, HoverTarget::OverlayAction(_)) {
+                    self.hover = HoverTarget::None;
+                }
+                return Some(true);
             }
+            // 不在离开时提前吞掉 OverlayAction 悬停状态，交由 handle_mouse 统一 diff 确保清除后立刻重绘
             return None;
         }
 

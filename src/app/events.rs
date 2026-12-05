@@ -126,24 +126,58 @@ impl App {
                 if !session_id.is_empty() && stale {
                     return;
                 }
+                if self.active_worker.is_some()
+                    && let Some(slot_key) = self.active_slot_key()
+                {
+                    self.record_worker_update_telemetry(&slot_key, true, &update);
+                }
                 self.handle_session_update(update);
             }
             AcpEvent::PermissionRequested(req) => {
-                if let Some(fg_req) = self.route_background_permission(req) {
-                    self.permission = Some((fg_req, 0));
-                    self.sync_wechat_state();
-                    if let Some((req, _)) = &self.permission {
-                        self.notify_wechat_permission(req);
+                let is_fg = req.session_id.is_empty()
+                    || (self.active_backend_id == 0
+                        && self.transcript.session_id.as_deref() == Some(req.session_id.as_str()));
+                if is_fg {
+                    if self.active_worker.is_some()
+                        && let Some(slot_key) = self.active_slot_key()
+                    {
+                        self.on_worker_permission_requested(0, &slot_key, true, req);
+                        return;
                     }
+                } else if self
+                    .parallel_sessions
+                    .get(&req.session_id)
+                    .is_some_and(|s| s.worker.is_some())
+                {
+                    let slot_key = req.session_id.clone();
+                    self.on_worker_permission_requested(0, &slot_key, false, req);
+                    return;
+                }
+                if let Some(fg_req) = self.route_background_permission(req) {
+                    self.selection = None;
+                    self.dragging = false;
+                    self.dragging_scrollbar = false;
+                    let req_for_wechat = fg_req.clone();
+                    self.permission = Some((fg_req, 0));
+                    self.permission_detail_scroll = 0;
+                    self.notify_wechat_permission_for_slot(None, None, &req_for_wechat);
                 }
             }
             AcpEvent::ElicitationRequested(req) => {
                 if let Some(fg_req) = self.route_background_elicitation(req) {
+                    self.selection = None;
+                    self.dragging = false;
+                    self.dragging_scrollbar = false;
                     let pending_record =
                         crate::transcript::QuestionRecord::pending_from_request(&fg_req);
                     self.transcript.attach_pending_question(pending_record);
                     let state = super::ElicitationState::new(fg_req);
                     self.elicitation = Some(state);
+                    if let Some(w) = &mut self.active_worker {
+                        w.waiting_approval_since = Some(std::time::Instant::now());
+                        w.approval_alerted = false;
+                        w.current_action = Some("等待提问回复".into());
+                    }
                     self.sync_wechat_state();
                     if let Some(state) = &self.elicitation {
                         self.notify_wechat_elicitation(state);
@@ -158,13 +192,31 @@ impl App {
                 if self.route_background_prompt_finished(prompt_id, &stop_reason, usage.as_ref()) {
                     return;
                 }
+                let stop_for_worker = stop_reason.clone();
                 self.handle_prompt_finished(prompt_id, stop_reason, usage);
+                if self.active_backend_id == 0
+                    && !self.busy
+                    && self.active_worker.is_some()
+                    && let Some(slot_key) = self.active_slot_key()
+                {
+                    self.on_worker_turn_finished(&slot_key, &stop_for_worker, None);
+                    self.dispatch_background_queued_prompts();
+                }
             }
             AcpEvent::PromptRejected { prompt_id, message } => {
                 if self.route_background_prompt_rejected(prompt_id, &message) {
                     return;
                 }
+                let err_for_worker = message.clone();
                 self.handle_prompt_rejected(prompt_id, message);
+                if self.active_backend_id == 0
+                    && !self.busy
+                    && self.active_worker.is_some()
+                    && let Some(slot_key) = self.active_slot_key()
+                {
+                    self.on_worker_turn_finished(&slot_key, "rejected", Some(&err_for_worker));
+                    self.dispatch_background_queued_prompts();
+                }
             }
             AcpEvent::ConfigUpdated(opts) => {
                 if self.active_backend_id == 0 && !opts.is_empty() {
@@ -192,6 +244,20 @@ impl App {
                 self.sync_wechat_state();
                 self.on_wechat_config_updated();
             }
+            AcpEvent::HostConfigReloaded => {
+                if self.active_backend_id == 0 {
+                    self.reload_host_config_from_disk();
+                } else {
+                    self.completion_cache.invalidate();
+                }
+            }
+            AcpEvent::SystemPromptSnapshot(snapshot) => {
+                if self.active_backend_id == 0
+                    && self.transcript.session_id.as_deref() == Some(snapshot.session_id.as_str())
+                {
+                    self.open_system_prompt_viewer(snapshot);
+                }
+            }
             AcpEvent::Error(msg) => {
                 if self.active_backend_id == 0 {
                     self.connecting = false;
@@ -201,10 +267,22 @@ impl App {
                 self.on_wechat_acp_error(&msg);
             }
             AcpEvent::Disconnected(reason) => {
-                // 仅清理属于主后端（backend_id == 0）的槽位，保留独立运行的 Worker 后端
+                // 仅清理属于主后端（backend_id == 0）的槽位，保留独立运行的 Worker 后端；先唤醒挂起等待者
+                let mut lost_worker_ids: Vec<String> = self
+                    .parallel_sessions
+                    .values()
+                    .filter(|s| s.backend_id == 0)
+                    .filter_map(|s| s.worker.as_ref().map(|w| w.worker_id.clone()))
+                    .collect();
+                if self.active_backend_id == 0
+                    && let Some(w) = &self.active_worker
+                {
+                    lost_worker_ids.push(w.worker_id.clone());
+                }
                 self.parallel_sessions.retain(|_, s| s.backend_id != 0);
                 if self.active_backend_id == 0 {
                     self.connecting = false;
+                    self.active_worker = None;
                     self.in_flight_prompts.clear();
                     self.busy = false;
                     self.async_turn_last_event = None;
@@ -219,6 +297,17 @@ impl App {
                     self.subagents.clear();
                     self.todo_call_ids.clear();
                     self.transcript.push_notice(reason.clone(), true);
+                }
+                for wid in &lost_worker_ids {
+                    self.workers.resolve_waiters(
+                        wid,
+                        crate::worker::WorkerRpcResponse::Err {
+                            message: format!("Worker {wid} 宿主主后端断开连接: {reason}"),
+                        },
+                    );
+                }
+                if !lost_worker_ids.is_empty() {
+                    self.check_barrier_waiters();
                 }
                 self.toast(reason, true);
                 self.sync_wechat_state();
@@ -427,4 +516,53 @@ impl App {
         }
     }
 
+    /// 【配置热重载】【刷新前端宿主状态】响应内核 `reload_config` 事件，原地重新加载
+    /// `prefs.json`、自定义主题、微信桥接凭证与补全索引缓存。
+    pub(super) fn reload_host_config_from_disk(&mut self) {
+        if !cfg!(test) {
+            let prefs = super::UserPrefs::load();
+            self.apply_reloaded_user_prefs(prefs);
+        } else {
+            self.completion_cache.invalidate();
+        }
+        self.toast("已重载配置（models / prefs / themes）", false);
+    }
+
+    /// 将重新加载的 `UserPrefs` 应用到当前 TUI 宿主状态（不写回磁盘，便于单测独立验证）。
+    ///
+    /// 参数:
+    /// - `prefs`: 刚从 `prefs.json` 读取并解析完成的偏好快照
+    pub(crate) fn apply_reloaded_user_prefs(&mut self, prefs: super::UserPrefs) {
+        // 1. 热重载自定义主题目录并切换至目标主题与铺底色开关
+        crate::theme::init_by_id(&prefs.theme, prefs.paint_bg);
+
+        // 2. 同步侧边栏、排队模式、工具标签风格、思考/Todo 折叠与默认思考等级偏好
+        self.show_sidebar = prefs.show_sidebar;
+        self.queued_mode = prefs.queued_mode;
+        self.tool_labels = prefs.tool_labels;
+        self.apply_display_prefs(prefs.thought_compact, prefs.todos_compact);
+        self.preferred_thought_level = prefs.thought_level;
+        self.instruction_file = prefs.instruction_file;
+
+        // 3. 同步微信接入状态（已运行桥接时同步热刷登录凭证，开关变化时按需启停）
+        self.wechat.persisted_enabled = prefs.wechat_enabled;
+        if prefs.wechat_enabled {
+            if self.wechat.enabled {
+                if let Some(bridge) = &self.wechat.bridge {
+                    let _ = bridge.reload_account();
+                }
+            } else if self.wechat.event_tx.is_some() {
+                self.wechat.enabled = true;
+                self.start_wechat_bridge();
+            }
+        } else if self.wechat.enabled {
+            self.stop_wechat_bridge();
+            self.wechat.enabled = false;
+            self.wechat.state = crate::wechat::WechatBridgeState::Disabled;
+        }
+
+        // 4. 失效补全缓存以即时反映新增/修改的 SKILL.md 与工作区文件
+        self.completion_cache.invalidate();
+        self.sync_wechat_state();
+    }
 }

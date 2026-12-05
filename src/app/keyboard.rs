@@ -25,6 +25,13 @@ impl App {
             return;
         }
 
+        // -1. `/system-prompt` 全屏离屏阅读器独占捕获全部按键（q/Esc 返回主界面）
+        if self.prompt_viewer.is_some() {
+            self.windows_paste.reset();
+            self.handle_prompt_viewer_key(key);
+            return;
+        }
+
         // 0. 微信扫码登录浮层优先捕获按键（Esc 关闭 / R 刷新 / 验证码输入）
         if self.wechat.login_overlay.is_some() {
             self.windows_paste.reset();
@@ -39,21 +46,28 @@ impl App {
             return;
         }
 
-        // 0.6 `/context` 及切模型后联动的「思考等级 + 上下文窗口」弹窗捕获按键
-        if self.model_config_modal.is_some() {
-            self.windows_paste.reset();
-            self.handle_model_config_key(key);
-            return;
-        }
-
-        // 0.7 `/goal` 目标管理与编辑弹窗捕获按键
+        // 0.6 `/goal` 目标管理与编辑弹窗（与 ui::modals / mouse_overlay 保持严格一致的顶层优先级）
         if self.goal_modal.is_some() {
             self.windows_paste.reset();
             self.handle_goal_modal_key(key);
             return;
         }
 
-        // 1. 权限审批抽屉与代理提问表单优先
+        // 0.7 `/context` 及切模型后联动的「思考等级 + 上下文窗口」弹窗捕获按键
+        if self.model_config_modal.is_some() {
+            self.windows_paste.reset();
+            self.handle_model_config_key(key);
+            return;
+        }
+
+        // 1. 模态选择器（视觉与鼠标均位于底部抽屉之上，按键路由必须一致防止误操作隐藏抽屉）
+        if self.picker.is_some() {
+            self.windows_paste.reset();
+            self.handle_picker_key(key);
+            return;
+        }
+
+        // 2. 权限审批抽屉与代理提问表单
         if self.permission.is_some() {
             self.windows_paste.reset();
             self.handle_permission_key(key);
@@ -62,13 +76,6 @@ impl App {
         if self.elicitation.is_some() {
             self.windows_paste.reset();
             self.handle_elicitation_key(key);
-            return;
-        }
-
-        // 2. 模态选择器优先
-        if self.picker.is_some() {
-            self.windows_paste.reset();
-            self.handle_picker_key(key);
             return;
         }
 

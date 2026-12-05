@@ -149,8 +149,21 @@ impl App {
         // 1. 构建用户可见文本、图片标签与协议二进制载荷，并透明转译 #skill 引用
         let (display_text, chips, payloads) = Self::build_prompt_payloads(&msg);
         let prompt_text = if msg.text.contains('#') {
+            let is_builtin_backend = if self.active_backend_id == 0 {
+                self.primary_host.is_builtin
+            } else {
+                self.workers
+                    .clients
+                    .get(&self.active_backend_id)
+                    .is_some_and(crate::backend::BackendHandle::is_builtin)
+            };
             let skills = self.completion_cache.skills_for(&self.cwd);
-            crate::completion::rewrite_skill_mentions(&msg.text, skills, &self.available_commands)
+            crate::completion::rewrite_skill_mentions_for_backend(
+                &msg.text,
+                skills,
+                &self.available_commands,
+                is_builtin_backend,
+            )
         } else {
             msg.text.clone()
         };

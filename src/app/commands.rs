@@ -84,6 +84,10 @@ impl App {
                 }
                 true
             }
+            "worker" => {
+                self.handle_worker_command(arg);
+                true
+            }
             "model" => {
                 self.open_config_picker("model", "选择模型", PickerKind::Model);
                 true
@@ -94,6 +98,10 @@ impl App {
             }
             "context" | "ctx" => {
                 self.handle_context_command(arg);
+                true
+            }
+            "system-prompt" | "sysprompt" => {
+                self.handle_system_prompt_command();
                 true
             }
             "mode" => {
