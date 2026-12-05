@@ -3,6 +3,7 @@
 //! - `#`：跨 Agent 标准 Skills 目录（`SKILL.md`）与后端映射 Skills 模糊搜索
 //! - `@`：当前工作区文件轻量索引与路径模糊搜索
 
+mod builtin_skills;
 mod scan;
 
 use std::collections::HashSet;
@@ -15,6 +16,10 @@ const FILES_CACHE_TTL: Duration = Duration::from_secs(10);
 const SKILLS_CACHE_TTL: Duration = Duration::from_secs(30);
 const MAX_RESULTS: usize = 40;
 
+#[allow(unused_imports)]
+pub use builtin_skills::{
+    SAI_BUILTIN_URI_PREFIX, builtin_skill_entries, is_sai_builtin_uri, read_builtin_skill_by_uri,
+};
 pub use scan::discover_kernel_skills;
 use scan::{discover_skills_with_options, scan_workspace_files, score_file_path, score_skill};
 
@@ -47,7 +52,9 @@ pub struct CompletionItem {
     pub insert_text: String,
     /// 列表右侧辅助描述（命令说明 / Skill 描述 / 相对目录）
     pub description: String,
-    /// 是否使用主强调色渲染左侧标签（用于区分本地命令与远端命令）
+    /// 可选紧凑来源徽标（如 `[sai内置]`、`[项目]`、`[agy内置]`）
+    pub badge: Option<&'static str>,
+    /// 是否使用主强调色渲染左侧标签（用于区分本地命令与远端命令、以及 `sai` 内置技能与外部技能）
     pub accent_primary: bool,
     /// 原始命令名（仅 `Command` 模式用于 Enter 直达执行）
     pub command_name: Option<String>,
@@ -61,12 +68,83 @@ pub struct CompletionMenu {
     pub items: Vec<CompletionItem>,
 }
 
-/// 本地发现的单个 Skill 元数据。
+/// Skill 来源分类：严格区分 `sai` 内置技能与外部项目/用户/外部后端技能。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkillSource {
+    /// 随 `sai` 二进制内嵌发布的内置技能（虚拟路径 `builtin://sai/<name>/SKILL.md`）
+    SaiBuiltin,
+    /// 当前工作区目录扫描到的外部技能
+    Workspace,
+    /// 用户全局目录扫描到的外部技能
+    User,
+    /// 外部 `agy acp` 后端的内置技能目录
+    AgyBuiltin,
+}
+
+impl SkillSource {
+    /// 返回用于 Prompt XML、工具 JSON 与日志的标准来源标识字符串。
+    pub const fn tag(self) -> &'static str {
+        match self {
+            Self::SaiBuiltin => "sai-builtin",
+            Self::Workspace => "workspace",
+            Self::User => "user",
+            Self::AgyBuiltin => "agy-builtin",
+        }
+    }
+
+    /// 判断是否属于 `sai` 内置技能。
+    pub const fn is_sai_builtin(self) -> bool {
+        matches!(self, Self::SaiBuiltin)
+    }
+
+    /// 返回 `#` 补全菜单中用于区分来源的紧凑徽标文案。
+    pub const fn completion_badge(self) -> Option<&'static str> {
+        match self {
+            Self::SaiBuiltin => Some("[sai内置]"),
+            Self::Workspace => Some("[项目]"),
+            Self::AgyBuiltin => Some("[agy内置]"),
+            Self::User => None,
+        }
+    }
+}
+
+/// 本地或内置发现的单个 Skill 元数据。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkillEntry {
     pub name: String,
     pub description: String,
     pub path: PathBuf,
+    pub source: SkillSource,
+    /// 仅 `SkillSource::SaiBuiltin` 携带编译期内嵌原文，外部磁盘技能固定为 `None`
+    pub inline_content: Option<&'static str>,
+}
+
+impl SkillEntry {
+    /// 判断该技能是否属于 `sai` 内置技能。
+    pub const fn is_sai_builtin(&self) -> bool {
+        self.source.is_sai_builtin()
+    }
+
+    /// 返回标准来源标签（`sai-builtin` / `workspace` / `user` / `agy-builtin`）。
+    pub const fn source_tag(&self) -> &'static str {
+        self.source.tag()
+    }
+
+    /// 返回用于展示或索引的定位路径（内置技能返回 `builtin://sai/<name>/SKILL.md`）。
+    pub fn location_display(&self) -> String {
+        self.path.to_string_lossy().into_owned()
+    }
+
+    /// 读取该技能的完整 Markdown 原文（内置技能直接返回内嵌字符串，外部技能从磁盘读取）。
+    ///
+    /// 返回:
+    /// - 读取成功返回完整文档文本，磁盘异常返回 `io::Error`
+    pub fn read_content(&self) -> std::io::Result<String> {
+        if let Some(raw) = self.inline_content {
+            return Ok(raw.to_string());
+        }
+        std::fs::read_to_string(&self.path)
+    }
 }
 
 /// 工作区文件与 Skills 索引缓存，避免按键输入时反复触盘。
@@ -228,19 +306,41 @@ pub fn detect_trigger(full_text: &str, text_before_cursor: &str) -> Option<Compl
     None
 }
 
-/// 在发送给 ACP 后端前将 `#skill` 引用转译为后端原生可识别形式（保留正文展示给用户看原文）。
+/// 在发送给 ACP 后端前将 `#skill` 引用转译为后端原生可识别形式（默认按内置内核语义处理）。
 ///
 /// 参数:
 /// - `text`: 用户输入的展开后文本
-/// - `skills`: 当前工作区发现的本地 Skills 列表
+/// - `skills`: 当前工作区发现的技能列表（含 `sai` 内置与外部技能）
 /// - `remote_cmds`: ACP 后端广播的 `availableCommands` 列表
 ///
 /// 返回:
 /// - 供 `session/prompt` 发送的文本字符串
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn rewrite_skill_mentions(
     text: &str,
     skills: &[SkillEntry],
     remote_cmds: &[SlashCommandInfo],
+) -> String {
+    rewrite_skill_mentions_for_backend(text, skills, remote_cmds, true)
+}
+
+/// 按当前后端类型将 `#skill` 引用转译为可识别形式：
+/// - `sai` 内置技能：内置内核附带 `builtin://sai/<name>/SKILL.md` 指引；外部 ACP 后端直接内联正文确保可读；
+/// - 外部技能：后端已广播为斜杠命令的转为 `/<name>`，否则附带磁盘 `SKILL.md` 路径指引。
+///
+/// 参数:
+/// - `text`: 用户输入的展开后文本
+/// - `skills`: 当前工作区发现的技能列表
+/// - `remote_cmds`: ACP 后端广播的 `availableCommands` 列表
+/// - `is_builtin_backend`: 当前会话是否运行在 `sai` 内置内核上
+///
+/// 返回:
+/// - 供 `session/prompt` 发送的文本字符串
+pub fn rewrite_skill_mentions_for_backend(
+    text: &str,
+    skills: &[SkillEntry],
+    remote_cmds: &[SlashCommandInfo],
+    is_builtin_backend: bool,
 ) -> String {
     if !text.contains('#') {
         return text.to_string();
@@ -258,7 +358,7 @@ pub fn rewrite_skill_mentions(
     let mut local_only_refs: Vec<&SkillEntry> = Vec::new();
     let mut seen_local = HashSet::new();
 
-    // 1. 逐词扫描独立 `#<name>`：后端已广播为斜杠命令的转为 `/<name>`，仅本地存在的附带 SKILL.md 路径指引
+    // 1. 逐词扫描独立 `#<name>`：外部后端斜杠技能转 `/<name>`，`sai` 内置与仅本地技能附带结构化引用
     let bytes = text.as_bytes();
     let mut i = 0usize;
     let mut prev_is_space_or_start = true;
@@ -283,24 +383,24 @@ pub fn rewrite_skill_mentions(
                     .chars()
                     .next()
                     .is_some_and(|c| c.is_whitespace() || matches!(c, ',' | '，' | '。' | ':' | '：'));
-            if !raw_name.is_empty() && followed_by_boundary {
-                if remote_set.contains(&lower) && skill_map.contains_key(&lower) {
+            if !raw_name.is_empty() && followed_by_boundary
+                && let Some(entry) = skill_map.get(&lower)
+            {
+                if !entry.is_sai_builtin() && remote_set.contains(&lower) {
                     out.push('/');
                     out.push_str(raw_name);
                     i = name_end;
                     prev_is_space_or_start = false;
                     continue;
                 }
-                if let Some(entry) = skill_map.get(&lower) {
-                    out.push('#');
-                    out.push_str(raw_name);
-                    if seen_local.insert(lower) {
-                        local_only_refs.push(*entry);
-                    }
-                    i = name_end;
-                    prev_is_space_or_start = false;
-                    continue;
+                out.push('#');
+                out.push_str(raw_name);
+                if seen_local.insert(lower) {
+                    local_only_refs.push(*entry);
                 }
+                i = name_end;
+                prev_is_space_or_start = false;
+                continue;
             }
         }
         out.push(ch);
@@ -308,15 +408,31 @@ pub fn rewrite_skill_mentions(
         i += ch_len;
     }
 
-    // 2. 若引用了仅存在于本地目录、未被当前 ACP 后端广播的 Skill，追加其 SKILL.md 路径供后端读取
+    // 2. 追加引用说明：sai 内置技能与外部技能分别使用独立标记，外部后端场景自动内联内置技能全文
     if !local_only_refs.is_empty() {
         out.push_str("\n\n");
         for entry in local_only_refs {
-            out.push_str(&format!(
-                "[Skill {}: {}]\n",
-                entry.name,
-                entry.path.display()
-            ));
+            if entry.is_sai_builtin() {
+                if is_builtin_backend {
+                    out.push_str(&format!(
+                        "[Sai Builtin Skill {}: {} (read via `skills_read` or `read`)]\n",
+                        entry.name,
+                        entry.location_display()
+                    ));
+                } else if let Some(body) = entry.inline_content {
+                    out.push_str(&format!(
+                        "<sai-builtin-skill name=\"{}\">\n{}\n</sai-builtin-skill>\n",
+                        entry.name,
+                        body.trim()
+                    ));
+                }
+            } else {
+                out.push_str(&format!(
+                    "[Skill {}: {}]\n",
+                    entry.name,
+                    entry.path.display()
+                ));
+            }
         }
         while out.ends_with('\n') {
             out.pop();
@@ -367,6 +483,7 @@ fn build_command_items(
                     label: format!("/{name}"),
                     insert_text: format!("/{name} "),
                     description: desc.to_string(),
+                    badge: None,
                     accent_primary: true,
                     command_name: Some(name.to_string()),
                 },
@@ -387,6 +504,7 @@ fn build_command_items(
                     label: format!("/{}", cmd.name),
                     insert_text: format!("/{} ", cmd.name),
                     description: cmd.description.clone(),
+                    badge: None,
                     accent_primary: false,
                     command_name: Some(cmd.name.clone()),
                 },
@@ -399,7 +517,7 @@ fn build_command_items(
     scored.into_iter().map(|(_, item)| item).collect()
 }
 
-/// 构造 `#` Skills 搜索候选项，按模糊匹配度排序。
+/// 构造 `#` Skills 搜索候选项：将 `sai` 内置技能与外部技能按独立徽标、主强调色与分组权重清晰区分。
 fn build_skill_items(
     query: &str,
     skills: &[SkillEntry],
@@ -409,7 +527,8 @@ fn build_skill_items(
         .iter()
         .map(|c| (c.name.to_ascii_lowercase(), c.description.as_str()))
         .collect();
-    let mut scored: Vec<(i32, CompletionItem)> = Vec::new();
+    let empty_query = query.trim().is_empty();
+    let mut scored: Vec<(i32, bool, CompletionItem)> = Vec::new();
     for skill in skills {
         let lower_name = skill.name.to_ascii_lowercase();
         let in_remote = remote_desc.contains_key(&lower_name);
@@ -424,23 +543,37 @@ fn build_skill_items(
         };
         let score = score_skill(&skill.name, &desc, query);
         if let Some(sc) = score {
+            let is_builtin = skill.is_sai_builtin();
+            let boost = if is_builtin && empty_query {
+                500
+            } else if !is_builtin && in_remote {
+                5
+            } else {
+                0
+            };
             scored.push((
-                sc + if in_remote { 5 } else { 0 },
+                sc + boost,
+                is_builtin,
                 CompletionItem {
                     label: format!("#{}", skill.name),
                     insert_text: format!("#{} ", skill.name),
                     description: desc,
-                    accent_primary: in_remote,
+                    badge: skill.source.completion_badge(),
+                    accent_primary: is_builtin,
                     command_name: None,
                 },
             ));
         }
     }
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.label.cmp(&b.1.label)));
+    scored.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| a.2.label.cmp(&b.2.label))
+    });
     scored
         .into_iter()
         .take(MAX_RESULTS)
-        .map(|(_, item)| item)
+        .map(|(_, _, item)| item)
         .collect()
 }
 
@@ -469,6 +602,7 @@ fn build_file_items(query: &str, files: &[String]) -> Vec<CompletionItem> {
                 label: format!("@{file_name}"),
                 insert_text,
                 description: parent_dir,
+                badge: None,
                 accent_primary: true,
                 command_name: None,
             }
@@ -484,139 +618,4 @@ fn split_file_label(rel_path: &str) -> (&str, String) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn detects_command_skill_and_file_triggers_without_email_or_url_false_positives() {
-        assert_eq!(
-            detect_trigger("/mod", "/mod"),
-            Some(CompletionTrigger {
-                kind: CompletionKind::Command,
-                query: "mod".into(),
-                replace_start: 0,
-            })
-        );
-        assert_eq!(
-            detect_trigger("请用 #code-re", "请用 #code-re"),
-            Some(CompletionTrigger {
-                kind: CompletionKind::Skill,
-                query: "code-re".into(),
-                replace_start: "请用 ".len(),
-            })
-        );
-        assert_eq!(
-            detect_trigger("看看 @src/ma 吧", "看看 @src/ma"),
-            Some(CompletionTrigger {
-                kind: CompletionKind::File,
-                query: "src/ma".into(),
-                replace_start: "看看 ".len(),
-            })
-        );
-        // 邮箱和 URL 锚点不能误触发
-        assert_eq!(detect_trigger("foo@bar.com", "foo@bar.com"), None);
-        assert_eq!(detect_trigger("https://a.io#top", "https://a.io#top"), None);
-    }
-
-    #[test]
-    fn separates_skills_from_slash_commands_and_rewrites_mentions_for_backend() {
-        let skills = vec![
-            SkillEntry {
-                name: "code-review".into(),
-                description: "Review changes".into(),
-                path: PathBuf::from("/skills/code-review/SKILL.md"),
-            },
-            SkillEntry {
-                name: "local-only".into(),
-                description: "Local helper".into(),
-                path: PathBuf::from("/skills/local-only/SKILL.md"),
-            },
-        ];
-        let remote_cmds = vec![
-            SlashCommandInfo {
-                name: "compact".into(),
-                description: "Compact context".into(),
-            },
-            SlashCommandInfo {
-                name: "code-review".into(),
-                description: "Review changes".into(),
-            },
-        ];
-
-        // 1. `/` 命令列表应过滤掉已归入 `#` 的 code-review，保留 compact 与本地命令
-        let cmds = build_command_items("", &[("model", "切换模型")], &remote_cmds, &skills);
-        assert!(cmds.iter().any(|c| c.label == "/model"));
-        assert!(cmds.iter().any(|c| c.label == "/compact"));
-        assert!(!cmds.iter().any(|c| c.label == "/code-review"));
-
-        // 2. `#` 列表包含 code-review 与 local-only
-        let skill_items = build_skill_items("rev", &skills, &remote_cmds);
-        assert_eq!(skill_items.len(), 1);
-        assert_eq!(skill_items[0].label, "#code-review");
-        assert_eq!(skill_items[0].insert_text, "#code-review ");
-
-        // 3. 发送转译：后端广播过的转 `/code-review`，仅本地存在的附带 SKILL.md 路径
-        let rewritten = rewrite_skill_mentions(
-            "#code-review 检查一下 并结合 #local-only",
-            &skills,
-            &remote_cmds,
-        );
-        assert!(rewritten.starts_with("/code-review 检查一下"));
-        assert!(rewritten.contains("[Skill local-only: /skills/local-only/SKILL.md]"));
-    }
-
-    #[test]
-    fn scans_skills_and_fuzzy_matches_workspace_files() {
-        let root = std::env::temp_dir().join(format!(
-            "agy_tui_completion_test_{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join(".agents/skills/my-skill")).unwrap();
-        std::fs::create_dir_all(root.join("src/ui")).unwrap();
-        std::fs::create_dir_all(root.join("target/debug")).unwrap();
-        std::fs::write(
-            root.join(".agents/skills/my-skill/SKILL.md"),
-            "---\nname: my-skill\ndescription: \"Demo skill for test\"\n---\n# Body\n",
-        )
-        .unwrap();
-        std::fs::write(root.join("src/main.rs"), "fn main() {}").unwrap();
-        std::fs::write(root.join("src/ui/sidebar.rs"), "").unwrap();
-        std::fs::write(root.join("target/debug/ignored.rs"), "").unwrap();
-
-        let found_skills = scan::discover_skills_in_roots(&[root.join(".agents/skills")]);
-        assert_eq!(found_skills.len(), 1);
-        assert_eq!(found_skills[0].name, "my-skill");
-        assert_eq!(found_skills[0].description, "Demo skill for test");
-
-        let files = scan_workspace_files(root.to_str().unwrap());
-        assert!(files.iter().any(|f| f == "src/main.rs"));
-        assert!(files.iter().any(|f| f == "src/ui/sidebar.rs"));
-        assert!(!files.iter().any(|f| f.starts_with("target/")));
-
-        let hits = build_file_items("sbar", &files);
-        assert_eq!(hits[0].insert_text, "@src/ui/sidebar.rs ");
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn kernel_skill_roots_exclude_antigravity_cli_builtin_dir() {
-        let cwd = std::path::Path::new("/tmp/project");
-        let home = std::path::Path::new("/home/tester");
-
-        let kernel_roots = scan::skill_search_roots(cwd, Some(home), false);
-        assert!(
-            !kernel_roots
-                .iter()
-                .any(|p| p.to_string_lossy().contains("antigravity-cli/builtin/skills")),
-            "内置内核不得扫描 antigravity-cli 内置 skills 目录"
-        );
-        assert!(kernel_roots.contains(&home.join(".gemini/skills")));
-
-        let agy_roots = scan::skill_search_roots(cwd, Some(home), true);
-        assert!(
-            agy_roots.contains(&home.join(".gemini/antigravity-cli/builtin/skills")),
-            "外部 agy 后端应保留 antigravity-cli 内置 skills 目录"
-        );
-    }
-}
+mod tests;

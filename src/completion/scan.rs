@@ -4,7 +4,8 @@ use std::collections::{HashSet, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use super::SkillEntry;
+use super::builtin_skills::builtin_skill_entries;
+use super::{SkillEntry, SkillSource};
 
 const MAX_INDEXED_FILES: usize = 4000;
 const MAX_SCAN_DEPTH: usize = 8;
@@ -50,79 +51,118 @@ pub fn discover_kernel_skills(cwd: &str) -> Vec<SkillEntry> {
     discover_skills_with_options(cwd, false)
 }
 
-/// 按选项扫描项目级与用户级 Skills 目录。
+/// 按选项发现全部技能：先注入 `sai` 内置技能（防外部同名覆盖），再扫描项目级与用户级外部目录。
 ///
 /// 参数:
 /// - `cwd`: 当前工作区目录
 /// - `include_agy_builtin`: 为 `true` 时额外包含 `~/.gemini/antigravity-cli/builtin/skills`
 ///
 /// 返回:
-/// - 去重后的 `SkillEntry` 列表
+/// - 去重后的 `SkillEntry` 列表（`SaiBuiltin` 位于前部并带有独立 `SkillSource` 标记）
 pub fn discover_skills_with_options(cwd: &str, include_agy_builtin: bool) -> Vec<SkillEntry> {
+    // 1. 先登记全部 sai 内置技能，防止外部磁盘目录同名技能劫持或覆盖内置技能
+    let mut out = builtin_skill_entries();
+    let mut seen: HashSet<String> = out
+        .iter()
+        .map(|s| s.name.to_ascii_lowercase())
+        .collect();
+
+    // 2. 按优先级扫描外部工作区、用户全局及可选 agy 内置目录
     let home = std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
         .filter(|s| !s.is_empty())
         .map(PathBuf::from);
-    let roots = skill_search_roots(Path::new(cwd), home.as_deref(), include_agy_builtin);
-    discover_skills_in_roots(&roots)
+    let roots = tagged_skill_search_roots(Path::new(cwd), home.as_deref(), include_agy_builtin);
+    for (root, source) in &roots {
+        collect_skills_from_dir(root, *source, &mut seen, &mut out);
+    }
+    out
 }
 
-pub(super) fn skill_search_roots(
+pub(super) fn tagged_skill_search_roots(
     cwd_path: &Path,
     home: Option<&Path>,
     include_agy_builtin: bool,
-) -> Vec<PathBuf> {
-    let mut roots: Vec<PathBuf> = Vec::new();
+) -> Vec<(PathBuf, SkillSource)> {
+    let mut roots: Vec<(PathBuf, SkillSource)> = Vec::new();
     for rel in [".agents/skills", ".claude/skills", ".gemini/skills"] {
-        roots.push(cwd_path.join(rel));
+        roots.push((cwd_path.join(rel), SkillSource::Workspace));
     }
     if let Some(home) = home {
         for rel in [".agents/skills", ".claude/skills", ".gemini/skills"] {
-            roots.push(home.join(rel));
+            roots.push((home.join(rel), SkillSource::User));
         }
         if include_agy_builtin {
-            roots.push(home.join(".gemini/antigravity-cli/builtin/skills"));
+            roots.push((
+                home.join(".gemini/antigravity-cli/builtin/skills"),
+                SkillSource::AgyBuiltin,
+            ));
         }
     }
     roots
 }
 
+#[cfg(test)]
+pub(super) fn skill_search_roots(
+    cwd_path: &Path,
+    home: Option<&Path>,
+    include_agy_builtin: bool,
+) -> Vec<PathBuf> {
+    tagged_skill_search_roots(cwd_path, home, include_agy_builtin)
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect()
+}
+
+#[cfg(test)]
 pub(super) fn discover_skills_in_roots(roots: &[PathBuf]) -> Vec<SkillEntry> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     for root in roots {
-        let Ok(entries) = std::fs::read_dir(root) else {
-            continue;
-        };
-        let mut children: Vec<PathBuf> = entries
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-            .collect();
-        children.sort();
-        for dir in children {
-            let skill_md = dir.join("SKILL.md");
-            if !skill_md.is_file() {
-                continue;
-            }
-            let fallback_name = dir
-                .file_name()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let (name, description) = parse_skill_frontmatter(&skill_md, &fallback_name);
-            if name.is_empty() {
-                continue;
-            }
-            let key = name.to_ascii_lowercase();
-            if seen.insert(key) {
-                out.push(SkillEntry {
-                    name,
-                    description,
-                    path: skill_md,
-                });
-            }
-        }
+        collect_skills_from_dir(root, SkillSource::Workspace, &mut seen, &mut out);
     }
     out
+}
+
+/// 扫描单个磁盘 Skills 根目录并按指定 `SkillSource` 追加未重复条目。
+fn collect_skills_from_dir(
+    root: &Path,
+    source: SkillSource,
+    seen: &mut HashSet<String>,
+    out: &mut Vec<SkillEntry>,
+) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    let mut children: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .collect();
+    children.sort();
+    for dir in children {
+        let skill_md = dir.join("SKILL.md");
+        if !skill_md.is_file() {
+            continue;
+        }
+        let fallback_name = dir
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let (name, description) = parse_skill_frontmatter(&skill_md, &fallback_name);
+        if name.is_empty() {
+            continue;
+        }
+        let key = name.to_ascii_lowercase();
+        if seen.insert(key) {
+            out.push(SkillEntry {
+                name,
+                description,
+                path: skill_md,
+                source,
+                inline_content: None,
+            });
+        }
+    }
 }
 
 /// 读取 `SKILL.md` 头部最多 4KB 并解析 YAML frontmatter 中的 `name` 与 `description`。
@@ -132,7 +172,19 @@ fn parse_skill_frontmatter(path: &Path, fallback_name: &str) -> (String, String)
     };
     let mut buf = String::new();
     let _ = file.take(4096).read_to_string(&mut buf);
-    let trimmed = buf.trim_start_matches('\u{feff}');
+    parse_skill_frontmatter_str(&buf, fallback_name)
+}
+
+/// 从 `SKILL.md` 原文字符串解析 YAML frontmatter 中的 `name` 与 `description`（供磁盘与内嵌技能共用）。
+///
+/// 参数:
+/// - `raw`: `SKILL.md` 原文（或其头部片段）
+/// - `fallback_name`: frontmatter 未声明 `name` 时的默认名称
+///
+/// 返回:
+/// - `(name, description)` 元组
+pub(super) fn parse_skill_frontmatter_str(raw: &str, fallback_name: &str) -> (String, String) {
+    let trimmed = raw.trim_start_matches('\u{feff}');
     let Some(rest) = trimmed
         .strip_prefix("---\n")
         .or_else(|| trimmed.strip_prefix("---\r\n"))
