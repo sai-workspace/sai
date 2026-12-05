@@ -186,21 +186,51 @@ pub fn detect_protocol() -> ImageProtocol {
     if let Some(proto) = test_override::get() {
         return proto;
     }
-    if let Some(caps) = PROBED.get() {
-        if caps.kitty == Some(true) {
-            return ImageProtocol::Kitty;
+    #[cfg(not(test))]
+    {
+        static CACHED_ENV_PROTO: OnceLock<ImageProtocol> = OnceLock::new();
+        if let Some(caps) = PROBED.get() {
+            if caps.kitty == Some(true) {
+                return ImageProtocol::Kitty;
+            }
         }
+        let env_proto = *CACHED_ENV_PROTO.get_or_init(detect_protocol_from_env);
+        if env_proto != ImageProtocol::Halfblock {
+            return env_proto;
+        }
+        if let Some(caps) = PROBED.get() {
+            if caps.sixel == Some(true) {
+                return ImageProtocol::Sixel;
+            }
+        }
+        return ImageProtocol::Halfblock;
     }
+    #[cfg(test)]
+    {
+        if let Some(caps) = PROBED.get() {
+            if caps.kitty == Some(true) {
+                return ImageProtocol::Kitty;
+            }
+        }
+        let env_proto = detect_protocol_from_env();
+        if env_proto != ImageProtocol::Halfblock {
+            return env_proto;
+        }
+        if let Some(caps) = PROBED.get() {
+            if caps.sixel == Some(true) {
+                return ImageProtocol::Sixel;
+            }
+        }
+        ImageProtocol::Halfblock
+    }
+}
+
+fn detect_protocol_from_env() -> ImageProtocol {
     if known_kitty_graphics_env() {
         return ImageProtocol::Kitty;
     }
     if supports_iterm_inline_image() {
         return ImageProtocol::Iterm;
-    }
-    if let Some(caps) = PROBED.get() {
-        if caps.sixel == Some(true) {
-            return ImageProtocol::Sixel;
-        }
     }
     if supports_sixel_env() {
         return ImageProtocol::Sixel;

@@ -36,19 +36,44 @@ fn is_unsafe_multiline_char(ch: char) -> bool {
     ch != '\n' && is_unsafe_cell_char(ch)
 }
 
+/// 判断字节切片是否可能包含危险控制字符或零宽/变体排版字符（精确到 UTF-8 第二字节，跳过安全盒线与中文标点）。
+#[inline]
+fn bytes_may_contain_unsafe(bytes: &[u8], allow_newline: bool) -> bool {
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b < 0x20 {
+            if !(allow_newline && b == b'\n') {
+                return true;
+            }
+        } else if b == 0x7f {
+            return true;
+        } else if b == 0xc2 && i + 1 < bytes.len() {
+            let b1 = bytes[i + 1];
+            if (0x80..=0x9f).contains(&b1) || b1 == 0xad {
+                return true;
+            }
+        } else if b == 0xe2 && i + 1 < bytes.len() {
+            let b1 = bytes[i + 1];
+            if b1 == 0x80 || b1 == 0x81 {
+                return true;
+            }
+        } else if b == 0xef && i + 1 < bytes.len() {
+            let b1 = bytes[i + 1];
+            if b1 == 0xb8 || b1 == 0xbb {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
 /// 快速检测字符串是否包含需要清洗的回车、制表、ESC、C0/DEL/C1 或零宽/变体排版字符。
 #[inline]
 fn needs_multiline_sanitize(text: &str) -> bool {
-    for &b in text.as_bytes() {
-        if (b < 0x20 && b != b'\n') || b == 0x7f {
-            return true;
-        }
-        // UTF-8 中 U+0080..=U+00AD 以 0xC2 开头，U+200B..=U+2069 以 0xE2 开头，U+FE0E/FE0F/FEFF 以 0xEF 开头
-        if b == 0xc2 || b == 0xe2 || b == 0xef {
-            return text.chars().any(is_unsafe_multiline_char);
-        }
-    }
-    false
+    bytes_may_contain_unsafe(text.as_bytes(), true)
+        && text.chars().any(is_unsafe_multiline_char)
 }
 
 /// 剥离常见 7-bit 与 8-bit C1 ANSI/VT 终端转义序列（CSI / OSC / DCS / SOS / PM / APC / 双字节 ESC）。
@@ -329,11 +354,13 @@ pub fn sanitize_buffer(buf: &mut Buffer) {
             continue;
         }
         let sym = cell.symbol();
-        let has_unsafe = sym
-            .as_bytes()
-            .iter()
-            .any(|&b| b < 0x20 || b == 0x7f || b == 0xc2 || b == 0xe2 || b == 0xef)
-            && sym.chars().any(is_unsafe_cell_char);
+        let bytes = sym.as_bytes();
+        // 单字节可打印 ASCII 快路径，覆盖绝大多数空白与英文字符格
+        if bytes.len() == 1 && (0x20..0x7f).contains(&bytes[0]) {
+            continue;
+        }
+        let has_unsafe =
+            bytes_may_contain_unsafe(bytes, false) && sym.chars().any(is_unsafe_cell_char);
         if has_unsafe {
             let cleaned: String = sym
                 .chars()
