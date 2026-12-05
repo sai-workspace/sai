@@ -6,8 +6,8 @@ use crate::worker::artifacts::{
     WorkerTimelineEvent, WorkerTurnArtifactMeta, append_timeline_event, format_compact_reply,
     save_turn_artifact,
 };
-use crate::worker::worktree::collect_git_diff_summary;
-use crate::worker::{WorkerRpcResponse, WorkerSummary, parse_worker_slot_key, worker_slot_key};
+use crate::worker::worktree::{WorktreeHandle, collect_git_diff_summary};
+use crate::worker::{WorkerRpcResponse, WorkerSummary, parse_worker_slot_key};
 
 use super::acp_pool::PendingCallbackEntry;
 use super::session_slot::{
@@ -30,9 +30,9 @@ impl App {
     ) {
         let lower_stop = stop_reason.trim().to_ascii_lowercase();
         if matches!(lower_stop.as_str(), "cancelled" | "canceled") {
-            if let Some(wid) = parse_worker_slot_key(slot_key) {
+            if let Some(wid) = self.slot_worker_id(slot_key) {
                 self.workers.resolve_waiters(
-                    wid,
+                    &wid,
                     WorkerRpcResponse::Err {
                         message: format!("Worker {wid} 本轮任务已中断"),
                     },
@@ -57,20 +57,22 @@ impl App {
         let extracted = if is_fg {
             let text = last_turn_assistant_text(&self.transcript);
             let model_label = self.model_label();
+            let wt = self.active_worktree.as_ref();
             let Some(w) = self.active_worker.as_mut() else {
                 return;
             };
-            finalize_worker_meta(w, text, model_label, &exit_reason, error_msg)
+            finalize_worker_meta(w, wt, text, model_label, &exit_reason, error_msg)
         } else {
             let Some(slot) = self.parallel_sessions.get_mut(slot_key) else {
                 return;
             };
             let text = last_turn_assistant_text(&slot.transcript);
             let model_label = slot.model_label();
+            let wt = slot.worktree.as_ref();
             let Some(w) = slot.worker.as_mut() else {
                 return;
             };
-            finalize_worker_meta(w, text, model_label, &exit_reason, error_msg)
+            finalize_worker_meta(w, wt, text, model_label, &exit_reason, error_msg)
         };
 
         let body = if let Some(err) = error_msg {
@@ -235,16 +237,16 @@ impl App {
         if let Some(raw) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
             return raw.to_string();
         }
-        // 1. 在所有非 Worker 会话中查找正在执行命令类工具的会话，唯一命中即精准归属
+        // 1. 在所有共享主后端（backend_id == 0）会话中查找正在执行命令类工具的会话，唯一命中即精准归属
         let mut active_exec: Vec<String> = Vec::new();
-        if self.active_worker.is_none()
+        if self.active_backend_id == 0
             && has_active_command_tool(&self.transcript)
-            && let Some(sid) = &self.transcript.session_id
+            && let Some(key) = self.active_slot_key()
         {
-            active_exec.push(sid.clone());
+            active_exec.push(key);
         }
         for (key, slot) in &self.parallel_sessions {
-            if slot.worker.is_none() && has_active_command_tool(&slot.transcript) {
+            if slot.backend_id == 0 && has_active_command_tool(&slot.transcript) {
                 active_exec.push(key.clone());
             }
         }
@@ -256,26 +258,30 @@ impl App {
             return key;
         }
         self.parallel_sessions
-            .keys()
-            .find(|k| parse_worker_slot_key(k).is_none())
-            .cloned()
+            .iter()
+            .find(|(_, s)| s.worker.is_none())
+            .map(|(k, _)| k.clone())
             .unwrap_or_default()
     }
 
-    /// 按 `worker_id` 或名称查找对应槽位键（覆盖前台与后台并行池）。
+    /// 按 `worker_id`、名称或槽位键查找对应槽位键（覆盖前台与后台并行池）。
     pub(super) fn find_worker_slot_key(&self, target: &str) -> Option<String> {
         let needle = target.trim();
         if needle.is_empty() {
             return None;
         }
         if let Some(w) = &self.active_worker
-            && (w.worker_id.eq_ignore_ascii_case(needle) || w.name.eq_ignore_ascii_case(needle))
+            && (w.worker_id.eq_ignore_ascii_case(needle)
+                || w.name.eq_ignore_ascii_case(needle)
+                || w.slot_key.eq_ignore_ascii_case(needle))
         {
-            return Some(worker_slot_key(&w.worker_id));
+            return Some(w.slot_key.clone());
         }
         for (key, slot) in &self.parallel_sessions {
             if let Some(w) = &slot.worker
-                && (w.worker_id.eq_ignore_ascii_case(needle) || w.name.eq_ignore_ascii_case(needle))
+                && (w.worker_id.eq_ignore_ascii_case(needle)
+                    || w.name.eq_ignore_ascii_case(needle)
+                    || key.eq_ignore_ascii_case(needle))
             {
                 return Some(key.clone());
             }
@@ -286,7 +292,7 @@ impl App {
     pub(super) fn all_worker_slot_keys(&self) -> Vec<String> {
         let mut keys = Vec::new();
         if let Some(w) = &self.active_worker {
-            keys.push(worker_slot_key(&w.worker_id));
+            keys.push(w.slot_key.clone());
         }
         for (key, slot) in &self.parallel_sessions {
             if slot.worker.is_some() {
@@ -330,6 +336,7 @@ impl App {
             };
             return Some(build_summary_from_meta(
                 w,
+                self.active_worktree.as_ref(),
                 status,
                 self.model_label(),
                 self.cwd.clone(),
@@ -346,6 +353,7 @@ impl App {
         };
         Some(build_summary_from_meta(
             w,
+            slot.worktree.as_ref(),
             status,
             slot.model_label(),
             slot.cwd.clone(),
@@ -375,7 +383,7 @@ impl App {
                 .turn_started_at
                 .map(|t| t.elapsed().as_secs())
                 .or_else(|| w.last_duration_ms.map(|ms| ms / 1000));
-            let key = worker_slot_key(&w.worker_id);
+            let key = w.slot_key.clone();
             items.push((
                 sidebar_worker_rank(status, w.closed, has_error),
                 w.worker_id.clone(),
@@ -454,7 +462,9 @@ impl App {
     /// 返回前台若正在查看 Worker 时的顶部提示元信息 `(name, acp_label, parent_short_id, closed)`。
     pub fn active_worker_header_info(&self) -> Option<(String, String, String, bool)> {
         let w = self.active_worker.as_ref()?;
-        let parent_short = if let Some(pwid) = parse_worker_slot_key(&w.parent_session_id) {
+        let parent_short = if let Some(pwid) = self.slot_worker_id(&w.parent_session_id) {
+            pwid
+        } else if let Some(pwid) = parse_worker_slot_key(&w.parent_session_id) {
             pwid.to_string()
         } else if w.parent_session_id.is_empty() {
             "-".into()
@@ -485,6 +495,7 @@ struct FinishedTurnSnapshot {
 
 fn finalize_worker_meta(
     w: &mut super::session_slot::WorkerMeta,
+    worktree: Option<&WorktreeHandle>,
     reply_text: Option<String>,
     model_label: String,
     exit_reason: &str,
@@ -508,7 +519,7 @@ fn finalize_worker_meta(
             w.last_reply = Some(t.clone());
         }
     }
-    if let Some(wt) = &w.worktree {
+    if let Some(wt) = worktree {
         let diff = collect_git_diff_summary(wt);
         w.changed_files = diff.changed_files;
         w.diff_stat = diff.diff_stat;
@@ -521,7 +532,7 @@ fn finalize_worker_meta(
         model_label,
         role: w.role.clone(),
         group: w.group.clone(),
-        worktree_branch: w.worktree.as_ref().map(|h| h.branch.clone()),
+        worktree_branch: worktree.map(|h| h.branch.clone()),
         oneshot: w.oneshot,
         turn: w.turns_completed,
         duration_ms,
@@ -534,6 +545,7 @@ fn finalize_worker_meta(
 
 fn build_summary_from_meta(
     w: &super::session_slot::WorkerMeta,
+    worktree: Option<&WorktreeHandle>,
     status: &str,
     model: String,
     cwd: String,
@@ -561,11 +573,8 @@ fn build_summary_from_meta(
         role: w.role.clone(),
         group: w.group.clone(),
         scope: w.scope.clone(),
-        worktree_branch: w.worktree.as_ref().map(|h| h.branch.clone()),
-        worktree_path: w
-            .worktree
-            .as_ref()
-            .map(|h| h.worktree_path.to_string_lossy().into_owned()),
+        worktree_branch: worktree.map(|h| h.branch.clone()),
+        worktree_path: worktree.map(|h| h.worktree_path.to_string_lossy().into_owned()),
         timeout_secs: w.timeout_secs,
         duration_ms,
         tool_calls_count: w.tool_calls_count,

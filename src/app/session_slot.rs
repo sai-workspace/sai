@@ -53,10 +53,12 @@ impl SessionLiveStatus {
     }
 }
 
-/// 由 `agy-tui worker spawn` 创建的 Worker 会话专属元数据。
+/// 由 `agy-tui worker spawn` 创建或通过 `attach` 纳管的 Worker 会话专属元数据。
 #[derive(Debug, Clone)]
 pub struct WorkerMeta {
     pub worker_id: String,
+    /// 该 Worker 在 `parallel_sessions` / 前台中的稳定槽位键（派生 Worker 为 `worker:<id>`，纳管普通会话沿用原 `session_id`）
+    pub slot_key: String,
     pub name: String,
     pub parent_session_id: String,
     pub acp_label: String,
@@ -69,7 +71,6 @@ pub struct WorkerMeta {
     pub requested_mode: Option<String>,
     pub permission_policy: WorkerPermissionPolicy,
     pub timeout_secs: Option<u64>,
-    pub worktree: Option<WorktreeHandle>,
     pub oneshot: bool,
     pub depth: usize,
     /// 等待 `SetConfigOption` 返回的确认计数，归零后自动派发待发指令
@@ -135,6 +136,8 @@ pub struct SessionSlot {
     pub backend_id: u64,
     /// 若该槽位为 Worker 会话则携带其编排元数据
     pub worker: Option<WorkerMeta>,
+    /// 若该会话绑定隔离 Git Worktree 则持有的工作树句柄（脱离 Worker 后保留）
+    pub worktree: Option<WorktreeHandle>,
     pub cwd: String,
     pub transcript: Transcript,
     pub editor: InputEditor,

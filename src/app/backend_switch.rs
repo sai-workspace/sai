@@ -250,6 +250,7 @@ impl App {
         // 5. 重置前台主会话进入建连握手态，等待新后端返回 Initialized + SessionReady
         self.active_backend_id = 0;
         self.active_worker = None;
+        self.active_worktree = None;
         self.connecting = true;
         self.busy = false;
         self.in_flight_prompts.clear();
@@ -306,6 +307,7 @@ impl App {
             if self.active_backend_id != 0 {
                 self.active_backend_id = 0;
                 self.active_worker = None;
+                self.active_worktree = None;
             }
             if let (Some(client), Some(sid)) = (self.client.as_ref(), self.transcript.session_id.clone()) {
                 client.send(AcpCommand::SetConfigOption {

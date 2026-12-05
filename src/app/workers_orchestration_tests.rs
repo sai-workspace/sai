@@ -55,6 +55,7 @@ fn inject_worker(
     }
     let meta = WorkerMeta {
         worker_id: wid.clone(),
+        slot_key: slot_key.clone(),
         name: name.to_string(),
         parent_session_id: parent_sid.to_string(),
         acp_label: "agy".into(),
@@ -67,7 +68,6 @@ fn inject_worker(
         requested_mode: None,
         permission_policy: permission,
         timeout_secs,
-        worktree: None,
         oneshot: false,
         depth: 1,
         pending_config_acks: 0,
@@ -93,6 +93,7 @@ fn inject_worker(
         session_id: String::new(),
         backend_id: bid,
         worker: Some(meta),
+        worktree: None,
         cwd: "/repo".into(),
         transcript,
         editor: InputEditor::new(),
@@ -395,6 +396,7 @@ fn readonly_scope_timeout_and_artifact_externalization_work_end_to_end() {
                 name: "Allow".into(),
                 kind: "allow_once".into(),
             }],
+            audit_escalation: None,
         }),
     );
     assert!(matches!(
@@ -419,6 +421,7 @@ fn readonly_scope_timeout_and_artifact_externalization_work_end_to_end() {
                 name: "Allow".into(),
                 kind: "allow_once".into(),
             }],
+            audit_escalation: None,
         }),
     );
     assert!(matches!(
@@ -583,6 +586,7 @@ fn sidebar_pins_blocked_and_errored_workers_and_supports_alt_hotkeys() {
             kind: "execute".into(),
             raw_input: None,
             options: vec![],
+            audit_escalation: None,
         }),
     );
 

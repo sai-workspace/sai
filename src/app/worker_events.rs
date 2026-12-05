@@ -7,7 +7,7 @@ use crate::acp::{
     AcpCommand, AcpEvent, ConfigOption, ModeInfo, PermissionRequest, SessionUpdate,
 };
 use crate::worker::policy::{PermissionDecision, evaluate_permission};
-use crate::worker::{WorkerPermissionPolicy, WorkerRpcResponse, parse_worker_slot_key};
+use crate::worker::{WorkerPermissionPolicy, WorkerRpcResponse};
 
 use super::App;
 
@@ -23,6 +23,13 @@ impl App {
         };
         let is_fg = self.active_backend_id == backend_id
             && self.active_slot_key().as_deref() == Some(slot_key.as_str());
+        let is_worker = if is_fg {
+            self.active_worker.is_some()
+        } else {
+            self.parallel_sessions
+                .get(&slot_key)
+                .is_some_and(|s| s.worker.is_some())
+        };
 
         match ev {
             AcpEvent::Initialized { .. } => {
@@ -58,7 +65,9 @@ impl App {
             }
             AcpEvent::SessionsListed(_) => {}
             AcpEvent::Update { update, .. } => {
-                self.record_worker_update_telemetry(&slot_key, is_fg, &update);
+                if is_worker {
+                    self.record_worker_update_telemetry(&slot_key, is_fg, &update);
+                }
                 if is_fg {
                     self.handle_session_update(update);
                 } else if let Some(slot) = self.parallel_sessions.get_mut(&slot_key) {
@@ -66,25 +75,67 @@ impl App {
                 }
             }
             AcpEvent::PermissionRequested(req) => {
-                self.on_worker_permission_requested(backend_id, &slot_key, is_fg, req);
+                if is_worker {
+                    self.on_worker_permission_requested(backend_id, &slot_key, is_fg, req);
+                } else {
+                    let req_for_wechat = req.clone();
+                    if is_fg {
+                        self.selection = None;
+                        self.dragging = false;
+                        self.dragging_scrollbar = false;
+                        self.permission = Some((req, 0));
+                        self.permission_detail_scroll = 0;
+                        self.notify_wechat_permission_for_slot(None, None, &req_for_wechat);
+                    } else if let Some(slot) = self.parallel_sessions.get_mut(&slot_key) {
+                        let title = slot.display_title();
+                        slot.permission = Some((req, 0));
+                        slot.last_activity_at = Instant::now();
+                        self.toast(
+                            format!("后台会话「{title}」等待权限确认（点击右侧切换）"),
+                            false,
+                        );
+                        self.notify_wechat_permission_for_slot(
+                            Some(&slot_key),
+                            Some(&format!("后台会话「{title}」")),
+                            &req_for_wechat,
+                        );
+                    }
+                }
             }
             AcpEvent::ElicitationRequested(req) => {
+                let pending_record = crate::transcript::QuestionRecord::pending_from_request(&req);
                 if is_fg {
+                    self.selection = None;
+                    self.dragging = false;
+                    self.dragging_scrollbar = false;
+                    self.transcript.attach_pending_question(pending_record);
                     self.elicitation = Some(super::ElicitationState::new(req));
                     if let Some(w) = &mut self.active_worker {
                         w.waiting_approval_since = Some(Instant::now());
                         w.approval_alerted = false;
                         w.current_action = Some("等待提问回复".into());
+                    } else {
+                        self.sync_wechat_state();
+                        if let Some(state) = &self.elicitation {
+                            self.notify_wechat_elicitation(state);
+                        }
                     }
                 } else if let Some(slot) = self.parallel_sessions.get_mut(&slot_key) {
                     let name = slot.display_title();
+                    slot.transcript.attach_pending_question(pending_record);
                     slot.elicitation = Some(super::ElicitationState::new(req));
+                    slot.last_activity_at = Instant::now();
                     if let Some(w) = &mut slot.worker {
                         w.waiting_approval_since = Some(Instant::now());
                         w.approval_alerted = false;
                         w.current_action = Some("等待提问回复".into());
+                        self.toast(format!("Worker [{name}] 等待提问回复，点击右侧栏处理"), false);
+                    } else {
+                        self.toast(
+                            format!("后台会话「{name}」等待提问回复（点击右侧切换）"),
+                            false,
+                        );
                     }
-                    self.toast(format!("Worker [{name}] 等待提问回复，点击右侧栏处理"), false);
                 }
             }
             AcpEvent::PromptFinished {
@@ -94,23 +145,56 @@ impl App {
             } => {
                 if is_fg {
                     self.handle_prompt_finished(prompt_id, stop_reason.clone(), usage);
-                } else if let Some(slot) = self.parallel_sessions.get_mut(&slot_key) {
-                    let _ = slot.finish_prompt(prompt_id, &stop_reason, usage.as_ref());
+                    if is_worker && !self.busy {
+                        self.on_worker_turn_finished(&slot_key, &stop_reason, None);
+                    }
+                } else if let Some((title, still_busy, next_msg)) =
+                    self.parallel_sessions.get_mut(&slot_key).map(|slot| {
+                        let next = slot.finish_prompt(prompt_id, &stop_reason, usage.as_ref());
+                        (slot.display_title(), slot.busy, next)
+                    })
+                {
+                    if is_worker && !still_busy {
+                        self.on_worker_turn_finished(&slot_key, &stop_reason, None);
+                    }
+                    if let Some(msg) = next_msg {
+                        let can_dispatch = self
+                            .parallel_sessions
+                            .get(&slot_key)
+                            .is_some_and(|s| s.worker.as_ref().is_none_or(|w| !w.closed));
+                        if can_dispatch {
+                            self.dispatch_background_prompt(&slot_key, msg);
+                        }
+                    } else if !is_worker && !still_busy && stop_reason != "cancelled" {
+                        self.toast(format!("后台会话「{title}」已完成回复"), false);
+                    }
                 }
-                self.on_worker_turn_finished(&slot_key, &stop_reason, None);
                 self.dispatch_background_queued_prompts();
             }
             AcpEvent::PromptRejected { prompt_id, message } => {
+                let mut still_busy = false;
                 if is_fg {
                     self.handle_prompt_rejected(prompt_id, message.clone());
+                    still_busy = self.busy;
                 } else if let Some(slot) = self.parallel_sessions.get_mut(&slot_key) {
                     slot.reject_prompt(prompt_id, message.clone());
+                    still_busy = slot.busy;
                 }
-                self.on_worker_turn_finished(&slot_key, "rejected", Some(&message));
+                if is_worker && !still_busy {
+                    self.on_worker_turn_finished(&slot_key, "rejected", Some(&message));
+                }
                 self.dispatch_background_queued_prompts();
             }
             AcpEvent::ConfigUpdated(opts) => {
                 self.on_worker_config_updated(&slot_key, is_fg, opts);
+            }
+            AcpEvent::HostConfigReloaded => {
+                self.completion_cache.invalidate();
+            }
+            AcpEvent::SystemPromptSnapshot(snapshot) => {
+                if is_fg {
+                    self.open_system_prompt_viewer(snapshot);
+                }
             }
             AcpEvent::Error(msg) => {
                 self.on_worker_error(&slot_key, is_fg, msg);
@@ -122,7 +206,7 @@ impl App {
     }
 
     /// 采集 Worker 流式工具调用次数与最近动作摘要，供侧栏单行心跳与结构化契约使用。
-    fn record_worker_update_telemetry(
+    pub(super) fn record_worker_update_telemetry(
         &mut self,
         slot_key: &str,
         is_fg: bool,
@@ -362,7 +446,7 @@ impl App {
         }
     }
 
-    fn on_worker_permission_requested(
+    pub(super) fn on_worker_permission_requested(
         &mut self,
         backend_id: u64,
         slot_key: &str,
@@ -416,13 +500,24 @@ impl App {
             }
             PermissionDecision::Ask => {
                 let req_title = req.title.clone();
+                let req_for_wechat = req.clone();
                 if is_fg {
+                    let worker_label = self
+                        .active_worker
+                        .as_ref()
+                        .map(|w| format!("Worker [{}]", w.name));
                     self.permission = Some((req, 0));
+                    self.permission_detail_scroll = 0;
                     if let Some(w) = &mut self.active_worker {
                         w.waiting_approval_since = Some(Instant::now());
                         w.approval_alerted = false;
                         w.current_action = Some(format!("待审: {req_title}"));
                     }
+                    self.notify_wechat_permission_for_slot(
+                        None,
+                        worker_label.as_deref(),
+                        &req_for_wechat,
+                    );
                 } else if let Some(slot) = self.parallel_sessions.get_mut(slot_key) {
                     let name = slot.display_title();
                     slot.permission = Some((req, 0));
@@ -434,6 +529,11 @@ impl App {
                     self.toast(
                         format!("Worker [{name}] 等待权限审批，按 Alt+1..9 或点击右侧栏处理"),
                         false,
+                    );
+                    self.notify_wechat_permission_for_slot(
+                        Some(slot_key),
+                        Some(&format!("Worker [{name}]")),
+                        &req_for_wechat,
                     );
                 }
             }
@@ -480,7 +580,9 @@ impl App {
         reason: String,
     ) {
         self.workers.backend_to_slot.remove(&backend_id);
+        self.workers.backend_info.remove(&backend_id);
         self.workers.clients.remove(&backend_id);
+        let wid = self.slot_worker_id(slot_key);
         let already_closed = if is_fg {
             self.active_worker.as_ref().is_some_and(|w| w.closed)
         } else {
@@ -522,15 +624,15 @@ impl App {
                 w.last_error = Some(reason.clone());
             }
         }
-        if let Some(wid) = parse_worker_slot_key(slot_key) {
+        if let Some(wid) = wid {
             self.workers.resolve_waiters(
-                wid,
+                &wid,
                 WorkerRpcResponse::Err {
                     message: format!("Worker {wid} 后端断开连接: {reason}"),
                 },
             );
+            self.check_barrier_waiters();
         }
-        self.check_barrier_waiters();
     }
 
     fn record_worker_notice(&mut self, slot_key: &str, is_fg: bool, msg: String, is_error: bool) {

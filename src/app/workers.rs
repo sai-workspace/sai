@@ -15,10 +15,11 @@ use crate::worker::roles::{apply_role_prompt, resolve_role_preset};
 use crate::worker::worktree::{create_worktree, remove_worktree};
 use crate::worker::{
     WorkerControlCall, WorkerPermissionPolicy, WorkerRpcRequest, WorkerRpcResponse,
-    parse_worker_slot_key, resolve_acp_spec, worker_slot_key,
+    resolve_acp_spec, worker_slot_key,
 };
 
 use super::session_slot::{SessionSlot, WorkerMeta};
+use super::worker_convert::AttachSessionParams;
 use super::{App, QueuedMessage};
 
 impl App {
@@ -45,15 +46,25 @@ impl App {
         self.client_for_backend(self.active_backend_id)
     }
 
-    /// 返回当前前台会话的唯一槽位键（Worker 返回 `worker:<id>`，普通会话返回其 `session_id`）。
+    /// 返回当前前台会话的唯一槽位键（Worker 返回 `WorkerMeta.slot_key`，普通会话返回其 `session_id`）。
     ///
     /// 返回:
     /// - 存在标识时返回 `Some(String)`
     pub(super) fn active_slot_key(&self) -> Option<String> {
         if let Some(w) = &self.active_worker {
-            return Some(worker_slot_key(&w.worker_id));
+            return Some(w.slot_key.clone());
         }
-        self.transcript.session_id.clone()
+        if let Some(sid) = &self.transcript.session_id {
+            return Some(sid.clone());
+        }
+        if self.active_backend_id != 0 {
+            return self
+                .workers
+                .backend_to_slot
+                .get(&self.active_backend_id)
+                .cloned();
+        }
+        None
     }
 
     /// 【Worker 编排】【处理控制请求】接收本地控制端口转发的 `agy-tui worker` 子命令并即时或异步回复。
@@ -197,6 +208,45 @@ impl App {
                 let resp = self.close_workers(target.as_deref(), all);
                 let _ = reply.send(resp);
             }
+            WorkerRpcRequest::Attach {
+                session_id,
+                parent_session_id,
+                name,
+                role,
+                group,
+                prompt,
+                permission,
+                readonly,
+                scope,
+                timeout_secs,
+                oneshot,
+                wait,
+                depth,
+            } => {
+                let _ = self.handle_worker_attach(
+                    AttachSessionParams {
+                        target_session: session_id,
+                        parent_session_id,
+                        name,
+                        role,
+                        group,
+                        prompt,
+                        permission,
+                        readonly,
+                        scope,
+                        timeout_secs,
+                        oneshot,
+                        wait,
+                        caller_depth: depth,
+                        from_cli: true,
+                    },
+                    Some(reply),
+                );
+            }
+            WorkerRpcRequest::Detach { target } => {
+                let resp = self.detach_worker_to_session(target.as_deref());
+                let _ = reply.send(resp);
+            }
         }
     }
 
@@ -205,8 +255,10 @@ impl App {
         params: SpawnWorkerParams,
         reply: tokio::sync::oneshot::Sender<WorkerRpcResponse>,
     ) {
-        // 1. 校验嵌套深度与并发存活 Worker 上限
-        let next_depth = params.caller_depth.saturating_add(1);
+        // 1. 解析创建者会话并校验真实嵌套深度与并发存活 Worker 上限
+        let parent_key = self.resolve_parent_session_key(params.parent_session_id.as_deref());
+        let effective_caller_depth = params.caller_depth.max(self.slot_depth(&parent_key));
+        let next_depth = effective_caller_depth.saturating_add(1);
         if next_depth > self.workers.max_depth {
             let _ = reply.send(WorkerRpcResponse::Err {
                 message: format!(
@@ -281,8 +333,7 @@ impl App {
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned);
 
-        // 3. 解析创建者会话、ACP 协议预设并分配唯一 Worker 标识
-        let parent_key = self.resolve_parent_session_key(params.parent_session_id.as_deref());
+        // 3. 解析 ACP 协议预设并分配唯一 Worker 标识
         let resolved_acp = resolve_acp_spec(eff_acp.as_deref(), &self.workers.default_acp_cmd);
         let (worker_id, default_name) = self.workers.alloc_worker_id();
         let worker_name = params
@@ -321,6 +372,8 @@ impl App {
             self.workers.spawn_backend(
                 resolved_acp.program,
                 resolved_acp.args,
+                resolved_acp.label.clone(),
+                resolved_acp.raw_cmd.clone(),
                 effective_cwd.clone(),
                 slot_key.clone(),
                 next_depth,
@@ -357,6 +410,7 @@ impl App {
             .unwrap_or_else(|| "连接中…".into());
         let meta = WorkerMeta {
             worker_id: worker_id.clone(),
+            slot_key: slot_key.clone(),
             name: worker_name.clone(),
             parent_session_id: parent_key.clone(),
             acp_label: resolved_acp.label,
@@ -369,7 +423,6 @@ impl App {
             requested_mode: eff_mode.filter(|s| !s.trim().is_empty()),
             permission_policy: eff_permission,
             timeout_secs: eff_timeout,
-            worktree: worktree_handle,
             oneshot: eff_oneshot,
             depth: next_depth,
             pending_config_acks: 0,
@@ -395,6 +448,7 @@ impl App {
             session_id: String::new(),
             backend_id,
             worker: Some(meta),
+            worktree: worktree_handle,
             cwd: effective_cwd,
             transcript,
             editor: InputEditor::new(),
@@ -475,9 +529,9 @@ impl App {
             });
             return;
         };
-        let worker_id = parse_worker_slot_key(&slot_key)
-            .unwrap_or(target)
-            .to_string();
+        let worker_id = self
+            .slot_worker_id(&slot_key)
+            .unwrap_or_else(|| target.to_string());
 
         // 1. 若目标 Worker 正位于前台，重置本轮计时与指标并复用前台发送/排队逻辑
         if self.active_slot_key().as_deref() == Some(slot_key.as_str()) {

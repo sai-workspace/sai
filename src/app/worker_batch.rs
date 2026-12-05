@@ -8,7 +8,7 @@ use tokio::sync::oneshot;
 
 use crate::acp::AcpCommand;
 use crate::worker::artifacts::{WorkerTimelineEvent, append_timeline_event};
-use crate::worker::{WorkerRpcResponse, WorkerSummary, parse_worker_slot_key, worker_slot_key};
+use crate::worker::{WorkerRpcResponse, WorkerSummary};
 
 use super::App;
 use super::acp_pool::{
@@ -44,10 +44,10 @@ impl App {
                 });
                 return;
             };
-            if let Some(wid) = parse_worker_slot_key(&slot_key)
-                && !target_ids.iter().any(|x| x == wid)
+            if let Some(wid) = self.slot_worker_id(&slot_key)
+                && !target_ids.iter().any(|x| x == &wid)
             {
-                target_ids.push(wid.to_string());
+                target_ids.push(wid);
             }
         }
         // 2. 按分组补充同组全部 Worker
@@ -132,26 +132,39 @@ impl App {
     ) -> WorkerRpcResponse {
         let mut summaries: Vec<WorkerSummary> = Vec::with_capacity(target_ids.len());
         let mut settled_count = 0usize;
+        let mut missing_count = 0usize;
         for wid in target_ids {
-            let key = worker_slot_key(wid);
-            if self.is_worker_settled(wid) {
+            if let Some(key) = self.find_worker_slot_key(wid) {
+                if self.is_worker_settled(wid) {
+                    settled_count += 1;
+                    self.mark_worker_turn_consumed(&key);
+                }
+                if let Some(s) = self.worker_summary_for_key(&key, true) {
+                    summaries.push(s);
+                }
+            } else {
                 settled_count += 1;
-                self.mark_worker_turn_consumed(&key);
-            }
-            if let Some(s) = self.worker_summary_for_key(&key, true) {
-                summaries.push(s);
+                missing_count += 1;
             }
         }
         let group_note = group
             .map(|g| format!("（分组 {g}）"))
             .unwrap_or_default();
+        let detached_note = if missing_count > 0 {
+            format!("（其中 {missing_count} 个已脱离或关闭）")
+        } else {
+            String::new()
+        };
         let message = if timed_out {
             format!(
-                "等待超时{group_note}：已完成 {settled_count}/{} 个 Worker",
+                "等待超时{group_note}：已完成 {settled_count}/{} 个 Worker{detached_note}",
                 target_ids.len()
             )
         } else {
-            format!("全部 {} 个 Worker 已完成{group_note}", summaries.len())
+            format!(
+                "全部 {} 个 Worker 已完成{group_note}{detached_note}",
+                summaries.len()
+            )
         };
         WorkerRpcResponse::Ok {
             message,
@@ -250,10 +263,12 @@ impl App {
         let has_peers = self.has_other_running_ungrouped_workers(parent_key, &entry.worker_id);
         let has_existing_batch = self.workers.pending_batches.contains_key(&key);
         if !has_peers && !has_existing_batch {
-            let slot_key = worker_slot_key(&entry.worker_id);
+            let wid = entry.worker_id.clone();
             let name = entry.name.clone();
             let envelope = format_callback_envelope(&[entry], None);
-            self.mark_worker_turn_consumed(&slot_key);
+            if let Some(slot_key) = self.find_worker_slot_key(&wid) {
+                self.mark_worker_turn_consumed(&slot_key);
+            }
             if self.deliver_reply_to_parent(parent_key, envelope) {
                 self.toast(format!("Worker [{name}] 已完成并回复创建者"), false);
             }
@@ -289,7 +304,9 @@ impl App {
             return false;
         }
         for e in &batch.entries {
-            self.mark_worker_turn_consumed(&worker_slot_key(&e.worker_id));
+            if let Some(slot_key) = self.find_worker_slot_key(&e.worker_id) {
+                self.mark_worker_turn_consumed(&slot_key);
+            }
         }
         let count = batch.entries.len();
         let envelope = format_callback_envelope(&batch.entries, key.group.as_deref());
@@ -580,9 +597,11 @@ impl App {
         ids
     }
 
-    /// 判断某个 Worker 是否已处于非运行稳态（已关闭、或无连接/无生成/无排队任务）。
+    /// 判断某个 Worker 是否已处于非运行稳态（已关闭、已脱离、或无连接/无生成/无排队任务）。
     pub(super) fn is_worker_settled(&self, worker_id: &str) -> bool {
-        let key = worker_slot_key(worker_id);
+        let Some(key) = self.find_worker_slot_key(worker_id) else {
+            return true;
+        };
         if self.active_slot_key().as_deref() == Some(key.as_str()) {
             let Some(w) = &self.active_worker else {
                 return true;
@@ -611,7 +630,9 @@ impl App {
     }
 
     fn is_worker_turn_consumed(&self, worker_id: &str, turn: usize) -> bool {
-        let key = worker_slot_key(worker_id);
+        let Some(key) = self.find_worker_slot_key(worker_id) else {
+            return true;
+        };
         if self.active_slot_key().as_deref() == Some(key.as_str()) {
             return self
                 .active_worker
@@ -626,7 +647,7 @@ impl App {
 
     fn has_other_running_workers_in_group(&self, parent_key: &str, group: &str) -> bool {
         for key in self.all_worker_slot_keys() {
-            let Some(wid) = parse_worker_slot_key(&key) else {
+            let Some(wid) = self.slot_worker_id(&key) else {
                 continue;
             };
             let matches_group = if self.active_slot_key().as_deref() == Some(key.as_str()) {
@@ -647,7 +668,7 @@ impl App {
                                 .is_some_and(|g| g.eq_ignore_ascii_case(group))
                     })
             };
-            if matches_group && !self.is_worker_settled(wid) {
+            if matches_group && !self.is_worker_settled(&wid) {
                 return true;
             }
         }
@@ -656,7 +677,7 @@ impl App {
 
     fn has_other_running_ungrouped_workers(&self, parent_key: &str, exclude_wid: &str) -> bool {
         for key in self.all_worker_slot_keys() {
-            let Some(wid) = parse_worker_slot_key(&key) else {
+            let Some(wid) = self.slot_worker_id(&key) else {
                 continue;
             };
             if wid == exclude_wid {
@@ -672,7 +693,7 @@ impl App {
                     .and_then(|s| s.worker.as_ref())
                     .is_some_and(|w| w.parent_session_id == parent_key && w.group.is_none())
             };
-            if matches_parent && !self.is_worker_settled(wid) {
+            if matches_parent && !self.is_worker_settled(&wid) {
                 return true;
             }
         }

@@ -1,5 +1,5 @@
 //! 【Worker 编排】【CLI 子命令】供运行在 `agy-tui` 内部的 Agent 通过命令行调用：
-//! `agy-tui worker spawn / send / wait / backends / merge / list / status / cancel / close`。
+//! `agy-tui worker spawn / attach / detach / send / wait / backends / merge / list / status / cancel / close`。
 
 use std::path::PathBuf;
 
@@ -176,6 +176,58 @@ pub enum WorkerSubcommand {
         #[arg(long)]
         json: bool,
     },
+    /// 将内存中已打开的普通会话纳管为指定父会话的 Worker（保留全部历史上下文与后端连接）
+    Attach {
+        /// 目标普通会话 ID（支持唯一前缀匹配）
+        session_id: String,
+        /// 显式指定归属父会话 ID 或父 Worker（默认使用当前调用者会话）
+        #[arg(long)]
+        parent: Option<String>,
+        /// Worker 可读名称（不传时沿用会话标题或自动编号）
+        #[arg(long)]
+        name: Option<String>,
+        /// 可选角色预设名（用于继承分组提示词、只读策略与超时护栏）
+        #[arg(long)]
+        role: Option<String>,
+        /// 批次分组名称（支持同组合批回传与 `worker wait --group`）
+        #[arg(long)]
+        group: Option<String>,
+        /// 纳管后立即追加派发的任务指令（与 --prompt-file 二选一）
+        #[arg(long, conflicts_with = "prompt_file")]
+        prompt: Option<String>,
+        /// 从文件读取纳管后的任务指令
+        #[arg(long = "prompt-file", conflicts_with = "prompt")]
+        prompt_file: Option<PathBuf>,
+        /// 权限审批策略：ask（默认）/ readonly / deny（CLI 纳管禁止静默启用 auto）
+        #[arg(long, value_enum)]
+        permission: Option<WorkerPermissionPolicy>,
+        /// 快捷开启只读权限策略（等价于 `--permission readonly`）
+        #[arg(long)]
+        readonly: bool,
+        /// 写入目录白名单（越界写操作自动拦截）
+        #[arg(long)]
+        scope: Option<PathBuf>,
+        /// 单轮硬超时秒数
+        #[arg(long)]
+        timeout: Option<u64>,
+        /// 首轮完成后自动关闭 Worker
+        #[arg(long)]
+        oneshot: bool,
+        /// 阻塞等待当前或新派发 Turn 结束并直接返回正文
+        #[arg(long)]
+        wait: bool,
+        /// 以 JSON 格式输出结构化结果
+        #[arg(long)]
+        json: bool,
+    },
+    /// 将指定 Worker 脱离父子编排关系并转为独立普通会话（保留上下文、后端进程与 worktree）
+    Detach {
+        /// Worker ID（如 w-1）或名称
+        target: String,
+        /// 以 JSON 格式输出结构化结果
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// 【Worker 编排】【执行 CLI 子命令】连接当前宿主 `agy-tui` 控制端口发送请求并输出结果。
@@ -333,6 +385,52 @@ pub async fn run_cli(args: WorkerCliArgs) -> Result<()> {
             }
             (WorkerRpcRequest::Close { target, all }, json)
         }
+        WorkerSubcommand::Attach {
+            session_id,
+            parent,
+            name,
+            role,
+            group,
+            prompt,
+            prompt_file,
+            permission,
+            readonly,
+            scope,
+            timeout,
+            oneshot,
+            wait,
+            json,
+        } => {
+            let resolved_scope = match scope {
+                Some(p) => Some(resolve_cli_scope(p)?),
+                None => None,
+            };
+            let prompt_text = read_optional_prompt(prompt, prompt_file)?;
+            (
+                WorkerRpcRequest::Attach {
+                    session_id,
+                    parent_session_id: parent.or(env_parent),
+                    name,
+                    role,
+                    group,
+                    prompt: prompt_text,
+                    permission,
+                    readonly,
+                    scope: resolved_scope,
+                    timeout_secs: timeout,
+                    oneshot,
+                    wait,
+                    depth: env_depth,
+                },
+                json,
+            )
+        }
+        WorkerSubcommand::Detach { target, json } => (
+            WorkerRpcRequest::Detach {
+                target: Some(target),
+            },
+            json,
+        ),
     };
 
     let resp = send_rpc(&addr, &token, req).await?;

@@ -153,6 +153,7 @@ fn parallel_sessions_switch_seamlessly_and_distinguish_running_waiting_active_an
             name: "允许".into(),
             kind: "allow_once".into(),
         }],
+        audit_escalation: None,
     }));
     assert!(app.permission.is_none(), "foreground B must not hijack A's permission");
     assert_eq!(
@@ -168,7 +169,7 @@ fn parallel_sessions_switch_seamlessly_and_distinguish_running_waiting_active_an
         SessionLiveStatus::Inactive
     );
 
-    // 3. 渲染整屏校验右侧边栏清晰区分「待输入(◈)」「运行中(◐/◓/◑/◒)」「未激活(○)」
+    // 3. 渲染整屏校验右侧边栏清晰区分「待输入(◈)」「运行中(•/∙)」「未激活(○)」
     let mut term = Terminal::new(TestBackend::new(130, 32)).unwrap();
     term.draw(|f| app.render(f)).unwrap();
     let frame1 = screen_text(&term);

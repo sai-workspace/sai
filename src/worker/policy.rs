@@ -265,6 +265,7 @@ mod tests {
                     kind: "reject_once".into(),
                 },
             ],
+            audit_escalation: None,
         }
     }
 

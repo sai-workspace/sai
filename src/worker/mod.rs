@@ -342,6 +342,39 @@ pub enum WorkerRpcRequest {
         #[serde(default)]
         all: bool,
     },
+    /// 将已有普通会话纳管为指定父会话的 Worker（保留原上下文、工作目录与后端进程）
+    Attach {
+        session_id: String,
+        #[serde(default)]
+        parent_session_id: Option<String>,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        role: Option<String>,
+        #[serde(default)]
+        group: Option<String>,
+        #[serde(default)]
+        prompt: Option<String>,
+        #[serde(default)]
+        permission: Option<WorkerPermissionPolicy>,
+        #[serde(default)]
+        readonly: bool,
+        #[serde(default)]
+        scope: Option<String>,
+        #[serde(default)]
+        timeout_secs: Option<u64>,
+        #[serde(default)]
+        oneshot: bool,
+        #[serde(default)]
+        wait: bool,
+        #[serde(default)]
+        depth: usize,
+    },
+    /// 将运行中 Worker 脱离编排关系并转为独立普通会话（保留上下文、后端进程与 worktree）
+    Detach {
+        #[serde(default)]
+        target: Option<String>,
+    },
 }
 
 /// 带鉴权令牌的本地 TCP 控制请求外层包。

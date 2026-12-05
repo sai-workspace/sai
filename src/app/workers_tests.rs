@@ -59,6 +59,7 @@ fn insert_test_worker(
     }
     let meta = WorkerMeta {
         worker_id: worker_id.clone(),
+        slot_key: slot_key.clone(),
         name: name.to_string(),
         parent_session_id: parent_session_id.to_string(),
         acp_label: acp_label.to_string(),
@@ -71,7 +72,6 @@ fn insert_test_worker(
         requested_mode: None,
         permission_policy,
         timeout_secs: None,
-        worktree: None,
         oneshot,
         depth: 1,
         pending_config_acks: 0,
@@ -97,6 +97,7 @@ fn insert_test_worker(
         session_id: String::new(),
         backend_id,
         worker: Some(meta),
+        worktree: None,
         cwd: "/tmp/worker-proj".into(),
         transcript,
         editor: InputEditor::new(),
@@ -344,6 +345,7 @@ fn worker_model_config_turn_reply_and_sidebar_separation() {
                     kind: "reject_once".into(),
                 },
             ],
+            audit_escalation: None,
         }),
     );
     match worker_rx.try_recv().unwrap() {
