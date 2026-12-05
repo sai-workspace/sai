@@ -192,8 +192,10 @@ impl KernelTool for BashTool {
             };
 
             let mut cancel_rx = ctx.cancel.clone();
+            let mut user_steer = ctx.user_steer.clone();
             let mut timed_out = false;
             let mut cancelled = false;
+            let mut steer_yielded = false;
             let mut move_to_bg = false;
 
             let hard_timeout_fut = async {
@@ -208,8 +210,16 @@ impl KernelTool for BashTool {
                     None => std::future::pending::<()>().await,
                 }
             };
+            let steer_fut = async {
+                match user_steer.as_mut() {
+                    // 运行中新到达的用户 Ctrl+S 立即 0ms 唤醒；启动前已排队的插话给予 500ms 宽限让快命令自然结束
+                    Some(sig) => sig.wait_triggered(Duration::from_millis(500)).await,
+                    None => std::future::pending::<()>().await,
+                }
+            };
             tokio::pin!(hard_timeout_fut);
             tokio::pin!(bg_handoff_fut);
+            tokio::pin!(steer_fut);
 
             let exit_status = tokio::select! {
                 biased;
@@ -221,6 +231,15 @@ impl KernelTool for BashTool {
                 () = &mut hard_timeout_fut => {
                     timed_out = true;
                     kill_process_tree(child_pid, &mut child).await;
+                    None
+                }
+                () = &mut steer_fut => {
+                    steer_yielded = true;
+                    if has_bg_mgr {
+                        move_to_bg = true;
+                    } else {
+                        kill_process_tree(child_pid, &mut child).await;
+                    }
                     None
                 }
                 () = &mut bg_handoff_fut => {
@@ -267,7 +286,15 @@ impl KernelTool for BashTool {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .render_tail_output(decode_shell_output, 80, DEFAULT_MAX_BYTES / 2);
-                let mut msg = if explicit_bg {
+                let mut msg = if steer_yielded {
+                    format!(
+                        "Foreground wait was interrupted immediately because the user sent a live steering message (after {:.1}s); the command has been moved to the background (task_id: `{}`).\n\
+                         IMPORTANT: Read the user's steering message immediately. If the user indicates this command is stuck, unwanted, or irrelevant, call `manage_task(action=\"stop\", task_id=\"{}\")` right away to terminate its process tree.",
+                        elapsed.as_secs_f64(),
+                        adopted.task_id,
+                        adopted.task_id
+                    )
+                } else if explicit_bg {
                     format!(
                         "Command is running in the background (task_id: `{}`).",
                         adopted.task_id
@@ -325,6 +352,13 @@ impl KernelTool for BashTool {
 
             if cancelled {
                 let text = append_status_line(&output_text, "Command aborted");
+                return ToolOutput::err_text(text);
+            }
+            if steer_yielded {
+                let text = append_status_line(
+                    &output_text,
+                    "Command interrupted because the user sent a live steering message",
+                );
                 return ToolOutput::err_text(text);
             }
             if timed_out {

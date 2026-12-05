@@ -8,15 +8,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::acp::{AcpEvent, SessionUpdate};
 
+#[cfg(test)]
+pub use super::manage_task::ManageTaskTool;
+use super::UserSteerSignal;
 use super::shell::{decode_shell_output, kill_process_tree};
 use super::truncate::{DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, RollingOutputCapture, format_size};
-use super::{BoxFuture, KernelTool, ToolContext, ToolOutput, ToolRisk};
 
 /// 历史已完成后台任务的最大内存保留条数（防止长会话无限堆积）。
 const MAX_FINISHED_HISTORY: usize = 64;
@@ -497,7 +498,7 @@ impl BackgroundTaskManager {
         }
     }
 
-    /// 阻塞等待指定后台任务完成（最多 `wait_secs` 秒），支持 `cancel` 取消等待而不杀死后台任务。
+    /// 阻塞等待指定后台任务完成（最多 `wait_secs` 秒），支持 `cancel` 与用户实时插话（`user_steer`）提前结束等待而不杀死后台任务。
     pub async fn wait_task(
         &self,
         session_id: &str,
@@ -505,6 +506,7 @@ impl BackgroundTaskManager {
         wait_secs: f64,
         tail_lines: usize,
         mut cancel: watch::Receiver<bool>,
+        mut user_steer: Option<UserSteerSignal>,
     ) -> Result<String, String> {
         let mut done_rx = {
             let inner = self
@@ -522,11 +524,22 @@ impl BackgroundTaskManager {
         };
 
         let mut cancelled_wait = false;
+        let mut steer_yielded = false;
         if !*done_rx.borrow() {
+            let steer_fut = async {
+                match user_steer.as_mut() {
+                    Some(sig) => sig.wait_triggered(Duration::ZERO).await,
+                    None => std::future::pending::<()>().await,
+                }
+            };
+            tokio::pin!(steer_fut);
             tokio::select! {
                 biased;
                 () = wait_watch_true(&mut cancel) => {
                     cancelled_wait = true;
+                }
+                () = &mut steer_fut => {
+                    steer_yielded = true;
                 }
                 () = wait_watch_true(&mut done_rx) => {}
                 () = tokio::time::sleep(Duration::from_secs_f64(wait_secs)) => {}
@@ -536,6 +549,10 @@ impl BackgroundTaskManager {
         let mut report = self.status_and_output(session_id, task_id, tail_lines)?;
         if cancelled_wait {
             report.push_str("\n\n[已取消本次等待，后台任务仍在运行]");
+        } else if steer_yielded {
+            report.push_str(
+                "\n\n[因用户发送实时插话已提前结束等待，后台任务仍在运行；若用户指示停止该任务，请立即调用 manage_task(action=\"stop\")]",
+            );
         }
         Ok(report)
     }
@@ -631,125 +648,6 @@ impl BackgroundTaskManager {
             }
             let _ = tokio::time::timeout(remain, wait_watch_true(&mut done_rx)).await;
         }
-    }
-}
-
-/// 内置后台任务管理工具（`list` / `status` / `wait` / `stop`）。
-pub struct ManageTaskTool;
-
-impl KernelTool for ManageTaskTool {
-    fn name(&self) -> &'static str {
-        "manage_task"
-    }
-
-    fn description(&self) -> &'static str {
-        "Inspect, wait for, or stop background commands launched by `bash` in the current session. \
-         Actions: 'list' (list all tasks), 'status' (show task status, log path, and recent tail output), \
-         'wait' (wait up to wait_seconds for completion), 'stop' (terminate task process tree; pass task_id='all' to stop all running tasks). \
-         Prefer waiting for automatic completion notifications instead of polling in a tight loop."
-    }
-
-    fn parameters(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "action": {
-                    "type": "string",
-                    "enum": ["list", "status", "wait", "stop"],
-                    "description": "Operation to perform on background tasks"
-                },
-                "task_id": {
-                    "type": "string",
-                    "description": "Target task ID (e.g. 'bg-1'; for 'stop' also accepts 'all'). Required for status, wait, and stop."
-                },
-                "tail_lines": {
-                    "type": "integer",
-                    "description": "Optional number of trailing output lines to return for status/wait (default 100, max 2000)"
-                },
-                "wait_seconds": {
-                    "type": "number",
-                    "description": "Optional max seconds to wait when action='wait' (default 30, max 300)"
-                }
-            },
-            "required": ["action"]
-        })
-    }
-
-    fn risk(&self) -> ToolRisk {
-        ToolRisk::Read
-    }
-
-    fn title_for_args(&self, args: &Value) -> String {
-        let action = args["action"].as_str().unwrap_or("list").trim();
-        let tid = args["task_id"].as_str().unwrap_or("").trim();
-        if tid.is_empty() {
-            format!("manage_task {action}")
-        } else {
-            format!("manage_task {action} {tid}")
-        }
-    }
-
-    fn execute<'a>(
-        &'a self,
-        _call_id: &'a str,
-        args: Value,
-        ctx: ToolContext,
-    ) -> BoxFuture<'a, ToolOutput> {
-        Box::pin(async move {
-            let Some(mgr) = ctx.background_tasks.as_ref() else {
-                return ToolOutput::err_text("当前运行环境未启用后台任务托管器。");
-            };
-            let action = args["action"].as_str().unwrap_or("").trim();
-            let tail_lines = args["tail_lines"]
-                .as_u64()
-                .map(|n| n as usize)
-                .unwrap_or(100);
-            match action {
-                "list" => ToolOutput::ok_text(mgr.list_for_session(&ctx.session_id)),
-                "status" => {
-                    let Some(tid) = args["task_id"].as_str().map(str::trim).filter(|s| !s.is_empty())
-                    else {
-                        return ToolOutput::err_text("manage_task(status) 缺少必填参数: task_id");
-                    };
-                    match mgr.status_and_output(&ctx.session_id, tid, tail_lines) {
-                        Ok(text) => ToolOutput::ok_text(text),
-                        Err(err) => ToolOutput::err_text(err),
-                    }
-                }
-                "wait" => {
-                    let Some(tid) = args["task_id"].as_str().map(str::trim).filter(|s| !s.is_empty())
-                    else {
-                        return ToolOutput::err_text("manage_task(wait) 缺少必填参数: task_id");
-                    };
-                    let wait_secs = args["wait_seconds"].as_f64().unwrap_or(30.0);
-                    if !wait_secs.is_finite() || wait_secs <= 0.0 || wait_secs > 300.0 {
-                        return ToolOutput::err_text(
-                            "manage_task(wait) 参数无效: wait_seconds 必须为 (0, 300] 范围内的正数",
-                        );
-                    }
-                    match mgr
-                        .wait_task(&ctx.session_id, tid, wait_secs, tail_lines, ctx.cancel)
-                        .await
-                    {
-                        Ok(text) => ToolOutput::ok_text(text),
-                        Err(err) => ToolOutput::err_text(err),
-                    }
-                }
-                "stop" => {
-                    let Some(tid) = args["task_id"].as_str().map(str::trim).filter(|s| !s.is_empty())
-                    else {
-                        return ToolOutput::err_text("manage_task(stop) 缺少必填参数: task_id");
-                    };
-                    match mgr.stop_task(&ctx.session_id, tid).await {
-                        Ok(text) => ToolOutput::ok_text(text),
-                        Err(err) => ToolOutput::err_text(err),
-                    }
-                }
-                other => ToolOutput::err_text(format!(
-                    "manage_task 无效 action `{other}`（可选: list / status / wait / stop）"
-                )),
-            }
-        })
     }
 }
 

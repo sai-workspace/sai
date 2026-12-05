@@ -7,6 +7,7 @@ use crate::acp::{
     ElicitationField, ElicitationFieldKind, ElicitationOption, ElicitationRequest, PlanItem,
 };
 
+use super::exposure::{ToolExposure, ToolSearchMeta};
 use super::{BoxFuture, KernelTool, ToolContext, ToolExecutionMode, ToolOutput, ToolRisk};
 
 /// 内置结构化用户提问工具（触发前端 `ElicitationRequested` 表单卡片）。
@@ -63,6 +64,17 @@ impl KernelTool for AskUserTool {
 
     fn execution_mode(&self) -> ToolExecutionMode {
         ToolExecutionMode::Sequential
+    }
+
+    fn default_exposure(&self) -> ToolExposure {
+        ToolExposure::DirectModelOnly
+    }
+
+    fn search_meta(&self) -> ToolSearchMeta {
+        ToolSearchMeta {
+            namespace: "interactive",
+            keywords: &["ask", "question", "user", "confirm", "提问", "确认"],
+        }
     }
 
     fn title_for_args(&self, args: &Value) -> String {

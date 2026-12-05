@@ -1,17 +1,31 @@
-//! 【内置内核】【工具注册与契约】定义内置工具 trait、风险类别、并发调度属性、交互宿主桥接与路径解析。
+//! 【内置内核】【工具注册与契约】定义内置工具 trait、风险类别、并发调度属性、6 态暴露面、
+//! 运行时桥接、交互宿主接口与路径解析，并装配全套编码、补丁、记忆、技能与辅助内置工具。
 
+pub mod apply_patch;
 pub mod background;
 pub mod bash;
+pub mod bm25;
+pub mod discovery;
 pub mod edit;
+pub mod exposure;
 pub mod file_lock;
 pub mod history;
+mod history_bm25;
 pub mod interactive;
+pub mod manage_task;
+pub mod memory;
 pub mod read;
+pub mod reload_config;
+pub mod router;
 pub mod search;
 pub mod shell;
+pub mod skill_policy;
+pub mod skills;
 pub mod truncate;
+pub mod utility;
 pub mod write;
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -24,14 +38,16 @@ use tokio::sync::watch;
 use crate::acp::{ElicitationRequest, PermissionRequest, PlanItem, ToolDiff, ToolImage};
 
 use super::ai::{ContentBlock, ToolSchema};
+use exposure::{ToolExposure, ToolSearchMeta};
 use file_lock::FileLockTable;
+use router::DeferredToolHit;
 
 /// 单个工具在同批多次调用时的并发策略。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolExecutionMode {
-    /// 允许与同批其他工具并行执行
+    /// 允许与同批其他并行工具在共享读锁下并发执行
     Parallel,
-    /// 强制整批工具按顺序串行执行（如交互式提问工具）
+    /// 在独占写屏障下串行执行（仅隔离其前后段，如交互式提问与目标写工具）
     Sequential,
 }
 
@@ -146,6 +162,122 @@ pub trait InteractiveHost: Send + Sync {
     fn update_plan(&self, session_id: &str, items: Vec<PlanItem>);
 }
 
+/// `get_context_remaining` 工具查询的上下文预算快照。
+#[derive(Debug, Clone)]
+pub struct ContextRemainingSnapshot {
+    pub model: String,
+    pub context_window: u64,
+    pub effective_limit: u64,
+    pub estimated_used: u64,
+    pub remaining_tokens: u64,
+    pub auto_compact_threshold: u64,
+}
+
+/// 解耦工具层与会话/Jev/CodeMode 控制面的运行期桥接契约。
+pub trait KernelRuntimeBridge: Send + Sync {
+    /// 标记若干延迟工具已加载并返回本次新增工具名列表。
+    fn mark_tools_loaded(&self, names: Vec<String>) -> BoxFuture<'_, Vec<String>>;
+
+    /// 标记指定技能已读取全文。
+    fn mark_skill_loaded(&self, name: String) -> BoxFuture<'_, ()>;
+
+    /// 读取当前会话精确上下文余量与压缩水位快照。
+    fn context_remaining(&self) -> BoxFuture<'_, ContextRemainingSnapshot>;
+
+    /// 在当前会话有效路由快照中执行 BM25 延迟工具检索。
+    fn search_deferred_tools(&self, query: &str, limit: usize) -> Vec<DeferredToolHit>;
+
+    /// 发起一次 `request_capability` 能力申请（Jev 优先、BM25 自动兜底）。
+    fn request_capability<'a>(&'a self, need: &'a str) -> BoxFuture<'a, ToolOutput>;
+
+    /// 执行一次 Code Mode `exec` 持久 Cell 调用。
+    fn execute_code_mode_exec<'a>(
+        &'a self,
+        call_id: &'a str,
+        args: Value,
+        ctx: ToolContext,
+    ) -> BoxFuture<'a, ToolOutput>;
+
+    /// 执行一次 Code Mode `wait` 持久 Cell 续等或终止调用。
+    fn execute_code_mode_wait<'a>(
+        &'a self,
+        call_id: &'a str,
+        args: Value,
+        ctx: ToolContext,
+    ) -> BoxFuture<'a, ToolOutput>;
+
+    /// 读取当前会话生效的技能暴露策略与 Jev 路由开关状态。
+    fn skill_policy_state(&self) -> BoxFuture<'_, (skill_policy::SkillPolicyConfig, bool)>;
+
+    /// 校验并热重载磁盘配置（`models.json`、`prefs.json`、`worker-roles.json`、主题与会话路由）。
+    fn reload_config<'a>(&'a self, args: Value) -> BoxFuture<'a, ToolOutput>;
+}
+
+/// 运行中用户实时插话（`Ctrl+S` / `steer`）监听句柄，用于让阻塞中的前台工具及时让出控制权。
+#[derive(Clone)]
+pub struct UserSteerSignal {
+    rx: watch::Receiver<u64>,
+    already_pending: bool,
+}
+
+impl UserSteerSignal {
+    /// 构造绑定当前用户插话代数的监听句柄。
+    ///
+    /// 参数:
+    /// - `rx`: 来自 `TurnQueues::subscribe_user_steer()` 的代数监听端
+    /// - `already_pending`: 构造时队列中是否已有尚未消费的真实用户插话
+    pub fn new(rx: watch::Receiver<u64>, already_pending: bool) -> Self {
+        Self {
+            rx,
+            already_pending,
+        }
+    }
+
+    /// 返回自构造以来是否收到了新的真实用户插话。
+    pub fn has_new_steer(&self) -> bool {
+        self.rx.has_changed().unwrap_or(false)
+    }
+
+    /// 【内置内核】【重置插话基线】将工具真正进入执行前已到达的插话转为待消费基线，
+    /// 保留短宽限期以防止审批放行后的短命令被 0ms 误转后台。
+    pub fn rebase_to_current(&mut self) {
+        if self.rx.has_changed().unwrap_or(false) {
+            let _ = *self.rx.borrow_and_update();
+            self.already_pending = true;
+        }
+    }
+
+    /// 等待用户插话触发：运行中新到达时立即唤醒；若启动前已有排队插话则在 `pending_grace` 后让出前台。
+    ///
+    /// 参数:
+    /// - `pending_grace`: 启动前已有待消费插话时的短宽限时长（允许快命令自然结束，避免误中断）
+    pub async fn wait_triggered(&mut self, pending_grace: std::time::Duration) {
+        if self.rx.has_changed().unwrap_or(false) {
+            return;
+        }
+        if self.already_pending {
+            if pending_grace.is_zero() {
+                return;
+            }
+            tokio::select! {
+                biased;
+                res = self.rx.changed() => {
+                    if res.is_ok() {
+                        return;
+                    }
+                }
+                () = tokio::time::sleep(pending_grace) => {
+                    return;
+                }
+            }
+        }
+        if self.rx.changed().await.is_ok() {
+            return;
+        }
+        std::future::pending::<()>().await
+    }
+}
+
 /// 传给每个工具执行实例的运行时上下文。
 #[derive(Clone)]
 pub struct ToolContext {
@@ -154,6 +286,8 @@ pub struct ToolContext {
     pub extra_env: Vec<(String, String)>,
     pub file_locks: Arc<FileLockTable>,
     pub cancel: watch::Receiver<bool>,
+    /// 可选的用户实时插话信号（收到 `Ctrl+S` 等用户插话时让阻塞中的前台命令/等待立即让出前台）
+    pub user_steer: Option<UserSteerSignal>,
     pub on_output_delta: Arc<dyn Fn(String) + Send + Sync>,
     pub host: Arc<dyn InteractiveHost>,
     /// 可选的会话级后台任务托管器（生产环境由内核注入，独立单测可置 `None`）
@@ -162,6 +296,10 @@ pub struct ToolContext {
     pub goal_runtime: Option<crate::kernel::goal::runtime::GoalRuntimeHandle>,
     /// 可选的会话只读历史回查句柄（供 `history_search`/`history_read` 零额外存储取回归档原文）
     pub session_history: Option<history::SessionHistoryHandle>,
+    /// 可选的跨会话记忆存储目录（留空时回退用户配置默认目录）
+    pub memories_dir: Option<PathBuf>,
+    /// 可选的会话控制面桥接（供 `tool_search`/`request_capability`/`skills_read`/`get_context_remaining`/`exec`/`wait` 使用）
+    pub runtime_bridge: Option<Arc<dyn KernelRuntimeBridge>>,
 }
 
 /// 内置 Agent 工具统一接口。
@@ -169,8 +307,13 @@ pub trait KernelTool: Send + Sync {
     /// 供模型调用的唯一工具名。
     fn name(&self) -> &'static str;
 
-    /// 面向模型的工具功能说明。
+    /// 面向模型的静态工具功能说明。
     fn description(&self) -> &'static str;
+
+    /// 返回最终面向模型的工具说明（允许 `exec`/`wait` 等元工具携带动态渲染的 TypeScript 声明）。
+    fn resolved_description(&self) -> Cow<'_, str> {
+        Cow::Borrowed(self.description())
+    }
 
     /// 工具入参 JSON Schema。
     fn parameters(&self) -> Value;
@@ -183,6 +326,33 @@ pub trait KernelTool: Send + Sync {
         ToolExecutionMode::Parallel
     }
 
+    /// 工具默认 6 态暴露面（可被 `ToolPolicyConfig` 与 Jev 路由策略覆写）。
+    fn default_exposure(&self) -> ToolExposure {
+        ToolExposure::Direct
+    }
+
+    /// 工具 BM25 检索与 Jev 路由元信息。
+    fn search_meta(&self) -> ToolSearchMeta {
+        ToolSearchMeta::default()
+    }
+
+    /// 是否允许参与流式响应阶段的前导只读预执行（默认仅免审批只读并发业务工具开启）。
+    fn is_read_only_prefetch_safe(&self) -> bool {
+        matches!(self.risk(), ToolRisk::Read | ToolRisk::Search)
+            && self.execution_mode() == ToolExecutionMode::Parallel
+            && !matches!(
+                self.name(),
+                discovery::TOOL_SEARCH_NAME
+                    | discovery::REQUEST_CAPABILITY_NAME
+                    | discovery::INVOKE_TOOL_NAME
+                    | reload_config::RELOAD_CONFIG_TOOL_NAME
+                    | "skills_read"
+                    | "get_context_remaining"
+                    | history::HISTORY_SEARCH_TOOL_NAME
+                    | history::HISTORY_READ_TOOL_NAME
+            )
+    }
+
     /// 结合具体入参生成前端时间线展示的紧凑标题。
     fn title_for_args(&self, args: &Value) -> String {
         let _ = args;
@@ -190,70 +360,106 @@ pub trait KernelTool: Send + Sync {
     }
 
     /// 异步执行工具并返回结构化产出。
-    fn execute<'a>(&'a self, call_id: &'a str, args: Value, ctx: ToolContext) -> BoxFuture<'a, ToolOutput>;
+    fn execute<'a>(
+        &'a self,
+        call_id: &'a str,
+        args: Value,
+        ctx: ToolContext,
+    ) -> BoxFuture<'a, ToolOutput>;
 }
 
 /// 内置工具注册表（维护有序工具列表与按名称 O(1) 查找）。
 pub struct ToolRegistry {
-    order: Vec<&'static str>,
-    tools: HashMap<&'static str, Arc<dyn KernelTool>>,
+    order: Vec<String>,
+    tools: HashMap<String, Arc<dyn KernelTool>>,
 }
 
 impl ToolRegistry {
-    /// 【内置内核】【构建默认工具注册表】注册核心读写执行、代码检索与交互桥接全套内置工具。
+    /// 【内置内核】【构建默认工具注册表】注册核心读写执行、多文件补丁、代码检索、交互桥接、
+    /// 目标、无损历史回查与 Codex 风格延迟扩展工具集（记忆/技能/上下文预算/时钟）。
     pub fn default_coding_tools() -> Self {
         let mut reg = Self {
             order: Vec::new(),
             tools: HashMap::new(),
         };
+        // 1. 核心编码、补丁与终端工具（Direct）
         reg.register(Arc::new(read::ReadTool));
         reg.register(Arc::new(write::WriteTool));
         reg.register(Arc::new(edit::EditTool));
+        reg.register(Arc::new(apply_patch::ApplyPatchTool));
         reg.register(Arc::new(bash::BashTool));
-        reg.register(Arc::new(background::ManageTaskTool));
+        reg.register(Arc::new(manage_task::ManageTaskTool));
         reg.register(Arc::new(search::GrepTool));
         reg.register(Arc::new(search::FindTool));
         reg.register(Arc::new(search::LsTool));
         reg.register(Arc::new(interactive::AskUserTool));
         reg.register(Arc::new(interactive::UpdatePlanTool));
+        // 2. 长程目标与无损历史回查工具（默认 Direct，开启 Jev 路由或 defer_non_core 时自动转为 Deferred）
         reg.register(Arc::new(crate::kernel::goal::tool::GetGoalTool));
         reg.register(Arc::new(crate::kernel::goal::tool::CreateGoalTool));
         reg.register(Arc::new(crate::kernel::goal::tool::UpdateGoalTool));
         reg.register(Arc::new(history::HistorySearchTool));
         reg.register(Arc::new(history::HistoryReadTool));
+        // 3. 迁移自 Codex 的按需延迟扩展工具（默认 Deferred，不占初始前缀 Token）
+        reg.register(Arc::new(memory::MemoryListTool));
+        reg.register(Arc::new(memory::MemorySearchTool));
+        reg.register(Arc::new(memory::MemoryReadTool));
+        reg.register(Arc::new(memory::MemoryWriteTool));
+        reg.register(Arc::new(skills::SkillsListTool));
+        reg.register(Arc::new(skills::SkillsReadTool));
+        reg.register(Arc::new(reload_config::ReloadConfigTool));
+        reg.register(Arc::new(utility::GetContextRemainingTool));
+        reg.register(Arc::new(utility::ClockNowTool));
         reg
     }
 
     /// 注册单个工具实例（同名覆盖并保持注册顺序）。
     pub fn register(&mut self, tool: Arc<dyn KernelTool>) {
-        let name = tool.name();
-        if !self.tools.contains_key(name) {
-            self.order.push(name);
+        let name = tool.name().to_string();
+        if !self.tools.contains_key(&name) {
+            self.order.push(name.clone());
         }
         self.tools.insert(name, tool);
     }
 
     /// 按工具名查找工具实现。
+    #[allow(dead_code)]
     pub fn get(&self, name: &str) -> Option<Arc<dyn KernelTool>> {
         self.tools.get(name).cloned()
     }
 
-    /// 按注册顺序导出全部工具的 LLM Schema 定义。
-    pub fn schemas(&self) -> Vec<ToolSchema> {
+    /// 按注册顺序遍历全部已注册工具。
+    pub fn iter(&self) -> impl Iterator<Item = Arc<dyn KernelTool>> + '_ {
         self.order
             .iter()
-            .filter_map(|name| self.tools.get(name))
+            .filter_map(|name| self.tools.get(name).cloned())
+    }
+
+    /// 按注册顺序导出全部默认 `Direct` 工具的 LLM Schema 定义（兼容独立单测）。
+    #[allow(dead_code)]
+    pub fn schemas(&self) -> Vec<ToolSchema> {
+        self.iter()
+            .filter(|t| t.default_exposure().is_direct())
             .map(|t| ToolSchema {
                 name: t.name().to_string(),
-                description: t.description().to_string(),
+                description: t.resolved_description().into_owned(),
                 parameters: t.parameters(),
             })
             .collect()
     }
 
-    /// 返回当前已注册的全部工具名称列表。
-    pub fn names(&self) -> Vec<&'static str> {
-        self.order.clone()
+    /// 返回全部默认 `Direct` 工具名称列表（兼容独立单测）。
+    #[allow(dead_code)]
+    pub fn names(&self) -> Vec<&str> {
+        self.order
+            .iter()
+            .filter(|name| {
+                self.tools
+                    .get(*name)
+                    .is_some_and(|t| t.default_exposure().is_direct())
+            })
+            .map(String::as_str)
+            .collect()
     }
 }
 
@@ -267,7 +473,9 @@ impl ToolRegistry {
 /// - 规范解析后的 `PathBuf`
 pub fn resolve_tool_path(cwd: &Path, raw: &str) -> PathBuf {
     let trimmed = raw.trim().trim_start_matches('@');
-    if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\"))
+    if let Some(rest) = trimmed
+        .strip_prefix("~/")
+        .or_else(|| trimmed.strip_prefix("~\\"))
         && let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
     {
         return PathBuf::from(home).join(rest);

@@ -3,195 +3,35 @@
 //! 双向映射为标准 `AcpEvent`。
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use serde_json::Value;
-use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot, watch};
+use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
 
-use crate::acp::{
-    AcpCommand, AcpEvent, ElicitationRequest, ImagePayload, PermissionRequest, PlanItem,
-    SessionUpdate,
-};
+use crate::acp::{AcpCommand, AcpEvent, ImagePayload, SessionUpdate};
 
 use super::BuiltinLaunchConfig;
 use super::adapter_commands::{
     handle_kernel_slash_command, is_kernel_slash_command, kernel_slash_commands,
 };
+pub use super::adapter_host::AdapterHost;
 use super::agent::hooks::ExecutionMode;
 use super::agent::loop_runner::{
     LoopRuntime, persist_entry_best_effort, run_agent_turn, run_agent_turn_with_options,
 };
+use super::agent::runtime_config::SharedRuntimeConfig;
 use super::agent::{ActiveTurnHandle, BuiltinSession, QueuedPromptEntry, TurnQueues};
 use super::ai::{ContentBlock, LlmClient, LlmMessage, ThinkingLevel};
 use super::config::ModelRegistry;
 use super::config_store::save_model_context_limit;
 use super::context_budget::parse_context_tokens;
 use super::goal::runtime::GoalRuntimeHandle;
+use super::jev::JevEvaluator;
 use super::session::compaction::CompactionSettings;
 use super::session::jsonl_store::JsonlSessionStore;
 use super::session::{SessionEntryKind, SessionTree};
+use super::tools::ToolRegistry;
 use super::tools::background::{BackgroundTaskCompleted, BackgroundTaskManager};
 use super::tools::file_lock::FileLockTable;
-use super::tools::{BoxFuture, ElicitationAnswer, InteractiveHost, ToolRegistry};
-
-/// 挂起的权限或提问等待条目（附带所属会话 ID，便于按会话取消）。
-struct PendingWaiter<T> {
-    session_id: String,
-    tx: oneshot::Sender<Option<T>>,
-}
-
-/// 实现 `InteractiveHost` 的宿主桥接器：将权限与表单请求转为 `AcpEvent` 并挂起等待回执。
-pub struct AdapterHost {
-    event_tx: mpsc::UnboundedSender<AcpEvent>,
-    permissions: Mutex<HashMap<String, PendingWaiter<String>>>,
-    elicitations: Mutex<HashMap<String, PendingWaiter<ElicitationAnswer>>>,
-}
-
-impl AdapterHost {
-    /// 创建绑定到前端事件通道的交互桥接器。
-    pub fn new(event_tx: mpsc::UnboundedSender<AcpEvent>) -> Self {
-        Self {
-            event_tx,
-            permissions: Mutex::new(HashMap::new()),
-            elicitations: Mutex::new(HashMap::new()),
-        }
-    }
-
-    /// 唤醒指定 `rpc_id` 对应的挂起权限审批请求。
-    pub fn resolve_permission(&self, rpc_id: &Value, option_id: Option<String>) {
-        let key = rpc_id_key(rpc_id);
-        let waiter = self
-            .permissions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&key);
-        if let Some(w) = waiter {
-            let _ = w.tx.send(option_id);
-        }
-    }
-
-    /// 唤醒指定 `rpc_id` 对应的挂起提问表单请求。
-    pub fn resolve_elicitation(
-        &self,
-        rpc_id: &Value,
-        action: String,
-        content: Option<Value>,
-    ) {
-        let key = rpc_id_key(rpc_id);
-        let waiter = self
-            .elicitations
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&key);
-        if let Some(w) = waiter {
-            let _ = w.tx.send(Some(ElicitationAnswer { action, content }));
-        }
-    }
-
-    /// 取消指定会话下全部挂起的权限与提问等待者，防止回合中止后死等。
-    pub fn cancel_session_waiters(&self, session_id: &str) {
-        {
-            let mut map = self
-                .permissions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let keys: Vec<String> = map
-                .iter()
-                .filter(|(_, w)| w.session_id == session_id)
-                .map(|(k, _)| k.clone())
-                .collect();
-            for k in keys {
-                if let Some(w) = map.remove(&k) {
-                    let _ = w.tx.send(None);
-                }
-            }
-        }
-        {
-            let mut map = self
-                .elicitations
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let keys: Vec<String> = map
-                .iter()
-                .filter(|(_, w)| w.session_id == session_id)
-                .map(|(k, _)| k.clone())
-                .collect();
-            for k in keys {
-                if let Some(w) = map.remove(&k) {
-                    let _ = w.tx.send(None);
-                }
-            }
-        }
-    }
-}
-
-impl InteractiveHost for AdapterHost {
-    fn request_permission<'a>(&'a self, req: PermissionRequest) -> BoxFuture<'a, Option<String>> {
-        Box::pin(async move {
-            let key = rpc_id_key(&req.rpc_id);
-            let (tx, rx) = oneshot::channel();
-            {
-                let mut map = self
-                    .permissions
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                map.insert(
-                    key,
-                    PendingWaiter {
-                        session_id: req.session_id.clone(),
-                        tx,
-                    },
-                );
-            }
-            if self
-                .event_tx
-                .send(AcpEvent::PermissionRequested(req))
-                .is_err()
-            {
-                return None;
-            }
-            rx.await.ok().flatten()
-        })
-    }
-
-    fn request_elicitation<'a>(
-        &'a self,
-        req: ElicitationRequest,
-    ) -> BoxFuture<'a, Option<ElicitationAnswer>> {
-        Box::pin(async move {
-            let key = rpc_id_key(&req.rpc_id);
-            let (tx, rx) = oneshot::channel();
-            {
-                let mut map = self
-                    .elicitations
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                map.insert(
-                    key,
-                    PendingWaiter {
-                        session_id: req.session_id.clone(),
-                        tx,
-                    },
-                );
-            }
-            if self
-                .event_tx
-                .send(AcpEvent::ElicitationRequested(req))
-                .is_err()
-            {
-                return None;
-            }
-            rx.await.ok().flatten()
-        })
-    }
-
-    fn update_plan(&self, session_id: &str, items: Vec<PlanItem>) {
-        let _ = self.event_tx.send(AcpEvent::Update {
-            session_id: session_id.to_string(),
-            update: SessionUpdate::Plan(items),
-        });
-    }
-}
 
 /// 【内置内核】【主调度协程】循环处理来自前端的 `AcpCommand` 并协调多个并行内置会话。
 ///
@@ -202,15 +42,30 @@ impl InteractiveHost for AdapterHost {
 /// - `llm`: 底层流式模型客户端（生产为 `HttpLlmClient`，单测可注入桩客户端）
 /// - `cmd_rx`: 上游命令接收通道
 /// - `event_tx`: 向上游回报 `AcpEvent` 的发送通道
+#[allow(dead_code)]
 pub async fn run_builtin_kernel(
     default_cwd: String,
     extra_env: Vec<(String, String)>,
     launch: BuiltinLaunchConfig,
     llm: Arc<dyn LlmClient>,
+    cmd_rx: mpsc::UnboundedReceiver<AcpCommand>,
+    event_tx: mpsc::UnboundedSender<AcpEvent>,
+) {
+    run_builtin_kernel_with_clients(default_cwd, extra_env, launch, llm, None, cmd_rx, event_tx)
+        .await;
+}
+
+/// 【内置内核】【带自定义客户端的主调度协程】支持同时注入 `LlmClient` 与可选 `JevEvaluator` 桩客户端。
+#[allow(clippy::too_many_arguments)]
+pub async fn run_builtin_kernel_with_clients(
+    default_cwd: String,
+    extra_env: Vec<(String, String)>,
+    launch: BuiltinLaunchConfig,
+    llm: Arc<dyn LlmClient>,
+    jev_evaluator: Option<Arc<dyn JevEvaluator>>,
     mut cmd_rx: mpsc::UnboundedReceiver<AcpCommand>,
     event_tx: mpsc::UnboundedSender<AcpEvent>,
 ) {
-    let mut registry = ModelRegistry::load(&launch);
     let default_mode = launch.default_mode.unwrap_or(ExecutionMode::Default);
     let tools = Arc::new(ToolRegistry::default_coding_tools());
     let host = Arc::new(AdapterHost::new(event_tx.clone()));
@@ -225,12 +80,11 @@ pub async fn run_builtin_kernel(
             .unwrap_or_else(crate::paths::kernel_sessions_dir);
         JsonlSessionStore::new(root)
     });
-
-    let instruction_file = launch
-        .instruction_file
+    let memories_dir = launch
+        .memories_dir
         .clone()
-        .or_else(|| registry.instruction_file().map(std::path::PathBuf::from))
-        .or_else(|| launch.fallback_instruction_file.clone());
+        .unwrap_or_else(crate::paths::kernel_memories_dir);
+    let config = SharedRuntimeConfig::new(launch);
 
     let runtime = LoopRuntime {
         llm,
@@ -242,7 +96,9 @@ pub async fn run_builtin_kernel(
         event_tx: event_tx.clone(),
         extra_env,
         compaction: CompactionSettings::default(),
-        instruction_file,
+        config,
+        jev_evaluator,
+        memories_dir,
     };
 
     let mut sessions: HashMap<String, Arc<AsyncMutex<BuiltinSession>>> = HashMap::new();
@@ -305,10 +161,14 @@ pub async fn run_builtin_kernel(
         match cmd {
             AcpCommand::Shutdown => {
                 for sess in sessions.values() {
-                    let guard = sess.lock().await;
-                    let sid = guard.tree.header.id.clone();
-                    guard.cancel_active_turn();
+                    let (sid, cm) = {
+                        let guard = sess.lock().await;
+                        let sid = guard.tree.header.id.clone();
+                        guard.cancel_active_turn();
+                        (sid, guard.code_mode.clone())
+                    };
                     host.cancel_session_waiters(&sid);
+                    cm.shutdown_all().await;
                 }
                 break;
             }
@@ -321,19 +181,29 @@ pub async fn run_builtin_kernel(
                 let tree = SessionTree::new(eff_cwd.clone(), None);
                 let sid = tree.header.id.clone();
                 let file_path = store.as_ref().and_then(|s| s.create(&tree).ok());
-                let model = registry.default_model();
-                let thinking = model.clamp_thinking(registry.default_thinking());
-                let sess = Arc::new(AsyncMutex::new(BuiltinSession::with_mode(
+                let (model, thinking) = runtime.config.with_registry(|reg| {
+                    let m = reg.default_model();
+                    let t = m.clamp_thinking(reg.default_thinking());
+                    (m, t)
+                });
+                let jev_cfg = runtime.jev_config();
+                let sess = Arc::new(AsyncMutex::new(BuiltinSession::with_runtime_policy(
                     tree,
                     file_path,
                     eff_cwd,
                     model.clone(),
                     thinking,
                     default_mode,
+                    &runtime.tools,
+                    runtime.tool_policy(),
+                    runtime.skill_policy(),
+                    jev_cfg.routing.enabled,
+                    jev_cfg.audit.enabled,
                 )));
                 let goal_rt = GoalRuntimeHandle::new(
                     sid.clone(),
                     Arc::clone(&sess),
+                    Arc::clone(&runtime.tools),
                     store.clone(),
                     event_tx.clone(),
                     goal_idle_tx.clone(),
@@ -346,15 +216,17 @@ pub async fn run_builtin_kernel(
                     g.history_handle = Some(hist_handle);
                 }
                 sessions.insert(sid.clone(), sess);
-                emit_session_ready_bundle(
-                    &event_tx,
-                    &registry,
-                    &sid,
-                    &model,
-                    thinking,
-                    default_mode.as_str(),
-                    false,
-                );
+                runtime.config.with_registry(|reg| {
+                    emit_session_ready_bundle(
+                        &event_tx,
+                        reg,
+                        &sid,
+                        &model,
+                        thinking,
+                        default_mode.as_str(),
+                        false,
+                    );
+                });
             }
             AcpCommand::LoadSession { session_id, cwd } => {
                 if let Some(existing) = sessions.get(&session_id).cloned() {
@@ -373,9 +245,11 @@ pub async fn run_builtin_kernel(
                             update,
                         });
                     }
-                    emit_session_ready_bundle(
-                        &event_tx, &registry, &session_id, &model, thinking, &mode_str, true,
-                    );
+                    runtime.config.with_registry(|reg| {
+                        emit_session_ready_bundle(
+                            &event_tx, reg, &session_id, &model, thinking, &mode_str, true,
+                        );
+                    });
                     continue;
                 }
                 let Some(st) = &store else {
@@ -393,27 +267,37 @@ pub async fn run_builtin_kernel(
                             tree.header.cwd.clone()
                         };
                         let ctx = tree.build_context();
-                        let model = ctx
-                            .model
-                            .as_ref()
-                            .and_then(|(p, m)| registry.find_or_derive(&format!("{p}/{m}")))
-                            .unwrap_or_else(|| registry.default_model());
-                        let thinking = model.clamp_thinking(
-                            ctx.thinking.unwrap_or_else(|| registry.default_thinking()),
-                        );
+                        let (model, thinking) = runtime.config.with_registry(|reg| {
+                            let m = ctx
+                                .model
+                                .as_ref()
+                                .and_then(|(p, m)| reg.find_or_derive(&format!("{p}/{m}")))
+                                .unwrap_or_else(|| reg.default_model());
+                            let t = m.clamp_thinking(
+                                ctx.thinking.unwrap_or_else(|| reg.default_thinking()),
+                            );
+                            (m, t)
+                        });
                         let updates = tree.replay_updates();
                         let est_used = tree.estimate_context_tokens();
-                        let sess = Arc::new(AsyncMutex::new(BuiltinSession::with_mode(
+                        let jev_cfg = runtime.jev_config();
+                        let sess = Arc::new(AsyncMutex::new(BuiltinSession::with_runtime_policy(
                             tree,
                             Some(path),
                             eff_cwd,
                             model.clone(),
                             thinking,
                             default_mode,
+                            &runtime.tools,
+                            runtime.tool_policy(),
+                            runtime.skill_policy(),
+                            jev_cfg.routing.enabled,
+                            jev_cfg.audit.enabled,
                         )));
                         let goal_rt = GoalRuntimeHandle::new(
                             real_sid.clone(),
                             Arc::clone(&sess),
+                            Arc::clone(&runtime.tools),
                             store.clone(),
                             event_tx.clone(),
                             goal_idle_tx.clone(),
@@ -442,15 +326,17 @@ pub async fn run_builtin_kernel(
                                 },
                             });
                         }
-                        emit_session_ready_bundle(
-                            &event_tx,
-                            &registry,
-                            &real_sid,
-                            &model,
-                            thinking,
-                            default_mode.as_str(),
-                            true,
-                        );
+                        runtime.config.with_registry(|reg| {
+                            emit_session_ready_bundle(
+                                &event_tx,
+                                reg,
+                                &real_sid,
+                                &model,
+                                thinking,
+                                default_mode.as_str(),
+                                true,
+                            );
+                        });
                     }
                     Err(err) => {
                         let _ = event_tx.send(AcpEvent::Error(format!("恢复会话失败: {err}")));
@@ -536,6 +422,23 @@ pub async fn run_builtin_kernel(
                     }
                 }
             }
+            AcpCommand::InspectSystemPrompt { session_id } => {
+                if let Some(sess) = sessions.get(&session_id).cloned() {
+                    let rt = runtime.clone();
+                    let tx = event_tx.clone();
+                    tokio::spawn(async move {
+                        let guard = sess.lock().await;
+                        let snap = super::adapter_prompt_inspect::build_system_prompt_snapshot(
+                            &guard, &rt,
+                        );
+                        let _ = tx.send(AcpEvent::SystemPromptSnapshot(snap));
+                    });
+                } else {
+                    let _ = event_tx.send(AcpEvent::Error(format!(
+                        "未找到内置会话 `{session_id}`，无法导出系统提示词"
+                    )));
+                }
+            }
             AcpCommand::SetConfigOption {
                 session_id,
                 config_id,
@@ -547,12 +450,14 @@ pub async fn run_builtin_kernel(
                 let mut guard = sess.lock().await;
                 let mut updated = false;
                 if config_id == "__reload_models__" {
-                    // /connect 保存新供应商后原地热重载 models.json，不丢失当前会话上下文
-                    registry = ModelRegistry::load(&launch);
-                    let target = (!value.trim().is_empty())
-                        .then(|| registry.find_or_derive(&value))
-                        .flatten()
-                        .unwrap_or_else(|| registry.default_model());
+                    // /connect 保存新供应商后原地热重载共享配置，不丢失当前会话上下文
+                    let _ = runtime.config.reload_from_disk(false);
+                    let target = runtime.config.with_registry(|reg| {
+                        (!value.trim().is_empty())
+                            .then(|| reg.find_or_derive(&value))
+                            .flatten()
+                            .unwrap_or_else(|| reg.default_model())
+                    });
                     guard.model = target.clone();
                     guard.thinking = guard.model.clamp_thinking(guard.thinking);
                     let entry = guard.tree.append(SessionEntryKind::ModelChange {
@@ -572,7 +477,8 @@ pub async fn run_builtin_kernel(
                     }
                     updated = true;
                 } else if config_id == "model" {
-                    if let Some(new_model) = registry.find_or_derive(&value) {
+                    let found = runtime.config.with_registry(|reg| reg.find_or_derive(&value));
+                    if let Some(new_model) = found {
                         guard.model = new_model.clone();
                         guard.thinking = guard.model.clamp_thinking(guard.thinking);
                         let entry = guard.tree.append(SessionEntryKind::ModelChange {
@@ -611,9 +517,12 @@ pub async fn run_builtin_kernel(
                         Ok(limit) => {
                             guard.model.context_limit = limit;
                             let full_key = guard.model.full_key();
-                            registry.set_context_limit(&full_key, limit);
-                            let save_path = launch.models_path.clone().or_else(|| {
-                                (!launch.ephemeral)
+                            runtime.config.with_registry_mut(|reg| {
+                                reg.set_context_limit(&full_key, limit);
+                            });
+                            let launch_ref = runtime.config.launch();
+                            let save_path = launch_ref.models_path.clone().or_else(|| {
+                                (!launch_ref.ephemeral)
                                     .then(crate::paths::kernel_models_path)
                                     .flatten()
                             });
@@ -650,11 +559,13 @@ pub async fn run_builtin_kernel(
                     updated = true;
                 }
                 if updated {
-                    let opts = registry.build_config_options(
-                        &guard.model,
-                        guard.thinking,
-                        guard.mode.as_str(),
-                    );
+                    let opts = runtime.config.with_registry(|reg| {
+                        reg.build_config_options(
+                            &guard.model,
+                            guard.thinking,
+                            guard.mode.as_str(),
+                        )
+                    });
                     let _ = event_tx.send(AcpEvent::ConfigUpdated(opts));
                 }
             }
@@ -671,11 +582,13 @@ pub async fn run_builtin_kernel(
                         session_id: session_id.clone(),
                         update: SessionUpdate::CurrentMode(m.as_str().into()),
                     });
-                    let opts = registry.build_config_options(
-                        &guard.model,
-                        guard.thinking,
-                        guard.mode.as_str(),
-                    );
+                    let opts = runtime.config.with_registry(|reg| {
+                        reg.build_config_options(
+                            &guard.model,
+                            guard.thinking,
+                            guard.mode.as_str(),
+                        )
+                    });
                     let _ = event_tx.send(AcpEvent::ConfigUpdated(opts));
                 }
             }
@@ -735,12 +648,5 @@ fn build_user_llm_message(text: String, images: Vec<ImagePayload>) -> LlmMessage
     LlmMessage::User {
         content: blocks,
         timestamp: chrono::Utc::now().timestamp_millis(),
-    }
-}
-
-fn rpc_id_key(val: &Value) -> String {
-    match val {
-        Value::String(s) => s.clone(),
-        other => other.to_string(),
     }
 }

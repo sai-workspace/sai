@@ -8,13 +8,19 @@ use tokio::sync::{Mutex as AsyncMutex, watch};
 use crate::acp::{AcpEvent, GoalCommandOp, SessionUpdate, SlashCommandInfo, ThreadGoalStatus};
 
 use super::agent::BuiltinSession;
+use super::agent::compaction_driver::{
+    current_fixed_prefix_tokens, ensure_frozen_system_prompt,
+};
+use super::agent::jev_bridge::{persist_tool_visibility, restore_tool_visibility};
 use super::agent::loop_runner::{LoopRuntime, persist_entry_best_effort};
 use super::agent::prompt::load_configured_instruction_file;
+use super::agent::runtime_context::restore_frozen_system_prompt;
 use super::context_budget::format_context_tokens;
 use super::goal::split_goal_objective_and_budget;
-use super::session::SessionEntryKind;
 use super::session::compaction::{CompactionRunContext, run_compaction_with_context};
 use super::session::jsonl_store::JsonlSessionStore;
+use super::session::{SessionEntryKind, estimate_fixed_prefix_tokens};
+use super::tools::exposure::ToolMode;
 
 /// 返回内置内核对外暴露的斜杠指令列表（用于补全提示）。
 pub(super) fn kernel_slash_commands() -> Vec<SlashCommandInfo> {
@@ -40,6 +46,18 @@ pub(super) fn kernel_slash_commands() -> Vec<SlashCommandInfo> {
             name: "session".into(),
             description: "查看当前内置会话统计、持久化路径与累计费用".into(),
         },
+        SlashCommandInfo {
+            name: "tools".into(),
+            description: "查看当前工具暴露面（直通/延迟/已加载/Code Mode）与常驻 Cell 状态".into(),
+        },
+        SlashCommandInfo {
+            name: "jev".into(),
+            description: "查看或切换 Jev System One 语义路由与权限审计 (/jev [status|routing on/off|audit on/off])".into(),
+        },
+        SlashCommandInfo {
+            name: "codemode".into(),
+            description: "查看或切换 Code Mode 执行模式 (/codemode [status|off|on|only])".into(),
+        },
     ]
 }
 
@@ -50,7 +68,10 @@ pub(super) fn is_kernel_slash_command(text: &str) -> bool {
         return false;
     };
     let cmd = rest.split_whitespace().next().unwrap_or("");
-    matches!(cmd, "goal" | "compact" | "tree" | "fork" | "session")
+    matches!(
+        cmd,
+        "goal" | "compact" | "tree" | "fork" | "session" | "tools" | "jev" | "codemode"
+    )
 }
 
 /// 【内置内核】【执行内核斜杠命令】处理 `/session`、`/tree`、`/fork`、`/compact` 并结算 `prompt_id`。
@@ -73,7 +94,8 @@ pub(super) async fn handle_kernel_slash_command(
             let base = guard.tree.stats_summary(guard.file_path.as_deref());
             let eff_thinking = guard.model.clamp_thinking(guard.thinking);
             let wire_preview = guard.model.thinking_wire_preview(eff_thinking);
-            let instr = match runtime.instruction_file.as_deref() {
+            let instr_path = runtime.instruction_file();
+            let instr = match instr_path.as_deref() {
                 Some(cfg_path) => match load_configured_instruction_file(
                     cfg_path,
                     std::path::Path::new(&guard.cwd),
@@ -111,15 +133,27 @@ pub(super) async fn handle_kernel_slash_command(
                 ),
                 _ => format!("`{}`（模型最大容量）", format_context_tokens(eff_ctx)),
             };
+            let direct_cnt = guard.tool_router.direct_names().len();
+            let deferred_cnt = guard.tool_router.deferred_entries().len();
+            let loaded_cnt = guard.tool_visibility.loaded_tools.len();
             format!(
-                "{base}\n- 激活模型：`{}`（协议 `{}` · reasoning={}）\n- 思考等级：`{}`（请求字段：{wire_preview}）\n- 上下文窗口：{ctx_summary}\n- 当前目标：{goal_summary}\n- 执行模式：`{}`\n- 后台任务：{bg_summary}\n- 指令注入文件：{instr}",
+                "{base}\n- 激活模型：`{}`（协议 `{}` · reasoning={}）\n- 思考等级：`{}`（请求字段：{wire_preview}）\n- 上下文窗口：{ctx_summary}\n- 当前目标：{goal_summary}\n- 执行模式：`{}`\n- 工具暴露：`{}`（顶层 {} · 延迟 {} · 已解锁 {}）\n- Jev System One：routing={} · audit={}\n- 后台任务：{bg_summary}\n- 指令注入文件：{instr}",
                 guard.model.full_key(),
                 guard.model.api.as_str(),
                 guard.model.reasoning,
                 eff_thinking.as_str(),
-                guard.mode.as_str()
+                guard.mode.as_str(),
+                guard.tool_router.mode().as_str(),
+                direct_cnt,
+                deferred_cnt,
+                loaded_cnt,
+                guard.jev_routing_enabled,
+                guard.jev_audit_enabled,
             )
         }
+        "/tools" => handle_tools_slash(&session).await,
+        "/jev" => handle_jev_slash(&runtime, &session, arg).await,
+        "/codemode" => handle_codemode_slash(&runtime, &session, arg).await,
         "/goal" => {
             let goal_rt = { session.lock().await.goal_runtime.clone() };
             let Some(gr) = goal_rt else {
@@ -136,7 +170,24 @@ pub(super) async fn handle_kernel_slash_command(
                 match guard.tree.navigate_to(arg) {
                     Ok(leaf_entry) => {
                         persist_entry_best_effort(&store, guard.file_path.as_deref(), &leaf_entry);
-                        let est = guard.tree.estimate_context_tokens();
+                        let (restored_sp, restored_vis) = {
+                            let path = guard.tree.path_to_leaf();
+                            (
+                                restore_frozen_system_prompt(&path),
+                                restore_tool_visibility(&path),
+                            )
+                        };
+                        if let Some(restored) = restored_sp {
+                            guard.frozen_system_prompt = Some(restored);
+                        }
+                        guard.tool_visibility = restored_vis;
+                        guard.sync_compaction_state(&runtime.tools);
+                        guard.sync_goal_state(&runtime.tools);
+                        guard.runtime_context.initialized = false;
+                        let fixed_prefix = current_fixed_prefix_tokens(&guard, &runtime);
+                        let est = guard
+                            .tree
+                            .estimate_context_tokens_with_overhead(fixed_prefix);
                         let _ = runtime.event_tx.send(AcpEvent::Update {
                             session_id: session_id.clone(),
                             update: SessionUpdate::Usage {
@@ -180,12 +231,23 @@ pub(super) async fn handle_kernel_slash_command(
             }
         }
         "/compact" => {
-            let (model, thinking, snapshot, active_goal, active_plan) = {
-                let guard = session.lock().await;
+            let (model, thinking, frozen_sp, tools, fixed_prefix_tokens, snapshot, active_goal, active_plan) = {
+                let mut guard = session.lock().await;
+                ensure_frozen_system_prompt(&mut guard, &runtime);
+                let direct_tools = guard.tool_router.direct_schemas();
+                let sp = guard
+                    .frozen_system_prompt
+                    .as_ref()
+                    .map(|f| f.text.clone())
+                    .unwrap_or_default();
+                let prefix_tok = estimate_fixed_prefix_tokens(&sp, &direct_tools);
                 let goal = guard.tree.build_context().goal;
                 (
                     guard.model.clone(),
                     guard.thinking,
+                    sp,
+                    direct_tools,
+                    prefix_tok,
                     guard.tree.clone(),
                     goal,
                     guard.latest_plan.clone(),
@@ -200,6 +262,11 @@ pub(super) async fn handle_kernel_slash_command(
                 custom_instructions: instructions,
                 force_full_merge: false,
                 enforce_strict_shrink: false,
+                session_id: Some(&session_id),
+                session_system_prompt: Some(&frozen_sp),
+                session_tools: &tools,
+                session_cache_retention: model.cache_retention,
+                allow_cache_sharing: true,
             };
             match run_compaction_with_context(
                 runtime.llm.as_ref(),
@@ -214,6 +281,7 @@ pub(super) async fn handle_kernel_slash_command(
                 Ok(output) => {
                     let mut guard = session.lock().await;
                     let before = output.tokens_before;
+                    let is_full_compaction = !output.incremental;
                     let mode_tag = if output.incremental {
                         "增量保前缀"
                     } else {
@@ -236,7 +304,20 @@ pub(super) async fn handle_kernel_slash_command(
                         is_snip: output.is_snip,
                     });
                     persist_entry_best_effort(&store, guard.file_path.as_deref(), &entry);
-                    let after = guard.tree.estimate_context_tokens();
+                    let router_changed = guard.sync_compaction_state(&runtime.tools);
+                    if is_full_compaction {
+                        guard.runtime_context.initialized = false;
+                        guard.tool_visibility.reset_after_full_compaction();
+                        persist_tool_visibility(&mut guard, &runtime);
+                    }
+                    let effective_prefix = if router_changed {
+                        current_fixed_prefix_tokens(&guard, &runtime)
+                    } else {
+                        fixed_prefix_tokens
+                    };
+                    let after = guard
+                        .tree
+                        .estimate_context_tokens_with_overhead(effective_prefix);
                     let _ = runtime.event_tx.send(AcpEvent::Update {
                         session_id: session_id.clone(),
                         update: SessionUpdate::Usage {
@@ -390,4 +471,214 @@ fn format_goal_summary_markdown(g: &crate::acp::ThreadGoal) -> String {
     };
     lines.push(hint.to_string());
     lines.join("\n")
+}
+
+async fn handle_tools_slash(session: &Arc<AsyncMutex<BuiltinSession>>) -> String {
+    let (
+        mode,
+        direct,
+        deferred,
+        loaded_tools,
+        loaded_skills,
+        cm_catalog_len,
+        cm,
+        cwd,
+        skill_policy,
+        jev_routing_enabled,
+    ) = {
+        let guard = session.lock().await;
+        let direct: Vec<String> = guard
+            .tool_router
+            .direct_names()
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let deferred: Vec<String> = guard
+            .tool_router
+            .deferred_entries()
+            .into_iter()
+            .map(|e| e.name.clone())
+            .collect();
+        (
+            guard.tool_router.mode(),
+            direct,
+            deferred,
+            guard.tool_visibility.loaded_tools.clone(),
+            guard.tool_visibility.loaded_skills.clone(),
+            guard.tool_router.code_mode_catalog().len(),
+            guard.code_mode.clone(),
+            guard.cwd.clone(),
+            guard.skill_policy.clone(),
+            guard.jev_routing_enabled,
+        )
+    };
+    let live_cells = cm.live_cell_count().await;
+    let all_skills = crate::completion::discover_kernel_skills(&cwd);
+    let skill_counts = skill_policy.summarize_counts(&all_skills, jev_routing_enabled);
+    let loaded_line = if loaded_tools.is_empty() {
+        "（无）".to_string()
+    } else {
+        loaded_tools.iter().cloned().collect::<Vec<_>>().join(", ")
+    };
+    let skills_line = if loaded_skills.is_empty() {
+        "（无）".to_string()
+    } else {
+        loaded_skills.iter().cloned().collect::<Vec<_>>().join(", ")
+    };
+    format!(
+        "**Tools 暴露面**\n\
+         - ToolMode：`{}`\n\
+         - 顶层直接暴露（{}）：`{}`\n\
+         - 延迟按需发现（{}）：`{}`\n\
+         - 本会话已解锁延迟工具（{}）：{}\n\
+         - 本会话已加载技能（{}）：{}\n\
+         - Skills 暴露策略（共 {}）：索引（名称+描述）{} · 仅名称 {} · Jev/延迟路由 {} · 隐藏 {}\n\
+         - Code Mode 可编排工具：{} 个 · 活跃常驻 Cell：{} 个",
+        mode.as_str(),
+        direct.len(),
+        direct.join(", "),
+        deferred.len(),
+        deferred.join(", "),
+        loaded_tools.len(),
+        loaded_line,
+        loaded_skills.len(),
+        skills_line,
+        all_skills.len(),
+        skill_counts.index,
+        skill_counts.name_only,
+        skill_counts.jev_route,
+        skill_counts.hidden,
+        cm_catalog_len,
+        live_cells,
+    )
+}
+
+async fn handle_jev_slash(
+    runtime: &LoopRuntime,
+    session: &Arc<AsyncMutex<BuiltinSession>>,
+    arg: &str,
+) -> String {
+    let trimmed = arg.trim();
+    let jev_cfg = runtime.jev_config();
+    let info = jev_cfg.connection_info();
+    let conn_label = if runtime.jev_evaluator.is_some() {
+        "已注入自定义评估器".to_string()
+    } else if info.has_api_key {
+        format!("已连接（{} · model={}）", info.endpoint, info.model)
+    } else {
+        format!(
+            "未配置密钥（{} · model={} · 可设置 TYPESAFE_API_KEY 或 models.json jev.apiKey）",
+            info.endpoint, info.model
+        )
+    };
+
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("status") {
+        let guard = session.lock().await;
+        return format!(
+            "**Jev System One 状态**\n\
+             - 连接：{conn_label}\n\
+             - 语义路由（routing）：`{}`（threshold={:.2}, max_tools={}, max_skills={}, max_memories={}）\n\
+             - 权限审计（audit）：`{}`（min_prob={:.2}, min_conf={:.2}）\n\
+             - 切换命令：`/jev routing on|off` · `/jev audit on|off`",
+            guard.jev_routing_enabled,
+            jev_cfg.routing.threshold,
+            jev_cfg.routing.max_tools,
+            jev_cfg.routing.max_skills,
+            jev_cfg.routing.max_memories,
+            guard.jev_audit_enabled,
+            jev_cfg.audit.minimum_probability,
+            jev_cfg.audit.minimum_confidence,
+        );
+    }
+
+    let mut parts = trimmed.split_whitespace();
+    let target = parts.next().unwrap_or("").to_ascii_lowercase();
+    let val = parts.next().unwrap_or("").to_ascii_lowercase();
+    let flag = match val.as_str() {
+        "on" | "true" | "1" | "enable" => Some(true),
+        "off" | "false" | "0" | "disable" => Some(false),
+        _ => None,
+    };
+
+    match (target.as_str(), flag) {
+        ("routing", Some(enabled)) => {
+            let mut guard = session.lock().await;
+            guard.jev_routing_enabled = enabled;
+            guard.rebuild_tool_router(&runtime.tools);
+            format!(
+                "已将当前会话 Jev 语义路由设为 `{enabled}`，并已重建会话工具路由器（顶层工具 {} 个）。",
+                guard.tool_router.direct_names().len()
+            )
+        }
+        ("audit", Some(enabled)) => {
+            let mut guard = session.lock().await;
+            guard.jev_audit_enabled = enabled;
+            format!("已将当前会话 Jev 权限自动审计设为 `{enabled}`（连接：{conn_label}）。")
+        }
+        _ => "用法：`/jev [status|routing on|routing off|audit on|audit off]`".into(),
+    }
+}
+
+async fn handle_codemode_slash(
+    runtime: &LoopRuntime,
+    session: &Arc<AsyncMutex<BuiltinSession>>,
+    arg: &str,
+) -> String {
+    let trimmed = arg.trim().to_ascii_lowercase();
+    if trimmed.is_empty() || trimmed == "status" {
+        let (mode, cm_count, cm) = {
+            let guard = session.lock().await;
+            (
+                guard.tool_policy.mode,
+                guard.tool_router.code_mode_catalog().len(),
+                guard.code_mode.clone(),
+            )
+        };
+        let live_cells = cm.live_cell_count().await;
+        return format!(
+            "**Code Mode 状态**\n\
+             - 当前模式：`{}`\n\
+             - 可在 JS Cell 中编排工具：{} 个\n\
+             - 当前常驻运行 Cell：{} 个\n\
+             - 切换命令：`/codemode off`（Direct）· `/codemode on`（CodeMode 并存）· `/codemode only`（CodeModeOnly）",
+            mode.as_str(),
+            cm_count,
+            live_cells
+        );
+    }
+
+    let next_mode = match trimmed.as_str() {
+        "off" => Some(ToolMode::Direct),
+        "on" => Some(ToolMode::CodeMode),
+        "only" => Some(ToolMode::CodeModeOnly),
+        other => ToolMode::parse(other),
+    };
+    let Some(mode) = next_mode else {
+        return "用法：`/codemode [status|off|on|only]`".into();
+    };
+
+    let (direct_names, cm_to_shutdown) = {
+        let mut guard = session.lock().await;
+        guard.tool_policy.mode = mode;
+        guard.rebuild_tool_router(&runtime.tools);
+        let cm = (mode == ToolMode::Direct).then(|| guard.code_mode.clone());
+        (
+            guard
+                .tool_router
+                .direct_names()
+                .into_iter()
+                .map(String::from)
+                .collect::<Vec<_>>(),
+            cm,
+        )
+    };
+    if let Some(cm) = cm_to_shutdown {
+        cm.shutdown_all().await;
+    }
+    format!(
+        "已切换当前会话工具模式为 `{}`（顶层工具 {} 个：`{}`）。",
+        mode.as_str(),
+        direct_names.len(),
+        direct_names.join(", ")
+    )
 }

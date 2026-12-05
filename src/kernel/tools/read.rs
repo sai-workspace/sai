@@ -4,6 +4,7 @@ use base64::Engine;
 use serde_json::{Value, json};
 
 use crate::acp::ToolImage;
+use crate::completion::{is_sai_builtin_uri, read_builtin_skill_by_uri};
 use crate::kernel::ai::ContentBlock;
 
 use super::truncate::{DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, format_size, truncate_head};
@@ -60,6 +61,26 @@ impl KernelTool for ReadTool {
             let Some(raw_path) = args["path"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
                 return ToolOutput::err_text("read 参数缺失: path 不能为空");
             };
+
+            // 0. 原生支持读取 sai 内置技能只读虚拟路径（builtin://sai/<name>/SKILL.md），同步校验 Hidden 策略
+            if is_sai_builtin_uri(raw_path) {
+                let Some((skill_name, body)) = read_builtin_skill_by_uri(raw_path) else {
+                    return ToolOutput::err_text(format!(
+                        "未找到 sai 内置技能文档 `{raw_path}`，可调用 `skills_list` 查看所有内置技能"
+                    ));
+                };
+                if let Some(bridge) = &ctx.runtime_bridge {
+                    let (policy, jev_enabled) = bridge.skill_policy_state().await;
+                    if policy.resolve_exposure(&skill_name, true, jev_enabled).is_hidden() {
+                        return ToolOutput::err_text(format!(
+                            "内置技能 `{skill_name}` 已被当前 `skills` 策略配置为隐藏禁用（hidden）"
+                        ));
+                    }
+                    bridge.mark_skill_loaded(skill_name).await;
+                }
+                return format_paged_text(body, &args);
+            }
+
             let abs = resolve_tool_path(&ctx.cwd, raw_path);
             let meta = match tokio::fs::metadata(&abs).await {
                 Ok(m) => m,
@@ -128,48 +149,51 @@ impl KernelTool for ReadTool {
                 ));
             }
             let text = String::from_utf8_lossy(&bytes);
-            let all_lines: Vec<&str> = text.split('\n').collect();
-            let total_lines = all_lines.len();
-
-            let offset = args["offset"]
-                .as_u64()
-                .map(|n| n.max(1) as usize)
-                .unwrap_or(1);
-            if offset > total_lines {
-                return ToolOutput::err_text(format!(
-                    "offset={offset} 超出文件总行数 ({total_lines})"
-                ));
-            }
-            let start_idx = offset - 1;
-            let user_limit = args["limit"].as_u64().map(|n| n.max(1) as usize);
-            let end_idx = match user_limit {
-                Some(lim) => (start_idx + lim).min(total_lines),
-                None => total_lines,
-            };
-
-            let sliced = all_lines[start_idx..end_idx].join("\n");
-            let trunc = truncate_head(&sliced, DEFAULT_MAX_LINES, DEFAULT_MAX_BYTES);
-            let shown_end = offset + trunc.output_lines.saturating_sub(1);
-
-            let mut out = trunc.text;
-            if trunc.truncated {
-                let next_offset = shown_end + 1;
-                let reason = trunc.truncated_by.unwrap_or("bytes");
-                out.push_str(&format!(
-                    "\n\n[Showing lines {offset}-{shown_end} of {total_lines} ({reason} limit, {}/{}). Use offset={next_offset} to continue.]",
-                    format_size(trunc.output_bytes),
-                    format_size(trunc.total_bytes),
-                ));
-            } else if end_idx < total_lines {
-                let remaining = total_lines - end_idx;
-                let next_offset = end_idx + 1;
-                out.push_str(&format!(
-                    "\n\n[{remaining} more lines in file. Use offset={next_offset} to continue.]"
-                ));
-            }
-            ToolOutput::ok_text(out)
+            format_paged_text(&text, &args)
         })
     }
+}
+
+/// 按 `offset`/`limit` 与行/字节上限格式化文本内容（供磁盘文件与 `builtin://sai/` 内置技能共用）。
+fn format_paged_text(text: &str, args: &Value) -> ToolOutput {
+    let all_lines: Vec<&str> = text.split('\n').collect();
+    let total_lines = all_lines.len();
+
+    let offset = args["offset"]
+        .as_u64()
+        .map(|n| n.max(1) as usize)
+        .unwrap_or(1);
+    if offset > total_lines {
+        return ToolOutput::err_text(format!("offset={offset} 超出文件总行数 ({total_lines})"));
+    }
+    let start_idx = offset - 1;
+    let user_limit = args["limit"].as_u64().map(|n| n.max(1) as usize);
+    let end_idx = match user_limit {
+        Some(lim) => (start_idx + lim).min(total_lines),
+        None => total_lines,
+    };
+
+    let sliced = all_lines[start_idx..end_idx].join("\n");
+    let trunc = truncate_head(&sliced, DEFAULT_MAX_LINES, DEFAULT_MAX_BYTES);
+    let shown_end = offset + trunc.output_lines.saturating_sub(1);
+
+    let mut out = trunc.text;
+    if trunc.truncated {
+        let next_offset = shown_end + 1;
+        let reason = trunc.truncated_by.unwrap_or("bytes");
+        out.push_str(&format!(
+            "\n\n[Showing lines {offset}-{shown_end} of {total_lines} ({reason} limit, {}/{}). Use offset={next_offset} to continue.]",
+            format_size(trunc.output_bytes),
+            format_size(trunc.total_bytes),
+        ));
+    } else if end_idx < total_lines {
+        let remaining = total_lines - end_idx;
+        let next_offset = end_idx + 1;
+        out.push_str(&format!(
+            "\n\n[{remaining} more lines in file. Use offset={next_offset} to continue.]"
+        ));
+    }
+    ToolOutput::ok_text(out)
 }
 
 fn detect_image_mime(path: &std::path::Path) -> Option<&'static str> {

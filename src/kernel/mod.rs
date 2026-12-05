@@ -3,20 +3,51 @@
 
 pub mod adapter;
 mod adapter_commands;
+pub mod adapter_host;
+mod adapter_prompt_inspect;
 pub mod agent;
 pub mod ai;
+pub mod code_mode;
 pub mod config;
+mod config_catalog;
 pub mod config_store;
 pub mod context_budget;
 pub mod discovery;
 pub mod goal;
+pub mod jev;
 pub mod session;
 pub mod tools;
 
 #[cfg(test)]
+mod tests_builtin_skills;
+#[cfg(test)]
+mod tests_code_mode;
+#[cfg(test)]
+mod tests_codex_tools;
+#[cfg(test)]
+mod tests_compaction_tools;
+#[cfg(test)]
 mod tests_connect;
 #[cfg(test)]
 mod tests_e2e;
+#[cfg(test)]
+mod tests_goal_tools;
+#[cfg(test)]
+mod tests_jev;
+#[cfg(test)]
+mod tests_parallel_tools;
+#[cfg(test)]
+mod tests_prefix_cache;
+#[cfg(test)]
+mod tests_prefix_wire;
+#[cfg(test)]
+mod tests_reload_config;
+#[cfg(test)]
+mod tests_skill_policy;
+#[cfg(test)]
+mod tests_steer;
+#[cfg(test)]
+mod tests_streamed_reads;
 #[cfg(test)]
 mod tests_unit;
 
@@ -49,6 +80,14 @@ pub struct BuiltinLaunchConfig {
     pub sessions_dir: Option<PathBuf>,
     /// 是否关闭会话落盘（测试或一次性 Worker 场景使用）
     pub ephemeral: bool,
+    /// 可选 Jev System One 路由与权限审计配置覆盖
+    pub jev: Option<jev::JevConfig>,
+    /// 可选工具暴露策略与 Code Mode 模式覆盖
+    pub tool_policy: Option<tools::exposure::ToolPolicyConfig>,
+    /// 可选技能暴露与 Jev 路由策略覆盖
+    pub skill_policy: Option<tools::skill_policy::SkillPolicyConfig>,
+    /// 可选跨会话记忆存储根目录覆盖（便于测试隔离）
+    pub memories_dir: Option<PathBuf>,
 }
 
 /// 进程内运行的内置内核句柄（通过异步命令通道与后台协调循环通信）。
@@ -75,10 +114,11 @@ impl BuiltinBackend {
         event_tx: mpsc::UnboundedSender<AcpEvent>,
     ) -> Result<Self> {
         let llm: Arc<dyn LlmClient> = Arc::new(HttpLlmClient::new());
-        Ok(Self::spawn_with_client(cwd, extra_env, launch, llm, event_tx))
+        Ok(Self::spawn_with_clients(cwd, extra_env, launch, llm, None, event_tx))
     }
 
     /// 使用指定 `LlmClient` 实现启动内置内核（便于端到端单测注入确定性模拟模型）。
+    #[allow(dead_code)]
     pub fn spawn_with_client(
         cwd: String,
         extra_env: Vec<(String, String)>,
@@ -86,9 +126,27 @@ impl BuiltinBackend {
         llm: Arc<dyn LlmClient>,
         event_tx: mpsc::UnboundedSender<AcpEvent>,
     ) -> Self {
+        Self::spawn_with_clients(cwd, extra_env, launch, llm, None, event_tx)
+    }
+
+    /// 使用指定 `LlmClient` 与可选 `JevEvaluator` 桩客户端启动内置内核（便于 Jev 路由/审计端到端测试）。
+    pub fn spawn_with_clients(
+        cwd: String,
+        extra_env: Vec<(String, String)>,
+        launch: BuiltinLaunchConfig,
+        llm: Arc<dyn LlmClient>,
+        jev_evaluator: Option<Arc<dyn jev::JevEvaluator>>,
+        event_tx: mpsc::UnboundedSender<AcpEvent>,
+    ) -> Self {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<AcpCommand>();
-        let join = tokio::spawn(adapter::run_builtin_kernel(
-            cwd, extra_env, launch, llm, cmd_rx, event_tx,
+        let join = tokio::spawn(adapter::run_builtin_kernel_with_clients(
+            cwd,
+            extra_env,
+            launch,
+            llm,
+            jev_evaluator,
+            cmd_rx,
+            event_tx,
         ));
         Self {
             cmd_tx,
