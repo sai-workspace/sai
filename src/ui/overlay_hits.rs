@@ -4,7 +4,9 @@ use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 
+use crate::app::knowledge_manager::{KnowledgeTab, SkillFilter};
 use crate::app::prompt_viewer::PromptViewerTab;
+use crate::kernel::tools::skill_policy::SkillExposure;
 use crate::theme;
 
 use super::HoverTarget;
@@ -143,6 +145,75 @@ pub struct PromptViewerHits {
     pub text_width: u16,
 }
 
+/// `/skills` 与 `/memory` 全屏离屏管理视图的可交互动作按钮标识。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KnowledgeManagerAction {
+    /// 切换顶部 Skills / Memory 标签页
+    SelectTab(KnowledgeTab),
+    /// 切换 Skills 分类筛选器
+    SetSkillFilter(SkillFilter),
+    /// 设置当前选中技能的暴露档位
+    SetSkillExposure(SkillExposure),
+    /// 重置当前选中技能为默认暴露档位
+    ResetSkillExposure,
+    /// 循环切换内置/外部默认暴露档位
+    CycleSourceDefault { builtin: bool },
+    /// 在 Memory 标签页打开新建表单
+    NewMemory,
+    /// 编辑当前选中记忆
+    EditMemory,
+    /// 保存内联记忆表单
+    SaveMemory,
+    /// 取消内联记忆表单
+    CancelEditor,
+    /// 请求删除当前选中记忆（呼出内联确认条）
+    RequestDeleteMemory,
+    /// 确认删除待删记忆
+    ConfirmDeleteMemory,
+    /// 取消删除记忆
+    CancelDeleteMemory,
+    /// 点击聚焦内联记忆表单的名称栏或正文栏
+    FocusEditorField { body: bool },
+    /// Jev 标签页：翻转布尔开关或打开文本字段编辑器
+    JevToggleOrEdit,
+    /// Jev 标签页：数值步进微调
+    JevStep { delta: i32 },
+    /// Jev 标签页：将当前选中项恢复为默认值
+    JevResetField,
+    /// Jev 字段编辑器保存
+    JevSaveEdit,
+    /// Jev 字段编辑器取消
+    JevCancelEdit,
+    /// 复制当前选中项路径
+    CopyPath,
+    /// 刷新磁盘技能与记忆清单
+    Refresh,
+    /// 关闭全屏离屏管理视图返回主界面
+    Close,
+}
+
+/// `/skills` 与 `/memory` 全屏离屏管理视图的单帧鼠标热区与滚动布局元数据。
+#[derive(Default, Debug, Clone)]
+pub struct KnowledgeManagerHits {
+    /// 顶栏标签、筛选芯片、暴露档与操作按钮热区
+    pub actions: Vec<(Rect, KnowledgeManagerAction)>,
+    /// 左侧列表区域（用于滚轮分栏滚动）
+    pub list_area: Rect,
+    /// 左侧列表右侧竖向滚动条可点击与拖拽热区
+    pub list_scrollbar: Rect,
+    /// 左侧可点击列表项热区：`(行矩形, 可见列表下标)`
+    pub list_items: Vec<(Rect, usize)>,
+    /// 左侧列表可视行数与最大滚动偏移
+    pub list_visible_rows: usize,
+    pub list_max_scroll: usize,
+    /// 右侧预览正文区域与竖向滚动条热区
+    pub preview_area: Rect,
+    pub preview_scrollbar: Rect,
+    pub preview_visible_rows: usize,
+    pub preview_max_scroll: usize,
+    pub preview_text_width: u16,
+}
+
 /// 单帧内所有活跃浮层与抽屉的鼠标命中热区汇总。
 #[derive(Default, Debug, Clone)]
 pub struct OverlayHits {
@@ -150,6 +221,7 @@ pub struct OverlayHits {
     pub model_config: ModelConfigHits,
     pub goal_modal: GoalModalHits,
     pub prompt_viewer: PromptViewerHits,
+    pub knowledge_manager: KnowledgeManagerHits,
     pub permission: PermissionHits,
     pub elicitation: ElicitationHits,
     pub completion: CompletionHits,

@@ -11,7 +11,16 @@ mod elicitation;
 mod events;
 pub mod goal;
 pub mod goal_files;
+mod jev_config_fields;
+pub mod jev_config_ui;
+#[cfg(test)]
+mod jev_config_tests;
 mod keyboard;
+mod knowledge_commands;
+pub mod knowledge_manager;
+mod knowledge_manager_input;
+#[cfg(test)]
+mod knowledge_manager_tests;
 mod mode_commands;
 pub mod model_config;
 mod mouse;
@@ -58,6 +67,7 @@ pub use backend_switch::PrimaryBackendHost;
 pub use connect::{ConnectEvent, ConnectModalState, ConnectPreset, ConnectStep};
 pub use elicitation::ElicitationState;
 pub use goal::{GoalBadgeTone, GoalModalState, GoalViewState};
+pub use knowledge_manager::KnowledgeManagerState;
 pub use model_config::{ModelConfigModalState, PendingModelFollowup};
 pub use prefs::UserPrefs;
 pub use prompt_viewer::PromptViewerState;
@@ -97,6 +107,9 @@ const LOCAL_COMMANDS: &[(&str, &str)] = &[
     ("effort", "切换思考等级 (low/medium/high/xhigh)"),
     ("context", "配置当前模型的上下文窗口甜点上限 (200k/300k/400k/500k/自定义/最大)"),
     ("system-prompt", "在全屏离屏阅读器中查看当前系统提示词与工具定义"),
+    ("skills", "打开 Skills 交互管理视图或执行子命令 (/skills [list|show|set|reset|default|reload])"),
+    ("memory", "打开跨会话 Memory 交互管理视图或执行子命令 (/memory [list|show|search|add|append|delete|dir])"),
+    ("jev", "打开 Jev System One 交互配置视图或执行子命令 (/jev [status|routing on/off|audit on/off])"),
     ("mode", "切换执行模式 (default/accept-edits/yolo/plan)"),
     ("yolo", "开启 / 关闭 YOLO 全自动免审批执行模式"),
     ("plan", "开启 / 关闭 Plan 只读规划模式"),
@@ -208,6 +221,8 @@ pub struct App {
     pub connect_tx: Option<mpsc::UnboundedSender<ConnectEvent>>,
     /// `/system-prompt` 全屏离屏系统提示词与工具定义阅读器状态
     pub prompt_viewer: Option<PromptViewerState>,
+    /// `/skills` 与 `/memory` 全屏离屏交互管理视图状态
+    pub knowledge_manager: Option<KnowledgeManagerState>,
     pub theme_preview_origin: Option<(String, bool)>,
     pub permission: Option<(PermissionRequest, usize)>,
     pub permission_detail_scroll: usize,
@@ -308,6 +323,7 @@ impl App {
             connect_modal: None,
             connect_tx: None,
             prompt_viewer: None,
+            knowledge_manager: None,
             theme_preview_origin: None,
             permission: None,
             permission_detail_scroll: 0,
@@ -587,6 +603,10 @@ impl App {
             let text_w = crate::ui::prompt_viewer::compute_text_width(frame.area());
             viewer.ensure_rendered(text_w);
         }
+        if let Some(mgr) = &mut self.knowledge_manager {
+            let text_w = crate::ui::knowledge_manager::compute_preview_text_width(frame.area());
+            mgr.ensure_preview_rendered(text_w);
+        }
         let completion_menu = self.active_completion_menu();
         if let Some(menu) = &completion_menu {
             self.completion_selected = self
@@ -669,6 +689,7 @@ impl App {
             goal_modal: self.goal_modal.as_ref(),
             connect_modal: self.connect_modal.as_ref(),
             prompt_viewer: self.prompt_viewer.as_ref(),
+            knowledge_manager: self.knowledge_manager.as_ref(),
             permission,
             permission_detail_scroll: self.permission_detail_scroll,
             elicitation: self.elicitation.as_ref(),
@@ -696,6 +717,14 @@ impl App {
                 viewer.last_text_width = hits.overlay.prompt_viewer.text_width;
             }
             viewer.scroll = viewer.scroll.min(viewer.max_scroll);
+        }
+        if let Some(mgr) = &mut self.knowledge_manager {
+            mgr.list_visible_rows = hits.overlay.knowledge_manager.list_visible_rows.max(1);
+            mgr.list_max_scroll = hits.overlay.knowledge_manager.list_max_scroll;
+            mgr.list_scroll = mgr.list_scroll.min(mgr.list_max_scroll);
+            mgr.preview_visible_rows = hits.overlay.knowledge_manager.preview_visible_rows.max(1);
+            mgr.preview_max_scroll = hits.overlay.knowledge_manager.preview_max_scroll;
+            mgr.preview_scroll = mgr.preview_scroll.min(mgr.preview_max_scroll);
         }
         self.last_hits = hits;
     }

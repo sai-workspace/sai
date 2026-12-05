@@ -7,9 +7,9 @@ use ratatui::layout::Rect;
 
 use crate::acp::{PermissionRequest, SessionSummary};
 use crate::app::{
-    ConnectModalState, ElicitationState, GoalModalState, GoalViewState, ModelConfigModalState,
-    PendingImage, PromptViewerState, QueuedMode, SidebarSessionItem, SidebarWorkerItem,
-    WechatLoginOverlay,
+    ConnectModalState, ElicitationState, GoalModalState, GoalViewState, KnowledgeManagerState,
+    ModelConfigModalState, PendingImage, PromptViewerState, QueuedMode, SidebarSessionItem,
+    SidebarWorkerItem, WechatLoginOverlay,
 };
 use crate::background::BackgroundTask;
 use crate::completion::CompletionMenu;
@@ -21,7 +21,9 @@ use super::footer_hits::{FooterChip, FooterHits};
 use super::home::HomeHits;
 use super::input_box::ComposerImageHit;
 use super::overlay::PickerState;
-use super::overlay_hits::{OverlayFooterAction, OverlayHits, PromptViewerAction};
+use super::overlay_hits::{
+    KnowledgeManagerAction, OverlayFooterAction, OverlayHits, PromptViewerAction,
+};
 use super::rows::{InlineAction, InlineButton, RowCopyMeta, ToolLabelStyle};
 use super::selection::{self, ScreenSnapshot, TextSelection};
 use super::sidebar::SidebarHits;
@@ -57,6 +59,7 @@ pub enum HoverTarget {
     HomeSession(String),
     OverlayAction(OverlayFooterAction),
     PromptAction(PromptViewerAction),
+    KnowledgeAction(KnowledgeManagerAction),
     BottomButton,
     FooterChip(FooterChip),
     UsageCell,
@@ -188,4 +191,5 @@ pub struct ViewState<'a> {
     pub wechat_login: Option<&'a WechatLoginOverlay>,
     pub connect_modal: Option<&'a ConnectModalState>,
     pub prompt_viewer: Option<&'a PromptViewerState>,
+    pub knowledge_manager: Option<&'a KnowledgeManagerState>,
 }

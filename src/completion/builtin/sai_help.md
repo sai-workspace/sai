@@ -31,7 +31,7 @@ description: "Built-in sai Agent guide: explains sai's architecture, config file
 - 无损历史召回：`history_search`、`history_read`（未发生压缩前不暴露以节省前缀 Token；首轮压缩或微压缩完成后自动注入，支持按 `[L#]` 行精准回查）
 
 ### 延迟工具与发现机制
-- 延迟工具包括：`memory_list`、`memory_read`、`memory_write`、`memory_delete`、`memory_search`、`skills_list`、`skills_read`、`reload_config`、`clock_now`、`get_context_remaining`。
+- 延迟工具包括：`memory_list`、`memory_read`、`memory_write`（含 `action: "write" | "append" | "delete"`）、`memory_search`、`skills_list`、`skills_read`、`reload_config`、`clock_now`、`get_context_remaining`。
 - 通过 `tool_search`（离线中英文 BM25）或 `request_capability`（Jev 语义评估，离线自动降级 BM25）解锁延迟工具，然后通过 `invoke_tool({ "tool_name": "...", "arguments": {...} })` 调用，或在 Code Mode 的 `exec` 中直接 `await tools.<name>(args)`。
 
 ### 修改配置后的无重启热重载（`reload_config`）
@@ -61,7 +61,7 @@ description: "Built-in sai Agent guide: explains sai's architecture, config file
 
 ## 4. Jev System One 语义路由与权限审计
 
-- `/jev status` 查看当前开关与参数；`/jev routing on|off` 切换回合前导预选（`<jev-preselect>` 尾部增量注入，保护前缀 KV 缓存）；`/jev audit on|off` 切换自动权限审计。
+- `/jev`（无参打开全屏离屏 Jev 交互配置面板，支持实时编辑端点、密钥、模型、路由/审计开关、阈值、超时与审核策略并持久化至 `models.json`）；带参 `/jev status`、`/jev routing on|off`、`/jev audit on|off` 直接执行并落盘。
 - 权限审计遵循 fail-closed 原则：超时、弃权或异常时自动降级人工确认，在 TUI 权限抽屉标明归因，并在微信渠道启用时自动附带超时/降级标签推送至微信远程审批。
 
 ## 5. Agent 可直接调用的 `sai` CLI 子命令
@@ -82,8 +82,8 @@ description: "Built-in sai Agent guide: explains sai's architecture, config file
 
 ## 6. 常用斜杠命令速查
 
-- **TUI 本地命令**：`/connect`（接入供应商）、`/acp`（切换后端）、`/worker`（会话与 Worker 双向转换 `/worker attach|detach|list`）、`/system-prompt`（全屏离屏阅读器查看当前载入的系统提示词与工具定义）、`/model`、`/effort`、`/context`、`/mode`、`/yolo`、`/plan`、`/queue`、`/resume`、`/new`、`/clear`、`/image`、`/theme`、`/tools`、`/thought`、`/todos`、`/wechat`、`/sidebar`、`/copy`、`/mouse`、`/help`、`/quit`。
-- **内置内核命令**：`/goal [目标 [--budget 500k]|edit|pause|resume|clear]`、`/compact`、`/tree`、`/fork`、`/session`、`/tools`、`/jev`、`/codemode`。
+- **TUI 本地命令**：`/connect`（接入供应商）、`/acp`（切换后端）、`/worker`（会话与 Worker 双向转换 `/worker attach|detach|list`）、`/system-prompt`（全屏离屏阅读器查看当前载入的系统提示词与工具定义）、`/skills`（无参打开离屏 Skills 交互管理视图，带参支持 `list|show|set|reset|default|reload`）、`/memory`（无参打开离屏 Memory 交互管理视图，带参支持 `list|show|search|add|append|delete|dir`）、`/model`、`/effort`、`/context`、`/mode`、`/yolo`、`/plan`、`/queue`、`/resume`、`/new`、`/clear`、`/image`、`/theme`、`/tools`、`/thought`、`/todos`、`/wechat`、`/sidebar`、`/copy`、`/mouse`、`/help`、`/quit`。
+- **内置内核命令**：`/goal [目标 [--budget 500k]|edit|pause|resume|clear]`、`/compact`、`/tree`、`/fork`、`/session`、`/tools`、`/jev`、`/codemode`、`/skills`、`/memory`。
 - **微信端移动端只读与控制命令**：`/now`（一屏概览）、`/status`、`/todo`、`/tail [n]`（末尾动态）、`/diff [序号|文件名]`、`/bg`（后台与 Worker）、`/pending`（重发待审批/提问卡）、`/last [n]`、`/goal`（无参看状态，带参透传控制）、`/new`、`/ws`、`/resume`、`/model`、`/effort`、`/mode`、`/queue`、`/stop`、`/cancel`。
 
 ## 7. 排障与协作建议

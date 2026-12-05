@@ -43,6 +43,7 @@ impl OverlayMask {
     /// - 统一的 `OverlayMask`
     pub(super) fn from_view(view: &ViewState<'_>) -> Self {
         let has_blocking_modal = view.prompt_viewer.is_some()
+            || view.knowledge_manager.is_some()
             || view.picker.is_some()
             || view.model_config_modal.is_some()
             || view.goal_modal.is_some()
@@ -80,6 +81,7 @@ impl OverlayMask {
 /// - 若本帧会绘制补全菜单则返回其精确矩形，否则返回 `None`
 pub(super) fn predict_completion_rect(input_frame: Rect, view: &ViewState<'_>) -> Option<Rect> {
     if view.prompt_viewer.is_some()
+        || view.knowledge_manager.is_some()
         || view.permission.is_some()
         || view.elicitation.is_some()
         || view.picker.is_some()

@@ -32,6 +32,13 @@ impl App {
             return;
         }
 
+        // -0.9 `/skills` 与 `/memory` 全屏离屏交互管理视图独占捕获全部按键
+        if self.knowledge_manager.is_some() {
+            self.windows_paste.reset();
+            self.handle_knowledge_manager_key(key);
+            return;
+        }
+
         // 0. 微信扫码登录浮层优先捕获按键（Esc 关闭 / R 刷新 / 验证码输入）
         if self.wechat.login_overlay.is_some() {
             self.windows_paste.reset();

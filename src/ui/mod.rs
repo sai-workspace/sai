@@ -10,6 +10,9 @@ pub mod format;
 mod goal_modal;
 pub mod home;
 mod input_box;
+mod jev_config_panel;
+pub mod knowledge_manager;
+mod knowledge_manager_detail;
 mod modals;
 mod model_config_modal;
 pub mod motion;
@@ -106,6 +109,30 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
             ..FrameHits::default()
         };
         hits.overlay.prompt_viewer = pv_hits;
+        return hits;
+    }
+
+    // 0.1 `/skills` 与 `/memory` 全屏离屏交互管理视图：独占整帧画布渲染
+    if let Some(mgr) = view.knowledge_manager {
+        let (km_hits, cursor_pos, image_placements) =
+            knowledge_manager::draw(frame, full, mgr, view.hover, view.toast);
+        let clamped_cursor = cursor_pos.filter(|&(cx, cy)| {
+            cx >= full.x && cx < full.right() && cy >= full.y && cy < full.bottom()
+        });
+        if let Some((cx, cy)) = clamped_cursor {
+            frame.set_cursor_position((cx, cy));
+        }
+        crate::sanitize::sanitize_buffer(frame.buffer_mut());
+        let screen_snapshot = ScreenSnapshot::capture(frame.buffer_mut(), full);
+        let mut hits = FrameHits {
+            main_area: full,
+            body: full,
+            cursor_pos: clamped_cursor,
+            image_placements,
+            screen_snapshot,
+            ..FrameHits::default()
+        };
+        hits.overlay.knowledge_manager = km_hits;
         return hits;
     }
 
