@@ -195,7 +195,7 @@ pub fn build_request_body(
                     }
                 }
                 if !parts.is_empty() {
-                    contents.push(json!({ "role": "user", "parts": parts }));
+                    push_gemini_user_parts(&mut contents, parts);
                 }
                 idx += 1;
             }
@@ -305,7 +305,7 @@ pub fn build_request_body(
                     }));
                 }
                 if !parts.is_empty() {
-                    contents.push(json!({ "role": "user", "parts": parts }));
+                    push_gemini_user_parts(&mut contents, parts);
                 }
             }
         }
@@ -350,6 +350,18 @@ pub fn build_request_body(
         body["tools"] = json!([{ "functionDeclarations": decls }]);
     }
     body
+}
+
+/// 将紧邻的多条 `role: "user"` 归并到同一轮 `parts` 数组中（防止压缩摘要与保留首条用户消息连续触发 Gemini 严格交替校验失败）。
+fn push_gemini_user_parts(contents: &mut Vec<Value>, parts: Vec<Value>) {
+    if let Some(last) = contents.last_mut()
+        && last["role"].as_str() == Some("user")
+        && let Some(arr) = last["parts"].as_array_mut()
+    {
+        arr.extend(parts);
+        return;
+    }
+    contents.push(json!({ "role": "user", "parts": parts }));
 }
 
 /// 根据 `base_url` 与模型 ID 构造 Gemini SSE 端点 URL（避免尾部已含 `/v1beta` 或 `/v1` 时重复拼接）。

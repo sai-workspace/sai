@@ -258,6 +258,8 @@ impl App {
         self.elicitation = None;
         self.model_config_modal = None;
         self.pending_model_config_followup = None;
+        self.goal_modal = None;
+        self.current_goal = None;
         self.background.clear();
         self.todo_call_ids.clear();
         self.async_turn_last_event = None;

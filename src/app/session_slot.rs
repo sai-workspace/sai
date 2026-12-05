@@ -159,6 +159,7 @@ pub struct SessionSlot {
     pub auto_follow: bool,
     pub permission: Option<(PermissionRequest, usize)>,
     pub elicitation: Option<ElicitationState>,
+    pub current_goal: Option<super::GoalViewState>,
     pub has_unread_done: bool,
     pub last_activity_at: Instant,
     pub updated_at: String,
@@ -446,6 +447,9 @@ impl SessionSlot {
                 if self.async_turn_last_event.is_some() {
                     self.async_turn_saw_usage = true;
                 }
+            }
+            SessionUpdate::GoalUpdated(goal) => {
+                self.current_goal = goal.map(super::GoalViewState::new);
             }
         }
     }

@@ -7,6 +7,7 @@ mod elicitation_layout;
 mod footer;
 pub mod footer_hits;
 pub mod format;
+mod goal_modal;
 pub mod home;
 mod input_box;
 mod model_config_modal;
@@ -42,8 +43,8 @@ use ratatui::widgets::{Block, Paragraph};
 
 use crate::acp::{PermissionRequest, SessionSummary};
 use crate::app::{
-    ConnectModalState, ElicitationState, ModelConfigModalState, PendingImage, QueuedMode,
-    SidebarSessionItem, SidebarWorkerItem, WechatLoginOverlay,
+    ConnectModalState, ElicitationState, GoalModalState, GoalViewState, ModelConfigModalState,
+    PendingImage, QueuedMode, SidebarSessionItem, SidebarWorkerItem, WechatLoginOverlay,
 };
 use crate::background::BackgroundTask;
 use crate::completion::CompletionMenu;
@@ -97,6 +98,7 @@ pub enum HoverTarget {
         action: InlineAction,
     },
     SidebarSession(String),
+    SidebarGoal,
     SidebarContext,
     TodoBarToggle,
     StickyUserPrompt(u64),
@@ -223,6 +225,8 @@ pub struct ViewState<'a> {
     pub hover: &'a HoverTarget,
     pub picker: Option<&'a PickerState>,
     pub model_config_modal: Option<&'a ModelConfigModalState>,
+    pub current_goal: Option<&'a GoalViewState>,
+    pub goal_modal: Option<&'a GoalModalState>,
     pub permission: Option<(&'a PermissionRequest, usize)>,
     pub elicitation: Option<&'a ElicitationState>,
     pub wechat_login: Option<&'a WechatLoginOverlay>,
@@ -248,6 +252,22 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
         if let Some(mc) = view.model_config_modal {
             let (mc_hits, cur) = model_config_modal::draw(frame, full, mc, view.hover);
             hits.overlay.model_config = mc_hits;
+            hits.image_placements.clear();
+            hits.cursor_pos = cur;
+            if let Some((cx, cy)) = cur {
+                frame.set_cursor_position((cx, cy));
+            }
+        }
+        if let Some(gm) = view.goal_modal {
+            let (gm_hits, cur) = goal_modal::draw(
+                frame,
+                full,
+                gm,
+                view.current_goal,
+                view.busy,
+                view.hover,
+            );
+            hits.overlay.goal_modal = gm_hits;
             hits.image_placements.clear();
             hits.cursor_pos = cur;
             if let Some((cx, cy)) = cur {
@@ -628,6 +648,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
                 tool_labels: view.tool_labels,
                 hover: view.hover,
                 sidebar_scroll: view.sidebar_scroll,
+                current_goal: view.current_goal,
             },
         )
     } else {
@@ -654,6 +675,22 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     if let Some(mc) = view.model_config_modal {
         let (mc_hits, cur) = model_config_modal::draw(frame, full, mc, view.hover);
         overlay_hits.model_config = mc_hits;
+        image_placements.clear();
+        input_layout.cursor_pos = cur;
+        if let Some((cx, cy)) = cur {
+            frame.set_cursor_position((cx, cy));
+        }
+    }
+    if let Some(gm) = view.goal_modal {
+        let (gm_hits, cur) = goal_modal::draw(
+            frame,
+            full,
+            gm,
+            view.current_goal,
+            view.busy,
+            view.hover,
+        );
+        overlay_hits.goal_modal = gm_hits;
         image_placements.clear();
         input_layout.cursor_pos = cur;
         if let Some((cx, cy)) = cur {

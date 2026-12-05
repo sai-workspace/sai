@@ -9,6 +9,7 @@ pub mod config;
 pub mod config_store;
 pub mod context_budget;
 pub mod discovery;
+pub mod goal;
 pub mod session;
 pub mod tools;
 

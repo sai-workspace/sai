@@ -1,6 +1,7 @@
 //! ACP v1 协议数据结构（兼容 `agy acp` 与标准 Agent Client Protocol v1）。
 #![allow(dead_code)]
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 #[derive(Debug, Clone)]
@@ -142,6 +143,135 @@ pub struct ToolImage {
     pub base64_data: Option<String>,
 }
 
+/// 单个线程/会话的持久化目标单次最大目标正文字符数（超长由 TUI 自动物化落盘引用）。
+pub const MAX_THREAD_GOAL_OBJECTIVE_CHARS: usize = 32_768;
+
+/// 会话级长程目标（Goal）的 6 态持久化状态机（与 `openai/codex` 完全对齐）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadGoalStatus {
+    /// 活跃推进中：回合空闲时自动续跑
+    Active,
+    /// 已暂停：保留目标与统计，等待用户 `/goal resume`
+    Paused,
+    /// 阻塞/停滞：同一阻塞连续 3 轮或命中执行故障/空回复/异常熔断
+    Blocked,
+    /// 配额/限流受限：等待配额恢复后由用户恢复
+    UsageLimited,
+    /// 预算耗尽终态：已达到用户设定的 Token 预算上限
+    BudgetLimited,
+    /// 已达成终态：通过逐项权威证据审计确认目标完成
+    Complete,
+}
+
+impl ThreadGoalStatus {
+    /// 返回协议规范小写状态标识。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Paused => "paused",
+            Self::Blocked => "blocked",
+            Self::UsageLimited => "usage_limited",
+            Self::BudgetLimited => "budget_limited",
+            Self::Complete => "complete",
+        }
+    }
+
+    /// 返回面向 TUI 展示的简洁状态文本（与 Codex `goal_status_label` 保持一致）。
+    pub const fn display_label(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Paused => "paused",
+            Self::Blocked => "stalled",
+            Self::UsageLimited => "usage limited",
+            Self::BudgetLimited => "limited by budget",
+            Self::Complete => "complete",
+        }
+    }
+
+    /// 解析大小写不敏感的目标状态字符串。
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "active" => Some(Self::Active),
+            "paused" | "pause" => Some(Self::Paused),
+            "blocked" | "stalled" => Some(Self::Blocked),
+            "usage_limited" | "usage-limited" => Some(Self::UsageLimited),
+            "budget_limited" | "budget-limited" => Some(Self::BudgetLimited),
+            "complete" | "completed" | "done" => Some(Self::Complete),
+            _ => None,
+        }
+    }
+
+    /// 当前目标是否处于活跃自动续跑态。
+    pub const fn is_active(self) -> bool {
+        matches!(self, Self::Active)
+    }
+
+    /// 当前目标是否已进入不可再自动推进的终态（预算耗尽或已完成）。
+    pub const fn is_terminal(self) -> bool {
+        matches!(self, Self::BudgetLimited | Self::Complete)
+    }
+}
+
+/// 单个会话的持久化目标快照（含目标正文、状态、Token 预算/已耗与墙钟秒数）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadGoal {
+    pub goal_id: String,
+    pub objective: String,
+    pub status: ThreadGoalStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_budget: Option<u64>,
+    #[serde(default)]
+    pub tokens_used: u64,
+    #[serde(default)]
+    pub time_used_seconds: u64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+impl ThreadGoal {
+    /// 返回当前剩余 Token 预算（未设预算时返回 `None`）。
+    pub fn remaining_tokens(&self) -> Option<u64> {
+        self.token_budget
+            .map(|budget| budget.saturating_sub(self.tokens_used))
+    }
+
+    /// 校验目标正文非空且未超出单字段上限。
+    pub fn validate_objective(objective: &str) -> Result<(), String> {
+        let trimmed = objective.trim();
+        if trimmed.is_empty() {
+            return Err("目标内容不能为空".into());
+        }
+        if trimmed.chars().count() > MAX_THREAD_GOAL_OBJECTIVE_CHARS {
+            return Err(format!(
+                "目标内容超过 {MAX_THREAD_GOAL_OBJECTIVE_CHARS} 字符上限，请精简或引用本地文件"
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// 前端下发给内置内核的结构化 Goal 控制指令。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GoalCommandOp {
+    /// 创建新目标或替换已完成/耗尽的旧目标
+    Set {
+        objective: String,
+        token_budget: Option<u64>,
+    },
+    /// 编辑现有目标的正文与可选预算（运行中即时注入 steering 转向）
+    Edit {
+        objective: String,
+        token_budget: Option<u64>,
+        status: ThreadGoalStatus,
+    },
+    /// 变更现有目标状态（暂停 / 恢复 / 标记阻塞等）
+    UpdateStatus(ThreadGoalStatus),
+    /// 彻底清除当前会话目标
+    Clear,
+}
+
 #[derive(Debug, Clone)]
 pub enum SessionUpdate {
     UserMessageChunk {
@@ -186,6 +316,8 @@ pub enum SessionUpdate {
         used: u64,
         size: u64,
     },
+    /// 会话级长程目标（Goal）最新状态快照（`None` 表示已清空）
+    GoalUpdated(Option<ThreadGoal>),
 }
 
 #[derive(Debug, Clone)]
@@ -223,6 +355,11 @@ pub enum AcpCommand {
     SetMode {
         session_id: String,
         mode_id: String,
+    },
+    /// 内置内核原生 Goal 生命周期操作（新建/编辑/暂停/恢复/清空）
+    GoalOp {
+        session_id: String,
+        op: GoalCommandOp,
     },
     AnswerPermission {
         rpc_id: Value,

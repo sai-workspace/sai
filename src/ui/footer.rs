@@ -1,6 +1,8 @@
 //! 底部状态栏渲染模块：左侧展示模型/思考等级/模式/队列与后台计数，
 //! 右侧对上下文用量、累计 Token 与缓存命中、当前工作目录及 Git 分支进行分层语义着色。
 
+use std::time::Instant;
+
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -8,7 +10,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::QueuedMode;
+use crate::app::{GoalBadgeTone, QueuedMode};
 use crate::linebreak;
 use crate::paths;
 use crate::theme;
@@ -193,6 +195,7 @@ fn build_left_spans(
                 FooterChip::Effort => hits.effort = rect,
                 FooterChip::Mode => hits.mode = rect,
                 FooterChip::Queue => hits.queue = rect,
+                FooterChip::Goal => hits.goal = rect,
             }
         }
         left_spans.push(Span::styled(shown, style));
@@ -209,6 +212,16 @@ fn build_left_spans(
         theme::faint()
     };
     push_item(view.mode_label, mode_style, Some(FooterChip::Mode));
+    if let Some(gv) = view.current_goal {
+        let (label, tone) = gv.footer_badge(Instant::now(), view.busy);
+        let style = match tone {
+            GoalBadgeTone::Active => theme::accent_bold(),
+            GoalBadgeTone::Paused => theme::dim(),
+            GoalBadgeTone::Warning => theme::warn().add_modifier(Modifier::BOLD),
+            GoalBadgeTone::Complete => theme::good().add_modifier(Modifier::BOLD),
+        };
+        push_item(&label, style, Some(FooterChip::Goal));
+    }
     if view.queued_mode == QueuedMode::SendImmediately {
         push_item(
             view.queued_mode.short_label(),

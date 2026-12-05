@@ -4,6 +4,7 @@ pub mod background;
 pub mod bash;
 pub mod edit;
 pub mod file_lock;
+pub mod history;
 pub mod interactive;
 pub mod read;
 pub mod search;
@@ -157,6 +158,10 @@ pub struct ToolContext {
     pub host: Arc<dyn InteractiveHost>,
     /// 可选的会话级后台任务托管器（生产环境由内核注入，独立单测可置 `None`）
     pub background_tasks: Option<background::BackgroundTaskManager>,
+    /// 可选的会话级长程目标（Goal）协调运行时（生产环境由内核注入，独立单测可置 `None`）
+    pub goal_runtime: Option<crate::kernel::goal::runtime::GoalRuntimeHandle>,
+    /// 可选的会话只读历史回查句柄（供 `history_search`/`history_read` 零额外存储取回归档原文）
+    pub session_history: Option<history::SessionHistoryHandle>,
 }
 
 /// 内置 Agent 工具统一接口。
@@ -211,6 +216,11 @@ impl ToolRegistry {
         reg.register(Arc::new(search::LsTool));
         reg.register(Arc::new(interactive::AskUserTool));
         reg.register(Arc::new(interactive::UpdatePlanTool));
+        reg.register(Arc::new(crate::kernel::goal::tool::GetGoalTool));
+        reg.register(Arc::new(crate::kernel::goal::tool::CreateGoalTool));
+        reg.register(Arc::new(crate::kernel::goal::tool::UpdateGoalTool));
+        reg.register(Arc::new(history::HistorySearchTool));
+        reg.register(Arc::new(history::HistoryReadTool));
         reg
     }
 

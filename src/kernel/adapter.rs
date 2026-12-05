@@ -18,12 +18,15 @@ use super::adapter_commands::{
     handle_kernel_slash_command, is_kernel_slash_command, kernel_slash_commands,
 };
 use super::agent::hooks::ExecutionMode;
-use super::agent::loop_runner::{LoopRuntime, persist_entry_best_effort, run_agent_turn};
+use super::agent::loop_runner::{
+    LoopRuntime, persist_entry_best_effort, run_agent_turn, run_agent_turn_with_options,
+};
 use super::agent::{ActiveTurnHandle, BuiltinSession, QueuedPromptEntry, TurnQueues};
 use super::ai::{ContentBlock, LlmClient, LlmMessage, ThinkingLevel};
 use super::config::ModelRegistry;
 use super::config_store::save_model_context_limit;
 use super::context_budget::parse_context_tokens;
+use super::goal::runtime::GoalRuntimeHandle;
 use super::session::compaction::CompactionSettings;
 use super::session::jsonl_store::JsonlSessionStore;
 use super::session::{SessionEntryKind, SessionTree};
@@ -214,6 +217,7 @@ pub async fn run_builtin_kernel(
     let file_locks = Arc::new(FileLockTable::default());
     let (bg_done_tx, mut bg_done_rx) = mpsc::unbounded_channel::<BackgroundTaskCompleted>();
     let background_tasks = BackgroundTaskManager::new(event_tx.clone(), bg_done_tx);
+    let (goal_idle_tx, mut goal_idle_rx) = mpsc::unbounded_channel::<String>();
     let store = (!launch.ephemeral).then(|| {
         let root = launch
             .sessions_dir
@@ -281,6 +285,22 @@ pub async fn run_builtin_kernel(
                 }
                 continue;
             }
+            Some(idle_sid) = goal_idle_rx.recv() => {
+                if let Some(sess) = sessions.get(&idle_sid).cloned() {
+                    let goal_rt = { sess.lock().await.goal_runtime.clone() };
+                    if let Some(gr) = goal_rt
+                        && let Some((entry, queues, cancel_rx)) =
+                            gr.try_admit_idle_continuation(true).await
+                    {
+                        let rt = runtime.clone();
+                        tokio::spawn(async move {
+                            run_agent_turn_with_options(rt, sess, entry, queues, cancel_rx, true)
+                                .await;
+                        });
+                    }
+                }
+                continue;
+            }
         };
         match cmd {
             AcpCommand::Shutdown => {
@@ -311,6 +331,20 @@ pub async fn run_builtin_kernel(
                     thinking,
                     default_mode,
                 )));
+                let goal_rt = GoalRuntimeHandle::new(
+                    sid.clone(),
+                    Arc::clone(&sess),
+                    store.clone(),
+                    event_tx.clone(),
+                    goal_idle_tx.clone(),
+                );
+                let hist_handle =
+                    super::tools::history::SessionHistoryHandle::new(Arc::clone(&sess));
+                {
+                    let mut g = sess.lock().await;
+                    g.goal_runtime = Some(goal_rt);
+                    g.history_handle = Some(hist_handle);
+                }
                 sessions.insert(sid.clone(), sess);
                 emit_session_ready_bundle(
                     &event_tx,
@@ -377,6 +411,21 @@ pub async fn run_builtin_kernel(
                             thinking,
                             default_mode,
                         )));
+                        let goal_rt = GoalRuntimeHandle::new(
+                            real_sid.clone(),
+                            Arc::clone(&sess),
+                            store.clone(),
+                            event_tx.clone(),
+                            goal_idle_tx.clone(),
+                        );
+                        let hist_handle =
+                            super::tools::history::SessionHistoryHandle::new(Arc::clone(&sess));
+                        {
+                            let mut g = sess.lock().await;
+                            g.goal_runtime = Some(goal_rt.clone());
+                            g.history_handle = Some(hist_handle);
+                        }
+                        goal_rt.restore_after_resume().await;
                         sessions.insert(real_sid.clone(), sess);
                         for update in updates {
                             let _ = event_tx.send(AcpEvent::Update {
@@ -466,9 +515,26 @@ pub async fn run_builtin_kernel(
             }
             AcpCommand::Cancel { session_id } => {
                 if let Some(sess) = sessions.get(&session_id) {
-                    sess.lock().await.cancel_active_turn();
+                    let guard = sess.lock().await;
+                    if let Some(gr) = &guard.goal_runtime {
+                        gr.accounting().set_continuation_deferred(true);
+                    }
+                    guard.cancel_active_turn();
                 }
                 host.cancel_session_waiters(&session_id);
+            }
+            AcpCommand::GoalOp { session_id, op } => {
+                if let Some(sess) = sessions.get(&session_id).cloned() {
+                    let goal_rt = { sess.lock().await.goal_runtime.clone() };
+                    if let Some(gr) = goal_rt {
+                        let tx = event_tx.clone();
+                        tokio::spawn(async move {
+                            if let Err(err) = gr.apply_external_goal_op(op).await {
+                                let _ = tx.send(AcpEvent::Error(err));
+                            }
+                        });
+                    }
+                }
             }
             AcpCommand::SetConfigOption {
                 session_id,

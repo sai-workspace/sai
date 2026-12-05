@@ -56,6 +56,8 @@ pub fn build_system_prompt(
          - Use `bash` for builds, tests, git operations, and CLI commands. For long-running commands or dev servers/watchers, pass `background: true` / `is_daemon: true` or `wait_seconds`, and use `manage_task` to inspect, wait for, or stop background tasks instead of polling.\n\
          {shell_guideline}\
          - For multi-step work, keep `update_plan` up to date; use `ask_user` when critical requirements are ambiguous.\n\
+         - Thread goals (`get_goal`, `create_goal`, `update_goal`): create a goal only when explicitly requested by the user. When a thread goal is active, persist across turns toward the full requested end state without shrinking scope, verify every requirement against authoritative current evidence before calling `update_goal(complete)`, and only set `blocked` after the same blocking condition recurs for 3 consecutive goal turns.\n\
+         - Lossless history recall (`history_search`, `history_read`): when earlier turns or tool outputs were compacted into checkpoints or folded into structural cards, batch up to 4 queries in `history_search` and slice exact `[L#]` lines with `history_read` only when missing details are truly needed; avoid repeated recall loops and always verify current disk state before editing files.\n\
          - Be concise, accurate, and verify changes with tests/checks whenever feasible.\n\
          Environment: os={os_name}, shell={shell_label}, date={date_str}, cwd={cwd}"
     ));

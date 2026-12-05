@@ -95,11 +95,23 @@ pub struct ModelConfigHits {
     pub footer_actions: Vec<(Rect, OverlayFooterAction)>,
 }
 
+/// `/goal` 模态弹窗鼠标热区。
+#[derive(Default, Debug, Clone)]
+pub struct GoalModalHits {
+    /// 弹窗外框整体区域（点击外部关闭）
+    pub popup: Rect,
+    /// 可点击动作行或输入字段热区：`(区域, 索引)`
+    pub items: Vec<(Rect, usize)>,
+    /// 底部边框动作按钮热区（`Enter 确认` / `Esc 关闭`）
+    pub footer_actions: Vec<(Rect, OverlayFooterAction)>,
+}
+
 /// 单帧内所有活跃浮层与抽屉的鼠标命中热区汇总。
 #[derive(Default, Debug, Clone)]
 pub struct OverlayHits {
     pub picker: PickerHits,
     pub model_config: ModelConfigHits,
+    pub goal_modal: GoalModalHits,
     pub permission: PermissionHits,
     pub elicitation: ElicitationHits,
     pub completion: CompletionHits,

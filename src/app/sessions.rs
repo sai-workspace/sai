@@ -91,6 +91,7 @@ impl App {
             || self.is_generating()
             || self.permission.is_some()
             || self.elicitation.is_some()
+            || self.current_goal.is_some()
             || self.background.has_running()
             || !self.queued_messages.is_empty()
             || !self.editor.text().trim().is_empty();
@@ -136,6 +137,7 @@ impl App {
             auto_follow: self.auto_follow,
             permission: self.permission.take(),
             elicitation: self.elicitation.take(),
+            current_goal: self.current_goal.take(),
             has_unread_done: false,
             last_activity_at: Instant::now(),
             updated_at: chrono::Utc::now().to_rfc3339(),
@@ -177,6 +179,7 @@ impl App {
         self.auto_follow = slot.auto_follow;
         self.permission = slot.permission;
         self.elicitation = slot.elicitation;
+        self.current_goal = slot.current_goal;
         self.reset_transient_view_state();
         let kind_label = if is_worker { "Worker" } else { "会话" };
         self.toast(format!("已切换至{kind_label}：{title}"), false);
@@ -193,6 +196,7 @@ impl App {
         self.dragging_scrollbar = false;
         self.model_config_modal = None;
         self.pending_model_config_followup = None;
+        self.goal_modal = None;
     }
 
     /// 【并行会话】【无缝切换或按需恢复】已激活会话直接零延迟切换，冷会话保留当前后台会话并按需加载。

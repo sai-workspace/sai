@@ -291,6 +291,11 @@ impl AcpClient {
                                 });
                                 let _ = send_json(&mut writer, &req).await;
                             }
+                            AcpCommand::GoalOp { .. } => {
+                                let _ = event_tx.send(AcpEvent::Error(
+                                    "当前外部 ACP 后端不支持内置结构化 GoalOp（请直接使用 `/goal` 指令由后端处理）".into(),
+                                ));
+                            }
                             AcpCommand::AnswerPermission { rpc_id, option_id } => {
                                 let outcome = match option_id {
                                     Some(opt) => json!({ "outcome": "selected", "optionId": opt }),

@@ -77,6 +77,9 @@ impl App {
                     self.subagents.on_session_loaded(Some(&session_id));
                     self.toast(format!("已恢复会话 #{}", short_id(&session_id)), false);
                     self.auto_follow = true;
+                    self.maybe_prompt_resume_paused_goal();
+                } else {
+                    self.current_goal = None;
                 }
                 if has_new_config {
                     self.apply_preferred_thought_level_if_needed();
@@ -210,6 +213,8 @@ impl App {
                     self.elicitation = None;
                     self.model_config_modal = None;
                     self.pending_model_config_followup = None;
+                    self.goal_modal = None;
+                    self.current_goal = None;
                     self.background.clear();
                     self.subagents.clear();
                     self.todo_call_ids.clear();
@@ -415,6 +420,9 @@ impl App {
                 if self.async_turn_last_event.is_some() {
                     self.async_turn_saw_usage = true;
                 }
+            }
+            SessionUpdate::GoalUpdated(goal) => {
+                self.current_goal = goal.map(super::GoalViewState::new);
             }
         }
     }

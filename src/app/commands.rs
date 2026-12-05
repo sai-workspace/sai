@@ -30,13 +30,16 @@ impl App {
         if trimmed.is_empty() && attached.is_empty() {
             return;
         }
-        if attached.is_empty()
-            && let Some(rest) = trimmed.strip_prefix('/')
-        {
+        if let Some(rest) = trimmed.strip_prefix('/') {
             let mut parts = rest.splitn(2, char::is_whitespace);
             let cmd = parts.next().unwrap_or("").to_ascii_lowercase();
             let arg = parts.next().unwrap_or("").trim();
-            if self.try_local_command(&cmd, arg) {
+            // `/goal` 允许随目标附带剪贴板截图/图片附件，自动物化落盘引用（对齐 Codex goal_files）
+            if cmd == "goal" {
+                if self.handle_goal_command(arg, attached.clone()) {
+                    return;
+                }
+            } else if attached.is_empty() && self.try_local_command(&cmd, arg) {
                 return;
             }
         }

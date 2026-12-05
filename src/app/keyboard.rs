@@ -46,6 +46,13 @@ impl App {
             return;
         }
 
+        // 0.7 `/goal` 目标管理与编辑弹窗捕获按键
+        if self.goal_modal.is_some() {
+            self.windows_paste.reset();
+            self.handle_goal_modal_key(key);
+            return;
+        }
+
         // 1. 权限审批抽屉与代理提问表单优先
         if self.permission.is_some() {
             self.windows_paste.reset();
@@ -450,6 +457,9 @@ impl App {
             return;
         }
         if self.handle_model_config_paste(&text) {
+            return;
+        }
+        if self.handle_goal_modal_paste(&text) {
             return;
         }
         if let Some(picker) = &mut self.picker {

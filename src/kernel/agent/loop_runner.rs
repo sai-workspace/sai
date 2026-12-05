@@ -3,21 +3,36 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
 use tokio::task::JoinSet;
 
-use crate::acp::{AcpEvent, SessionUpdate};
+use crate::acp::{AcpEvent, PlanItem, SessionUpdate, ThreadGoalStatus};
 use crate::kernel::ai::{
     CacheRetention, ContentBlock, LlmClient, LlmContext, LlmMessage, LlmUsage, StopReason,
     StreamDelta, StreamOptions,
 };
-use crate::kernel::session::compaction::{CompactionSettings, run_compaction, should_auto_compact};
+use crate::kernel::goal::accounting::{
+    ActiveGoalStopReason, BudgetLimitedGoalDisposition, is_usage_limit_error,
+};
+use crate::kernel::goal::runtime::GoalRuntimeHandle;
+use crate::kernel::session::compaction::{
+    CompactionOutput, CompactionRunContext, CompactionSettings, is_context_overflow_error,
+    run_compaction_with_context, should_auto_compact,
+};
 use crate::kernel::session::jsonl_store::JsonlSessionStore;
-use crate::kernel::session::{SessionEntry, SessionEntryKind};
+use crate::kernel::session::microcompact::{
+    DEFAULT_IDLE_MICROCOMPACT_MINUTES, MicroCompactMode, PRESSURE_MICROCOMPACT_RATIO,
+    build_emergency_snip_compaction, plan_image_only_offload, plan_microcompact,
+};
+use crate::kernel::session::{SessionEntry, SessionEntryKind, generate_entry_id};
 use crate::kernel::tools::background::BackgroundTaskManager;
 use crate::kernel::tools::file_lock::FileLockTable;
+use crate::kernel::tools::history::{
+    HISTORY_READ_TOOL_NAME, HISTORY_SEARCH_TOOL_NAME, SessionHistoryHandle,
+};
 use crate::kernel::tools::{
     InteractiveHost, KernelTool, ToolContext, ToolExecutionMode, ToolOutput, ToolRegistry,
 };
@@ -58,20 +73,36 @@ pub async fn run_agent_turn(
     queues: Arc<TurnQueues>,
     cancel: watch::Receiver<bool>,
 ) {
+    run_agent_turn_with_options(runtime, session, initial_prompt, queues, cancel, false).await;
+}
+
+/// 【内置内核】【带目标续跑标记执行双层 Agent 回合】支持普通用户回合与 Goal 自动续跑回合（`is_auto_goal_turn = true`）。
+pub async fn run_agent_turn_with_options(
+    runtime: LoopRuntime,
+    session: Arc<AsyncMutex<BuiltinSession>>,
+    initial_prompt: QueuedPromptEntry,
+    queues: Arc<TurnQueues>,
+    cancel: watch::Receiver<bool>,
+    is_auto_goal_turn: bool,
+) {
     let mut settled_prompt_ids: Vec<u64> = vec![initial_prompt.prompt_id];
     let mut total_usage = LlmUsage::default();
     let mut final_stop_reason = "end_turn".to_string();
+    let turn_id = format!("turn-{}", generate_entry_id());
 
-    // 1. 持久化首条用户消息并在首次对话时推导会话标题
-    let session_id = {
+    // 1. 持久化首条用户消息并在首次对话时推导会话标题，同时检查超期闲置 0-LLM 微压缩与初始化 Goal 基线
+    let (session_id, goal_runtime, history_handle, initial_mode, initial_goal, was_idle_expired) = {
         let mut guard = session.lock().await;
+        let idle_expired = guard.last_activity_at.elapsed()
+            >= Duration::from_secs(DEFAULT_IDLE_MICROCOMPACT_MINUTES * 60);
+        guard.last_activity_at = Instant::now();
         let sid = guard.tree.header.id.clone();
         let had_title = !guard.tree.derived_title().is_empty();
         let entry = guard.tree.append(SessionEntryKind::Message {
             message: initial_prompt.message,
         });
         persist_entry_best_effort(&runtime.store, guard.file_path.as_deref(), &entry);
-        if !had_title {
+        if !had_title && !is_auto_goal_turn {
             let derived = guard.tree.derived_title();
             if !derived.is_empty() {
                 let info_entry = guard.tree.append(SessionEntryKind::SessionInfo {
@@ -84,14 +115,46 @@ pub async fn run_agent_turn(
                 });
             }
         }
-        sid
+        (
+            sid,
+            guard.goal_runtime.clone(),
+            guard.history_handle.clone(),
+            guard.mode,
+            guard.tree.build_context().goal,
+            idle_expired,
+        )
     };
+    if let Some(hh) = &history_handle {
+        hh.recall_tracker().reset_turn();
+    }
+    if was_idle_expired {
+        maybe_idle_microcompact(&runtime, &session, &session_id).await;
+    }
+
+    // 1.5 Goal 回合开始钩子（对标 Codex `on_turn_start`：Plan 模式暂停计费，Active/BudgetLimited 绑定本回合）
+    if let Some(gr) = &goal_runtime {
+        let accounting = gr.accounting();
+        if let Ok(_permit) = accounting.turn_start_permit().await {
+            accounting.start_turn(&turn_id, initial_mode, &total_usage, is_auto_goal_turn);
+            if initial_mode == super::hooks::ExecutionMode::Plan {
+                accounting.clear_current_turn_goal();
+            } else if let Some(goal) = initial_goal
+                && matches!(
+                    goal.status,
+                    ThreadGoalStatus::Active | ThreadGoalStatus::BudgetLimited
+                )
+            {
+                accounting.mark_turn_goal_active(&turn_id, goal.goal_id);
+            }
+        }
+    }
 
     let mut pending_messages: Vec<QueuedPromptEntry> = queues.drain_steering();
 
     // 2. 外层循环：无工具调用且无插话时检查 follow-up 队列，支持无缝续跑
     'outer: loop {
         let mut has_more_tool_calls = true;
+        let mut overflow_compacted = false;
 
         // 3. 内层循环：持续推进工具调用与中途 steer 插话
         while has_more_tool_calls || !pending_messages.is_empty() {
@@ -177,8 +240,21 @@ pub async fn run_agent_turn(
                 .await;
             let _ = fwd_task.await;
 
-            // 3.5 记录助手消息、汇总用量并上报上下文窗口占用
+            // 3.5 记录助手消息、汇总用量、更新 Goal 账本并上报上下文窗口占用
             total_usage.accumulate(&assistant_msg.usage);
+            if let Some(gr) = &goal_runtime {
+                let accounting = gr.accounting();
+                let _ = accounting.record_token_usage(&turn_id, &total_usage);
+                let has_non_empty = !assistant_msg.joined_text().trim().is_empty()
+                    || assistant_msg.content.iter().any(|b| {
+                        matches!(b, ContentBlock::Thinking { thinking, .. } if !thinking.trim().is_empty())
+                    });
+                accounting.record_assistant_step(
+                    &turn_id,
+                    has_non_empty,
+                    !assistant_msg.tool_calls().is_empty(),
+                );
+            }
             let used_ctx = assistant_msg.usage.context_tokens();
             {
                 let mut guard = session.lock().await;
@@ -206,14 +282,32 @@ pub async fn run_agent_turn(
                 break 'outer;
             }
             if assistant_msg.stop_reason == StopReason::Error {
-                final_stop_reason = "error".into();
                 let err_text = assistant_msg
                     .error_message
                     .clone()
                     .unwrap_or_else(|| "模型调用发生未知错误".into());
+                // 若因单次上下文超限被接口拒收，自动触发一次紧急压缩并重试（避免长程目标中途夭折）
+                if !overflow_compacted
+                    && is_context_overflow_error(&err_text)
+                    && force_compact_now(&runtime, &session, &session_id, cancel.clone()).await
+                {
+                    overflow_compacted = true;
+                    has_more_tool_calls = true;
+                    continue;
+                }
+                final_stop_reason = "error".into();
+                if let Some(gr) = &goal_runtime {
+                    let stop_reason = if is_usage_limit_error(&err_text) {
+                        ActiveGoalStopReason::UsageLimit
+                    } else {
+                        ActiveGoalStopReason::TurnError
+                    };
+                    let _ = gr.stop_active_goal_for_turn(&turn_id, stop_reason).await;
+                }
                 let _ = runtime.event_tx.send(AcpEvent::Error(err_text));
                 break 'outer;
             }
+            overflow_compacted = false;
 
             // 3.7 执行工具调用批次（若存在）
             let tool_calls = assistant_msg.tool_calls();
@@ -227,8 +321,11 @@ pub async fn run_agent_turn(
                         &runtime,
                         &session,
                         &session_id,
+                        &turn_id,
                         &cwd,
                         &tool_calls,
+                        goal_runtime.as_ref(),
+                        history_handle.as_ref(),
                         cancel.clone(),
                     )
                     .await
@@ -272,6 +369,36 @@ pub async fn run_agent_turn(
     {
         let mut guard = session.lock().await;
         guard.active_turn = None;
+    }
+
+    // 5. Goal 回合收尾：按取消/报错/正常结束执行熔断检查、进度落盘与空闲续跑唤醒
+    if let Some(gr) = &goal_runtime {
+        let accounting = gr.accounting();
+        if final_stop_reason == "cancelled" || *cancel.borrow() {
+            let _ = gr
+                .account_active_goal_progress(&turn_id, BudgetLimitedGoalDisposition::ClearActive)
+                .await;
+            accounting.interrupt_turn(&turn_id);
+        } else if final_stop_reason == "error" {
+            accounting.finish_turn(&turn_id);
+        } else {
+            if let Some(expected_goal_id) = accounting.execution_failure_goal(&turn_id) {
+                let _ = gr
+                    .stop_active_goal_for_turn(
+                        &turn_id,
+                        ActiveGoalStopReason::ExecutionUnavailable { expected_goal_id },
+                    )
+                    .await;
+            }
+            let _ = gr
+                .stop_active_goal_for_turn(&turn_id, ActiveGoalStopReason::EmptyResponse)
+                .await;
+            let _ = gr
+                .account_active_goal_progress(&turn_id, BudgetLimitedGoalDisposition::ClearActive)
+                .await;
+            accounting.finish_turn(&turn_id);
+            gr.notify_idle();
+        }
     }
     let usage_opt = (total_usage.total_tokens > 0).then(|| total_usage.to_turn_usage());
     // 仅对真实用户提交的 prompt_id (> 0) 下发 PromptFinished；后台完成唤醒回合 (0) 由前端异步续答自然收尾
@@ -334,12 +461,16 @@ async fn fail_truncated_tool_calls(
 }
 
 /// 串行执行工具前置审批，再按工具并发策略并行或串行运行，并按原调用顺序落盘全部结果。
+#[allow(clippy::too_many_arguments)]
 async fn execute_tool_batch(
     runtime: &LoopRuntime,
     session: &Arc<AsyncMutex<BuiltinSession>>,
     session_id: &str,
+    turn_id: &str,
     cwd: &str,
     tool_calls: &[(String, String, Value)],
+    goal_runtime: Option<&GoalRuntimeHandle>,
+    history_handle: Option<&SessionHistoryHandle>,
     cancel: watch::Receiver<bool>,
 ) -> bool {
     enum PreparedCall {
@@ -441,7 +572,23 @@ async fn execute_tool_batch(
             let out = match state {
                 PreparedCall::Immediate(o) => o,
                 PreparedCall::Ready(tool) => {
-                    let ctx = build_tool_context(runtime, session_id, cwd, &call_id, cancel.clone());
+                    if name != HISTORY_SEARCH_TOOL_NAME && name != HISTORY_READ_TOOL_NAME {
+                        if let Some(hh) = history_handle {
+                            hh.recall_tracker().record_non_history_tool();
+                        }
+                    }
+                    if name == "update_plan" {
+                        capture_latest_plan(session, &args).await;
+                    }
+                    let ctx = build_tool_context(
+                        runtime,
+                        session_id,
+                        cwd,
+                        &call_id,
+                        goal_runtime.cloned(),
+                        history_handle.cloned(),
+                        cancel.clone(),
+                    );
                     let o = tool.execute(&call_id, args, ctx).await;
                     emit_tool_finish(&runtime.event_tx, session_id, &call_id, &o);
                     o
@@ -457,12 +604,24 @@ async fn execute_tool_batch(
                     results[idx] = Some((call_id, name, o));
                 }
                 PreparedCall::Ready(tool) => {
+                    if name != HISTORY_SEARCH_TOOL_NAME && name != HISTORY_READ_TOOL_NAME {
+                        if let Some(hh) = history_handle {
+                            hh.recall_tracker().record_non_history_tool();
+                        }
+                    }
+                    if name == "update_plan" {
+                        capture_latest_plan(session, &args).await;
+                    }
                     let rt = runtime.clone();
                     let sid = session_id.to_string();
                     let cwd_s = cwd.to_string();
+                    let gr_c = goal_runtime.cloned();
+                    let hh_c = history_handle.cloned();
                     let cancel_c = cancel.clone();
                     join_set.spawn(async move {
-                        let ctx = build_tool_context(&rt, &sid, &cwd_s, &call_id, cancel_c);
+                        let ctx = build_tool_context(
+                            &rt, &sid, &cwd_s, &call_id, gr_c, hh_c, cancel_c,
+                        );
                         let o = tool.execute(&call_id, args, ctx).await;
                         emit_tool_finish(&rt.event_tx, &sid, &call_id, &o);
                         (idx, call_id, name, o)
@@ -480,22 +639,32 @@ async fn execute_tool_batch(
     // 3. 严格按助手消息中的原始调用顺序写入 ToolResult，保证上下文与协议顺序一致
     let now = chrono::Utc::now().timestamp_millis();
     let mut all_terminate = !results.is_empty();
-    let mut guard = session.lock().await;
-    for item in results.into_iter().flatten() {
-        let (call_id, name, out) = item;
-        if !out.terminate {
-            all_terminate = false;
+    let mut tool_outcomes: Vec<(String, bool)> = Vec::with_capacity(results.len());
+    {
+        let mut guard = session.lock().await;
+        for item in results.into_iter().flatten() {
+            let (call_id, name, out) = item;
+            if !out.terminate {
+                all_terminate = false;
+            }
+            tool_outcomes.push((name.clone(), out.is_error));
+            let entry = guard.tree.append(SessionEntryKind::Message {
+                message: LlmMessage::ToolResult {
+                    tool_call_id: call_id,
+                    tool_name: name,
+                    content: out.content,
+                    is_error: out.is_error,
+                    timestamp: now,
+                },
+            });
+            persist_entry_best_effort(&runtime.store, guard.file_path.as_deref(), &entry);
         }
-        let entry = guard.tree.append(SessionEntryKind::Message {
-            message: LlmMessage::ToolResult {
-                tool_call_id: call_id,
-                tool_name: name,
-                content: out.content,
-                is_error: out.is_error,
-                timestamp: now,
-            },
-        });
-        persist_entry_best_effort(&runtime.store, guard.file_path.as_deref(), &entry);
+    }
+    // 释放会话锁后按序执行 Goal 工具级增量入账与预算截断 steering 注入（遵循锁序避免死锁）
+    if let Some(gr) = goal_runtime {
+        for (name, is_error) in tool_outcomes {
+            gr.on_tool_finished_progress(turn_id, &name, is_error).await;
+        }
     }
     all_terminate
 }
@@ -505,6 +674,8 @@ fn build_tool_context(
     session_id: &str,
     cwd: &str,
     call_id: &str,
+    goal_runtime: Option<GoalRuntimeHandle>,
+    session_history: Option<SessionHistoryHandle>,
     cancel: watch::Receiver<bool>,
 ) -> ToolContext {
     let tx = runtime.event_tx.clone();
@@ -530,7 +701,30 @@ fn build_tool_context(
         on_output_delta,
         host: Arc::clone(&runtime.host),
         background_tasks: Some(runtime.background_tasks.clone()),
+        goal_runtime,
+        session_history,
     }
+}
+
+async fn capture_latest_plan(session: &Arc<AsyncMutex<BuiltinSession>>, args: &Value) {
+    let Some(arr) = args["items"].as_array() else {
+        return;
+    };
+    let items: Vec<PlanItem> = arr
+        .iter()
+        .filter_map(|v| {
+            let content = v["content"].as_str()?.trim();
+            if content.is_empty() {
+                return None;
+            }
+            let status = v["status"].as_str().unwrap_or("pending").to_string();
+            Some(PlanItem {
+                content: content.to_string(),
+                status,
+            })
+        })
+        .collect();
+    session.lock().await.latest_plan = items;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -590,50 +784,261 @@ fn emit_tool_finish(
     });
 }
 
+/// 超期闲置恢复窗口：上游 KV Cache 大概率已失效，先执行一次 0-LLM 轻压缩（去重 + 折叠 >2000 字旧输出）。
+async fn maybe_idle_microcompact(
+    runtime: &LoopRuntime,
+    session: &Arc<AsyncMutex<BuiltinSession>>,
+    session_id: &str,
+) {
+    let plan = {
+        let guard = session.lock().await;
+        let eff_window = guard.model.effective_context_window();
+        plan_microcompact(&guard.tree, &guard.cwd, eff_window, MicroCompactMode::Idle, false)
+    };
+    if let Some(p) = plan {
+        commit_microcompact(runtime, session, session_id, p).await;
+    }
+}
+
+/// 【四层 Cache-First + Goal-Aware 自动上下文压缩入口】
+/// 1. 双水位图片卸载（>16MiB 或 >24 张图片 -> 批量保留最新 6 张热图）；
+/// 2. 滞回 Stage-1 零 LLM 微压缩（~65%+ 压力期达净回收门禁，或 >=80% 时直接压回线内跳过摘要）；
+/// 3. L2 Goal/Plan 感知 v2 四节增量/合并 LLM 压缩（含 A1 红线审计 + 瞬时 Pin + 双重缩小门禁）；
+/// 4. L4 零 LLM Snip 急救安全网（当 L2 在高危水位失败/超时时保底恢复，绝不卡死）。
 async fn maybe_auto_compact(
     runtime: &LoopRuntime,
     session: &Arc<AsyncMutex<BuiltinSession>>,
     session_id: &str,
     cancel: watch::Receiver<bool>,
 ) {
-    let (should, model, tree_snapshot) = {
+    // Stage 0: 常态双水位图片卸载（多模态对话防图片爆窗）
+    let img_plan = {
+        let guard = session.lock().await;
+        plan_image_only_offload(&guard.tree)
+    };
+    if let Some(p) = img_plan {
+        commit_microcompact(runtime, session, session_id, p).await;
+    }
+
+    // Stage 1: 滞回零 LLM 压力微压缩（去重 + 6 级高熵结构索引卡片 + 工作集防震荡）
+    let stage1_plan = {
         let guard = session.lock().await;
         let est = guard.tree.estimate_context_tokens();
         let eff_window = guard.model.effective_context_window();
-        let flag = should_auto_compact(est, eff_window, runtime.compaction);
-        (flag, guard.model.clone(), flag.then(|| guard.tree.clone()))
+        let at_auto = should_auto_compact(est, eff_window, runtime.compaction);
+        let at_pressure = eff_window > 0
+            && est >= (eff_window as f64 * PRESSURE_MICROCOMPACT_RATIO) as u64;
+        if at_auto || at_pressure {
+            plan_microcompact(
+                &guard.tree,
+                &guard.cwd,
+                eff_window,
+                MicroCompactMode::Pressure,
+                at_auto,
+            )
+        } else {
+            None
+        }
     };
-    let (true, Some(snapshot)) = (should, tree_snapshot) else {
+    if let Some(p) = stage1_plan {
+        commit_microcompact(runtime, session, session_id, p).await;
+    }
+
+    // Stage 2: 重新实测可见上下文，若已降至自动压缩线以下直接跳过 LLM 摘要
+    let (should, est_after_s1, eff_window, model, thinking, snapshot, active_goal, active_plan) = {
+        let guard = session.lock().await;
+        let est = guard.tree.estimate_context_tokens();
+        let eff = guard.model.effective_context_window();
+        let flag = should_auto_compact(est, eff, runtime.compaction);
+        let built_goal = flag.then(|| guard.tree.build_context().goal).flatten();
+        (
+            flag,
+            est,
+            eff,
+            guard.model.clone(),
+            guard.thinking,
+            flag.then(|| guard.tree.clone()),
+            built_goal,
+            if flag {
+                guard.latest_plan.clone()
+            } else {
+                Vec::new()
+            },
+        )
+    };
+    let (true, Some(snapshot)) = (should, snapshot) else {
         return;
     };
-    if let Ok(output) = run_compaction(
+
+    let run_ctx = CompactionRunContext {
+        active_goal: active_goal.as_ref(),
+        active_plan: &active_plan,
+        session_thinking: thinking,
+        custom_instructions: None,
+        force_full_merge: false,
+        enforce_strict_shrink: true,
+    };
+
+    match run_compaction_with_context(
         runtime.llm.as_ref(),
         &model,
         &snapshot,
         runtime.compaction,
-        None,
+        &run_ctx,
         cancel,
     )
     .await
     {
-        let mut guard = session.lock().await;
-        let entry = guard.tree.append(SessionEntryKind::Compaction {
-            summary: output.summary,
-            first_kept_entry_id: output.first_kept_entry_id,
-            tokens_before: output.tokens_before,
-            read_files: output.read_files,
-            modified_files: output.modified_files,
-        });
-        persist_entry_best_effort(&runtime.store, guard.file_path.as_deref(), &entry);
-        let new_est = guard.tree.estimate_context_tokens();
-        let _ = runtime.event_tx.send(AcpEvent::Update {
-            session_id: session_id.to_string(),
-            update: SessionUpdate::Usage {
-                used: new_est,
-                size: guard.model.effective_context_window(),
-            },
-        });
+        Ok(output) => {
+            commit_compaction_output(runtime, session, session_id, output).await;
+        }
+        Err(_) => {
+            // Stage 4: 若逼近硬上限且 L2 摘要失败/被拒，降级到 0-LLM Snip 急救保底
+            let near_ceiling = eff_window > 0
+                && est_after_s1 >= eff_window.saturating_sub(runtime.compaction.reserve_tokens);
+            if near_ceiling
+                && let Ok(snip_out) = build_emergency_snip_compaction(
+                    &snapshot,
+                    active_goal.as_ref(),
+                    runtime.compaction.keep_recent_tokens,
+                )
+            {
+                commit_compaction_output(runtime, session, session_id, snip_out).await;
+            }
+        }
     }
+}
+
+/// 当请求因上下文长度超限报错时，按 Emergency Microcompact -> Aggressive L2 -> L4 零 LLM Snip 顺序紧急压缩恢复。
+async fn force_compact_now(
+    runtime: &LoopRuntime,
+    session: &Arc<AsyncMutex<BuiltinSession>>,
+    session_id: &str,
+    cancel: watch::Receiver<bool>,
+) -> bool {
+    // 1. 先尝试 0-LLM 紧急微压缩释放工具结果与图片，避免摘要请求自己也爆窗
+    let em_plan = {
+        let guard = session.lock().await;
+        let eff = guard.model.effective_context_window();
+        plan_microcompact(&guard.tree, &guard.cwd, eff, MicroCompactMode::Emergency, true)
+    };
+    let mut compacted_anything = false;
+    if let Some(p) = em_plan {
+        commit_microcompact(runtime, session, session_id, p).await;
+        compacted_anything = true;
+    }
+
+    let (model, thinking, snapshot, active_goal, active_plan) = {
+        let guard = session.lock().await;
+        let goal = guard.tree.build_context().goal;
+        (
+            guard.model.clone(),
+            guard.thinking,
+            guard.tree.clone(),
+            goal,
+            guard.latest_plan.clone(),
+        )
+    };
+
+    let mut aggressive = runtime.compaction;
+    aggressive.keep_recent_tokens = aggressive.keep_recent_tokens.min(8_192);
+    let run_ctx = CompactionRunContext {
+        active_goal: active_goal.as_ref(),
+        active_plan: &active_plan,
+        session_thinking: thinking,
+        custom_instructions: None,
+        force_full_merge: true,
+        enforce_strict_shrink: true,
+    };
+
+    if let Ok(output) = run_compaction_with_context(
+        runtime.llm.as_ref(),
+        &model,
+        &snapshot,
+        aggressive,
+        &run_ctx,
+        cancel,
+    )
+    .await
+    {
+        commit_compaction_output(runtime, session, session_id, output).await;
+        return true;
+    }
+
+    // 2. 若 LLM 紧急摘要亦失败/超限，无条件回落 L4 零 LLM Snip 急救裁剪
+    if let Ok(snip_out) = build_emergency_snip_compaction(
+        &snapshot,
+        active_goal.as_ref(),
+        aggressive.keep_recent_tokens,
+    ) {
+        commit_compaction_output(runtime, session, session_id, snip_out).await;
+        return true;
+    }
+
+    compacted_anything
+}
+
+async fn commit_microcompact(
+    runtime: &LoopRuntime,
+    session: &Arc<AsyncMutex<BuiltinSession>>,
+    session_id: &str,
+    plan: crate::kernel::session::microcompact::MicroCompactPlan,
+) {
+    if plan.is_empty() {
+        return;
+    }
+    let reason_detail = format!(
+        "{}(dedupe={},cards={},ws_pin={})",
+        plan.reason,
+        plan.deduped_count,
+        plan.card_folded_count,
+        plan.working_set_pinned.len()
+    );
+    let mut guard = session.lock().await;
+    let entry = guard.tree.append(SessionEntryKind::MicroCompact {
+        folded_tool_results: plan.folded_tool_results,
+        offloaded_image_entries: plan.offloaded_image_entries,
+        tokens_saved: plan.estimated_tokens_saved,
+        reason: reason_detail,
+    });
+    persist_entry_best_effort(&runtime.store, guard.file_path.as_deref(), &entry);
+    let new_est = guard.tree.estimate_context_tokens();
+    let _ = runtime.event_tx.send(AcpEvent::Update {
+        session_id: session_id.to_string(),
+        update: SessionUpdate::Usage {
+            used: new_est,
+            size: guard.model.effective_context_window(),
+        },
+    });
+}
+
+async fn commit_compaction_output(
+    runtime: &LoopRuntime,
+    session: &Arc<AsyncMutex<BuiltinSession>>,
+    session_id: &str,
+    output: CompactionOutput,
+) {
+    let mut guard = session.lock().await;
+    let entry = guard.tree.append(SessionEntryKind::Compaction {
+        summary: output.summary,
+        first_kept_entry_id: output.first_kept_entry_id,
+        tokens_before: output.tokens_before,
+        read_files: output.read_files,
+        modified_files: output.modified_files,
+        incremental: output.incremental,
+        archived_from_id: output.archived_from_id,
+        archived_to_id: output.archived_to_id,
+        is_snip: output.is_snip,
+    });
+    persist_entry_best_effort(&runtime.store, guard.file_path.as_deref(), &entry);
+    let new_est = guard.tree.estimate_context_tokens();
+    let _ = runtime.event_tx.send(AcpEvent::Update {
+        session_id: session_id.to_string(),
+        update: SessionUpdate::Usage {
+            used: new_est,
+            size: guard.model.effective_context_window(),
+        },
+    });
 }
 
 /// 尽最大努力追加持久化节点（内存临时会话无文件路径时静默跳过）。

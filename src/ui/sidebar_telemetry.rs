@@ -279,3 +279,120 @@ pub(super) fn append_usage_section(
         Color::Reset,
     ));
 }
+
+/// 追加当前会话长程目标（Goal）卡片：展示状态徽标、单行目标预览、实时耗时与可选预算进度条。
+pub(super) fn append_goal_section(
+    lines: &mut Vec<Line<'static>>,
+    data: &SidebarData<'_>,
+    w: u16,
+    hover_bg: Color,
+) -> Option<(usize, usize)> {
+    let gv = data.current_goal?;
+    let g = &gv.goal;
+    let elapsed = gv.live_time_used_seconds(std::time::Instant::now(), data.busy);
+    lines.push(Line::default());
+    let start = lines.len();
+    let hovered = matches!(data.hover, HoverTarget::SidebarGoal);
+    let row_bg = if hovered {
+        Style::new().bg(hover_bg)
+    } else {
+        Style::new()
+    };
+    let title_style = if hovered {
+        let s = theme::accent_bold().patch(row_bg);
+        if hover_bg == Color::Reset {
+            s.add_modifier(Modifier::UNDERLINED)
+        } else {
+            s
+        }
+    } else {
+        theme::side_title()
+    };
+    let status_style = match g.status {
+        crate::acp::ThreadGoalStatus::Active => theme::accent_bold().patch(row_bg),
+        crate::acp::ThreadGoalStatus::Complete => theme::good().patch(row_bg),
+        crate::acp::ThreadGoalStatus::Blocked
+        | crate::acp::ThreadGoalStatus::UsageLimited
+        | crate::acp::ThreadGoalStatus::BudgetLimited => theme::warn().patch(row_bg),
+        crate::acp::ThreadGoalStatus::Paused => theme::dim().patch(row_bg),
+    };
+    lines.push(build_section_header(
+        "Goal",
+        title_style,
+        vec![Span::styled(
+            g.status.display_label().to_string(),
+            status_style,
+        )],
+        w,
+        hovered,
+        hover_bg,
+    ));
+
+    let preview = linebreak::clip(
+        &g.objective.replace('\n', " "),
+        w.saturating_sub(2).max(4),
+    );
+    lines.push(pad_hover_line(
+        vec![
+            Span::styled("  ", row_bg),
+            Span::styled(preview, theme::text().patch(row_bg)),
+        ],
+        w,
+        hovered,
+        hover_bg,
+    ));
+
+    let elapsed_s = crate::app::goal::format_goal_elapsed_seconds(elapsed);
+    let meta = match g.token_budget {
+        Some(budget) => format!(
+            "  {} / {} · {elapsed_s}",
+            format_compact_tokens(g.tokens_used),
+            format_compact_tokens(budget)
+        ),
+        None => format!(
+            "  {} tok · {elapsed_s}",
+            format_compact_tokens(g.tokens_used)
+        ),
+    };
+    lines.push(pad_hover_line(
+        vec![Span::styled(
+            linebreak::clip(&meta, w),
+            theme::dim().patch(row_bg),
+        )],
+        w,
+        hovered,
+        hover_bg,
+    ));
+
+    if let Some(budget) = g.token_budget.filter(|&b| b > 0) {
+        let pct = ((g.tokens_used as f64 / budget as f64) * 100.0).min(100.0);
+        let bar_w = usize::from(w.saturating_sub(2)).clamp(8, 22);
+        let raw_filled = ((pct / 100.0) * bar_w as f64).round() as usize;
+        let filled = if g.tokens_used > 0 {
+            raw_filled.max(1)
+        } else {
+            0
+        }
+        .min(bar_w);
+        let empty = bar_w.saturating_sub(filled);
+        let fill_style = if pct >= 90.0 {
+            theme::error()
+        } else if pct >= 75.0 {
+            theme::warn()
+        } else {
+            theme::accent()
+        };
+        lines.push(pad_hover_line(
+            vec![
+                Span::styled("  ", row_bg),
+                Span::styled("▰".repeat(filled), fill_style.patch(row_bg)),
+                Span::styled("▱".repeat(empty), theme::faint().patch(row_bg)),
+            ],
+            w,
+            hovered,
+            hover_bg,
+        ));
+    }
+
+    Some((start, lines.len()))
+}

@@ -5,19 +5,25 @@ use std::sync::Arc;
 
 use tokio::sync::{Mutex as AsyncMutex, watch};
 
-use crate::acp::{AcpEvent, SessionUpdate, SlashCommandInfo};
+use crate::acp::{AcpEvent, GoalCommandOp, SessionUpdate, SlashCommandInfo, ThreadGoalStatus};
 
 use super::agent::BuiltinSession;
 use super::agent::loop_runner::{LoopRuntime, persist_entry_best_effort};
 use super::agent::prompt::load_configured_instruction_file;
 use super::context_budget::format_context_tokens;
+use super::goal::split_goal_objective_and_budget;
 use super::session::SessionEntryKind;
-use super::session::compaction::run_compaction;
+use super::session::compaction::{CompactionRunContext, run_compaction_with_context};
 use super::session::jsonl_store::JsonlSessionStore;
 
 /// 返回内置内核对外暴露的斜杠指令列表（用于补全提示）。
 pub(super) fn kernel_slash_commands() -> Vec<SlashCommandInfo> {
     vec![
+        SlashCommandInfo {
+            name: "goal".into(),
+            description: "长程自主目标管理 (/goal [目标 [--budget 500k]|edit|pause|resume|clear])"
+                .into(),
+        },
         SlashCommandInfo {
             name: "compact".into(),
             description: "手动压缩当前会话上下文（可选附带保留重点说明）".into(),
@@ -44,7 +50,7 @@ pub(super) fn is_kernel_slash_command(text: &str) -> bool {
         return false;
     };
     let cmd = rest.split_whitespace().next().unwrap_or("");
-    matches!(cmd, "compact" | "tree" | "fork" | "session")
+    matches!(cmd, "goal" | "compact" | "tree" | "fork" | "session")
 }
 
 /// 【内置内核】【执行内核斜杠命令】处理 `/session`、`/tree`、`/fork`、`/compact` 并结算 `prompt_id`。
@@ -80,6 +86,22 @@ pub(super) async fn handle_kernel_slash_command(
                 None => "未配置".to_string(),
             };
             let bg_summary = runtime.background_tasks.running_summary_for_session(&session_id);
+            let goal_summary = match guard.tree.build_context().goal {
+                Some(g) => {
+                    let budget_s = g
+                        .token_budget
+                        .map(|b| format!(" / {}", format_context_tokens(b)))
+                        .unwrap_or_default();
+                    let preview: String = g.objective.lines().next().unwrap_or("").chars().take(48).collect();
+                    format!(
+                        "`{}`（{} tokens{budget_s} · {}s）· {preview}",
+                        g.status.display_label(),
+                        format_context_tokens(g.tokens_used),
+                        g.time_used_seconds
+                    )
+                }
+                None => "无".to_string(),
+            };
             let eff_ctx = guard.model.effective_context_window();
             let ctx_summary = match guard.model.context_limit.filter(|&v| v > 0) {
                 Some(_) if eff_ctx < guard.model.context_window => format!(
@@ -90,13 +112,21 @@ pub(super) async fn handle_kernel_slash_command(
                 _ => format!("`{}`（模型最大容量）", format_context_tokens(eff_ctx)),
             };
             format!(
-                "{base}\n- 激活模型：`{}`（协议 `{}` · reasoning={}）\n- 思考等级：`{}`（请求字段：{wire_preview}）\n- 上下文窗口：{ctx_summary}\n- 执行模式：`{}`\n- 后台任务：{bg_summary}\n- 指令注入文件：{instr}",
+                "{base}\n- 激活模型：`{}`（协议 `{}` · reasoning={}）\n- 思考等级：`{}`（请求字段：{wire_preview}）\n- 上下文窗口：{ctx_summary}\n- 当前目标：{goal_summary}\n- 执行模式：`{}`\n- 后台任务：{bg_summary}\n- 指令注入文件：{instr}",
                 guard.model.full_key(),
                 guard.model.api.as_str(),
                 guard.model.reasoning,
                 eff_thinking.as_str(),
                 guard.mode.as_str()
             )
+        }
+        "/goal" => {
+            let goal_rt = { session.lock().await.goal_runtime.clone() };
+            let Some(gr) = goal_rt else {
+                finish_kernel_slash(&runtime, prompt_id, session_id, "当前会话未启用 Goal 运行时".into());
+                return;
+            };
+            handle_kernel_goal_slash(&gr, arg).await
         }
         "/tree" => {
             let mut guard = session.lock().await;
@@ -150,18 +180,33 @@ pub(super) async fn handle_kernel_slash_command(
             }
         }
         "/compact" => {
-            let (model, snapshot) = {
+            let (model, thinking, snapshot, active_goal, active_plan) = {
                 let guard = session.lock().await;
-                (guard.model.clone(), guard.tree.clone())
+                let goal = guard.tree.build_context().goal;
+                (
+                    guard.model.clone(),
+                    guard.thinking,
+                    guard.tree.clone(),
+                    goal,
+                    guard.latest_plan.clone(),
+                )
             };
             let (_cancel_tx, cancel_rx) = watch::channel(false);
             let instructions = (!arg.is_empty()).then_some(arg);
-            match run_compaction(
+            let run_ctx = CompactionRunContext {
+                active_goal: active_goal.as_ref(),
+                active_plan: &active_plan,
+                session_thinking: thinking,
+                custom_instructions: instructions,
+                force_full_merge: false,
+                enforce_strict_shrink: false,
+            };
+            match run_compaction_with_context(
                 runtime.llm.as_ref(),
                 &model,
                 &snapshot,
                 runtime.compaction,
-                instructions,
+                &run_ctx,
                 cancel_rx,
             )
             .await
@@ -169,12 +214,26 @@ pub(super) async fn handle_kernel_slash_command(
                 Ok(output) => {
                     let mut guard = session.lock().await;
                     let before = output.tokens_before;
+                    let mode_tag = if output.incremental {
+                        "增量保前缀"
+                    } else {
+                        "全量合并"
+                    };
+                    let pin_note = if output.audit_pinned_count > 0 {
+                        format!(" · A1 Pin 兜底 {} 条", output.audit_pinned_count)
+                    } else {
+                        String::new()
+                    };
                     let entry = guard.tree.append(SessionEntryKind::Compaction {
                         summary: output.summary.clone(),
                         first_kept_entry_id: output.first_kept_entry_id,
                         tokens_before: before,
                         read_files: output.read_files,
                         modified_files: output.modified_files,
+                        incremental: output.incremental,
+                        archived_from_id: output.archived_from_id,
+                        archived_to_id: output.archived_to_id,
+                        is_snip: output.is_snip,
                     });
                     persist_entry_best_effort(&store, guard.file_path.as_deref(), &entry);
                     let after = guard.tree.estimate_context_tokens();
@@ -186,7 +245,7 @@ pub(super) async fn handle_kernel_slash_command(
                         },
                     });
                     format!(
-                        "上下文压缩完成：约 {before} tokens -> ~{after} tokens。\n\n{}",
+                        "上下文压缩完成（{mode_tag}{pin_note}）：约 {before} tokens -> ~{after} tokens。\n\n{}",
                         output.summary
                     )
                 }
@@ -196,6 +255,15 @@ pub(super) async fn handle_kernel_slash_command(
         _ => String::new(),
     };
 
+    finish_kernel_slash(&runtime, prompt_id, session_id, reply);
+}
+
+fn finish_kernel_slash(
+    runtime: &LoopRuntime,
+    prompt_id: u64,
+    session_id: String,
+    reply: String,
+) {
     if !reply.is_empty() {
         let _ = runtime.event_tx.send(AcpEvent::Update {
             session_id,
@@ -207,4 +275,119 @@ pub(super) async fn handle_kernel_slash_command(
         stop_reason: "end_turn".into(),
         usage: None,
     });
+}
+
+async fn handle_kernel_goal_slash(
+    gr: &super::goal::runtime::GoalRuntimeHandle,
+    arg: &str,
+) -> String {
+    let trimmed = arg.trim();
+    if trimmed.is_empty() {
+        return match gr.current_goal().await {
+            Some(g) => format_goal_summary_markdown(&g),
+            None => "当前会话暂无长程目标。用法：`/goal <目标内容> [--budget 500k]`".into(),
+        };
+    }
+    let mut parts = trimmed.splitn(2, char::is_whitespace);
+    let sub = parts.next().unwrap_or("").to_ascii_lowercase();
+    let rest = parts.next().map(str::trim).unwrap_or("");
+    match sub.as_str() {
+        "pause" => match gr
+            .apply_external_goal_op(GoalCommandOp::UpdateStatus(ThreadGoalStatus::Paused))
+            .await
+        {
+            Ok(Some(g)) => format!("目标已暂停。\n\n{}", format_goal_summary_markdown(&g)),
+            Ok(None) => "当前会话暂无目标".into(),
+            Err(err) => format!("暂停目标失败：{err}"),
+        },
+        "resume" => match gr
+            .apply_external_goal_op(GoalCommandOp::UpdateStatus(ThreadGoalStatus::Active))
+            .await
+        {
+            Ok(Some(g)) => format!("目标已恢复并继续推进。\n\n{}", format_goal_summary_markdown(&g)),
+            Ok(None) => "当前会话暂无目标".into(),
+            Err(err) => format!("恢复目标失败：{err}"),
+        },
+        "clear" => match gr.apply_external_goal_op(GoalCommandOp::Clear).await {
+            Ok(_) => "已清除当前会话目标。".into(),
+            Err(err) => format!("清除目标失败：{err}"),
+        },
+        "edit" => {
+            if rest.is_empty() {
+                return "用法：`/goal edit <新目标正文> [--budget 500k]`".into();
+            }
+            let (objective, parsed_budget) = match split_goal_objective_and_budget(rest) {
+                Ok(v) => v,
+                Err(err) => return format!("解析目标参数失败：{err}"),
+            };
+            let existing = gr.current_goal().await;
+            let status = existing
+                .as_ref()
+                .map(|g| match g.status {
+                    ThreadGoalStatus::BudgetLimited | ThreadGoalStatus::Complete => {
+                        ThreadGoalStatus::Active
+                    }
+                    other => other,
+                })
+                .unwrap_or(ThreadGoalStatus::Active);
+            let token_budget = parsed_budget.or_else(|| existing.and_then(|g| g.token_budget));
+            match gr
+                .apply_external_goal_op(GoalCommandOp::Edit {
+                    objective,
+                    token_budget,
+                    status,
+                })
+                .await
+            {
+                Ok(Some(g)) => format!("目标已更新。\n\n{}", format_goal_summary_markdown(&g)),
+                Ok(None) => "目标已更新。".into(),
+                Err(err) => format!("编辑目标失败：{err}"),
+            }
+        }
+        _ => {
+            let (objective, token_budget) = match split_goal_objective_and_budget(trimmed) {
+                Ok(v) => v,
+                Err(err) => return format!("解析目标参数失败：{err}"),
+            };
+            match gr
+                .apply_external_goal_op(GoalCommandOp::Set {
+                    objective,
+                    token_budget,
+                })
+                .await
+            {
+                Ok(Some(g)) => format!("已启动长程目标。\n\n{}", format_goal_summary_markdown(&g)),
+                Ok(None) => "已启动长程目标。".into(),
+                Err(err) => format!("启动目标失败：{err}"),
+            }
+        }
+    }
+}
+
+fn format_goal_summary_markdown(g: &crate::acp::ThreadGoal) -> String {
+    let mut lines = vec![
+        "**Goal**".to_string(),
+        format!("- Status: `{}`", g.status.display_label()),
+        format!("- Objective: {}", g.objective),
+        format!("- Time used: {}s", g.time_used_seconds),
+        format!("- Tokens used: {}", format_context_tokens(g.tokens_used)),
+    ];
+    if let Some(budget) = g.token_budget {
+        lines.push(format!("- Token budget: {}", format_context_tokens(budget)));
+        lines.push(format!(
+            "- Tokens remaining: {}",
+            format_context_tokens(budget.saturating_sub(g.tokens_used))
+        ));
+    }
+    let hint = match g.status {
+        ThreadGoalStatus::Active => "Commands: `/goal edit`, `/goal pause`, `/goal clear`",
+        ThreadGoalStatus::Paused | ThreadGoalStatus::Blocked | ThreadGoalStatus::UsageLimited => {
+            "Commands: `/goal edit`, `/goal resume`, `/goal clear`"
+        }
+        ThreadGoalStatus::BudgetLimited | ThreadGoalStatus::Complete => {
+            "Commands: `/goal edit`, `/goal clear`"
+        }
+    };
+    lines.push(hint.to_string());
+    lines.join("\n")
 }

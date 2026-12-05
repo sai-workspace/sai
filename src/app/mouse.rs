@@ -215,6 +215,9 @@ impl App {
             if let Some((_, eid)) = side.bg_rows.iter().find(|(y, _)| *y == row) {
                 return HoverTarget::SidebarBackground(*eid);
             }
+            if rect_contains(side.goal_area, col, row) {
+                return HoverTarget::SidebarGoal;
+            }
             if rect_contains(side.context_area, col, row) {
                 return HoverTarget::SidebarContext;
             }
@@ -457,7 +460,12 @@ impl App {
                 }
                 crate::ui::FooterChip::Mode => self.open_mode_picker(),
                 crate::ui::FooterChip::Queue => self.open_queue_picker(),
+                crate::ui::FooterChip::Goal => self.open_goal_panel(),
             }
+            return;
+        }
+        if rect_contains(self.last_hits.sidebar.goal_area, col, row) {
+            self.open_goal_panel();
             return;
         }
         if rect_contains(self.last_hits.footer.usage_cell, col, row)

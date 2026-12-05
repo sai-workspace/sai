@@ -8,11 +8,15 @@ pub mod prompt;
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use tokio::sync::watch;
 
+use crate::acp::PlanItem;
 use crate::kernel::ai::{LlmMessage, ModelSpec, ThinkingLevel};
+use crate::kernel::goal::runtime::GoalRuntimeHandle;
 use crate::kernel::session::SessionTree;
+use crate::kernel::tools::history::SessionHistoryHandle;
 
 use hooks::ExecutionMode;
 
@@ -99,6 +103,13 @@ pub struct BuiltinSession {
     pub mode: ExecutionMode,
     pub always_allowed_kinds: HashSet<String>,
     pub active_turn: Option<ActiveTurnHandle>,
+    pub goal_runtime: Option<GoalRuntimeHandle>,
+    /// 只读历史回查句柄（含回合级连续回查刹车）
+    pub history_handle: Option<SessionHistoryHandle>,
+    /// 最近一次任务规划待办列表（供 Goal/Plan 感知压缩注入聚焦上下文）
+    pub latest_plan: Vec<PlanItem>,
+    /// 最近一次用户/模型活动时间戳（用于超期闲置缓存过期后触发 0-LLM 微压缩）
+    pub last_activity_at: Instant,
 }
 
 impl BuiltinSession {
@@ -120,6 +131,10 @@ impl BuiltinSession {
             mode,
             always_allowed_kinds: HashSet::new(),
             active_turn: None,
+            goal_runtime: None,
+            history_handle: None,
+            latest_plan: Vec::new(),
+            last_activity_at: Instant::now(),
         }
     }
 

@@ -1,0 +1,409 @@
+//! 【TUI】【`/goal` 模态弹窗渲染】绘制目标状态管理面板、新建/编辑双字段表单与暂停恢复确认弹窗。
+
+use std::time::Instant;
+
+use ratatui::Frame;
+use ratatui::layout::Rect;
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
+use unicode_width::UnicodeWidthStr;
+
+use crate::app::goal::{
+    GoalModalMode, GoalModalState, GoalViewState, format_goal_elapsed_seconds,
+};
+use crate::kernel::context_budget::format_context_tokens;
+use crate::linebreak;
+use crate::theme;
+
+use super::HoverTarget;
+use super::overlay_hits::{GoalModalHits, OverlayFooterAction, build_right_hint_line};
+
+/// 渲染 `/goal` 模态浮层，返回精准鼠标热区与可选硬件光标位置。
+pub fn draw(
+    frame: &mut Frame,
+    area: Rect,
+    modal: &GoalModalState,
+    current_goal: Option<&GoalViewState>,
+    busy: bool,
+    hover: &HoverTarget,
+) -> (GoalModalHits, Option<(u16, u16)>) {
+    let max_w = area.width.max(1);
+    let max_h = area.height.max(1);
+    let w = area
+        .width
+        .saturating_sub(4)
+        .clamp(40.min(max_w), 78.min(max_w));
+    let desired_h: u16 = match &modal.mode {
+        GoalModalMode::Manage { actions, .. } => (actions.len() as u16 + 10).clamp(11, 18),
+        GoalModalMode::EditForm { .. } => 12,
+        GoalModalMode::ResumePrompt { .. } => 10,
+    };
+    let h = desired_h
+        .min(area.height.saturating_sub(2).max(1))
+        .max(8.min(max_h))
+        .min(max_h);
+
+    let x = area.x + (area.width.saturating_sub(w)) / 2;
+    let y = area.y + (area.height.saturating_sub(h)) / 2;
+    let popup = Rect::new(x, y, w, h);
+
+    let mut hits = GoalModalHits {
+        popup,
+        ..GoalModalHits::default()
+    };
+
+    let p = theme::palette();
+    frame.render_widget(Clear, popup);
+
+    let title = match &modal.mode {
+        GoalModalMode::Manage { .. } => " 长程目标 (/goal) ",
+        GoalModalMode::EditForm { is_new: true, .. } => " 新建长程目标 (/goal) ",
+        GoalModalMode::EditForm { is_new: false, .. } => " 编辑长程目标 (/goal edit) ",
+        GoalModalMode::ResumePrompt { .. } => " 恢复已暂停目标？ ",
+    };
+    let bottom_y = popup.bottom().saturating_sub(1);
+    let (hint_line, footer_actions) = match &modal.mode {
+        GoalModalMode::EditForm { .. } => build_right_hint_line(
+            popup,
+            bottom_y,
+            &[
+                ("Tab 切换字段 · ", None),
+                ("Enter 提交", Some(OverlayFooterAction::Confirm)),
+                (" · ", None),
+                ("Esc 取消", Some(OverlayFooterAction::Close)),
+            ],
+            hover,
+        ),
+        _ => build_right_hint_line(
+            popup,
+            bottom_y,
+            &[
+                ("↑↓/点击 选择 · ", None),
+                ("Enter 确认", Some(OverlayFooterAction::Confirm)),
+                (" · ", None),
+                ("Esc 关闭", Some(OverlayFooterAction::Close)),
+            ],
+            hover,
+        ),
+    };
+    hits.footer_actions = footer_actions;
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(theme::accent())
+        .title_top(Line::styled(title, theme::accent_bold()))
+        .title_bottom(hint_line)
+        .style(Style::new().bg(p.panel_bg).fg(p.text));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+
+    if inner.height < 4 || inner.width < 12 {
+        return (hits, None);
+    }
+
+    let mut cursor_pos = None;
+    match &modal.mode {
+        GoalModalMode::Manage { selected, actions } => {
+            let mut y_cur = inner.y;
+            if let Some(gv) = current_goal {
+                let g = &gv.goal;
+                let elapsed = gv.live_time_used_seconds(Instant::now(), busy);
+                let status_line = Line::from(vec![
+                    Span::styled(" 状态：", theme::dim()),
+                    Span::styled(g.status.display_label().to_string(), theme::accent_bold()),
+                    Span::styled("  ·  已耗时：", theme::dim()),
+                    Span::styled(format_goal_elapsed_seconds(elapsed), theme::text()),
+                ]);
+                frame.render_widget(
+                    Paragraph::new(status_line),
+                    Rect::new(inner.x, y_cur, inner.width, 1),
+                );
+                y_cur += 1;
+
+                let budget_text = match g.token_budget {
+                    Some(b) => format!(
+                        "{} / {}（剩余 {}）",
+                        format_context_tokens(g.tokens_used),
+                        format_context_tokens(b),
+                        format_context_tokens(b.saturating_sub(g.tokens_used))
+                    ),
+                    None => format!("{}（无上限）", format_context_tokens(g.tokens_used)),
+                };
+                frame.render_widget(
+                    Paragraph::new(Line::from(vec![
+                        Span::styled(" 用量：", theme::dim()),
+                        Span::styled(budget_text, theme::text()),
+                    ])),
+                    Rect::new(inner.x, y_cur, inner.width, 1),
+                );
+                y_cur += 1;
+
+                let obj_preview = linebreak::clip(
+                    &g.objective.replace('\n', " "),
+                    inner.width.saturating_sub(9),
+                );
+                frame.render_widget(
+                    Paragraph::new(Line::from(vec![
+                        Span::styled(" 目标：", theme::dim()),
+                        Span::styled(obj_preview, theme::text()),
+                    ])),
+                    Rect::new(inner.x, y_cur, inner.width, 1),
+                );
+                y_cur += 1;
+            }
+            if y_cur < inner.bottom() {
+                frame.render_widget(
+                    Paragraph::new(Line::styled(
+                        "─".repeat(usize::from(inner.width)),
+                        theme::faint(),
+                    )),
+                    Rect::new(inner.x, y_cur, inner.width, 1),
+                );
+                y_cur += 1;
+            }
+            for (idx, act) in actions.iter().enumerate() {
+                if y_cur >= inner.bottom() {
+                    break;
+                }
+                let row = Rect::new(inner.x, y_cur, inner.width, 1);
+                hits.items.push((row, idx));
+                let is_sel = idx == *selected;
+                let line = render_select_row(act.label(), inner.width, is_sel);
+                frame.render_widget(Paragraph::new(line), row);
+                y_cur += 1;
+            }
+        }
+        GoalModalMode::ResumePrompt {
+            selected,
+            objective,
+        } => {
+            let preview = linebreak::clip(
+                &objective.replace('\n', " "),
+                inner.width.saturating_sub(9),
+            );
+            frame.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled(" 目标：", theme::dim()),
+                    Span::styled(preview, theme::text()),
+                ])),
+                Rect::new(inner.x, inner.y, inner.width, 1),
+            );
+            frame.render_widget(
+                Paragraph::new(Line::styled(
+                    "─".repeat(usize::from(inner.width)),
+                    theme::faint(),
+                )),
+                Rect::new(inner.x, inner.y + 1, inner.width, 1),
+            );
+            let choices = [
+                "恢复目标 · 标记为 active 并在空闲时自动推进",
+                "保持暂停 · 稍后手动执行 /goal resume",
+            ];
+            for (idx, label) in choices.iter().enumerate() {
+                let row_y = inner.y + 2 + idx as u16;
+                if row_y >= inner.bottom() {
+                    break;
+                }
+                let row = Rect::new(inner.x, row_y, inner.width, 1);
+                hits.items.push((row, idx));
+                let line = render_select_row(label, inner.width, idx == *selected);
+                frame.render_widget(Paragraph::new(line), row);
+            }
+        }
+        GoalModalMode::EditForm {
+            focused,
+            objective,
+            budget,
+            error,
+            ..
+        } => {
+            // 字段 0：目标正文
+            let f0_hdr = Rect::new(inner.x, inner.y, inner.width, 1);
+            let f0_val = Rect::new(inner.x, inner.y + 1, inner.width, 1);
+            hits.items.push((Rect::new(inner.x, inner.y, inner.width, 2), 0));
+            frame.render_widget(
+                Paragraph::new(Line::styled(
+                    if *focused == 0 {
+                        " ▸ 目标内容（必填，超长将自动落盘引用）"
+                    } else {
+                        "   目标内容"
+                    },
+                    if *focused == 0 {
+                        theme::accent_bold()
+                    } else {
+                        theme::dim()
+                    },
+                )),
+                f0_hdr,
+            );
+            let obj_single = objective.replace('\n', " ↵ ");
+            let obj_shown = if obj_single.is_empty() {
+                "输入具体可验证的最终目标…".to_string()
+            } else {
+                tail_clip(&obj_single, inner.width.saturating_sub(5))
+            };
+            let obj_style = if obj_single.is_empty() {
+                theme::faint()
+            } else {
+                theme::text()
+            };
+            frame.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled(
+                        if *focused == 0 { " ❯ " } else { "   " },
+                        if *focused == 0 {
+                            theme::accent()
+                        } else {
+                            theme::faint()
+                        },
+                    ),
+                    Span::styled(obj_shown.clone(), obj_style),
+                ])),
+                f0_val,
+            );
+            if *focused == 0 {
+                let text_w = if obj_single.is_empty() {
+                    0
+                } else {
+                    obj_shown.width()
+                };
+                let cx = inner
+                    .x
+                    .saturating_add(3)
+                    .saturating_add(u16::try_from(text_w).unwrap_or(0))
+                    .min(inner.right().saturating_sub(1));
+                cursor_pos = Some((cx, f0_val.y));
+            }
+
+            // 字段 1：可选 Token 预算
+            let f1_y = inner.y + 3;
+            if f1_y + 1 < inner.bottom() {
+                let f1_hdr = Rect::new(inner.x, f1_y, inner.width, 1);
+                let f1_val = Rect::new(inner.x, f1_y + 1, inner.width, 1);
+                hits.items.push((Rect::new(inner.x, f1_y, inner.width, 2), 1));
+                frame.render_widget(
+                    Paragraph::new(Line::styled(
+                        if *focused == 1 {
+                            " ▸ Token 预算（可选，如 500k / 2m，留空表示不限）"
+                        } else {
+                            "   Token 预算（可选）"
+                        },
+                        if *focused == 1 {
+                            theme::accent_bold()
+                        } else {
+                            theme::dim()
+                        },
+                    )),
+                    f1_hdr,
+                );
+                let bud_shown = if budget.is_empty() {
+                    "不限（留空）".to_string()
+                } else {
+                    budget.clone()
+                };
+                frame.render_widget(
+                    Paragraph::new(Line::from(vec![
+                        Span::styled(
+                            if *focused == 1 { " ❯ " } else { "   " },
+                            if *focused == 1 {
+                                theme::accent()
+                            } else {
+                                theme::faint()
+                            },
+                        ),
+                        Span::styled(
+                            bud_shown,
+                            if budget.is_empty() {
+                                theme::faint()
+                            } else {
+                                theme::text()
+                            },
+                        ),
+                    ])),
+                    f1_val,
+                );
+                if *focused == 1 {
+                    let cx = inner
+                        .x
+                        .saturating_add(3)
+                        .saturating_add(u16::try_from(budget.width()).unwrap_or(0))
+                        .min(inner.right().saturating_sub(1));
+                    cursor_pos = Some((cx, f1_val.y));
+                }
+            }
+
+            // 底部校验错误或引导提示
+            let status_y = inner.bottom().saturating_sub(1);
+            let (msg, style) = if let Some(err) = error {
+                (format!(" ✕ {err}"), theme::error())
+            } else {
+                (
+                    " 提示：开启后将在每轮空闲自动推进，需逐项验证后才标记完成".into(),
+                    theme::faint(),
+                )
+            };
+            frame.render_widget(
+                Paragraph::new(Line::styled(
+                    linebreak::clip(&msg, inner.width.saturating_sub(1)),
+                    style,
+                )),
+                Rect::new(inner.x, status_y, inner.width, 1),
+            );
+        }
+    }
+
+    (hits, cursor_pos)
+}
+
+fn render_select_row(label: &str, width: u16, selected: bool) -> Line<'static> {
+    let p = theme::palette();
+    let marker = if selected { " ❯ " } else { "   " };
+    let clipped = linebreak::clip(label, width.saturating_sub(4));
+    let pad = " ".repeat(usize::from(width).saturating_sub(marker.width() + clipped.width()));
+    if selected {
+        Line::from(vec![
+            Span::styled(
+                marker,
+                Style::new()
+                    .fg(p.accent)
+                    .bg(p.surface)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("{clipped}{pad}"),
+                Style::new()
+                    .fg(p.text)
+                    .bg(p.surface)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ])
+    } else {
+        Line::from(vec![
+            Span::styled(marker, theme::faint()),
+            Span::styled(format!("{clipped}{pad}"), theme::dim()),
+        ])
+    }
+}
+
+fn tail_clip(text: &str, max_w: u16) -> String {
+    let limit = usize::from(max_w);
+    if text.width() <= limit || limit <= 2 {
+        return text.to_string();
+    }
+    let mut kept = Vec::new();
+    let mut used = 1usize; // leading '…'
+    for ch in text.chars().rev() {
+        let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        if used + w > limit {
+            break;
+        }
+        kept.push(ch);
+        used += w;
+    }
+    kept.reverse();
+    let mut out = String::from("…");
+    out.extend(kept);
+    out
+}

@@ -121,6 +121,7 @@ fn insert_test_worker(
         auto_follow: true,
         permission: None,
         elicitation: None,
+        current_goal: None,
         has_unread_done: false,
         last_activity_at: Instant::now(),
         updated_at: chrono::Utc::now().to_rfc3339(),

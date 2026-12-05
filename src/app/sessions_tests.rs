@@ -702,3 +702,162 @@ fn model_switch_followups_open_effort_for_external_and_dual_modal_for_builtin() 
     assert!(!ctx_modal.has_thinking());
     terminal.draw(|f| app.render(f)).unwrap();
 }
+
+#[test]
+fn tui_goal_commands_file_materialization_modal_and_paused_resume_prompt() {
+    use crate::acp::{GoalCommandOp, ThreadGoal, ThreadGoalStatus};
+    use crate::app::goal::{GoalModalMode, format_goal_elapsed_seconds};
+    use crate::app::goal_files::{
+        GOAL_INLINE_MATERIALIZE_CHARS, load_objective_for_edit, materialize_goal_draft,
+    };
+    use crate::app::PendingImage;
+    use crate::clipboard::LoadedImage;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    // 1. 超长目标与图片附件自动物化落盘，编辑时透明读回原文
+    let tmp = std::env::temp_dir().join(format!(
+        "sai-goal-files-test-{}-{}",
+        std::process::id(),
+        rand::random::<u32>()
+    ));
+    let _ = std::fs::create_dir_all(&tmp);
+    let huge_text = format!("重构整套渲染管线：{}", "A".repeat(GOAL_INLINE_MATERIALIZE_CHARS + 50));
+    let img = PendingImage {
+        label: "[Image #1]".into(),
+        image: LoadedImage {
+            mime_type: "image/png".into(),
+            base64_data: "iVBORw0KGgo=".into(),
+            path: None,
+            byte_len: 8,
+        },
+    };
+    let materialized = materialize_goal_draft(&tmp, &huge_text, &[img]).unwrap();
+    assert!(materialized.starts_with("Read the goal objective file at "));
+    assert!(materialized.ends_with(" before continuing."));
+    let reloaded = load_objective_for_edit(&materialized);
+    assert!(reloaded.contains("重构整套渲染管线："));
+    assert!(reloaded.contains("image-1.png"));
+    let _ = std::fs::remove_dir_all(&tmp);
+
+    // 2. 时长格式化校验
+    assert_eq!(format_goal_elapsed_seconds(45), "45s");
+    assert_eq!(format_goal_elapsed_seconds(120), "2m");
+    assert_eq!(format_goal_elapsed_seconds(135), "2m 15s");
+    assert_eq!(format_goal_elapsed_seconds(3720), "1h 2m");
+
+    // 3. TUI `/goal` 命令派发结构化 GoalOp、弹窗交互、底栏/侧栏渲染及暂停目标恢复提示
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut app = App::new(
+        Some(BackendHandle::dummy_for_test(tx)),
+        "/tmp/sai".into(),
+        None,
+        true,
+        false,
+    );
+    app.handle_acp_event(AcpEvent::SessionReady {
+        session_id: "sess-goal".into(),
+        config_options: Vec::new(),
+        modes: Vec::new(),
+        current_mode: None,
+        current_model_name: Some("Claude".into()),
+        tier: None,
+        is_load: false,
+    });
+    while rx.try_recv().is_ok() {}
+
+    app.submit_text("/goal 完成全量迁移 --budget 500k".into());
+    match rx.try_recv() {
+        Ok(AcpCommand::GoalOp {
+            session_id,
+            op: GoalCommandOp::Set { objective, token_budget },
+        }) => {
+            assert_eq!(session_id, "sess-goal");
+            assert_eq!(objective, "完成全量迁移");
+            assert_eq!(token_budget, Some(500_000));
+        }
+        other => panic!("expected GoalOp::Set, got: {other:?}"),
+    }
+
+    // 推送 GoalUpdated 后，底栏徽标、侧栏卡片与 `/goal` 管理弹窗均正常渲染
+    let sample_goal = ThreadGoal {
+        goal_id: "goal-abc".into(),
+        objective: "完成全量迁移".into(),
+        status: ThreadGoalStatus::Active,
+        token_budget: Some(500_000),
+        tokens_used: 125_000,
+        time_used_seconds: 95,
+        created_at: 1,
+        updated_at: 2,
+    };
+    app.handle_acp_event(AcpEvent::Update {
+        session_id: "sess-goal".into(),
+        update: SessionUpdate::GoalUpdated(Some(sample_goal.clone())),
+    });
+    assert!(app.current_goal.is_some());
+
+    let backend = ratatui::backend::TestBackend::new(120, 32);
+    let mut terminal = ratatui::Terminal::new(backend).unwrap();
+    // 放入一条用户消息进入双栏对话视图以覆盖侧栏 Goal 卡片渲染
+    app.transcript.append_user_chunk("start", Vec::new());
+    terminal.draw(|f| app.render(f)).unwrap();
+    assert!(app.last_hits.footer.goal.width > 0);
+    assert!(app.last_hits.sidebar.goal_area.height > 0);
+
+    // 打开 `/goal` 管理弹窗并渲染，再切至 `/goal edit` 表单并渲染
+    app.submit_text("/goal".into());
+    assert!(matches!(
+        app.goal_modal.as_ref().map(|m| &m.mode),
+        Some(GoalModalMode::Manage { .. })
+    ));
+    terminal.draw(|f| app.render(f)).unwrap();
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(app.goal_modal.is_none());
+
+    app.submit_text("/goal edit".into());
+    assert!(matches!(
+        app.goal_modal.as_ref().map(|m| &m.mode),
+        Some(GoalModalMode::EditForm { is_new: false, .. })
+    ));
+    terminal.draw(|f| app.render(f)).unwrap();
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+
+    // 恢复含 Paused Goal 的历史会话应自动弹出 ResumePrompt 确认框
+    let mut paused = sample_goal;
+    paused.status = ThreadGoalStatus::Paused;
+    app.handle_acp_event(AcpEvent::Update {
+        session_id: "sess-goal".into(),
+        update: SessionUpdate::GoalUpdated(Some(paused)),
+    });
+    app.handle_acp_event(AcpEvent::SessionReady {
+        session_id: "sess-goal".into(),
+        config_options: Vec::new(),
+        modes: Vec::new(),
+        current_mode: None,
+        current_model_name: None,
+        tier: None,
+        is_load: true,
+    });
+    assert!(matches!(
+        app.goal_modal.as_ref().map(|m| &m.mode),
+        Some(GoalModalMode::ResumePrompt { .. })
+    ));
+    terminal.draw(|f| app.render(f)).unwrap();
+    // 回车确认恢复
+    while rx.try_recv().is_ok() {}
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    match rx.try_recv() {
+        Ok(AcpCommand::GoalOp {
+            op: GoalCommandOp::UpdateStatus(ThreadGoalStatus::Active),
+            ..
+        }) => {}
+        other => panic!("confirming ResumePrompt must send UpdateStatus(Active), got: {other:?}"),
+    }
+
+    // 4. 外部 ACP 后端下 `/goal` 不拦截，透传为 Prompt 给后端（例如直接对接 Codex ACP）
+    app.primary_host.is_builtin = false;
+    app.submit_text("/goal external objective".into());
+    match rx.try_recv() {
+        Ok(AcpCommand::Prompt { text, .. }) => assert_eq!(text, "/goal external objective"),
+        other => panic!("external backend must pass through /goal as Prompt, got: {other:?}"),
+    }
+}

@@ -49,6 +49,9 @@ impl App {
         if self.model_config_modal.is_some() {
             return Some(self.handle_model_config_mouse(mouse));
         }
+        if self.goal_modal.is_some() {
+            return Some(self.handle_goal_modal_mouse(mouse));
+        }
         if self.picker.is_some() {
             return Some(self.handle_picker_mouse(mouse));
         }

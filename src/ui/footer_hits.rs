@@ -9,6 +9,7 @@ pub enum FooterChip {
     Effort,
     Mode,
     Queue,
+    Goal,
 }
 
 /// 底部单行状态栏全部鼠标命中热区快照。
@@ -19,6 +20,7 @@ pub struct FooterHits {
     pub effort: Rect,
     pub mode: Rect,
     pub queue: Rect,
+    pub goal: Rect,
 }
 
 impl FooterHits {
@@ -47,6 +49,8 @@ impl FooterHits {
             Some(FooterChip::Mode)
         } else if contains(self.queue) {
             Some(FooterChip::Queue)
+        } else if contains(self.goal) {
+            Some(FooterChip::Goal)
         } else {
             None
         }

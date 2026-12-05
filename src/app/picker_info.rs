@@ -57,6 +57,7 @@ impl App {
         let rows = [
             ("/connect [URL] [Key]", "接入模型供应商：自动拉取模型、上下文、思考变体并热重载"),
             ("/acp [后端|命令]", "实时切换主后端（默认 builtin 内置内核 / agy / codex / claude 等）"),
+            ("/goal [目标|--budget]", "长程自主目标模式：空闲自动续跑、预算熔断、edit/pause/resume/clear"),
             ("Enter / Shift+Enter", "发送消息 / 输入换行（亦支持 Ctrl+J、Alt+Enter）"),
             ("Ctrl+S / ↑(空输入框)", "运行中立即并发插话发送（或发出队首） / 撤回排队消息到输入框"),
             ("/queue [queue|steer]", "切换生成期消息策略（排队等待 / 即时插话）或管理待发队列"),

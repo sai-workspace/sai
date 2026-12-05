@@ -259,7 +259,14 @@ pub fn build_request_body(
             LlmMessage::User { content, .. } => {
                 let blocks = serialize_anthropic_user_blocks(content, model.supports_images);
                 if !blocks.is_empty() {
-                    api_messages.push(json!({ "role": "user", "content": blocks }));
+                    if let Some(last) = api_messages.last_mut()
+                        && last["role"].as_str() == Some("user")
+                        && let Some(arr) = last["content"].as_array_mut()
+                    {
+                        arr.extend(blocks);
+                    } else {
+                        api_messages.push(json!({ "role": "user", "content": blocks }));
+                    }
                 }
                 idx += 1;
             }
@@ -323,7 +330,14 @@ pub fn build_request_body(
                     idx += 1;
                 }
                 if !results.is_empty() {
-                    api_messages.push(json!({ "role": "user", "content": results }));
+                    if let Some(last) = api_messages.last_mut()
+                        && last["role"].as_str() == Some("user")
+                        && let Some(arr) = last["content"].as_array_mut()
+                    {
+                        arr.extend(results);
+                    } else {
+                        api_messages.push(json!({ "role": "user", "content": results }));
+                    }
                 }
             }
         }

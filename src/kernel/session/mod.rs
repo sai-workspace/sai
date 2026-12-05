@@ -1,15 +1,18 @@
 //! 【内置内核】【树状会话模型】参考 pi 实现带 `id`/`parentId` 指针的树状会话数据结构，
 //! 支持零拷贝原地分支切换（`/tree`）、分叉新会话（`/fork`）、压缩检查点回放与历史时间线重建。
 
+pub mod audit;
 pub mod compaction;
 pub mod jsonl_store;
+pub mod microcompact;
+pub mod tool_preview;
 
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::acp::{SessionUpdate, ToolImage};
+use crate::acp::{SessionUpdate, ThreadGoal, ToolImage};
 use crate::kernel::ai::{ContentBlock, LlmMessage, ThinkingLevel};
 
 /// JSONL 会话文件首行元信息头（v3 树状格式）。
@@ -62,6 +65,29 @@ pub enum SessionEntryKind {
         read_files: Vec<String>,
         #[serde(default, rename = "modifiedFiles")]
         modified_files: Vec<String>,
+        /// 是否为保留旧检查点前缀的增量检查点（保 KV Cache）
+        #[serde(default)]
+        incremental: bool,
+        /// 本次归档覆盖的起始消息节点 ID
+        #[serde(default, rename = "archivedFromId", skip_serializing_if = "Option::is_none")]
+        archived_from_id: Option<String>,
+        /// 本次归档覆盖的结束消息节点 ID
+        #[serde(default, rename = "archivedToId", skip_serializing_if = "Option::is_none")]
+        archived_to_id: Option<String>,
+        /// 是否为 L4 零 LLM Snip 急救检查点
+        #[serde(default, rename = "isSnip")]
+        is_snip: bool,
+    },
+    /// 滞回 Stage-1 零 LLM 冻结微压缩叠加层（不改写原始消息，仅在投影时折叠旧工具输出与卸载旧图片）
+    MicroCompact {
+        #[serde(default, rename = "foldedToolResults")]
+        folded_tool_results: HashMap<String, String>,
+        #[serde(default, rename = "offloadedImageEntries")]
+        offloaded_image_entries: Vec<String>,
+        #[serde(default, rename = "tokensSaved")]
+        tokens_saved: u64,
+        #[serde(default)]
+        reason: String,
     },
     SessionInfo {
         title: String,
@@ -69,6 +95,11 @@ pub enum SessionEntryKind {
     Leaf {
         #[serde(rename = "targetId")]
         target_id: Option<String>,
+    },
+    /// 会话级长程目标（Goal）状态快照（支持 `/tree` 回溯与 `/fork` 继承）
+    GoalSnapshot {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        goal: Option<ThreadGoal>,
     },
 }
 
@@ -79,6 +110,7 @@ pub struct BuiltSessionContext {
     pub model: Option<(String, String)>,
     pub thinking: Option<ThinkingLevel>,
     pub title: Option<String>,
+    pub goal: Option<ThreadGoal>,
     pub total_cost_usd: f64,
     pub message_count: usize,
 }
@@ -246,11 +278,13 @@ impl SessionTree {
         let mut model: Option<(String, String)> = None;
         let mut thinking: Option<ThinkingLevel> = None;
         let mut title: Option<String> = None;
+        let mut goal: Option<ThreadGoal> = None;
         let mut total_cost_usd = 0.0;
         let mut message_count = 0usize;
 
         // 1. 提取路径上的模型、思考等级、费用与最新压缩点索引
         let mut latest_compaction_idx: Option<usize> = None;
+        let mut latest_full_compaction_idx: Option<usize> = None;
         for (idx, entry) in path.iter().enumerate() {
             match &entry.kind {
                 SessionEntryKind::ModelChange { provider, model_id } => {
@@ -266,15 +300,22 @@ impl SessionTree {
                         total_cost_usd += asst.usage.cost_usd;
                     }
                 }
-                SessionEntryKind::Compaction { .. } => {
+                SessionEntryKind::Compaction { incremental, .. } => {
                     latest_compaction_idx = Some(idx);
+                    if !incremental {
+                        latest_full_compaction_idx = Some(idx);
+                    }
                 }
+                SessionEntryKind::MicroCompact { .. } => {}
                 SessionEntryKind::SessionInfo { title: t } => {
                     if !t.trim().is_empty() {
                         title = Some(t.trim().to_string());
                     }
                 }
                 SessionEntryKind::Leaf { .. } => {}
+                SessionEntryKind::GoalSnapshot { goal: g } => {
+                    goal = g.clone();
+                }
             }
         }
         if title.is_none() {
@@ -288,23 +329,90 @@ impl SessionTree {
             }
         }
 
-        // 2. 若存在压缩检查点，用摘要消息替代检查点之前的旧历史，仅保留 firstKept 之后的尾部
+        // 2. 收集活跃区段内累积的 MicroCompact 折叠映射与图片卸载表（仅投影期生效，不改写原文）
+        let mc_start = latest_compaction_idx.map_or(0, |i| i + 1);
+        let mut folded_tools: HashMap<&str, &str> = HashMap::new();
+        let mut offloaded_images: HashSet<&str> = HashSet::new();
+        for entry in &path[mc_start..] {
+            if let SessionEntryKind::MicroCompact {
+                folded_tool_results,
+                offloaded_image_entries,
+                ..
+            } = &entry.kind
+            {
+                for (cid, repl) in folded_tool_results {
+                    folded_tools.insert(cid.as_str(), repl.as_str());
+                }
+                for eid in offloaded_image_entries {
+                    offloaded_images.insert(eid.as_str());
+                }
+            }
+        }
+
+        let project_entry_message = |entry: &SessionEntry, msg: &LlmMessage| -> LlmMessage {
+            let mut projected = match msg {
+                LlmMessage::ToolResult {
+                    tool_call_id,
+                    tool_name,
+                    is_error,
+                    timestamp,
+                    ..
+                } if folded_tools.contains_key(tool_call_id.as_str()) => {
+                    let repl = folded_tools[tool_call_id.as_str()];
+                    LlmMessage::ToolResult {
+                        tool_call_id: tool_call_id.clone(),
+                        tool_name: tool_name.clone(),
+                        content: vec![ContentBlock::Text {
+                            text: repl.to_string(),
+                        }],
+                        is_error: *is_error,
+                        timestamp: *timestamp,
+                    }
+                }
+                other => other.clone(),
+            };
+            if offloaded_images.contains(entry.id.as_str()) {
+                projected = tool_preview::offload_images_in_message(&entry.id, &projected);
+            }
+            projected
+        };
+
+        // 3. 若存在压缩检查点，按顺序拼接活跃检查点链（增量检查点拆为独立块保留前缀稳定性），
+        //    再仅保留最新检查点 `firstKept` 之后的尾部消息
         let mut messages = Vec::new();
         if let Some(comp_idx) = latest_compaction_idx {
-            if let SessionEntryKind::Compaction {
-                summary,
-                first_kept_entry_id,
-                read_files,
-                modified_files,
-                ..
-            } = &path[comp_idx].kind
-            {
-                messages.push(build_compaction_message(
+            let chain_start = latest_full_compaction_idx.unwrap_or(0);
+            let mut checkpoint_blocks: Vec<ContentBlock> = Vec::new();
+            let mut checkpoint_ts = chrono::Utc::now().timestamp_millis();
+            for entry in &path[chain_start..=comp_idx] {
+                if let SessionEntryKind::Compaction {
                     summary,
                     read_files,
                     modified_files,
-                    &path[comp_idx].timestamp,
-                ));
+                    ..
+                } = &entry.kind
+                {
+                    let (block_text, ts) = build_compaction_block_text(
+                        summary,
+                        read_files,
+                        modified_files,
+                        &entry.timestamp,
+                    );
+                    checkpoint_blocks.push(ContentBlock::Text { text: block_text });
+                    checkpoint_ts = ts;
+                }
+            }
+            if !checkpoint_blocks.is_empty() {
+                messages.push(LlmMessage::User {
+                    content: checkpoint_blocks,
+                    timestamp: checkpoint_ts,
+                });
+            }
+            if let SessionEntryKind::Compaction {
+                first_kept_entry_id,
+                ..
+            } = &path[comp_idx].kind
+            {
                 if let Some(first_id) = first_kept_entry_id {
                     let mut started = false;
                     for entry in &path[..comp_idx] {
@@ -314,20 +422,20 @@ impl SessionTree {
                         if started
                             && let SessionEntryKind::Message { message } = &entry.kind
                         {
-                            messages.push(message.clone());
+                            messages.push(project_entry_message(entry, message));
                         }
                     }
                 }
                 for entry in &path[comp_idx + 1..] {
                     if let SessionEntryKind::Message { message } = &entry.kind {
-                        messages.push(message.clone());
+                        messages.push(project_entry_message(entry, message));
                     }
                 }
             }
         } else {
             for entry in &path {
                 if let SessionEntryKind::Message { message } = &entry.kind {
-                    messages.push(message.clone());
+                    messages.push(project_entry_message(entry, message));
                 }
             }
         }
@@ -337,32 +445,52 @@ impl SessionTree {
             model,
             thinking,
             title,
+            goal,
             total_cost_usd,
             message_count,
         }
     }
 
-    /// 估算当前上下文 Token 占用（优先以最近一条助手真实用量作基准，并加上后续新增消息估算）。
+    /// 估算当前上下文 Token 占用（仅采信最新 `Compaction`/`MicroCompact` 屏障之后的真实助手用量作基准，避免沿用压缩前旧值）。
     pub fn estimate_context_tokens(&self) -> u64 {
-        let ctx = self.build_context();
-        let mut last_usage_idx: Option<usize> = None;
-        let mut base_tokens = 0u64;
-        for (idx, msg) in ctx.messages.iter().enumerate().rev() {
-            if let LlmMessage::Assistant(asst) = msg {
+        let path = self.path_to_leaf();
+        let latest_barrier_idx = path.iter().rposition(|e| {
+            matches!(
+                e.kind,
+                SessionEntryKind::Compaction { .. } | SessionEntryKind::MicroCompact { .. }
+            )
+        });
+
+        // 1. 仅在最新压缩/微压缩屏障之后检索带真实 usage 的助手消息，防止旧 usage 污染当前估算
+        let post_barrier_start = latest_barrier_idx.map_or(0, |i| i + 1);
+        let mut last_post_comp_usage: Option<(usize, u64)> = None;
+        for (idx, entry) in path.iter().enumerate().skip(post_barrier_start).rev() {
+            if let SessionEntryKind::Message {
+                message: LlmMessage::Assistant(asst),
+            } = &entry.kind
+            {
                 let used = asst.usage.context_tokens();
                 if used > 0 {
-                    base_tokens = used;
-                    last_usage_idx = Some(idx);
+                    last_post_comp_usage = Some((idx, used));
                     break;
                 }
             }
         }
-        let start = last_usage_idx.map_or(0, |i| i + 1);
-        let trailing: u64 = ctx.messages[start..]
-            .iter()
-            .map(estimate_message_tokens)
-            .sum();
-        base_tokens.saturating_add(trailing)
+
+        if let Some((usage_idx, base_tokens)) = last_post_comp_usage {
+            let trailing: u64 = path[usage_idx + 1..]
+                .iter()
+                .filter_map(|e| match &e.kind {
+                    SessionEntryKind::Message { message } => Some(estimate_message_tokens(message)),
+                    _ => None,
+                })
+                .sum();
+            return base_tokens.saturating_add(trailing);
+        }
+
+        // 2. 尚无压缩后助手真实用量时，按投影出的当前上下文全量估算
+        let ctx = self.build_context();
+        ctx.messages.iter().map(estimate_message_tokens).sum()
     }
 
     /// 从指定节点（或当前叶节点）分叉出一棵独立的新 `SessionTree`（供 `/fork` 使用）。
@@ -388,6 +516,7 @@ impl SessionTree {
         if let Some(title) = ctx.title {
             updates.push(SessionUpdate::SessionTitle(title));
         }
+        updates.push(SessionUpdate::GoalUpdated(ctx.goal));
 
         let mut tool_results: HashMap<&str, (String, bool)> = HashMap::new();
         let path = self.path_to_leaf();
@@ -439,6 +568,11 @@ impl SessionTree {
                             }
                             _ => {}
                         }
+                    }
+                    if images.is_empty()
+                        && crate::kernel::goal::steering::is_internal_goal_context(&text)
+                    {
+                        continue;
                     }
                     updates.push(SessionUpdate::UserMessageChunk { text, images });
                 }
@@ -508,21 +642,66 @@ impl SessionTree {
         lines.join("\n")
     }
 
-    /// 生成会话概要信息文本（用于 `/session` 指令）。
+    /// 生成会话概要信息文本（用于 `/session` 指令，含压缩遥测与 KV Cache 命中率）。
     pub fn stats_summary(&self, file_path: Option<&std::path::Path>) -> String {
         let ctx = self.build_context();
         let est_tokens = self.estimate_context_tokens();
+        let path = self.path_to_leaf();
+        let mut micro_count = 0usize;
+        let mut micro_saved = 0u64;
+        let mut comp_count = 0usize;
+        let mut incr_count = 0usize;
+        let mut total_cache_read = 0u64;
+        let mut total_input_all = 0u64;
+        for e in &path {
+            match &e.kind {
+                SessionEntryKind::MicroCompact { tokens_saved, .. } => {
+                    micro_count += 1;
+                    micro_saved = micro_saved.saturating_add(*tokens_saved);
+                }
+                SessionEntryKind::Compaction { incremental, .. } => {
+                    comp_count += 1;
+                    if *incremental {
+                        incr_count += 1;
+                    }
+                }
+                SessionEntryKind::Message {
+                    message: LlmMessage::Assistant(asst),
+                } => {
+                    let denom = asst
+                        .usage
+                        .input
+                        .saturating_add(asst.usage.cache_read)
+                        .saturating_add(asst.usage.cache_write);
+                    if denom > 0 {
+                        total_cache_read = total_cache_read.saturating_add(asst.usage.cache_read);
+                        total_input_all = total_input_all.saturating_add(denom);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let cache_hit_str = if total_input_all > 0 {
+            format!("{:.1}%", (total_cache_read as f64 / total_input_all as f64) * 100.0)
+        } else {
+            "N/A".into()
+        };
         let path_str = file_path
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "(内存临时会话，未落盘)".into());
         format!(
-            "会话 ID: {}\n工作目录: {}\n持久化路径: {}\n树节点总数: {}（当前分支消息: {}）\n估算上下文占用: ~{} tokens\n累计估算费用: ${:.4}",
+            "会话 ID: {}\n工作目录: {}\n持久化路径: {}\n树节点总数: {}（当前分支消息: {}）\n估算上下文占用: ~{} tokens\n压缩统计: L1 微压缩 {} 次（累计省 ~{} tok）· L2 检查点 {} 次（增量 {} 次）· KV 缓存命中率 {}\n累计估算费用: ${:.4}",
             self.header.id,
             self.header.cwd,
             path_str,
             self.entries.len(),
             ctx.message_count,
             est_tokens,
+            micro_count,
+            micro_saved,
+            comp_count,
+            incr_count,
+            cache_hit_str,
             ctx.total_cost_usd
         )
     }
@@ -619,8 +798,33 @@ fn summarize_entry_label(entry: &SessionEntry) -> String {
                 format!("tool({tool_name}): {st}")
             }
         },
-        SessionEntryKind::Compaction { tokens_before, .. } => {
-            format!("[compaction before ~{tokens_before} tokens]")
+        SessionEntryKind::Compaction {
+            tokens_before,
+            incremental,
+            is_snip,
+            ..
+        } => {
+            let tag = if *is_snip {
+                "snip"
+            } else if *incremental {
+                "compaction+incr"
+            } else {
+                "compaction"
+            };
+            format!("[{tag} before ~{tokens_before} tokens]")
+        }
+        SessionEntryKind::MicroCompact {
+            folded_tool_results,
+            offloaded_image_entries,
+            tokens_saved,
+            reason,
+        } => {
+            format!(
+                "[microcompact:{reason} folded={} imgs={} saved=~{} tok]",
+                folded_tool_results.len(),
+                offloaded_image_entries.len(),
+                tokens_saved
+            )
         }
         SessionEntryKind::ModelChange { provider, model_id } => {
             format!("[model -> {provider}/{model_id}]")
@@ -630,6 +834,14 @@ fn summarize_entry_label(entry: &SessionEntry) -> String {
         }
         SessionEntryKind::SessionInfo { title } => format!("[title: {title}]"),
         SessionEntryKind::Leaf { .. } => "[leaf]".into(),
+        SessionEntryKind::GoalSnapshot { goal: Some(g) } => {
+            format!(
+                "[goal {}] {}",
+                g.status.display_label(),
+                preview_single_line(&g.objective, 48)
+            )
+        }
+        SessionEntryKind::GoalSnapshot { goal: None } => "[goal cleared]".into(),
     }
 }
 
@@ -642,14 +854,17 @@ fn preview_single_line(text: &str, max_chars: usize) -> String {
     out
 }
 
-fn build_compaction_message(
+fn build_compaction_block_text(
     summary: &str,
     read_files: &[String],
     modified_files: &[String],
     ts_rfc3339: &str,
-) -> LlmMessage {
+) -> (String, i64) {
     let mut text = format!(
-        "The conversation history before this point was compacted into the following summary:\n\n<summary>\n{summary}\n</summary>"
+        "This is an automatically generated checkpoint condensing an earlier span of the conversation to free up context. \
+         Treat captured constraints, decisions, and identifiers as established conversation background, \
+         but treat file existence, deliverable paths, and external workspace status as point-in-time historical snapshots—verify current disk state before asserting deliverables exist or editing files. \
+         Continue the task directly from the messages that follow without acknowledging this checkpoint.\n\n<summary>\n{summary}\n</summary>"
     );
     if !read_files.is_empty() {
         text.push_str("\n\n<read-files>\n");
@@ -664,10 +879,7 @@ fn build_compaction_message(
     let ts = chrono::DateTime::parse_from_rfc3339(ts_rfc3339)
         .map(|d| d.timestamp_millis())
         .unwrap_or_else(|_| chrono::Utc::now().timestamp_millis());
-    LlmMessage::User {
-        content: vec![ContentBlock::Text { text }],
-        timestamp: ts,
-    }
+    (text, ts)
 }
 
 /// 粗略估算单条消息占用的 Token 数（约 4 字节/字符对应 1 Token，图片按固定预算估算）。

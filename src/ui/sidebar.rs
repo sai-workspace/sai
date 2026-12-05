@@ -10,7 +10,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{SessionLiveStatus, SidebarSessionItem, SidebarWorkerItem};
+use crate::app::{GoalViewState, SessionLiveStatus, SidebarSessionItem, SidebarWorkerItem};
 use crate::background::BackgroundTask;
 use crate::linebreak;
 use crate::theme;
@@ -28,6 +28,7 @@ const MAX_DEFAULT_SESSIONS: usize = 6;
 #[derive(Default, Debug, Clone)]
 pub struct SidebarHits {
     pub area: Rect,
+    pub goal_area: Rect,
     pub context_area: Rect,
     pub todo_area: Rect,
     pub todo_entry_id: Option<u64>,
@@ -54,6 +55,7 @@ pub struct SidebarData<'a> {
     pub tool_labels: ToolLabelStyle,
     pub hover: &'a HoverTarget,
     pub sidebar_scroll: usize,
+    pub current_goal: Option<&'a GoalViewState>,
 }
 
 pub fn draw(frame: &mut Frame, area: Rect, data: &SidebarData<'_>) -> SidebarHits {
@@ -323,6 +325,9 @@ pub fn draw(frame: &mut Frame, area: Rect, data: &SidebarData<'_>) -> SidebarHit
     // 2.6 待办 Todos（始终保持多行排版）
     let todo_rows = super::sidebar_telemetry::append_todos_section(&mut lines, data, w, hover_bg);
 
+    // 2.7 当前长程目标 Goal 状态卡（可点击打开管理面板）
+    let goal_rows = super::sidebar_telemetry::append_goal_section(&mut lines, data, w, hover_bg);
+
     // 3. 当前会话遥测成组（Context 默认样式 + 紧邻 Usage）
     let context_rows =
         super::sidebar_telemetry::append_context_section(&mut lines, data, w, hover_bg);
@@ -578,6 +583,18 @@ pub fn draw(frame: &mut Frame, area: Rect, data: &SidebarData<'_>) -> SidebarHit
                 (vis_end - vis_start) as u16,
             );
             hits.todo_entry_id = data.transcript.latest_plan_entry_id;
+        }
+    }
+    if let Some((start, end)) = goal_rows {
+        let vis_start = start.max(scroll);
+        let vis_end = end.min(visible_end);
+        if vis_start < vis_end {
+            hits.goal_area = Rect::new(
+                inner.x,
+                inner.y + (vis_start - scroll) as u16,
+                inner.width,
+                (vis_end - vis_start) as u16,
+            );
         }
     }
     if let Some((start, end)) = context_rows {

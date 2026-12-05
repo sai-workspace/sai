@@ -326,6 +326,10 @@ pub fn rewrite_skill_mentions(
 }
 
 /// 构造 `/` 命令菜单候选项（排除已归类到 `#` 的本地已知 Skills）。
+///
+/// 当输入非空查询词时，按匹配紧密度稳定排序：
+/// 精确命令名 > 命令名前缀 > 命令名子串 > 仅描述命中，防止输入 `/resume` 等精确命令时
+/// 被描述中含同名关键词的其他命令（如 `/goal ... resume`）抢占第 0 项。
 fn build_command_items(
     query: &str,
     local_cmds: &[(&str, &str)],
@@ -337,16 +341,36 @@ fn build_command_items(
         .iter()
         .map(|s| s.name.to_ascii_lowercase())
         .collect();
-    let mut out = Vec::new();
+    let match_rank = |name: &str, desc: &str| -> Option<u8> {
+        if q.is_empty() {
+            return Some(0);
+        }
+        let n = name.to_ascii_lowercase();
+        if n == q {
+            Some(0)
+        } else if n.starts_with(&q) {
+            Some(1)
+        } else if n.contains(&q) {
+            Some(2)
+        } else if desc.to_ascii_lowercase().contains(&q) {
+            Some(3)
+        } else {
+            None
+        }
+    };
+    let mut scored: Vec<(u8, CompletionItem)> = Vec::new();
     for &(name, desc) in local_cmds {
-        if q.is_empty() || name.contains(&q) || desc.to_ascii_lowercase().contains(&q) {
-            out.push(CompletionItem {
-                label: format!("/{name}"),
-                insert_text: format!("/{name} "),
-                description: desc.to_string(),
-                accent_primary: true,
-                command_name: Some(name.to_string()),
-            });
+        if let Some(rank) = match_rank(name, desc) {
+            scored.push((
+                rank,
+                CompletionItem {
+                    label: format!("/{name}"),
+                    insert_text: format!("/{name} "),
+                    description: desc.to_string(),
+                    accent_primary: true,
+                    command_name: Some(name.to_string()),
+                },
+            ));
         }
     }
     for cmd in remote_cmds {
@@ -356,20 +380,23 @@ fn build_command_items(
         if skill_names.contains(&cmd.name.to_ascii_lowercase()) {
             continue;
         }
-        if q.is_empty()
-            || cmd.name.to_ascii_lowercase().contains(&q)
-            || cmd.description.to_ascii_lowercase().contains(&q)
-        {
-            out.push(CompletionItem {
-                label: format!("/{}", cmd.name),
-                insert_text: format!("/{} ", cmd.name),
-                description: cmd.description.clone(),
-                accent_primary: false,
-                command_name: Some(cmd.name.clone()),
-            });
+        if let Some(rank) = match_rank(&cmd.name, &cmd.description) {
+            scored.push((
+                rank,
+                CompletionItem {
+                    label: format!("/{}", cmd.name),
+                    insert_text: format!("/{} ", cmd.name),
+                    description: cmd.description.clone(),
+                    accent_primary: false,
+                    command_name: Some(cmd.name.clone()),
+                },
+            ));
         }
     }
-    out
+    if !q.is_empty() {
+        scored.sort_by_key(|(rank, _)| *rank);
+    }
+    scored.into_iter().map(|(_, item)| item).collect()
 }
 
 /// 构造 `#` Skills 搜索候选项，按模糊匹配度排序。
