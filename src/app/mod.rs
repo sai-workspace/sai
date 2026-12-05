@@ -162,10 +162,14 @@ pub struct App {
     pub todos_compact: bool,
     /// 持久化的模型思考等级偏好（重启/新建/恢复会话及切换模型后自动同步至后端）
     pub preferred_thought_level: Option<String>,
+    /// 持久化的执行模式偏好（重启/新建/恢复会话后自动同步至主后端）
+    pub preferred_mode: Option<String>,
     /// 用户偏好文件中配置的单个指令文件路径（保存其他偏好时原样保留）
     pub instruction_file: Option<String>,
     /// 已自动尝试同步思考等级的 `(session_id, model_value)` 键，防止同一会话+模型循环下发
     pub last_auto_applied_thought: Option<(String, String)>,
+    /// 已自动尝试同步执行模式的 `session_id`，防止同一会话重复下发
+    pub last_auto_applied_mode: Option<String>,
     pub busy: bool,
     pub queued_mode: QueuedMode,
     pub queued_messages: VecDeque<QueuedMessage>,
@@ -263,8 +267,10 @@ impl App {
             thought_compact: false,
             todos_compact: true,
             preferred_thought_level: None,
+            preferred_mode: None,
             instruction_file: None,
             last_auto_applied_thought: None,
+            last_auto_applied_mode: None,
             busy: false,
             queued_mode: QueuedMode::default(),
             queued_messages: VecDeque::new(),
@@ -704,6 +710,7 @@ impl App {
             thought_compact: self.thought_compact,
             todos_compact: self.todos_compact,
             thought_level: self.preferred_thought_level.clone(),
+            execution_mode: self.preferred_mode.clone(),
             wechat_enabled: self.wechat.persisted_enabled,
             instruction_file: self.instruction_file.clone(),
         };

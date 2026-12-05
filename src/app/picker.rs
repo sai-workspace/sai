@@ -121,6 +121,16 @@ impl App {
                 picker.page_down(5);
                 selection_moved = true;
             }
+            KeyCode::Char('y' | 'Y') if picker.kind == PickerKind::YoloConfirm => {
+                self.picker = None;
+                self.commit_mode_switch("yolo");
+                return;
+            }
+            KeyCode::Char('n' | 'N') if picker.kind == PickerKind::YoloConfirm => {
+                self.dismiss_picker();
+                self.toast("已取消切换 YOLO 模式", false);
+                return;
+            }
             KeyCode::Backspace
                 if !matches!(
                     picker.kind,
@@ -131,6 +141,7 @@ impl App {
                         | PickerKind::ThoughtDisplay
                         | PickerKind::TodosDisplay
                         | PickerKind::Wechat
+                        | PickerKind::YoloConfirm
                 ) =>
             {
                 picker.query.pop();
@@ -147,6 +158,7 @@ impl App {
                         | PickerKind::ThoughtDisplay
                         | PickerKind::TodosDisplay
                         | PickerKind::Wechat
+                        | PickerKind::YoloConfirm
                 )
                     && !key.modifiers.contains(KeyModifiers::CONTROL)
                     && !key.modifiers.contains(KeyModifiers::ALT) =>
@@ -233,8 +245,14 @@ impl App {
                 self.toast(format!("已切换思考等级：{}", item.label), false);
             }
             PickerKind::Mode => {
-                self.set_mode(&item.id);
-                self.toast(format!("已切换模式：{}", item.label), false);
+                self.request_mode_switch(&item.id);
+            }
+            PickerKind::YoloConfirm => {
+                if item.id == "confirm_yolo" {
+                    self.commit_mode_switch("yolo");
+                } else {
+                    self.toast("已取消切换 YOLO 模式", false);
+                }
             }
             PickerKind::Resume => {
                 self.load_session(item.id);
@@ -381,6 +399,30 @@ impl App {
             "切换执行模式",
             items,
             selected,
+        ));
+    }
+
+    /// 打开切入 YOLO 全自动模式的二次确认弹窗（默认光标落于取消项，防止连按回车误触）。
+    pub(super) fn open_yolo_confirm_picker(&mut self) {
+        let items = vec![
+            PickerItem::simple(
+                "cancel",
+                "取消，保持当前模式",
+                "继续在修改文件与执行命令前进行安全审批 (Esc / N)",
+                false,
+            ),
+            PickerItem::simple(
+                "confirm_yolo",
+                "确认进入 YOLO 全自动模式",
+                "免审批自动执行全部文件修改与 Shell 命令，并持久化该模式 (Y)",
+                false,
+            ),
+        ];
+        self.picker = Some(PickerState::new(
+            PickerKind::YoloConfirm,
+            "二次确认 · 切换为 YOLO 模式",
+            items,
+            0,
         ));
     }
 

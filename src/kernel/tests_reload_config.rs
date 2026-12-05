@@ -448,6 +448,7 @@ fn app_host_config_reloaded_applies_prefs_and_notifies_toast() {
         thought_compact: true,
         todos_compact: false,
         thought_level: Some("high".into()),
+        execution_mode: Some("plan".into()),
         wechat_enabled: false,
         instruction_file: Some("~/custom-rules.md".into()),
     };

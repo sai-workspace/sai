@@ -29,6 +29,14 @@ pub struct UserPrefs {
     /// 持久化的模型思考等级偏好（如 `low` / `medium` / `high` / `xhigh`，新建/恢复会话及切换模型后自动恢复）
     #[serde(default)]
     pub thought_level: Option<String>,
+    /// 持久化的执行模式偏好（`default` / `accept-edits` / `yolo` / `plan`，重启或新建会话时自动恢复）
+    #[serde(
+        default,
+        alias = "defaultMode",
+        alias = "default_mode",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub execution_mode: Option<String>,
     #[serde(default)]
     pub wechat_enabled: bool,
     /// 可选显式指定的单个系统指令文件路径（不配置时默认不注入任何指令文件）
@@ -55,6 +63,7 @@ impl Default for UserPrefs {
             thought_compact: false,
             todos_compact: true,
             thought_level: None,
+            execution_mode: None,
             wechat_enabled: false,
             instruction_file: None,
         }

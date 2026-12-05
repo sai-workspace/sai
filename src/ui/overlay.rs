@@ -53,6 +53,8 @@ pub enum PickerKind {
     Model,
     Effort,
     Mode,
+    /// 切入 YOLO 全自动免审批模式前的安全二次确认弹窗
+    YoloConfirm,
     AcpBackend,
     Queue,
     ToolLabels,
@@ -271,6 +273,7 @@ pub fn draw_picker(
             | PickerKind::ThoughtDisplay
             | PickerKind::TodosDisplay
             | PickerKind::Wechat
+            | PickerKind::YoloConfirm
     );
     let mut cursor_pos = None;
     let list_area = if !no_search {

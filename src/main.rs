@@ -199,7 +199,10 @@ async fn main() -> Result<()> {
         })?;
         Some(parsed)
     } else {
-        None
+        prefs
+            .execution_mode
+            .as_deref()
+            .and_then(kernel::agent::hooks::ExecutionMode::parse)
     };
     let fallback_instruction_file = prefs
         .instruction_file
@@ -294,6 +297,9 @@ async fn main() -> Result<()> {
         .unwrap_or(prefs.tool_labels);
     app.apply_display_prefs(prefs.thought_compact, prefs.todos_compact);
     app.preferred_thought_level = prefs.thought_level.clone();
+    app.preferred_mode = default_mode
+        .map(|m| m.as_str().to_string())
+        .or_else(|| prefs.execution_mode.clone());
     app.instruction_file = prefs.instruction_file.clone();
     app.completion_cache.set_include_agy_builtin_skills(local_agy);
     if local_agy && let Some(root) = paths::agy_brain_dir() { app.subagents.enable_local(root); }

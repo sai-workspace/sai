@@ -84,6 +84,7 @@ impl App {
                 if has_new_config {
                     self.apply_preferred_thought_level_if_needed();
                 }
+                self.apply_preferred_mode_if_needed();
                 if let Some(client) = &self.client {
                     client.send(AcpCommand::ListSessions { cwd: None });
                 }
@@ -542,6 +543,7 @@ impl App {
         self.tool_labels = prefs.tool_labels;
         self.apply_display_prefs(prefs.thought_compact, prefs.todos_compact);
         self.preferred_thought_level = prefs.thought_level;
+        self.preferred_mode = prefs.execution_mode;
         self.instruction_file = prefs.instruction_file;
 
         // 3. 同步微信接入状态（已运行桥接时同步热刷登录凭证，开关变化时按需启停）

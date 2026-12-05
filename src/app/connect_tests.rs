@@ -214,20 +214,44 @@ fn yolo_plan_and_mode_slash_commands_toggle_and_render_badge() {
     let mut app = App::new(None, "/tmp/sai".into(), None, true, true);
     app.modes = crate::kernel::agent::hooks::ExecutionMode::all_mode_infos();
 
-    // 1. `/yolo` 开启 YOLO 模式并渲染首页/底栏标签无崩溃
+    // 1. `/yolo` 切入 YOLO 前必须弹出二次确认（默认选取消，按 N 取消不生效）
     app.submit_text("/yolo".into());
+    assert_eq!(
+        app.picker.as_ref().map(|p| p.kind),
+        Some(crate::ui::overlay::PickerKind::YoloConfirm)
+    );
+    assert_ne!(app.current_mode, "yolo");
+    app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
+    assert!(app.picker.is_none());
+    assert_ne!(app.current_mode, "yolo");
+
+    // 2. 再次 `/yolo` 并按 `y` 确认进入 YOLO，自动持久化 preferred_mode 并渲染标签无崩溃
+    app.submit_text("/yolo".into());
+    app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+    assert!(app.picker.is_none());
     assert_eq!(app.current_mode, "yolo");
+    assert_eq!(app.preferred_mode.as_deref(), Some("yolo"));
     assert_eq!(app.mode_label(), "YOLO");
     let frame_yolo = render_to_text(&mut app, 110, 32);
     assert!(frame_yolo.contains("YOLO"));
 
-    // 2. 再次 `/yolo` 切回 default
+    // 3. 再次 `/yolo` 直接退出切回 default（退出无需二次确认）并更新持久化
     app.submit_text("/yolo".into());
+    assert!(app.picker.is_none());
     assert_eq!(app.current_mode, "default");
+    assert_eq!(app.preferred_mode.as_deref(), Some("default"));
 
-    // 3. `/plan` 切至 plan，`/mode yolo` 直接切换至 yolo
+    // 4. `/plan` 直接切至 plan；`/mode yolo` 同样走二次确认，选确认项按 Enter 生效
     app.submit_text("/plan".into());
     assert_eq!(app.current_mode, "plan");
+    assert_eq!(app.preferred_mode.as_deref(), Some("plan"));
     app.submit_text("/mode yolo".into());
+    assert_eq!(
+        app.picker.as_ref().map(|p| p.kind),
+        Some(crate::ui::overlay::PickerKind::YoloConfirm)
+    );
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     assert_eq!(app.current_mode, "yolo");
+    assert_eq!(app.preferred_mode.as_deref(), Some("yolo"));
 }

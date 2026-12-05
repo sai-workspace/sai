@@ -644,43 +644,6 @@ impl App {
         }
     }
 
-    pub(super) fn set_mode(&mut self, mode_id: &str) {
-        self.current_mode = mode_id.to_string();
-        if self
-            .config_options
-            .iter()
-            .any(|c| c.id == "mode" || c.category == "mode")
-        {
-            self.set_config_option("mode", mode_id);
-        } else if let (Some(client), Some(sid)) = (self.active_client(), self.transcript.session_id.clone())
-        {
-            client.send(AcpCommand::SetMode {
-                session_id: sid,
-                mode_id: mode_id.to_string(),
-            });
-        }
-    }
-
-    pub(super) fn cycle_mode(&mut self) {
-        let list: Vec<String> = self
-            .config_options
-            .iter()
-            .find(|c| c.id == "mode" || c.category == "mode")
-            .map(|c| c.options.iter().map(|o| o.value.clone()).collect())
-            .filter(|v: &Vec<String>| !v.is_empty())
-            .unwrap_or_else(|| self.modes.iter().map(|m| m.id.clone()).collect());
-        if list.len() < 2 {
-            return;
-        }
-        let pos = list
-            .iter()
-            .position(|m| m == &self.current_mode)
-            .unwrap_or(0);
-        let next = list[(pos + 1) % list.len()].clone();
-        self.set_mode(&next);
-        self.toast(format!("模式切换为：{next}"), false);
-    }
-
     pub(super) fn start_new_session(&mut self) {
         let cwd = self.cwd.clone();
         self.start_new_session_in_cwd(cwd);
