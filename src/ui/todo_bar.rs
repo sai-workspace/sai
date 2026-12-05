@@ -118,7 +118,7 @@ pub(super) fn measure_height(items: &[PlanItem], expanded: bool, main_height: u1
 /// - `items`: 当前会话最新任务清单
 /// - `expanded`: 是否处于展开态
 /// - `busy`: 当前会话是否处于生成活跃态
-/// - `tick`: 动效节拍
+/// - `elapsed_ms`: 应用运行时长（毫秒）
 /// - `tool_labels`: 工具与状态描述语言风格
 /// - `hover`: 当前鼠标悬停目标
 ///
@@ -131,7 +131,7 @@ pub(super) fn draw(
     items: &[PlanItem],
     expanded: bool,
     busy: bool,
-    tick: usize,
+    elapsed_ms: u64,
     tool_labels: ToolLabelStyle,
     hover: &HoverTarget,
 ) -> Rect {
@@ -141,24 +141,30 @@ pub(super) fn draw(
 
     let counts = todo::count_items(items);
     let all_done = counts.all_done();
+    let effectively_expanded = expanded && area.height > 1;
     let is_hover = matches!(hover, HoverTarget::TodoBarToggle);
+    let hover_bg = theme::palette().row_focus_bg;
+    let transparent_hover = hover_bg == ratatui::style::Color::Reset;
     let row_bg = if is_hover {
-        Style::new().bg(theme::palette().row_focus_bg)
+        Style::new().bg(hover_bg)
     } else {
         Style::new()
     };
 
-    // 1. 构造首行标题栏（折叠态带当前进行中步骤摘要，展开态带进度条与收起提示）
-    let right_hint = tool_labels.todo_bar_toggle_hint(expanded);
+    // 1. 构造首行标题栏（折叠态或矮屏降级为 1 行时展示进行中步骤摘要，真展开态带进度条与收起提示）
+    let right_hint = tool_labels.todo_bar_toggle_hint(effectively_expanded);
     let right_w = right_hint.width();
-    let lead_icon = if all_done { "✓ " } else { "▫ " };
-    let lead_style = if all_done {
+    let lead_icon = if all_done { "✓ " } else { "□ " };
+    let mut lead_style = if all_done {
         theme::good().patch(row_bg)
     } else if counts.failed > 0 {
         theme::error().patch(row_bg)
     } else {
         theme::accent_bold().patch(row_bg)
     };
+    if is_hover && transparent_hover {
+        lead_style = lead_style.add_modifier(ratatui::style::Modifier::UNDERLINED);
+    }
     let badge = tool_labels.todo_bar_badge(counts.finished(), counts.total);
 
     let mut header_spans = vec![
@@ -174,7 +180,7 @@ pub(super) fn draw(
         total_w
     };
 
-    if expanded {
+    if effectively_expanded {
         let bar_w = if left_budget >= left_used + 10 { 8 } else { 0 };
         if bar_w > 0 {
             let (filled, empty) = todo::progress_bar(&counts, bar_w);
@@ -195,7 +201,7 @@ pub(super) fn draw(
         if text_room >= 6 {
             let st = todo::parse_status(&active.status);
             let (sym, sym_style, text_style) =
-                todo::status_visual(st, busy && st == TodoStatus::InProgress, tick);
+                todo::status_visual(st, busy && st == TodoStatus::InProgress, elapsed_ms);
             let clipped = linebreak::clip(&active.content, text_room as u16);
             left_used += 3 + sym.width() + 1 + clipped.width();
             header_spans.push(Span::styled(" · ", theme::faint().patch(row_bg)));
@@ -241,7 +247,7 @@ pub(super) fn draw(
         for item in win.items {
             let st = todo::parse_status(&item.status);
             let (sym, sym_style, text_style) =
-                todo::status_visual(st, busy && st == TodoStatus::InProgress, tick);
+                todo::status_visual(st, busy && st == TodoStatus::InProgress, elapsed_ms);
             lines.push(Line::from(vec![
                 Span::raw("  "),
                 Span::styled(format!("{sym} "), sym_style),

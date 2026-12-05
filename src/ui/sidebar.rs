@@ -18,10 +18,9 @@ use crate::transcript::{Transcript, short_id};
 use crate::ui::HoverTarget;
 use crate::ui::activity;
 use crate::ui::format::format_compact_time_styled;
+use crate::ui::motion;
 use crate::ui::rows::ToolLabelStyle;
 
-/// 后台任务旋转指示符（4 帧顺时针几何圆点，避免 Emoji）。
-const BG_SPINNER: [&str; 4] = ["◐", "◓", "◑", "◒"];
 /// 最近会话默认展示条数上限（活跃/运行中会话不受此上限限制，超出时底部显示 `+N more`）。
 const MAX_DEFAULT_SESSIONS: usize = 6;
 
@@ -45,7 +44,6 @@ pub struct SidebarData<'a> {
     pub mode_label: &'a str,
     pub tier: Option<&'a str>,
     pub busy: bool,
-    pub tick: usize,
     pub background_tasks: &'a [BackgroundTask],
     pub subagents: &'a [crate::subagent::Agent],
     pub started_at: Instant,
@@ -88,8 +86,8 @@ pub fn draw(frame: &mut Frame, area: Rect, data: &SidebarData<'_>) -> SidebarHit
     let w = inner.width;
     let hover_bg = theme::palette().row_focus_bg;
     let transparent_hover = hover_bg == Color::Reset;
-    let spin_idx = ((data.started_at.elapsed().as_millis() / 250) as usize) % BG_SPINNER.len();
-    let spinner = BG_SPINNER[spin_idx];
+    let bg_cell = motion::background_indicator(motion::elapsed_ms(data.started_at.elapsed()));
+    let bg_sym_padded = if bg_cell.glyph == "•" { "• " } else { "∙ " };
     let divider_line = Line::styled("─".repeat(usize::from(w)), theme::faint());
 
     let mut lines: Vec<Line<'static>> = Vec::new();
@@ -195,13 +193,8 @@ pub fn draw(frame: &mut Frame, area: Rect, data: &SidebarData<'_>) -> SidebarHit
                 crate::subagent::Phase::Stopped => ("○ ", theme::faint().patch(row_bg)),
                 crate::subagent::Phase::Launched => ("◌ ", theme::dim().patch(row_bg)),
                 crate::subagent::Phase::Launching | crate::subagent::Phase::Running => (
-                    match spinner {
-                        "◐" => "◐ ",
-                        "◓" => "◓ ",
-                        "◑" => "◑ ",
-                        _ => "◒ ",
-                    },
-                    theme::accent().patch(row_bg),
+                    bg_sym_padded,
+                    bg_cell.style.patch(row_bg),
                 ),
             };
             let text_style = if hovered {
@@ -275,7 +268,7 @@ pub fn draw(frame: &mut Frame, area: Rect, data: &SidebarData<'_>) -> SidebarHit
             } else {
                 Style::new()
             };
-            let lead = Span::styled(format!("{spinner} "), theme::accent().patch(row_bg));
+            let lead = bg_cell.padded_span(row_bg);
             let text_style = if is_hover {
                 let s = theme::text().add_modifier(Modifier::BOLD).patch(row_bg);
                 if transparent_hover {
@@ -346,7 +339,7 @@ pub fn draw(frame: &mut Frame, area: Rect, data: &SidebarData<'_>) -> SidebarHit
         &mut session_marks,
         data.sidebar_workers,
         w,
-        spinner,
+        bg_cell,
         data.tool_labels,
         data.hover,
         hover_bg,
@@ -433,16 +426,11 @@ pub fn draw(frame: &mut Frame, area: Rect, data: &SidebarData<'_>) -> SidebarHit
                     theme::warn().add_modifier(Modifier::BOLD).patch(row_bg),
                 ),
                 SessionLiveStatus::Running => (
-                    match spinner {
-                        "◐" => "◐ ",
-                        "◓" => "◓ ",
-                        "◑" => "◑ ",
-                        _ => "◒ ",
-                    },
+                    bg_sym_padded,
                     if is_cur {
-                        theme::accent_bold().patch(row_bg)
+                        bg_cell.style.add_modifier(Modifier::BOLD).patch(row_bg)
                     } else {
-                        theme::accent().patch(row_bg)
+                        bg_cell.style.patch(row_bg)
                     },
                     match data.tool_labels {
                         ToolLabelStyle::Zh => "运行中".to_string(),

@@ -8,6 +8,7 @@ pub enum FooterChip {
     Model,
     Effort,
     Mode,
+    QueueMode,
     Queue,
     Goal,
 }
@@ -19,6 +20,7 @@ pub struct FooterHits {
     pub model: Rect,
     pub effort: Rect,
     pub mode: Rect,
+    pub queue_mode: Rect,
     pub queue: Rect,
     pub goal: Rect,
 }
@@ -47,6 +49,8 @@ impl FooterHits {
             Some(FooterChip::Effort)
         } else if contains(self.mode) {
             Some(FooterChip::Mode)
+        } else if contains(self.queue_mode) {
+            Some(FooterChip::QueueMode)
         } else if contains(self.queue) {
             Some(FooterChip::Queue)
         } else if contains(self.goal) {

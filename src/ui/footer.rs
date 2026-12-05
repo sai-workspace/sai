@@ -194,6 +194,7 @@ fn build_left_spans(
                 FooterChip::Model => hits.model = rect,
                 FooterChip::Effort => hits.effort = rect,
                 FooterChip::Mode => hits.mode = rect,
+                FooterChip::QueueMode => hits.queue_mode = rect,
                 FooterChip::Queue => hits.queue = rect,
                 FooterChip::Goal => hits.goal = rect,
             }
@@ -226,7 +227,7 @@ fn build_left_spans(
         push_item(
             view.queued_mode.short_label(),
             theme::warn(),
-            Some(FooterChip::Queue),
+            Some(FooterChip::QueueMode),
         );
     }
     if view.queued_count > 0 {

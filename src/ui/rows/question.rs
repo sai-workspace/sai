@@ -14,7 +14,7 @@ use crate::sanitize;
 use crate::theme;
 use crate::transcript::{QuestionAnswer, QuestionRecord, Transcript};
 
-use super::{RenderRow, RowAction, RowCopyMeta, SPINNER, ToolLabelStyle};
+use super::{RenderRow, RowAction, RowCopyMeta, ToolLabelStyle};
 
 /// 构建向用户提问工具的时间线渲染行（默认展开展示全部问题、说明与用户回答，不截断）。
 ///
@@ -29,7 +29,7 @@ use super::{RenderRow, RowAction, RowCopyMeta, SPINNER, ToolLabelStyle};
 /// - `output`: 工具输出文本（历史回放兜底解析）
 /// - `expanded`: 当前是否展开细则
 /// - `width`: 正文区可用列宽
-/// - `tick`: 动画帧计数
+/// - `elapsed_ms`: 应用运行时长（毫秒）
 /// - `tool_labels`: 中英文语义标签风格
 /// - `out`: 目标渲染行列表
 #[allow(clippy::too_many_arguments)]
@@ -44,7 +44,7 @@ pub(super) fn build_question_tool(
     output: &str,
     expanded: bool,
     width: u16,
-    tick: usize,
+    elapsed_ms: u64,
     tool_labels: ToolLabelStyle,
     out: &mut Vec<RenderRow>,
 ) {
@@ -71,7 +71,8 @@ pub(super) fn build_question_tool(
     } else if effective_cancelled {
         ("✕", theme::warn(), theme::warn())
     } else if is_pending {
-        (SPINNER[tick % SPINNER.len()], theme::accent(), theme::accent())
+        let cell = crate::ui::motion::ask_indicator(elapsed_ms);
+        (cell.glyph, cell.style, theme::accent())
     } else {
         ("✓", theme::good(), theme::model())
     };

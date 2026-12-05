@@ -10,7 +10,11 @@ pub mod format;
 mod goal_modal;
 pub mod home;
 mod input_box;
+mod modals;
 mod model_config_modal;
+pub mod motion;
+#[cfg(test)]
+mod audit_regression_tests;
 #[cfg(test)]
 mod fold_tests;
 #[cfg(test)]
@@ -18,6 +22,9 @@ mod interaction_tests;
 pub mod overlay;
 mod overlay_drawers;
 pub mod overlay_hits;
+mod permission_drawer;
+pub mod prompt_viewer;
+mod prompt_viewer_doc;
 mod pulse_line;
 #[cfg(test)]
 mod render_audit_tests;
@@ -30,33 +37,25 @@ mod sticky_prompt;
 #[cfg(test)]
 mod tests;
 mod todo_bar;
+pub mod types;
 mod wechat_qr;
 mod zorder;
 
 use std::collections::HashMap;
-use std::time::Instant;
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
+use ratatui::text::Line;
 use ratatui::widgets::{Block, Paragraph};
 
-use crate::acp::{PermissionRequest, SessionSummary};
-use crate::app::{
-    ConnectModalState, ElicitationState, GoalModalState, GoalViewState, ModelConfigModalState,
-    PendingImage, QueuedMode, SidebarSessionItem, SidebarWorkerItem, WechatLoginOverlay,
-};
-use crate::background::BackgroundTask;
-use crate::completion::CompletionMenu;
-use crate::input::InputEditor;
-use crate::term_image::ImagePlacement;
 use crate::theme;
-use crate::transcript::{FoldSection, Transcript};
 
-pub use footer_hits::{FooterChip, FooterHits};
+pub use footer_hits::FooterChip;
 pub use home::{HomeAction, HomeHits};
-pub use input_box::ComposerImageHit;
 pub use overlay_hits::{OverlayFooterAction, OverlayHits};
+pub use selection::TextSelection;
+pub use types::{FrameHits, HoverTarget, ViewState};
 
 /// 对话界面（非开始界面）输入框最大可见行数（内容增加时自动增高，超过后内部滚动）。
 pub const CHAT_INPUT_MAX_ROWS: u16 = 8;
@@ -68,170 +67,11 @@ pub fn input_text_width(box_w: u16) -> u16 {
     box_w.saturating_sub(6).max(1)
 }
 
-use overlay::PickerState;
-use rows::{
-    InlineAction, InlineButton, MdCache, RowCopyMeta, ToolLabelStyle, build_body, row_to_line,
-};
 use input_box::{InputBoxLayout, InputBoxStatus, draw_input_box, image_strip_height};
 use pulse_line::{draw_pulse_line, draw_scrollbar};
+use rows::{MdCache, build_body};
 use selection::{ScreenSnapshot, apply_selection_highlight};
-pub use selection::TextSelection;
 use sidebar::{SidebarData, SidebarHits};
-use sticky_prompt::StickyPromptHit;
-
-/// 正文单行命中热区元信息（屏幕行、条目 ID、是否可折叠、行内链接列表）。
-pub type BodyRowHit = (u16, u64, bool, Vec<(u16, u16, String)>);
-
-/// 紧凑可交互组件的鼠标悬停目标（不含正文大块与折叠区，避免大面积闪烁）。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum HoverTarget {
-    #[default]
-    None,
-    SidebarBackground(u64),
-    SidebarSubagent(u64),
-    SidebarTodo,
-    InlineButton {
-        row: u16,
-        col_start: u16,
-        col_end: u16,
-        entry_id: u64,
-        action: InlineAction,
-    },
-    SidebarSession(String),
-    SidebarGoal,
-    SidebarContext,
-    TodoBarToggle,
-    StickyUserPrompt(u64),
-    TopMore,
-    SidebarToggle,
-    Scrollbar,
-    HomeAction(usize, HomeAction),
-    HomeSession(String),
-    OverlayAction(OverlayFooterAction),
-    BottomButton,
-    FooterChip(FooterChip),
-    UsageCell,
-    BodyLink {
-        row: u16,
-        col_start: u16,
-        col_end: u16,
-    },
-}
-
-
-#[derive(Default, Debug, Clone)]
-pub struct FrameHits {
-    /// 主对话栏区域（不含右侧边栏及其分隔竖线）
-    pub main_area: Rect,
-    pub body: Rect,
-    /// 正文区纯文字区域（不含右侧滚动条列）
-    pub body_text: Rect,
-    /// 正文右侧滚动条点击/拖动热区
-    pub scrollbar: Rect,
-    /// 正文右侧滚动条装饰列（用于划词复制兜底排除 `┃`/`│`）
-    pub scrollbar_col: Option<u16>,
-    /// 本帧同步提交后需物理擦拭的正文右侧空白槽（消除字体宽窄差异导致的孤立残影）
-    pub right_gutter_scrub: Option<Rect>,
-    /// 右侧边栏左侧分隔竖线列（用于划词复制兜底排除 `│`）
-    pub sidebar_divider_col: Option<u16>,
-    /// 「↓ 回到底部」按钮点击热区
-    pub bottom_button: Rect,
-    /// 底部停靠任务条点击展开/收起热区
-    pub todo_bar_toggle: Rect,
-    /// 主视图顶部黏性上条用户消息点击跳转热区
-    pub sticky_prompt: StickyPromptHit,
-    /// 启动首页交互热区（模型/快捷操作/最近会话）
-    pub home: HomeHits,
-    /// 活跃浮层、权限/提问抽屉与补全菜单的鼠标命中热区
-    pub overlay: OverlayHits,
-    /// 底部状态栏左侧芯片与右侧上下文/用量点击热区
-    pub footer: FooterHits,
-    /// 当前输入框外框区域（用于布局测量与交互定位）
-    pub input_area: Rect,
-    /// 当前输入框纯文字区（不含圆角边框、`❯` 提示符与迷你滚动条）
-    pub input_text_area: Rect,
-    /// 当前输入框文字区净列宽（供多行上下键光标移动与折行严格对齐）
-    pub input_text_width: u16,
-    /// 本帧期望恢复的终端硬件光标位置（供同步帧图片叠绘后精准归位）
-    pub cursor_pos: Option<(u16, u16)>,
-    /// 本帧需通过原生终端图形协议叠绘的图片放置列表（Kitty / iTerm2 / Sixel）
-    pub image_placements: Vec<ImagePlacement>,
-    /// 输入框顶部缩略图点击命中热区（左键看原图 / 右键移除）
-    pub composer_images: Vec<ComposerImageHit>,
-    pub sidebar: SidebarHits,
-    pub body_rows: Vec<BodyRowHit>,
-    pub fold_rows: HashMap<u16, (u64, FoldSection)>,
-    pub read_group_rows: HashMap<u16, u64>,
-    pub inline_buttons: HashMap<u16, (u64, Vec<InlineButton>)>,
-    pub total_body_rows: usize,
-    pub visible_body_rows: usize,
-    pub entry_starts: HashMap<u64, usize>,
-    /// 正文各屏幕行的复制元信息（跳过代码块语言头/左侧装饰列，自动拼接软折行）
-    pub row_copy_meta: HashMap<u16, RowCopyMeta>,
-    /// 本帧扁平屏幕纯文本快照（整屏仅 3 次连续分配），用于所见即所得划词复制
-    pub screen_snapshot: ScreenSnapshot,
-}
-
-impl FrameHits {
-    /// 从当前帧快照中提取选区文字（跳过装饰列/语言标签行/右侧滚动条与边栏竖线、自动拼接软折行、不跨栏、去掉行尾补齐空格）。
-    pub fn extract_selection(&self, sel: TextSelection) -> String {
-        selection::extract_selection(
-            &self.screen_snapshot,
-            sel,
-            self.body_text,
-            self.scrollbar_col,
-            self.sidebar_divider_col,
-            &self.row_copy_meta,
-        )
-    }
-}
-
-pub struct ViewState<'a> {
-    pub transcript: &'a Transcript,
-    pub editor: &'a InputEditor,
-    pub cwd: &'a str,
-    pub git_branch: Option<&'a str>,
-    pub agent_banner: &'a str,
-    pub model_label: &'a str,
-    pub effort_label: &'a str,
-    pub mode_label: &'a str,
-    pub tier: Option<&'a str>,
-    pub busy: bool,
-    pub connecting: bool,
-    pub scroll: usize,
-    pub sidebar_scroll: usize,
-    pub auto_follow: bool,
-    pub show_sidebar: bool,
-    pub todo_bar_expanded: bool,
-    pub dragging_scrollbar: bool,
-    pub tool_labels: ToolLabelStyle,
-    pub tick: usize,
-    pub started_at: Instant,
-    pub toast: Option<(&'a str, bool)>,
-    pub background_tasks: &'a [BackgroundTask],
-    pub subagents: &'a [crate::subagent::Agent],
-    pub recent_sessions: &'a [SessionSummary],
-    pub sidebar_workers: &'a [SidebarWorkerItem],
-    pub sidebar_sessions: &'a [SidebarSessionItem],
-    pub active_worker_header: Option<&'a (String, String, String, bool)>,
-    pub parallel_count: usize,
-    pub completion_menu: Option<&'a CompletionMenu>,
-    pub completion_selected: usize,
-    pub pending_images: &'a [PendingImage],
-    pub queued_mode: QueuedMode,
-    pub queued_count: usize,
-    pub queued_head_preview: Option<&'a str>,
-    pub selection: Option<TextSelection>,
-    pub hover: &'a HoverTarget,
-    pub picker: Option<&'a PickerState>,
-    pub model_config_modal: Option<&'a ModelConfigModalState>,
-    pub current_goal: Option<&'a GoalViewState>,
-    pub goal_modal: Option<&'a GoalModalState>,
-    pub permission: Option<(&'a PermissionRequest, usize)>,
-    pub elicitation: Option<&'a ElicitationState>,
-    pub wechat_login: Option<&'a WechatLoginOverlay>,
-    pub connect_modal: Option<&'a ConnectModalState>,
-}
 
 pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> FrameHits {
     let full = frame.area();
@@ -245,48 +85,41 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
         );
     }
 
+    // 0. `/system-prompt` 全屏离屏阅读器：独占整帧画布渲染，完全隔离首页、对话区与侧栏
+    if let Some(viewer) = view.prompt_viewer {
+        let (pv_hits, cursor_pos) =
+            prompt_viewer::draw(frame, full, viewer, view.hover, view.toast);
+        let clamped_cursor = cursor_pos.filter(|&(cx, cy)| {
+            cx >= full.x && cx < full.right() && cy >= full.y && cy < full.bottom()
+        });
+        if let Some((cx, cy)) = clamped_cursor {
+            frame.set_cursor_position((cx, cy));
+        }
+        crate::sanitize::sanitize_buffer(frame.buffer_mut());
+        let screen_snapshot = ScreenSnapshot::capture(frame.buffer_mut(), full);
+        let mut hits = FrameHits {
+            main_area: full,
+            body: full,
+            cursor_pos: clamped_cursor,
+            screen_snapshot,
+            ..FrameHits::default()
+        };
+        hits.overlay.prompt_viewer = pv_hits;
+        return hits;
+    }
+
     // 当存在多个活跃并行会话时，即使新建的当前会话尚无消息也保留双栏对话视图，确保右侧边栏实时可见可切换
     let is_home = view.transcript.entries.is_empty() && !view.busy && view.parallel_count <= 1;
     if is_home {
         let mut hits = home::draw(frame, full, view);
-        if let Some(mc) = view.model_config_modal {
-            let (mc_hits, cur) = model_config_modal::draw(frame, full, mc, view.hover);
-            hits.overlay.model_config = mc_hits;
-            hits.image_placements.clear();
-            hits.cursor_pos = cur;
-            if let Some((cx, cy)) = cur {
-                frame.set_cursor_position((cx, cy));
-            }
-        }
-        if let Some(gm) = view.goal_modal {
-            let (gm_hits, cur) = goal_modal::draw(
-                frame,
-                full,
-                gm,
-                view.current_goal,
-                view.busy,
-                view.hover,
-            );
-            hits.overlay.goal_modal = gm_hits;
-            hits.image_placements.clear();
-            hits.cursor_pos = cur;
-            if let Some((cx, cy)) = cur {
-                frame.set_cursor_position((cx, cy));
-            }
-        }
-        if let Some(cm) = view.connect_modal {
-            let cur = connect_modal::draw(frame, full, cm);
-            hits.image_placements.clear();
-            hits.cursor_pos = cur;
-            if let Some((cx, cy)) = cur {
-                frame.set_cursor_position((cx, cy));
-            }
-        }
-        if let Some(wx) = view.wechat_login {
-            wechat_qr::draw(frame, full, wx);
-            hits.image_placements.clear();
-            hits.cursor_pos = None;
-        }
+        modals::draw_blocking_modal(
+            frame,
+            full,
+            view,
+            &mut hits.overlay,
+            &mut hits.image_placements,
+            &mut hits.cursor_pos,
+        );
         crate::sanitize::sanitize_buffer(frame.buffer_mut());
         hits.screen_snapshot = ScreenSnapshot::capture(frame.buffer_mut(), full);
         let mask = zorder::OverlayMask::from_view(view);
@@ -326,11 +159,10 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     let footer_y = main_area.bottom().saturating_sub(footer_h);
 
     let (box_area, pulse_y, input_text_w) = if let Some((req, _)) = view.permission {
-        let max_dh = (main_area.height / 2)
-            .min(main_area.height.saturating_sub(3))
-            .max(1);
-        let min_dh = 7u16.min(max_dh);
-        let drawer_h = (req.options.len() as u16 + 5).clamp(min_dh, max_dh);
+        let max_dh = ((u32::from(main_area.height) * 3) / 5)
+            .min(u32::from(main_area.height.saturating_sub(3)))
+            .max(1) as u16;
+        let drawer_h = overlay::permission_drawer_height(req, content_w, max_dh);
         let y = footer_y.saturating_sub(drawer_h);
         (
             Rect::new(content_x, y, content_w, drawer_h),
@@ -401,12 +233,13 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     let text_room = content_w.saturating_sub(2).max(1);
 
     // 1. 构建正文时间线，并根据当前滚动位置决定是否在主视图顶部黏住上条用户消息
+    let elapsed_ms = motion::elapsed_ms(view.started_at.elapsed());
     let built = build_body(
         view.transcript,
         view.subagents,
         text_room,
         view.busy,
-        view.tick,
+        elapsed_ms,
         view.tool_labels,
         cache,
     );
@@ -482,9 +315,10 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     let mut inline_buttons = HashMap::new();
     let mut row_copy_meta = HashMap::new();
     let mut render_lines = Vec::with_capacity(visible_rows);
+    // 直接消费 built.rows 移动可见行所有权，避免 32ms 刷新期对整屏 Span/Links/Buttons 二次克隆
     for (offset, row) in built
         .rows
-        .iter()
+        .into_iter()
         .skip(scroll)
         .take(visible_rows)
         .enumerate()
@@ -494,7 +328,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
             screen_y,
             row.entry_id,
             row.action == rows::RowAction::Toggle,
-            row.links.clone(),
+            row.links,
         ));
         row_copy_meta.insert(screen_y, row.copy_meta);
         match row.action {
@@ -507,9 +341,9 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
             rows::RowAction::None | rows::RowAction::Toggle => {}
         }
         if !row.buttons.is_empty() {
-            inline_buttons.insert(screen_y, (row.entry_id, row.buttons.clone()));
+            inline_buttons.insert(screen_y, (row.entry_id, row.buttons));
         }
-        render_lines.push(row_to_line(row));
+        render_lines.push(Line::from(row.spans));
     }
     // 1.1 统一 Z-Order 掩码与补全菜单矩形预判：被补全菜单遮挡的图片保留半块回退，避免出现空白空洞
     let mask = zorder::OverlayMask::from_view(view);
@@ -565,7 +399,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
             &view.transcript.latest_plan,
             view.todo_bar_expanded,
             view.busy,
-            view.tick,
+            elapsed_ms,
             view.tool_labels,
             view.hover,
         )
@@ -593,13 +427,23 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     // 3. 权限审批抽屉 / 代理提问抽屉 / 圆角输入框
     let mut overlay_hits = OverlayHits::default();
     let mut input_layout = if let Some((req, sel)) = view.permission {
-        overlay_hits.permission =
-            overlay::draw_permission_drawer(frame, box_area, req, sel, view.hover);
+        overlay_hits.permission = overlay::draw_permission_drawer(
+            frame,
+            box_area,
+            req,
+            sel,
+            view.permission_detail_scroll,
+            view.hover,
+        );
         InputBoxLayout::default()
     } else if let Some(el) = view.elicitation {
-        overlay_hits.elicitation =
+        let (el_hits, el_cursor) =
             elicitation::draw_elicitation_drawer(frame, box_area, el, view.hover, mask.allow_cursor);
-        InputBoxLayout::default()
+        overlay_hits.elicitation = el_hits;
+        InputBoxLayout {
+            cursor_pos: el_cursor,
+            ..InputBoxLayout::default()
+        }
     } else {
         draw_input_box(
             frame,
@@ -638,7 +482,6 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
                 mode_label: view.mode_label,
                 tier: view.tier,
                 busy: view.busy,
-                tick: view.tick,
                 background_tasks: view.background_tasks,
                 subagents: view.subagents,
                 started_at: view.started_at,
@@ -655,7 +498,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
         SidebarHits::default()
     };
 
-    // 6. 统一输入补全悬浮菜单（/ 命令 · # Skills · @ 文件） & 模态选择器
+    // 6. 统一输入补全悬浮菜单（/ 命令 · # Skills · @ 文件） & 顶层互斥阻断模态栈
     if view.permission.is_none()
         && view.elicitation.is_none()
         && !mask.has_blocking_modal
@@ -669,47 +512,14 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
             view.hover,
         );
     }
-    if let Some(picker) = view.picker {
-        overlay_hits.picker = overlay::draw_picker(frame, full, picker, view.hover);
-    }
-    if let Some(mc) = view.model_config_modal {
-        let (mc_hits, cur) = model_config_modal::draw(frame, full, mc, view.hover);
-        overlay_hits.model_config = mc_hits;
-        image_placements.clear();
-        input_layout.cursor_pos = cur;
-        if let Some((cx, cy)) = cur {
-            frame.set_cursor_position((cx, cy));
-        }
-    }
-    if let Some(gm) = view.goal_modal {
-        let (gm_hits, cur) = goal_modal::draw(
-            frame,
-            full,
-            gm,
-            view.current_goal,
-            view.busy,
-            view.hover,
-        );
-        overlay_hits.goal_modal = gm_hits;
-        image_placements.clear();
-        input_layout.cursor_pos = cur;
-        if let Some((cx, cy)) = cur {
-            frame.set_cursor_position((cx, cy));
-        }
-    }
-    if let Some(cm) = view.connect_modal {
-        let cur = connect_modal::draw(frame, full, cm);
-        image_placements.clear();
-        input_layout.cursor_pos = cur;
-        if let Some((cx, cy)) = cur {
-            frame.set_cursor_position((cx, cy));
-        }
-    }
-    if let Some(wx) = view.wechat_login {
-        wechat_qr::draw(frame, full, wx);
-        image_placements.clear();
-        input_layout.cursor_pos = None;
-    }
+    modals::draw_blocking_modal(
+        frame,
+        full,
+        view,
+        &mut overlay_hits,
+        &mut image_placements,
+        &mut input_layout.cursor_pos,
+    );
 
     // 帧缓冲兜底清洗控制字符，防止任何来源的裸 \r / ESC / C0 / C1 造成终端光标错位与残影
     crate::sanitize::sanitize_buffer(frame.buffer_mut());

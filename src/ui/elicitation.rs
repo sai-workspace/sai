@@ -49,14 +49,14 @@ pub fn drawer_height(state: &ElicitationState, drawer_w: u16, max_h: u16) -> u16
 /// - `show_cursor`: 当前是否允许显示终端输入光标
 ///
 /// 返回:
-/// - 抽屉外框、多题页签、选项行、链接与滚动状态的鼠标热区
+/// - `(抽屉鼠标热区, 可选终端硬件光标坐标)`
 pub fn draw_elicitation_drawer(
     frame: &mut Frame,
     area: Rect,
     state: &ElicitationState,
     hover: &HoverTarget,
     show_cursor: bool,
-) -> ElicitationHits {
+) -> (ElicitationHits, Option<(u16, u16)>) {
     let mut hits = ElicitationHits {
         area,
         ..ElicitationHits::default()
@@ -84,27 +84,30 @@ pub fn draw_elicitation_drawer(
     if inner.width < 6 || inner.height == 0 {
         let block = make_drawer_block(title, None, hint_line);
         frame.render_widget(block, area);
-        return hits;
+        return (hits, None);
     }
 
-    // 1. 构造固定在顶部的多题切换页签行（不随下方题干与选项滚出视野）
-    let (tab_line, raw_tabs) = if field_count > 1 && state.req.mode != "url" {
-        build_tabs_line(state, inner)
+    // 1. 按内容区可用列宽做零截断软折行；若内容超出高度则预留最右 1 列给细滚动条
+    let has_tabs_candidate = field_count > 1 && state.req.mode != "url";
+    let prelim_body_h = usize::from(inner.height.saturating_sub(u16::from(has_tabs_candidate)));
+    let mut text_w = inner.width;
+    let mut built = build_body(state, text_w);
+    let has_scrollbar = prelim_body_h > 0 && built.lines.len() > prelim_body_h && inner.width >= 10;
+    if has_scrollbar {
+        text_w = inner.width.saturating_sub(1);
+        built = build_body(state, text_w);
+    }
+
+    // 2. 构造固定在顶部的多题切换页签行（按实际 text_w 计算热区，与滚动条严格对齐）
+    let tab_area = Rect::new(inner.x, inner.y, text_w, 1);
+    let (tab_line, raw_tabs) = if has_tabs_candidate {
+        build_tabs_line(state, tab_area)
     } else {
         (None, Vec::new())
     };
     let has_tabs = tab_line.is_some();
     let body_top_y = inner.y.saturating_add(u16::from(has_tabs));
     let body_h = usize::from(inner.height.saturating_sub(u16::from(has_tabs)));
-
-    // 2. 按内容区可用列宽做零截断软折行；若内容超出高度则预留最右 1 列给细滚动条
-    let mut text_w = inner.width;
-    let mut built = build_body(state, text_w);
-    let has_scrollbar = body_h > 0 && built.lines.len() > body_h && inner.width >= 10;
-    if has_scrollbar {
-        text_w = inner.width.saturating_sub(1);
-        built = build_body(state, text_w);
-    }
 
     // 3. 计算当前滚动偏移量（支持自动聚焦与手动滚轮/PageUp/PageDown 翻阅）
     let active = if field_count > 0 {
@@ -128,8 +131,10 @@ pub fn draw_elicitation_drawer(
     hits.scroll_offset = scroll_off;
     hits.max_scroll = max_scroll;
 
-    // 4. 绘制带溢出滚动提示的抽屉外框
-    let scroll_hint = build_scroll_hint(scroll_off, max_scroll);
+    // 4. 绘制带溢出滚动提示的抽屉外框（窄屏宽度不足时自动省略右侧滚动提示防止覆盖左标题）
+    let scroll_hint = build_scroll_hint(scroll_off, max_scroll).filter(|h| {
+        usize::from(area.width) >= title.width() + h.width() + 4
+    });
     let block = make_drawer_block(title, scroll_hint, hint_line);
     frame.render_widget(block, area);
 
@@ -176,7 +181,8 @@ pub fn draw_elicitation_drawer(
         draw_mini_scrollbar(frame, bar_area, body_h + max_scroll, body_h, scroll_off);
     }
 
-    // 7. 编辑态终端光标映射至实际视口坐标
+    // 7. 编辑态终端光标映射至实际视口坐标并回传，供同步帧擦拭与图片叠绘后精准归位
+    let mut cursor_pos = None;
     if show_cursor
         && let Some((rel_col, line_idx)) = built.cursor_pos
         && line_idx >= scroll_off
@@ -189,10 +195,11 @@ pub fn draw_elicitation_drawer(
         let cy = body_top_y.saturating_add((line_idx - scroll_off) as u16);
         if cy >= body_top_y && cy < inner.bottom() {
             frame.set_cursor_position((cx, cy));
+            cursor_pos = Some((cx, cy));
         }
     }
     let _ = p;
-    hits
+    (hits, cursor_pos)
 }
 
 /// 构造提问抽屉外框 Block（含顶部左侧标题、顶部右侧可选滚动提示与底部快捷键提示）。

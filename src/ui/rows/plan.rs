@@ -20,7 +20,7 @@ use super::{fold, RenderRow, RowAction, RowCopyMeta, ToolLabelStyle};
 /// - `expanded`: 当前卡片是否展开
 /// - `width`: 正文可用列宽
 /// - `busy`: 当前会话是否处于生成活跃态
-/// - `tick`: 动效节拍（驱动进行中旋转符号）
+/// - `elapsed_ms`: 应用运行时长（毫秒，驱动进行中 Ember 呼吸动效）
 /// - `tool_labels`: 工具与状态描述语言风格
 /// - `out`: 输出渲染行集合
 #[allow(clippy::too_many_arguments)]
@@ -30,7 +30,7 @@ pub(super) fn build_plan(
     expanded: bool,
     width: u16,
     busy: bool,
-    tick: usize,
+    elapsed_ms: u64,
     tool_labels: ToolLabelStyle,
     out: &mut Vec<RenderRow>,
 ) {
@@ -44,7 +44,7 @@ pub(super) fn build_plan(
     let (filled, empty) = todo::progress_bar(&counts, bar_w);
 
     // 1. 构造卡片标题行（支持点击折叠/展开，并展示完成计数与迷你进度条）
-    let lead_icon = if all_done { "✓ " } else { "▫ " };
+    let lead_icon = if all_done { "✓ " } else { "□ " };
     let lead_style = if all_done {
         theme::good()
     } else if counts.failed > 0 {
@@ -80,8 +80,11 @@ pub(super) fn build_plan(
         let room = usize::from(width).saturating_sub(header_used + 5);
         if room >= 8 {
             let st = todo::parse_status(&active.status);
-            let (sym, sym_style, _) =
-                todo::status_visual(st, animate_in_progress && st == TodoStatus::InProgress, tick);
+            let (sym, sym_style, _) = todo::status_visual(
+                st,
+                animate_in_progress && st == TodoStatus::InProgress,
+                elapsed_ms,
+            );
             header_spans.push(Span::styled(" · ", theme::faint()));
             header_spans.push(Span::styled(format!("{sym} "), sym_style));
             header_spans.push(Span::styled(
@@ -110,7 +113,7 @@ pub(super) fn build_plan(
     for item in items {
         let status = todo::parse_status(&item.status);
         let animate = busy && status == TodoStatus::InProgress;
-        let (sym, sym_style, text_style) = todo::status_visual(status, animate, tick);
+        let (sym, sym_style, text_style) = todo::status_visual(status, animate, elapsed_ms);
         let clean_content = crate::sanitize::sanitize_inline(&item.content);
         let cells: Vec<&str> = clean_content.graphemes(true).collect();
         let wrapped = linebreak::lines(&cells, inner_w);

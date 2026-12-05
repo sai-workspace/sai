@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use ratatui::text::{Line, Span};
+use ratatui::text::Span;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -30,8 +30,6 @@ pub use cache::MdCache;
 pub use fold::{InlineAction, InlineButton};
 pub use tool_labels::ToolLabelStyle;
 use tool::build_tool;
-
-pub(super) const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RowCopyMeta {
@@ -87,7 +85,7 @@ pub fn build_body(
     subagents: &[crate::subagent::Agent],
     width: u16,
     busy: bool,
-    tick: usize,
+    elapsed_ms: u64,
     tool_labels: ToolLabelStyle,
     cache: &mut MdCache,
 ) -> BuiltBody {
@@ -133,11 +131,11 @@ pub fn build_body(
                     for e in group {
                         entry_starts.insert(e.id, row_start);
                     }
-                    read_group::build_collapsed_read_group(group, width, tick, tool_labels, &mut rows);
+                    read_group::build_collapsed_read_group(group, width, busy, elapsed_ms, tool_labels, &mut rows);
                     idx = end;
                     continue;
                 }
-                read_group::build_expanded_read_group_header(group, width, tick, tool_labels, &mut rows);
+                read_group::build_expanded_read_group_header(group, width, busy, elapsed_ms, tool_labels, &mut rows);
                 let child_width = width.saturating_sub(2).max(8);
                 for entry in group {
                     let child_start = rows.len();
@@ -170,7 +168,8 @@ pub fn build_body(
                             *expanded,
                             *image_collapsed,
                             child_width,
-                            tick,
+                            busy,
+                            elapsed_ms,
                             tool_labels,
                             cache,
                             &mut rows,
@@ -223,7 +222,7 @@ pub fn build_body(
                 *elapsed,
                 *display,
                 width,
-                tick,
+                elapsed_ms,
                 tool_labels,
                 cache,
                 &mut rows,
@@ -258,7 +257,8 @@ pub fn build_body(
                 *expanded,
                 *image_collapsed,
                 width,
-                tick,
+                busy,
+                elapsed_ms,
                 tool_labels,
                 cache,
                 &mut rows,
@@ -281,7 +281,7 @@ pub fn build_body(
                     *expanded,
                     width,
                     busy,
-                    tick,
+                    elapsed_ms,
                     tool_labels,
                     &mut rows,
                 )
@@ -328,7 +328,14 @@ fn build_user(
 ) {
     let bar = Span::styled("┃ ", theme::user_bar());
     let inner_w = usize::from(width.saturating_sub(2)).max(1);
-    let chip_style = theme::md_image().bg(theme::palette().surface);
+    let surface = theme::palette().surface;
+    let chip_style = if surface == ratatui::style::Color::Reset {
+        theme::md_image().add_modifier(
+            ratatui::style::Modifier::BOLD | ratatui::style::Modifier::UNDERLINED,
+        )
+    } else {
+        theme::md_image().bg(surface)
+    };
 
     out.push(RenderRow {
         entry_id: entry.id,
@@ -437,17 +444,18 @@ fn build_thought(
     elapsed: Option<std::time::Duration>,
     display: ThoughtDisplay,
     width: u16,
-    tick: usize,
+    elapsed_ms: u64,
     tool_labels: ToolLabelStyle,
     cache: &mut MdCache,
     out: &mut Vec<RenderRow>,
 ) {
     let busy = elapsed.is_none();
     let dur = elapsed.unwrap_or_else(|| started.elapsed());
-    let icon = if busy {
-        SPINNER[tick % SPINNER.len()]
+    let (icon, icon_style) = if busy {
+        let cell = crate::ui::motion::think_indicator(elapsed_ms);
+        (cell.glyph, cell.style)
     } else {
-        "◇"
+        ("◇", theme::dim())
     };
     let word = tool_labels.thought_label(busy);
     let trimmed = entry.text.trim();
@@ -455,9 +463,9 @@ fn build_thought(
     let is_collapsed = display == ThoughtDisplay::Collapsed;
     let is_expanded = display == ThoughtDisplay::Expanded;
     let est_tokens = trimmed.chars().count() as u64 / 3;
-    let mut header = format!("{icon} {word} · {}", format_duration(dur));
+    let mut rest_header = format!("{word} · {}", format_duration(dur));
     if est_tokens > 0 {
-        header.push_str(&format!(" · {}", format_short(est_tokens)));
+        rest_header.push_str(&format!(" · {}", format_short(est_tokens)));
     }
     let hint = if !has_body {
         ""
@@ -468,13 +476,19 @@ fn build_thought(
     };
     let header_style = if busy { theme::accent() } else { theme::dim() };
 
-    // 1. 拼装单行标题；思考处于单行收起态时，无论流式思考中还是已完成，均在同行右侧保留一行暗色内容速览（预留 1 列右呼吸安全距防贴边溢出）
+    // 1. 拼装单行标题（Logic 推理符号单独着色，避免影响标题文字可读性），收起态在同行右侧保留暗色速览
     let hint_w = hint.width();
+    let icon_prefix = format!("{icon} ");
+    let icon_w = icon_prefix.width();
     let max_header_w = usize::from(width).saturating_sub(hint_w + 1).max(6);
-    let header_clipped = linebreak::clip(&header, u16::try_from(max_header_w).unwrap_or(u16::MAX));
-    let mut header_spans = vec![Span::styled(header_clipped.clone(), header_style)];
+    let rest_budget = max_header_w.saturating_sub(icon_w).max(4);
+    let rest_clipped = linebreak::clip(&rest_header, u16::try_from(rest_budget).unwrap_or(u16::MAX));
+    let mut header_spans = vec![
+        Span::styled(icon_prefix, icon_style),
+        Span::styled(rest_clipped.clone(), header_style),
+    ];
     if is_collapsed && has_body {
-        let used_w = header_clipped.width();
+        let used_w = icon_w + rest_clipped.width();
         let preview_room = max_header_w.saturating_sub(used_w + 3);
         if preview_room >= 8
             && let Some(preview_line) = extract_thought_inline_preview(trimmed, busy)
@@ -695,8 +709,4 @@ fn blank_row(entry_id: u64) -> RenderRow {
         action: RowAction::None,
         copy_meta: RowCopyMeta::default(),
     }
-}
-
-pub fn row_to_line(row: &RenderRow) -> Line<'static> {
-    Line::from(row.spans.clone())
 }

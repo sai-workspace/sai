@@ -642,6 +642,7 @@ fn overlay_popups_and_drawers_support_mouse_hover_click_and_dismiss() {
                     kind: "reject".into(),
                 },
             ],
+            audit_escalation: None,
         },
         0,
     ));

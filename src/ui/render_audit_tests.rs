@@ -47,6 +47,7 @@ fn short_terminal_permission_drawer_renders_without_panic() {
                     kind: "allow_once".into(),
                 })
                 .collect(),
+            audit_escalation: None,
         },
         4,
     ));

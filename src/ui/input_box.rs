@@ -38,7 +38,7 @@ pub(super) struct InputBoxLayout {
 
 /// 输入框边框与占位文案所需的附加上下文状态。
 pub(super) struct InputBoxStatus<'a> {
-    pub pending_images: &'a [PendingImage],
+    pub pending_images: &'a [&'a PendingImage],
     pub allow_native_graphics: bool,
     pub queued_mode: QueuedMode,
     pub queued_count: usize,
@@ -56,7 +56,7 @@ pub(super) struct InputBoxStatus<'a> {
 /// 返回:
 /// - 缩略图条占用的行数（`0` 或 `4`）
 pub(super) fn image_strip_height(
-    pending_images: &[PendingImage],
+    pending_images: &[&PendingImage],
     box_width: u16,
     avail_inner_rows: u16,
 ) -> u16 {
@@ -142,12 +142,14 @@ pub(super) fn draw_input_box(
         .as_ref()
         .map_or(0, |(t, _)| u16::try_from(t.width()).unwrap_or(0));
 
+    let mut left_title_w: u16 = 0;
     if overflowing {
         let label = if status.queued_count > 0 {
             format!(" 第 {}/{total_lines} 行 · 队列 {} 条 ", cur_row + 1, status.queued_count)
         } else {
             format!(" 第 {}/{total_lines} 行 ", cur_row + 1)
         };
+        left_title_w = u16::try_from(label.width()).unwrap_or(0);
         block = block.title_top(Line::styled(label, theme::dim()).left_aligned());
     } else if status.queued_count > 0 {
         let preview_budget = area
@@ -163,19 +165,17 @@ pub(super) fn draw_input_box(
         } else {
             String::new()
         };
-        block = block.title_top(
-            Line::styled(
-                format!(" 待发 {} 条{head} ", status.queued_count),
-                theme::accent(),
-            )
-            .left_aligned(),
-        );
+        let label = format!(" 待发 {} 条{head} ", status.queued_count);
+        left_title_w = u16::try_from(label.width()).unwrap_or(0);
+        block = block.title_top(Line::styled(label, theme::accent()).left_aligned());
     } else if is_steer_busy {
-        block = block.title_top(Line::styled(" ▸ 即时插话 ", theme::warn()).left_aligned());
+        let label = " ▸ 即时插话 ";
+        left_title_w = u16::try_from(label.width()).unwrap_or(0);
+        block = block.title_top(Line::styled(label, theme::warn()).left_aligned());
     }
 
     if let Some((badge, style)) = right_title
-        && area.width >= right_w.saturating_add(10)
+        && area.width >= left_title_w.saturating_add(right_w).saturating_add(4)
     {
         block = block.title_top(Line::styled(badge, style).right_aligned());
     }
@@ -327,8 +327,21 @@ pub(super) fn draw_input_box(
     let text = editor.text();
     let atoms = editor.atom_spans();
     let p = theme::palette();
-    let image_chip_style = theme::md_image().bg(p.surface);
-    let paste_chip_style = theme::accent().bg(p.surface);
+    let transparent = p.surface == ratatui::style::Color::Reset;
+    let image_chip_style = if transparent {
+        theme::md_image().add_modifier(
+            ratatui::style::Modifier::BOLD | ratatui::style::Modifier::UNDERLINED,
+        )
+    } else {
+        theme::md_image().bg(p.surface)
+    };
+    let paste_chip_style = if transparent {
+        theme::accent().add_modifier(
+            ratatui::style::Modifier::BOLD | ratatui::style::Modifier::UNDERLINED,
+        )
+    } else {
+        theme::accent().bg(p.surface)
+    };
     let lines: Vec<Line<'static>> = vlines
         .iter()
         .skip(scroll)

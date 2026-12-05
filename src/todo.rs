@@ -5,9 +5,7 @@ use serde_json::Value;
 
 use crate::acp::PlanItem;
 use crate::theme;
-
-/// 进行中步骤使用的 4 帧等宽几何旋转指示符（避免 Emoji）。
-const IN_PROGRESS_SPINNER: [&str; 4] = ["◐", "◓", "◑", "◒"];
+use crate::ui::motion;
 
 /// 规范化后的单条任务状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -245,25 +243,21 @@ pub fn visible_window(items: &[PlanItem], limit: usize) -> (&[PlanItem], usize, 
     (&items[start..end], start, items.len().saturating_sub(end))
 }
 
-/// 返回任务状态对应的纯几何符号与样式（绝不使用 Emoji）。
+/// 返回任务状态对应的纯几何符号与样式（进行中采用 Ember 1.6s 短呼吸动效，绝不使用 Emoji）。
 ///
 /// 参数:
 /// - `status`: 任务状态
-/// - `animate`: 是否对进行中状态启用旋转帧
-/// - `tick`: 渲染节拍
+/// - `animate`: 是否对进行中状态启用呼吸动效
+/// - `elapsed_ms`: 应用运行时长（毫秒）
 ///
 /// 返回:
 /// - `(状态符号, 符号样式, 标题文字样式)`
-pub fn status_visual(status: TodoStatus, animate: bool, tick: usize) -> (&'static str, Style, Style) {
+pub fn status_visual(status: TodoStatus, animate: bool, elapsed_ms: u64) -> (&'static str, Style, Style) {
     match status {
         TodoStatus::Completed => ("✓", theme::good(), theme::dim()),
         TodoStatus::InProgress => {
-            let sym = if animate {
-                IN_PROGRESS_SPINNER[tick % IN_PROGRESS_SPINNER.len()]
-            } else {
-                "◐"
-            };
-            (sym, theme::accent_bold(), theme::text().add_modifier(Modifier::BOLD))
+            let cell = motion::todo_indicator(elapsed_ms, animate);
+            (cell.glyph, cell.style, theme::text().add_modifier(Modifier::BOLD))
         }
         TodoStatus::Failed => ("✕", theme::error(), theme::error()),
         TodoStatus::Skipped => ("–", theme::faint(), theme::faint()),

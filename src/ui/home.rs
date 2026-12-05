@@ -77,8 +77,8 @@ pub(super) fn draw(frame: &mut Frame, full: Rect, view: &ViewState<'_>) -> Frame
         select_home_sessions(view.recent_sessions, view.cwd);
     let header_h: u16 = if full.height >= 14 { 3 } else { 2 };
     let active_center_h = if let Some((req, _)) = view.permission {
-        let max_dh = full.height.saturating_sub(header_h + 2).min(14).max(1);
-        (req.options.len() as u16 + 5).clamp(7u16.min(max_dh), max_dh)
+        let max_dh = full.height.saturating_sub(header_h + 2).min(18).max(1);
+        overlay::permission_drawer_height(req, box_w, max_dh)
     } else if let Some(el) = view.elicitation {
         elicitation::drawer_height(el, box_w, full.height)
             .min(full.height.saturating_sub(header_h + 2).max(1))
@@ -103,7 +103,8 @@ pub(super) fn draw(frame: &mut Frame, full: Rect, view: &ViewState<'_>) -> Frame
     let top_slack = full.height.saturating_sub(total_h);
     let top_y = full.y + ((u32::from(top_slack) * 2) / 5) as u16;
     let box_y = top_y.saturating_add(header_h);
-    let box_area = Rect::new(box_x, box_y, box_w, box_h);
+    let clamped_box_h = box_h.min(full.bottom().saturating_sub(box_y));
+    let box_area = Rect::new(box_x, box_y, box_w, clamped_box_h);
 
     let mut home_hits = HomeHits::default();
 
@@ -114,28 +115,35 @@ pub(super) fn draw(frame: &mut Frame, full: Rect, view: &ViewState<'_>) -> Frame
     let mask = super::zorder::OverlayMask::from_view(view);
     let mut overlay_hits = OverlayHits::default();
     let (mut input_layout, active_box_bottom) = if let Some((req, sel)) = view.permission {
-        let max_dh = full.bottom().saturating_sub(box_y).min(14).max(1);
-        let min_dh = 7u16.min(max_dh);
-        let dh = (req.options.len() as u16 + 5).clamp(min_dh, max_dh);
+        let max_dh = full.bottom().saturating_sub(box_y).min(18).max(1);
+        let dh = overlay::permission_drawer_height(req, box_w, max_dh);
         overlay_hits.permission = overlay::draw_permission_drawer(
             frame,
             Rect::new(box_x, box_y, box_w, dh),
             req,
             sel,
+            view.permission_detail_scroll,
             view.hover,
         );
         (InputBoxLayout::default(), box_y.saturating_add(dh))
     } else if let Some(el) = view.elicitation {
         let dh = elicitation::drawer_height(el, box_w, full.height)
             .min(full.bottom().saturating_sub(box_y).max(1));
-        overlay_hits.elicitation = elicitation::draw_elicitation_drawer(
+        let (el_hits, el_cursor) = elicitation::draw_elicitation_drawer(
             frame,
             Rect::new(box_x, box_y, box_w, dh),
             el,
             view.hover,
             mask.allow_cursor,
         );
-        (InputBoxLayout::default(), box_y.saturating_add(dh))
+        overlay_hits.elicitation = el_hits;
+        (
+            InputBoxLayout {
+                cursor_pos: el_cursor,
+                ..InputBoxLayout::default()
+            },
+            box_y.saturating_add(dh),
+        )
     } else {
         let layout = draw_input_box(
             frame,
@@ -207,7 +215,7 @@ pub(super) fn draw(frame: &mut Frame, full: Rect, view: &ViewState<'_>) -> Frame
         );
     }
 
-    // 7. 输入框悬浮补全菜单与模态选择器
+    // 7. 输入框悬浮补全菜单（阻断型模态弹窗统一由 ui::modals 互斥绘制）
     if view.permission.is_none()
         && view.elicitation.is_none()
         && !mask.has_blocking_modal
@@ -220,9 +228,6 @@ pub(super) fn draw(frame: &mut Frame, full: Rect, view: &ViewState<'_>) -> Frame
             view.completion_selected,
             view.hover,
         );
-    }
-    if let Some(picker) = view.picker {
-        overlay_hits.picker = overlay::draw_picker(frame, full, picker, view.hover);
     }
 
     // 若补全菜单覆盖了输入框缩略图区域，剔除被遮挡的原生放置防止穿透浮层
@@ -489,6 +494,7 @@ fn draw_shortcut_rows(
     hits: &mut HomeHits,
 ) {
     let hover_bg = theme::palette().row_focus_bg;
+    let transparent_hover = hover_bg == ratatui::style::Color::Reset;
     for (row_idx, chips) in rows.iter().enumerate() {
         let y = start_y.saturating_add(row_idx as u16);
         if y >= max_bottom {
@@ -509,12 +515,22 @@ fn draw_shortcut_rows(
                 Style::new()
             };
             let key_style = if hovered {
-                theme::accent_bold().patch(bg)
+                let s = theme::accent_bold().patch(bg);
+                if transparent_hover {
+                    s.add_modifier(Modifier::UNDERLINED)
+                } else {
+                    s
+                }
             } else {
                 theme::accent().patch(bg)
             };
             let lbl_style = if hovered {
-                theme::text().patch(bg)
+                let s = theme::text().patch(bg);
+                if transparent_hover {
+                    s.add_modifier(Modifier::UNDERLINED)
+                } else {
+                    s
+                }
             } else {
                 theme::dim().patch(bg)
             };
@@ -580,6 +596,7 @@ fn draw_recent_sessions(
     }
 
     let hover_bg = theme::palette().row_focus_bg;
+    let transparent_hover = hover_bg == ratatui::style::Color::Reset;
     let max_w = usize::from(area.width);
     for (idx, sess) in sessions.iter().enumerate() {
         let y = area.y + 1 + idx as u16;
@@ -605,7 +622,12 @@ fn draw_recent_sessions(
         let time_str = format_compact_time(&sess.updated_at);
         let time_w = time_str.width();
         let text_style = if is_hover {
-            theme::text().add_modifier(Modifier::BOLD).patch(row_bg)
+            let s = theme::text().add_modifier(Modifier::BOLD).patch(row_bg);
+            if transparent_hover {
+                s.add_modifier(Modifier::UNDERLINED)
+            } else {
+                s
+            }
         } else {
             theme::dim().patch(row_bg)
         };

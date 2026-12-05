@@ -99,7 +99,7 @@ pub fn draw(
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
 
-    if inner.height < 4 || inner.width < 12 {
+    if inner.height < 5 || inner.width < 12 {
         return (hits, None);
     }
 
@@ -121,11 +121,14 @@ pub fn draw(
         Rect::new(inner.x, bot_sep_y, inner.width, 1),
     );
 
-    let cursor_pos = if two_col {
-        let left_w = ((inner.width.saturating_sub(3)) * 45 / 100).max(12);
+    // 窄终端宽度不足 26 列时自动降级为单栏，防止左右两栏挤出右边框或光标越界
+    let render_two_col = two_col && inner.width >= 26;
+    let cursor_pos = if render_two_col {
+        let left_w = ((inner.width.saturating_sub(3)) * 45 / 100)
+            .clamp(11, inner.width.saturating_sub(14));
         let sep_x = inner.x + left_w + 1;
         let right_x = sep_x + 2;
-        let right_w = inner.right().saturating_sub(right_x).max(10);
+        let right_w = inner.right().saturating_sub(right_x);
 
         hits.thinking_col = Rect::new(inner.x, body_y, left_w, body_h);
         hits.context_col = Rect::new(right_x, body_y, right_w, body_h);
@@ -287,16 +290,18 @@ fn style_option_line(
     let base_w = marker.width() + label.width();
     let pad = " ".repeat(usize::from(width).saturating_sub(base_w));
     if selected && focused {
-        let bg = p.surface;
+        let bg = p.row_focus_bg;
+        let transparent = bg == ratatui::style::Color::Reset;
+        let mut text_style = Style::new().fg(p.text).bg(bg).add_modifier(Modifier::BOLD);
+        if transparent {
+            text_style = text_style.add_modifier(Modifier::UNDERLINED);
+        }
         Line::from(vec![
             Span::styled(
                 marker.to_string(),
                 Style::new().fg(p.accent).bg(bg).add_modifier(Modifier::BOLD),
             ),
-            Span::styled(
-                format!("{label}{pad}"),
-                Style::new().fg(p.text).bg(bg).add_modifier(Modifier::BOLD),
-            ),
+            Span::styled(format!("{label}{pad}"), text_style),
         ])
     } else if selected {
         Line::from(vec![

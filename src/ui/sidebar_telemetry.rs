@@ -91,10 +91,11 @@ pub(super) fn append_todos_section(
             hover_bg,
         ));
     }
+    let elapsed_ms = crate::ui::motion::elapsed_ms(data.started_at.elapsed());
     for item in window {
         let st = todo::parse_status(&item.status);
         let (sym, sym_style, text_style) =
-            todo::status_visual(st, data.busy && st == TodoStatus::InProgress, data.tick);
+            todo::status_visual(st, data.busy && st == TodoStatus::InProgress, elapsed_ms);
         let shown_text_style = if all_done && !todo_hover {
             theme::dim().patch(row_bg)
         } else {

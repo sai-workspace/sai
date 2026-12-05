@@ -422,7 +422,6 @@ async fn run_loop(
     let mut term_input = TerminalInputReader::spawn();
     let mut image_presenter = term_image::TerminalImagePresenter::new();
     rich_media::svg::prewarm_fontdb_background();
-    let mut last_tick = std::time::Instant::now();
     let mut last_anim_draw = std::time::Instant::now();
     let mut last_bg_draw = std::time::Instant::now();
     let mut dirty = true;
@@ -497,24 +496,27 @@ async fn run_loop(
             dirty = true;
         }
 
-        if last_tick.elapsed() >= Duration::from_millis(80) {
-            app.tick = app.tick.wrapping_add(1);
-            last_tick = std::time::Instant::now();
-        }
-
         // 仅在有状态变化、动画帧间隔到达（>= 32ms）或后台任务节拍到期时重绘，消除生成期高频鼠标移动引发的无节流重绘风暴
-        let animating = app.is_generating() || app.connecting || app.is_connect_fetching();
+        let animating = app.is_generating()
+            || app.connecting
+            || app.is_connect_fetching()
+            || app.has_active_question();
         let anim_due = animating && last_anim_draw.elapsed() >= Duration::from_millis(32);
         let bg_tick_due = app.has_background_tasks()
             && last_bg_draw.elapsed() >= Duration::from_millis(250);
-        if dirty || anim_due || bg_tick_due {
+        let goal_tick_due = app.current_goal.as_ref().is_some_and(|g| {
+            g.goal.status == acp::ThreadGoalStatus::Active
+                && !animating
+                && last_bg_draw.elapsed() >= Duration::from_secs(1)
+        });
+        if dirty || anim_due || bg_tick_due || goal_tick_due {
             draw_frame(terminal, app, &mut image_presenter)?;
             dirty = false;
             let now = std::time::Instant::now();
             if anim_due || animating {
                 last_anim_draw = now;
             }
-            if bg_tick_due {
+            if bg_tick_due || goal_tick_due {
                 last_bg_draw = now;
             }
         }
@@ -555,8 +557,13 @@ async fn run_loop(
                     let has_more_keys = has_more_in_batch || !term_input.rx.is_empty();
                     match &batch[i] {
                         Event::Key(key) => {
-                            app.handle_key_queued(*key, has_more_keys);
-                            dirty = true;
+                            // 忽略 Release 与裸修饰键事件，避免 Kitty 键盘增强协议下每次按键触发双倍重绘
+                            if key.kind != KeyEventKind::Release
+                                && !matches!(key.code, crossterm::event::KeyCode::Modifier(_))
+                            {
+                                app.handle_key_queued(*key, has_more_keys);
+                                dirty = true;
+                            }
                         }
                         Event::Paste(text) => {
                             app.handle_paste(text.clone());

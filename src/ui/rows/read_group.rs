@@ -10,7 +10,7 @@ use crate::transcript::{Entry, EntryKind};
 
 use super::read_preview::{extract_read_path, file_basename, is_read_tool_call};
 use super::tool_image::resolve_tool_images;
-use super::{RenderRow, RowAction, RowCopyMeta, SPINNER, ToolLabelStyle};
+use super::{RenderRow, RowAction, RowCopyMeta, ToolLabelStyle};
 
 /// 判断单条时间线记录是否可并入连续读取「探索」分组。
 ///
@@ -67,7 +67,8 @@ fn is_entry_failed(entry: &Entry) -> bool {
 /// 视觉策略：全部成功打绿勾，部分失败使用琥珀色警告 `△` 避免整行变红，全部失败才使用红色 `✕`。
 fn aggregate_status(
     entries: &[Entry],
-    tick: usize,
+    busy: bool,
+    elapsed_ms: u64,
 ) -> (&'static str, ratatui::style::Style, usize, bool) {
     let mut any_running = false;
     let mut failed_count = 0usize;
@@ -84,7 +85,12 @@ fn aggregate_status(
     }
     let all_failed = failed_count > 0 && failed_count == entries.len();
     if any_running {
-        (SPINNER[tick % SPINNER.len()], theme::accent(), failed_count, true)
+        let cell = if busy {
+            crate::ui::motion::tool_indicator(elapsed_ms)
+        } else {
+            crate::ui::motion::background_indicator(elapsed_ms)
+        };
+        (cell.glyph, cell.style, failed_count, true)
     } else if all_failed {
         ("✕", theme::error(), failed_count, false)
     } else if failed_count > 0 {
@@ -127,20 +133,21 @@ fn read_entry_label(entry: &Entry) -> String {
 /// 参数:
 /// - `entries`: 连续可归并的读取条目切片（长度 >= 2）
 /// - `width`: 正文可用列宽
-/// - `tick`: 动效帧计数
+/// - `elapsed_ms`: 应用运行时长（毫秒）
 /// - `tool_labels`: 当前工具标签语言风格
 /// - `out`: 正文渲染行向量
 pub(super) fn build_collapsed_read_group(
     entries: &[Entry],
     width: u16,
-    tick: usize,
+    busy: bool,
+    elapsed_ms: u64,
     tool_labels: ToolLabelStyle,
     out: &mut Vec<RenderRow>,
 ) {
     let Some(first) = entries.first() else {
         return;
     };
-    let (icon, icon_style, failed_count, any_running) = aggregate_status(entries, tick);
+    let (icon, icon_style, failed_count, any_running) = aggregate_status(entries, busy, elapsed_ms);
     let all_failed = failed_count > 0 && failed_count == entries.len();
 
     // 1. 收集展示文件名并记录每个文件名是否失败（同一文件仅保留首次出现位置，仅失败文件名标红）
@@ -246,20 +253,21 @@ pub(super) fn build_collapsed_read_group(
 /// 参数:
 /// - `entries`: 连续读取条目切片
 /// - `width`: 正文可用列宽
-/// - `tick`: 动效帧计数
+/// - `elapsed_ms`: 应用运行时长（毫秒）
 /// - `tool_labels`: 当前工具标签语言风格
 /// - `out`: 正文渲染行向量
 pub(super) fn build_expanded_read_group_header(
     entries: &[Entry],
     width: u16,
-    tick: usize,
+    busy: bool,
+    elapsed_ms: u64,
     tool_labels: ToolLabelStyle,
     out: &mut Vec<RenderRow>,
 ) {
     let Some(first) = entries.first() else {
         return;
     };
-    let (icon, icon_style, failed_count, any_running) = aggregate_status(entries, tick);
+    let (icon, icon_style, failed_count, any_running) = aggregate_status(entries, busy, elapsed_ms);
     let all_failed = failed_count > 0 && failed_count == entries.len();
     let failed_suffix = if failed_count > 0 {
         tool_labels.read_group_failed_suffix(failed_count)

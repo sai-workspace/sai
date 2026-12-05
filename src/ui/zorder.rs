@@ -42,7 +42,8 @@ impl OverlayMask {
     /// 返回:
     /// - 统一的 `OverlayMask`
     pub(super) fn from_view(view: &ViewState<'_>) -> Self {
-        let has_blocking_modal = view.picker.is_some()
+        let has_blocking_modal = view.prompt_viewer.is_some()
+            || view.picker.is_some()
             || view.model_config_modal.is_some()
             || view.goal_modal.is_some()
             || view.wechat_login.is_some()
@@ -62,7 +63,7 @@ impl OverlayMask {
                 && !has_blocking_modal
                 && !has_drawer
                 && !has_completion,
-            allow_selection_highlight: !has_blocking_modal && !has_completion,
+            allow_selection_highlight: !has_blocking_modal && !has_drawer && !has_completion,
             allow_body_native: !has_blocking_modal && native_proto,
             allow_composer_native: !has_blocking_modal,
         }
@@ -78,7 +79,8 @@ impl OverlayMask {
 /// 返回:
 /// - 若本帧会绘制补全菜单则返回其精确矩形，否则返回 `None`
 pub(super) fn predict_completion_rect(input_frame: Rect, view: &ViewState<'_>) -> Option<Rect> {
-    if view.permission.is_some()
+    if view.prompt_viewer.is_some()
+        || view.permission.is_some()
         || view.elicitation.is_some()
         || view.picker.is_some()
         || view.model_config_modal.is_some()
@@ -152,13 +154,17 @@ pub(super) fn apply_hover_and_selection(
             && row < body_text.bottom().min(full.bottom())
         {
             let hover_bg = p.row_focus_bg;
+            let transparent_hover = hover_bg == ratatui::style::Color::Reset;
             for x in col_start.max(body_text.x)..col_end.min(max_x) {
                 let cell = &mut buf[(x, row)];
-                cell.set_style(
+                let style = if transparent_hover {
+                    cell.style().add_modifier(Modifier::UNDERLINED | Modifier::BOLD)
+                } else {
                     cell.style()
                         .bg(hover_bg)
-                        .add_modifier(Modifier::UNDERLINED),
-                );
+                        .add_modifier(Modifier::UNDERLINED)
+                };
+                cell.set_style(style);
             }
         }
     }

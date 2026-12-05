@@ -25,7 +25,10 @@ pub(super) fn append(
             Phase::Completed => ("✓", theme::good()),
             Phase::Stopped => ("○", theme::faint()),
             Phase::Launched => ("◌", theme::dim()),
-            Phase::Launching | Phase::Running => ("◐", theme::accent()),
+            Phase::Launching | Phase::Running => {
+                let cell = crate::ui::motion::static_ember_indicator();
+                (cell.glyph, cell.style)
+            }
         };
         let mark = if expanded { " ▾" } else { " ▸" };
         let body_text = format!("{prefix} · {}", agent.headline_styled(tool_labels));

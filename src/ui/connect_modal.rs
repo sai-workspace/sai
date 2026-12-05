@@ -12,8 +12,6 @@ use crate::app::{ConnectModalState, ConnectStep};
 use crate::linebreak;
 use crate::theme;
 
-const FETCH_SPINNER: [&str; 4] = ["◐", "◓", "◑", "◒"];
-
 /// 绘制居中的 `/connect` 供应商接入向导弹窗。
 ///
 /// 参数:
@@ -153,6 +151,7 @@ fn draw_choose_preset(
     };
     let end = (scroll + max_list).min(presets.len());
 
+    let transparent = p.row_focus_bg == ratatui::style::Color::Reset;
     for (idx, item) in presets[scroll..end].iter().enumerate() {
         let abs_idx = scroll + idx;
         let is_sel = abs_idx == selected;
@@ -161,7 +160,8 @@ fn draw_choose_preset(
         let badge_text = format!(" [{}]", item.badge);
         let badge_w = badge_text.width();
         let avail_left = usize::from(inner.width).saturating_sub(badge_w + 4);
-        let label_str = linebreak::clip(&item.label, (avail_left / 2).max(16) as u16);
+        let label_budget = (avail_left / 2).max(16).min(avail_left).max(4);
+        let label_str = linebreak::clip(&item.label, label_budget as u16);
         let remain = avail_left.saturating_sub(label_str.width() + 3);
         let detail_str = if remain >= 8 {
             format!(" · {}", linebreak::clip(&item.detail, remain as u16))
@@ -179,10 +179,15 @@ fn draw_choose_preset(
             Style::new().fg(p.faint).bg(row_bg)
         };
         let label_style = if is_sel {
-            Style::new()
+            let s = Style::new()
                 .fg(p.text)
                 .bg(row_bg)
-                .add_modifier(Modifier::BOLD)
+                .add_modifier(Modifier::BOLD);
+            if transparent {
+                s.add_modifier(Modifier::UNDERLINED)
+            } else {
+                s
+            }
         } else {
             Style::new().fg(p.text).bg(row_bg)
         };
@@ -258,14 +263,26 @@ fn draw_edit_form(
 
     let label_col = 12usize;
     let val_room = usize::from(inner.width).saturating_sub(label_col + 5).max(8);
+    let transparent = p.row_focus_bg == ratatui::style::Color::Reset;
+    // 矮终端（inner.height < 所需完整行数）自动启用紧凑模式，省略空分隔行确保全部字段与错误提示可见
+    let full_need = 11 + usize::from(manual_mode) * 2;
+    let compact = usize::from(inner.height) < full_need;
+    let show_intro = usize::from(inner.height) >= if compact { 7 + usize::from(manual_mode) } else { full_need };
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut cursor_pos: Option<(u16, u16)> = None;
 
-    lines.push(Line::styled(
-        "  填入 Base URL 与 API Key 后按 Enter，自动拉取 /models 并补全上下文、思考变体与能力：",
-        theme::dim(),
-    ));
-    lines.push(Line::raw(""));
+    if show_intro {
+        lines.push(Line::styled(
+            linebreak::clip(
+                "  填入 Base URL 与 API Key 后按 Enter，自动拉取 /models 并补全上下文、思考变体与能力：",
+                inner.width.saturating_sub(1),
+            ),
+            theme::dim(),
+        ));
+        if !compact {
+            lines.push(Line::raw(""));
+        }
+    }
 
     for (idx, (label, val, placeholder)) in field_defs.iter().enumerate() {
         let is_active = !manual_mode && idx == focused;
@@ -274,26 +291,26 @@ fn draw_edit_form(
         let label_pad = " ".repeat(label_col.saturating_sub(label.width()));
 
         let (display_text, val_style) = if val.is_empty() {
-            (
-                linebreak::clip(placeholder, val_room as u16),
-                Style::new().fg(p.faint).bg(bg),
-            )
+            let mut s = Style::new().fg(p.faint).bg(bg);
+            if is_active && transparent {
+                s = s.add_modifier(Modifier::UNDERLINED);
+            }
+            (linebreak::clip(placeholder, val_room as u16), s)
         } else {
-            (
-                tail_clip(val, val_room),
-                Style::new()
-                    .fg(if idx == 1 { p.accent } else { p.text })
-                    .bg(bg)
-                    .add_modifier(if is_active {
-                        Modifier::BOLD
-                    } else {
-                        Modifier::empty()
-                    }),
-            )
+            let mut s = Style::new()
+                .fg(if idx == 1 { p.accent } else { p.text })
+                .bg(bg);
+            if is_active {
+                s = s.add_modifier(Modifier::BOLD);
+                if transparent {
+                    s = s.add_modifier(Modifier::UNDERLINED);
+                }
+            }
+            (tail_clip(val, val_room), s)
         };
 
-        let row_y = inner.y + lines.len() as u16;
-        if is_active && idx != 1 {
+        let row_y = inner.y.saturating_add(lines.len() as u16);
+        if is_active && idx != 1 && row_y < inner.bottom() {
             let cur_x = inner.x
                 + 3
                 + label_col as u16
@@ -317,42 +334,52 @@ fn draw_edit_form(
             Span::styled(display_text, val_style),
             Span::styled(trail, Style::new().bg(bg)),
         ]));
-        lines.push(Line::raw(""));
+        if !compact {
+            lines.push(Line::raw(""));
+        }
     }
 
     if manual_mode {
         let bg = p.row_focus_bg;
         let display_val = if manual_model_id.is_empty() {
-            "输入模型 ID（如 claude-sonnet-4-6 或 gpt-5）".to_string()
+            linebreak::clip("输入模型 ID（如 claude-sonnet-4-6 或 gpt-5）", val_room as u16)
         } else {
             tail_clip(manual_model_id, val_room)
         };
-        let row_y = inner.y + lines.len() as u16;
-        let cur_x = inner.x
-            + 3
-            + label_col as u16
-            + 2
-            + (if manual_model_id.is_empty() {
-                0
+        let row_y = inner.y.saturating_add(lines.len() as u16);
+        if row_y < inner.bottom() {
+            let cur_x = inner.x
+                + 3
+                + label_col as u16
+                + 2
+                + (if manual_model_id.is_empty() {
+                    0
+                } else {
+                    display_val.width() as u16
+                });
+            cursor_pos = Some((cur_x.min(inner.right().saturating_sub(1)), row_y));
+        }
+        let used_w = 3 + "手工模型 ID : ".width() + display_val.width();
+        let trail = " ".repeat(usize::from(inner.width).saturating_sub(used_w));
+        let mut m_style = Style::new()
+            .fg(if manual_model_id.is_empty() {
+                p.faint
             } else {
-                display_val.width() as u16
-            });
-        cursor_pos = Some((cur_x.min(inner.right().saturating_sub(1)), row_y));
+                p.text
+            })
+            .bg(bg);
+        if transparent {
+            m_style = m_style.add_modifier(Modifier::UNDERLINED);
+        }
         lines.push(Line::from(vec![
             Span::styled(" ▸ ", Style::new().fg(p.warn).bg(bg)),
             Span::styled("手工模型 ID : ", Style::new().fg(p.warn).bg(bg)),
-            Span::styled(
-                display_val,
-                Style::new()
-                    .fg(if manual_model_id.is_empty() {
-                        p.faint
-                    } else {
-                        p.text
-                    })
-                    .bg(bg),
-            ),
+            Span::styled(display_val, m_style),
+            Span::styled(trail, Style::new().bg(bg)),
         ]));
-        lines.push(Line::raw(""));
+        if !compact {
+            lines.push(Line::raw(""));
+        }
     }
 
     if let Some(err) = error {
@@ -363,9 +390,12 @@ fn draw_edit_form(
                 theme::error(),
             ),
         ]));
-    } else {
+    } else if lines.len() < usize::from(inner.height) {
         lines.push(Line::styled(
-            "  提示：若目标中转站关闭了 /models，可随时按 Ctrl+M 手工填写单个模型 ID 并自动补全元信息",
+            linebreak::clip(
+                "  提示：若目标中转站关闭了 /models，可随时按 Ctrl+M 手工填写单个模型 ID 并自动补全元信息",
+                inner.width.saturating_sub(1),
+            ),
             theme::faint(),
         ));
     }
@@ -404,18 +434,20 @@ fn draw_fetching(
     frame.render_widget(block, popup);
 
     let elapsed = started_at.elapsed();
-    let spin = FETCH_SPINNER[((elapsed.as_millis() / 160) as usize) % FETCH_SPINNER.len()];
     let secs = elapsed.as_secs();
+    let mut status_spans = super::motion::probe_spans(super::motion::elapsed_ms(elapsed));
+    status_spans.push(Span::raw("  "));
+    let text_budget = inner
+        .width
+        .saturating_sub((super::motion::PROBE_WIDTH as u16) + 6)
+        .max(6);
+    status_spans.push(Span::styled(
+        linebreak::clip(status_text, text_budget),
+        Style::new().fg(p.text),
+    ));
     let lines = vec![
         Line::raw(""),
-        Line::from(vec![
-            Span::styled(format!(" {spin} "), theme::accent_bold()),
-            Span::styled(
-                linebreak::clip(status_text, inner.width.saturating_sub(6)),
-                Style::new().fg(p.text),
-            ),
-        ])
-        .alignment(Alignment::Center),
+        Line::from(status_spans).alignment(Alignment::Center),
         Line::raw(""),
         Line::styled(
             linebreak::clip(
@@ -494,12 +526,14 @@ fn draw_select_models(
     ));
 
     // 2. 筛选栏
+    let transparent = p.row_focus_bg == ratatui::style::Color::Reset;
     let filter_bg = if filtering { p.row_focus_bg } else { p.panel_bg };
     let filter_y = inner.y + 1;
+    let filter_room = usize::from(inner.width.saturating_sub(10)).max(6);
     let filter_display = if filter.is_empty() && !filtering {
-        "按 / 键输入关键词筛选模型…".to_string()
+        linebreak::clip("按 / 键输入关键词筛选模型…", filter_room as u16)
     } else {
-        filter.to_string()
+        tail_clip(filter, filter_room)
     };
     let cursor_pos = filtering.then(|| {
         (
@@ -507,26 +541,31 @@ fn draw_select_models(
             filter_y,
         )
     });
+    let mut filter_text_style = Style::new()
+        .fg(if filter.is_empty() && !filtering {
+            p.faint
+        } else {
+            p.text
+        })
+        .bg(filter_bg);
+    if filtering && transparent {
+        filter_text_style = filter_text_style.add_modifier(Modifier::UNDERLINED);
+    }
+    let filter_trail = " ".repeat(
+        usize::from(inner.width).saturating_sub(8 + filter_display.width()),
+    );
     lines.push(Line::from(vec![
         Span::styled("  筛选: ", Style::new().fg(p.accent).bg(filter_bg)),
-        Span::styled(
-            linebreak::clip(&filter_display, inner.width.saturating_sub(10)),
-            Style::new()
-                .fg(if filter.is_empty() && !filtering {
-                    p.faint
-                } else {
-                    p.text
-                })
-                .bg(filter_bg),
-        ),
+        Span::styled(filter_display, filter_text_style),
+        Span::styled(filter_trail, Style::new().bg(filter_bg)),
     ]));
     lines.push(Line::styled(
         "─".repeat(usize::from(inner.width)),
         theme::faint(),
     ));
 
-    // 3. 模型勾选清单与自动补全元信息列
-    let list_rows = usize::from(inner.height.saturating_sub(4)).max(1);
+    // 3. 模型勾选清单与自动补全元信息列（头部占 3 行，剩余行全用于列表）
+    let list_rows = usize::from(inner.height.saturating_sub(3)).max(1);
     if filtered.is_empty() {
         lines.push(Line::styled("  未找到匹配模型，请清空筛选关键词", theme::faint()));
     } else {
@@ -558,7 +597,7 @@ fn draw_select_models(
             let check_style = Style::new()
                 .fg(if m.selected { p.good } else { p.faint })
                 .bg(bg);
-            let id_style = Style::new()
+            let mut id_style = Style::new()
                 .fg(if m.is_non_chat { p.faint } else { p.text })
                 .bg(bg)
                 .add_modifier(if is_sel {
@@ -566,6 +605,9 @@ fn draw_select_models(
                 } else {
                     Modifier::empty()
                 });
+            if is_sel && transparent {
+                id_style = id_style.add_modifier(Modifier::UNDERLINED);
+            }
             let badge_style = Style::new()
                 .fg(if m.reasoning { p.accent } else { p.dim })
                 .bg(bg);

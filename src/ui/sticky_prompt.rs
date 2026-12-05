@@ -57,13 +57,10 @@ fn build_more_badge_spans(
     let total = padded.width();
     let style = if hovered {
         theme::picked_bar()
+    } else if on_sticky_bar {
+        theme::accent_bold().bg(p.row_focus_bg)
     } else {
-        let chip_bg = if on_sticky_bar {
-            p.row_focus_bg
-        } else {
-            p.surface
-        };
-        theme::picked().bg(chip_bg)
+        theme::picked().bg(p.surface)
     };
     (vec![Span::styled(padded, style)], total)
 }

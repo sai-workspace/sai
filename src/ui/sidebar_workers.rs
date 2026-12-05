@@ -18,7 +18,7 @@ use crate::ui::rows::ToolLabelStyle;
 /// - `session_marks`: `(行索引, slot_key)` 点击热区集合（复用会话切换通道）
 /// - `workers`: 排序后的 Worker 快照列表（待审与报错已置顶）
 /// - `w`: 侧边栏内容区列宽
-/// - `spinner`: 当前帧的旋转指示符
+/// - `bg_cell`: 当前帧的 Ember 后台慢呼吸指示单元格
 /// - `tool_labels`: 工具与界面语义语言风格
 /// - `hover`: 当前鼠标悬停目标
 /// - `hover_bg`: 悬停底色
@@ -28,7 +28,7 @@ pub(super) fn append_workers_section(
     session_marks: &mut Vec<(usize, String)>,
     workers: &[SidebarWorkerItem],
     w: u16,
-    spinner: &str,
+    bg_cell: crate::ui::motion::MotionCell,
     tool_labels: ToolLabelStyle,
     hover: &HoverTarget,
     hover_bg: Color,
@@ -162,13 +162,8 @@ pub(super) fn append_workers_section(
                     theme::warn().add_modifier(Modifier::BOLD).patch(row_bg),
                 ),
                 SessionLiveStatus::Running => (
-                    match spinner {
-                        "◐" => "◐ ",
-                        "◓" => "◓ ",
-                        "◑" => "◑ ",
-                        _ => "◒ ",
-                    },
-                    theme::accent().add_modifier(Modifier::BOLD).patch(row_bg),
+                    if bg_cell.glyph == "•" { "• " } else { "∙ " },
+                    bg_cell.style.add_modifier(Modifier::BOLD).patch(row_bg),
                     tool_labels.sidebar_status_tag("running", elapsed_ref),
                     theme::accent().patch(row_bg),
                 ),

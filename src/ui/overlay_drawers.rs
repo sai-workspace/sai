@@ -1,4 +1,4 @@
-//! 输入框上方补全悬浮菜单与权限审批抽屉渲染模块。
+//! 输入框上方悬浮补全菜单渲染模块。
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -7,15 +7,12 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
-use crate::acp::PermissionRequest;
 use crate::completion::{CompletionKind, CompletionMenu};
 use crate::linebreak;
 use crate::theme;
 
 use super::HoverTarget;
-use super::overlay_hits::{
-    CompletionHits, OverlayFooterAction, PermissionHits, build_right_hint_line,
-};
+use super::overlay_hits::{CompletionHits, OverlayFooterAction, build_right_hint_line};
 
 /// 绘制输入框上方的统一悬浮补全菜单（支持 `/` 命令、`#` Skills 与 `@` 工作区文件），并返回鼠标命中热区。
 ///
@@ -55,10 +52,21 @@ pub fn draw_completion_menu(
 
     let (title, accept_label) = match menu.kind {
         CompletionKind::Command => (format!(" 命令 ({}) ", suggestions.len()), "Enter 执行"),
-        CompletionKind::Skill => (format!(" Skills ({}) ", suggestions.len()), "Enter 插入"),
+        CompletionKind::Skill => {
+            let builtin_cnt = suggestions.iter().filter(|i| i.accent_primary).count();
+            let ext_cnt = suggestions.len().saturating_sub(builtin_cnt);
+            let title = if builtin_cnt > 0 && ext_cnt > 0 {
+                format!(" Skills (sai内置 {builtin_cnt} · 外部 {ext_cnt}) ")
+            } else if builtin_cnt > 0 {
+                format!(" Skills (sai内置 {builtin_cnt}) ")
+            } else {
+                format!(" Skills ({ext_cnt}) ")
+            };
+            (title, "Enter 插入")
+        }
         CompletionKind::File => (format!(" 工作区文件 ({}) ", suggestions.len()), "Enter 插入"),
     };
-    let narrow_hdr = usize::from(area.width) < title.width() + 34;
+    let narrow_hdr = usize::from(area.width) < title.width() + 42;
     let hint_segs: &[(&str, Option<OverlayFooterAction>)] = if narrow_hdr {
         &[
             ("Enter", Some(OverlayFooterAction::AcceptCompletion)),
@@ -116,13 +124,17 @@ pub fn draw_completion_menu(
         let clipped_label = linebreak::clip(&item.label, label_cap);
         let label_w = clipped_label.width().max(16);
         let pad_after_label = label_w.saturating_sub(clipped_label.width());
-        let desc_room = max_w.saturating_sub(label_w + 4);
+        let badge_w = item.badge.map_or(0, |b| b.width() + 1);
+        let desc_room = max_w.saturating_sub(label_w + 4 + badge_w);
         let desc = linebreak::clip(&item.description, desc_room as u16);
+        let badge_prefix = item
+            .badge
+            .map(|b| format!("{b} "))
+            .unwrap_or_default();
         let row_text = format!(
-            " {}{}  {}",
+            " {}{}  {badge_prefix}{desc}",
             clipped_label,
             " ".repeat(pad_after_label),
-            desc
         );
 
         if is_sel {
@@ -134,8 +146,7 @@ pub fn draw_completion_menu(
         } else {
             let label_style = match menu.kind {
                 CompletionKind::File => theme::md_url(),
-                CompletionKind::Skill => theme::picked(),
-                CompletionKind::Command => {
+                CompletionKind::Skill | CompletionKind::Command => {
                     if item.accent_primary {
                         theme::accent()
                     } else {
@@ -143,161 +154,22 @@ pub fn draw_completion_menu(
                     }
                 }
             };
-            lines.push(Line::from(vec![
+            let mut spans = vec![
                 Span::raw(" "),
                 Span::styled(clipped_label, label_style),
                 Span::raw(" ".repeat(pad_after_label + 2)),
-                Span::styled(desc, theme::dim()),
-            ]));
-        }
-    }
-    frame.render_widget(Paragraph::new(lines), inner);
-    hits
-}
-
-/// 绘制底部权限审批抽屉，并返回各权限选项行的鼠标命中热区。
-///
-/// 参数:
-/// - `frame`: 当前渲染帧
-/// - `area`: 抽屉外框区域
-/// - `req`: 服务端发起的权限请求
-/// - `selected`: 当前高亮选项索引
-///
-/// 返回:
-/// - 抽屉外框与各可见选项行的鼠标热区
-pub fn draw_permission_drawer(
-    frame: &mut Frame,
-    area: Rect,
-    req: &PermissionRequest,
-    selected: usize,
-    hover: &HoverTarget,
-) -> PermissionHits {
-    let mut hits = PermissionHits {
-        area,
-        options: Vec::with_capacity(req.options.len()),
-        footer_actions: Vec::new(),
-    };
-    let p = theme::palette();
-    frame.render_widget(Clear, area);
-    let bottom_y = area.bottom().saturating_sub(1);
-    let (hint_line, footer_actions) = build_right_hint_line(
-        area,
-        bottom_y,
-        &[
-            ("↑↓/点击 选择 · ", None),
-            ("Enter 确认", Some(OverlayFooterAction::Confirm)),
-            (" · ", None),
-            ("Esc 拒绝", Some(OverlayFooterAction::Close)),
-        ],
-        hover,
-    );
-    hits.footer_actions = footer_actions;
-    let mut block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(theme::warn())
-        .title_top(Line::styled(
-            " △ 权限确认 ",
-            theme::warn().add_modifier(ratatui::style::Modifier::BOLD),
-        ))
-        .title_bottom(hint_line)
-        .style(Style::new().bg(p.panel_bg).fg(p.text));
-    if req.options.len() > 3 {
-        block = block.title_top(
-            Line::styled(
-                format!(" {}/{} ", selected.min(req.options.len().saturating_sub(1)) + 1, req.options.len()),
-                theme::dim(),
-            )
-            .right_aligned(),
-        );
-    }
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-
-    let mut lines = Vec::new();
-    lines.push(Line::from(vec![
-        Span::styled("工具: ", theme::dim()),
-        Span::styled(
-            linebreak::clip(&req.title, inner.width.saturating_sub(6)),
-            theme::accent_bold(),
-        ),
-    ]));
-
-    if let Some(raw) = &req.raw_input {
-        if let Some(cmd) = raw["CommandLine"]
-            .as_str()
-            .or_else(|| raw["command"].as_str())
-        {
-            let one_line = cmd.replace('\n', " ");
-            let clipped = linebreak::clip(&one_line, inner.width.saturating_sub(2));
-            let mut spans = vec![Span::styled("$ ", theme::picked())];
-            for piece in crate::markdown::code::highlight_shell_line(&clipped, None) {
-                spans.push(Span::styled(piece.text, piece.style));
+            ];
+            if let Some(badge) = item.badge {
+                let badge_style = if item.accent_primary {
+                    theme::accent_bold()
+                } else {
+                    theme::faint()
+                };
+                spans.push(Span::styled(badge, badge_style));
+                spans.push(Span::raw(" "));
             }
+            spans.push(Span::styled(desc, theme::dim()));
             lines.push(Line::from(spans));
-        } else {
-            let preview = raw["Path"]
-                .as_str()
-                .or_else(|| raw["path"].as_str())
-                .map(String::from)
-                .unwrap_or_else(|| raw.to_string());
-            lines.push(Line::styled(
-                linebreak::clip(&preview.replace('\n', " "), inner.width),
-                theme::md_code(),
-            ));
-        }
-    }
-    if usize::from(inner.height) > lines.len() + 1 {
-        lines.push(Line::default());
-    }
-
-    let max_w = usize::from(inner.width);
-    let header_rows = lines.len();
-    let avail_opt_rows = usize::from(inner.height).saturating_sub(header_rows);
-    let opt_start = if avail_opt_rows > 0 && selected >= avail_opt_rows {
-        selected + 1 - avail_opt_rows
-    } else {
-        0
-    };
-    for (idx, opt) in req
-        .options
-        .iter()
-        .enumerate()
-        .skip(opt_start)
-        .take(avail_opt_rows)
-    {
-        let row_offset = lines.len();
-        hits.options.push((
-            Rect::new(inner.x, inner.y + row_offset as u16, inner.width, 1),
-            idx,
-        ));
-        let is_sel = idx == selected;
-        let (sem_sym, sem_style) = if opt.kind.contains("reject") {
-            ("✕", theme::error())
-        } else if opt.kind.contains("allow") {
-            ("✓", theme::good())
-        } else {
-            ("•", theme::text())
-        };
-        let lead_mark = if is_sel { "▸" } else { " " };
-        let raw_label = format!("{lead_mark} {sem_sym} [{}] {}", idx + 1, opt.name);
-        let label = linebreak::clip(&raw_label, inner.width);
-        if is_sel {
-            // 选中态保留允许/拒绝语义色与非色差符号，防止误批准高危操作
-            let sel_style = if p.row_focus_bg == ratatui::style::Color::Reset {
-                sem_style.add_modifier(ratatui::style::Modifier::BOLD | ratatui::style::Modifier::UNDERLINED)
-            } else {
-                sem_style
-                    .bg(p.row_focus_bg)
-                    .add_modifier(ratatui::style::Modifier::BOLD)
-            };
-            let pad = max_w.saturating_sub(label.width());
-            lines.push(Line::styled(
-                format!("{label}{}", " ".repeat(pad)),
-                sel_style,
-            ));
-        } else {
-            lines.push(Line::styled(label, sem_style));
         }
     }
     frame.render_widget(Paragraph::new(lines), inner);

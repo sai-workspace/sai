@@ -13,7 +13,8 @@ use crate::transcript::short_id;
 pub use super::format::{
     format_relative_time, parse_timestamp_secs, same_directory, shorten_path_left,
 };
-pub use super::overlay_drawers::{draw_completion_menu, draw_permission_drawer};
+pub use super::overlay_drawers::draw_completion_menu;
+pub use super::permission_drawer::{draw_permission_drawer, permission_drawer_height};
 use super::HoverTarget;
 use super::overlay_hits::{OverlayFooterAction, PickerHits, build_right_hint_line};
 
@@ -185,7 +186,7 @@ pub fn draw_picker(
     area: Rect,
     picker: &PickerState,
     hover: &HoverTarget,
-) -> PickerHits {
+) -> (PickerHits, Option<(u16, u16)>) {
     if picker.kind == PickerKind::Resume {
         return draw_resume_picker(frame, area, picker, hover);
     }
@@ -257,7 +258,7 @@ pub fn draw_picker(
     frame.render_widget(block, popup);
 
     if inner.height < 2 {
-        return hits;
+        return (hits, None);
     }
 
     // 搜索栏（Help / Status / Queue / ToolLabels / Wechat 不需要搜索栏）
@@ -271,7 +272,10 @@ pub fn draw_picker(
             | PickerKind::TodosDisplay
             | PickerKind::Wechat
     );
+    let mut cursor_pos = None;
     let list_area = if !no_search {
+        let query_budget = inner.width.saturating_sub(4).max(1);
+        let visible_query = crate::ui::format::shorten_path_left(&picker.query, query_budget);
         let search_line = if picker.query.is_empty() {
             Line::from(vec![
                 Span::styled(" ❯ ", theme::accent()),
@@ -280,21 +284,21 @@ pub fn draw_picker(
         } else {
             Line::from(vec![
                 Span::styled(" ❯ ", theme::accent()),
-                Span::styled(picker.query.clone(), theme::text()),
+                Span::styled(visible_query.clone(), theme::text()),
             ])
         };
         frame.render_widget(
             Paragraph::new(search_line),
             Rect::new(inner.x, inner.y, inner.width, 1),
         );
-        // 带搜索输入栏的模态选择器主动绘制硬件光标，提供明确输入焦点反馈
-        let q_w = u16::try_from(picker.query.width()).unwrap_or(0);
+        // 带搜索输入栏的模态选择器回传硬件光标，由统一模态栈写入并供图片清理后归位
+        let q_w = u16::try_from(visible_query.width()).unwrap_or(0);
         let cx = inner
             .x
             .saturating_add(3)
             .saturating_add(q_w)
             .min(inner.right().saturating_sub(1));
-        frame.set_cursor_position((cx, inner.y));
+        cursor_pos = Some((cx, inner.y));
         frame.render_widget(
             Paragraph::new(Line::styled(
                 "─".repeat(usize::from(inner.width)),
@@ -314,7 +318,7 @@ pub fn draw_picker(
 
     let visible = usize::from(list_area.height);
     if visible == 0 {
-        return hits;
+        return (hits, cursor_pos);
     }
     let sel = picker.selected.min(filtered.len().saturating_sub(1));
     let start = if sel >= visible { sel + 1 - visible } else { 0 };
@@ -421,7 +425,7 @@ pub fn draw_picker(
         }
     }
     frame.render_widget(Paragraph::new(lines), list_area);
-    hits
+    (hits, cursor_pos)
 }
 
 /// 专属 `/resume` 会话恢复面板：双行结构化卡片、当前目录/全部范围 Tab 切换、最近时间右对齐、路径尾部保留。
@@ -430,7 +434,7 @@ fn draw_resume_picker(
     area: Rect,
     picker: &PickerState,
     hover: &HoverTarget,
-) -> PickerHits {
+) -> (PickerHits, Option<(u16, u16)>) {
     let max_w = area.width.max(1);
     let w = area.width.saturating_sub(4).clamp(46.min(max_w), 96.min(max_w));
     let filtered = picker.filtered();
@@ -489,7 +493,7 @@ fn draw_resume_picker(
     frame.render_widget(block, popup);
 
     if inner.height < 5 || inner.width < 20 {
-        return hits;
+        return (hits, None);
     }
 
     // 1. 顶部范围标签栏：当前目录 vs 全部会话（支持鼠标单击切换范围）
@@ -547,6 +551,8 @@ fn draw_resume_picker(
     );
 
     // 2. 搜索栏
+    let query_budget = inner.width.saturating_sub(4).max(1);
+    let visible_query = shorten_path_left(&picker.query, query_budget);
     let search_line = if picker.query.is_empty() {
         Line::from(vec![
             Span::styled(" ❯ ", theme::accent()),
@@ -555,20 +561,20 @@ fn draw_resume_picker(
     } else {
         Line::from(vec![
             Span::styled(" ❯ ", theme::accent()),
-            Span::styled(picker.query.clone(), theme::text()),
+            Span::styled(visible_query.clone(), theme::text()),
         ])
     };
     frame.render_widget(
         Paragraph::new(search_line),
         Rect::new(inner.x, inner.y + 1, inner.width, 1),
     );
-    let q_w = u16::try_from(picker.query.width()).unwrap_or(0);
+    let q_w = u16::try_from(visible_query.width()).unwrap_or(0);
     let cx = inner
         .x
         .saturating_add(3)
         .saturating_add(q_w)
         .min(inner.right().saturating_sub(1));
-    frame.set_cursor_position((cx, inner.y + 1));
+    let cursor_pos = Some((cx, inner.y + 1));
 
     // 3. 分隔线
     frame.render_widget(
@@ -588,7 +594,7 @@ fn draw_resume_picker(
     );
     let visible_cards = usize::from(list_area.height) / 2;
     if visible_cards == 0 {
-        return hits;
+        return (hits, cursor_pos);
     }
 
     let mut lines: Vec<Line<'static>> = Vec::new();
@@ -606,7 +612,7 @@ fn draw_resume_picker(
             theme::dim(),
         ));
         frame.render_widget(Paragraph::new(lines), list_area);
-        return hits;
+        return (hits, cursor_pos);
     }
 
     let start = if sel >= visible_cards {
@@ -716,5 +722,5 @@ fn draw_resume_picker(
     }
 
     frame.render_widget(Paragraph::new(lines), list_area);
-    hits
+    (hits, cursor_pos)
 }

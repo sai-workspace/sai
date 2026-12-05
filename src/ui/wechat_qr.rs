@@ -18,7 +18,9 @@ use crate::wechat::login::WechatLoginPhase;
 /// - `frame`: ratatui 渲染帧
 /// - `full`: 终端完整区域
 /// - `overlay`: 当前微信扫码登录浮层状态
-pub fn draw(frame: &mut Frame, full: Rect, overlay: &WechatLoginOverlay) {
+/// 返回:
+/// - 处于验证码输入态且光标落在可见区内时返回硬件光标坐标 `(col, row)`
+pub fn draw(frame: &mut Frame, full: Rect, overlay: &WechatLoginOverlay) -> Option<(u16, u16)> {
     let p = theme::palette();
     let qr_w = overlay
         .qr_lines
@@ -77,7 +79,7 @@ pub fn draw(frame: &mut Frame, full: Rect, overlay: &WechatLoginOverlay) {
     frame.render_widget(block, popup);
 
     if inner.height < 3 || inner.width < 12 {
-        return;
+        return None;
     }
 
     // 2. 组装二维码矩阵（强制白底黑块保证所有深浅色终端均可扫码）与状态说明
@@ -90,9 +92,11 @@ pub fn draw(frame: &mut Frame, full: Rect, overlay: &WechatLoginOverlay) {
             3
         },
     ));
+    let mut visual_rows: usize = 0;
 
     if overlay.qr_lines.is_empty() {
         lines.push(Line::raw(""));
+        visual_rows += 1;
         lines.push(
             Line::from(Span::styled(
                 linebreak::clip(&overlay.message, inner.width.saturating_sub(2)),
@@ -100,23 +104,29 @@ pub fn draw(frame: &mut Frame, full: Rect, overlay: &WechatLoginOverlay) {
             ))
             .alignment(Alignment::Center),
         );
+        visual_rows += 1;
     } else {
         let too_small = overlay.qr_lines.len() > max_qr_rows || qr_w > inner.width;
         if too_small {
+            let warn_msg = "终端窗口尺寸不足以完整展示二维码，请放大窗口或按 C 复制链接 / 运行 sai wechat login";
+            let wrapped_rows = warn_msg
+                .width()
+                .div_ceil(usize::from(inner.width.max(1)))
+                .max(1);
             lines.push(Line::raw(""));
+            visual_rows += 1;
             lines.push(
-                Line::from(Span::styled(
-                    "终端窗口尺寸不足以完整展示二维码，请放大窗口或按 C 复制链接 / 运行 agy-tui wechat login",
-                    theme::warn(),
-                ))
-                .alignment(Alignment::Center),
+                Line::from(Span::styled(warn_msg, theme::warn())).alignment(Alignment::Center),
             );
+            visual_rows += wrapped_rows;
         } else {
             for row in &overlay.qr_lines {
                 lines.push(Line::from(Span::styled(row.clone(), qr_style)).alignment(Alignment::Center));
+                visual_rows += 1;
             }
         }
         lines.push(Line::raw(""));
+        visual_rows += 1;
         lines.push(
             Line::from(Span::styled(
                 linebreak::clip(&overlay.message, inner.width.saturating_sub(2)),
@@ -124,20 +134,23 @@ pub fn draw(frame: &mut Frame, full: Rect, overlay: &WechatLoginOverlay) {
             ))
             .alignment(Alignment::Center),
         );
+        visual_rows += 1;
     }
 
-    if !overlay.qr_url.is_empty() && lines.len() < usize::from(inner.height) {
+    if !overlay.qr_url.is_empty() && visual_rows < usize::from(inner.height) {
         let clipped_url = linebreak::clip(&overlay.qr_url, inner.width.saturating_sub(2));
         lines.push(Line::from(Span::styled(clipped_url, theme::faint())).alignment(Alignment::Center));
+        visual_rows += 1;
     }
 
-    // 3. 若微信触发安全验证码，展示单行验证码输入槽并定位硬件光标
+    // 3. 若微信触发安全验证码，按实际折行后的视觉行数定位单行验证码输入槽并校验边界
     let mut verify_cursor: Option<(u16, u16)> = None;
     if overlay.phase == WechatLoginPhase::NeedVerifyCode
-        && lines.len() + 1 < usize::from(inner.height)
+        && visual_rows + 1 < usize::from(inner.height)
     {
         lines.push(Line::raw(""));
-        let input_row = lines.len() as u16;
+        let input_row = (visual_rows + 1) as u16;
+        let cy = inner.y.saturating_add(input_row);
         let input_text = if overlay.verify_input.is_empty() {
             "请直接输入手机收到的验证码…".to_string()
         } else {
@@ -159,7 +172,9 @@ pub fn draw(frame: &mut Frame, full: Rect, overlay: &WechatLoginOverlay) {
         let cx = line_x
             .saturating_add(cur_offset as u16)
             .min(inner.right().saturating_sub(1));
-        verify_cursor = Some((cx, inner.y.saturating_add(input_row)));
+        if cy < inner.bottom() {
+            verify_cursor = Some((cx, cy));
+        }
         lines.push(
             Line::from(vec![
                 Span::styled(prefix, theme::accent_bold()),
@@ -173,9 +188,7 @@ pub fn draw(frame: &mut Frame, full: Rect, overlay: &WechatLoginOverlay) {
         Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }),
         inner,
     );
-    if let Some(pos) = verify_cursor {
-        frame.set_cursor_position(pos);
-    }
+    verify_cursor
 }
 
 fn phase_badge(phase: WechatLoginPhase) -> &'static str {

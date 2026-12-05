@@ -163,10 +163,14 @@ pub fn draw(
                 );
                 y_cur += 1;
             }
-            for (idx, act) in actions.iter().enumerate() {
-                if y_cur >= inner.bottom() {
-                    break;
-                }
+            let avail_rows = usize::from(inner.bottom().saturating_sub(y_cur));
+            let sel_idx = (*selected).min(actions.len().saturating_sub(1));
+            let start = if avail_rows > 0 && sel_idx >= avail_rows {
+                sel_idx + 1 - avail_rows
+            } else {
+                0
+            };
+            for (idx, act) in actions.iter().enumerate().skip(start).take(avail_rows) {
                 let row = Rect::new(inner.x, y_cur, inner.width, 1);
                 hits.items.push((row, idx));
                 let is_sel = idx == *selected;
@@ -278,10 +282,12 @@ pub fn draw(
             }
 
             // 字段 1：可选 Token 预算
+            let mut last_field_y = f0_val.y;
             let f1_y = inner.y + 3;
             if f1_y + 1 < inner.bottom() {
                 let f1_hdr = Rect::new(inner.x, f1_y, inner.width, 1);
                 let f1_val = Rect::new(inner.x, f1_y + 1, inner.width, 1);
+                last_field_y = f1_val.y;
                 hits.items.push((Rect::new(inner.x, f1_y, inner.width, 2), 1));
                 frame.render_widget(
                     Paragraph::new(Line::styled(
@@ -301,7 +307,7 @@ pub fn draw(
                 let bud_shown = if budget.is_empty() {
                     "不限（留空）".to_string()
                 } else {
-                    budget.clone()
+                    tail_clip(budget, inner.width.saturating_sub(5))
                 };
                 frame.render_widget(
                     Paragraph::new(Line::from(vec![
@@ -314,7 +320,7 @@ pub fn draw(
                             },
                         ),
                         Span::styled(
-                            bud_shown,
+                            bud_shown.clone(),
                             if budget.is_empty() {
                                 theme::faint()
                             } else {
@@ -325,32 +331,39 @@ pub fn draw(
                     f1_val,
                 );
                 if *focused == 1 {
+                    let bw = if budget.is_empty() {
+                        0
+                    } else {
+                        bud_shown.width()
+                    };
                     let cx = inner
                         .x
                         .saturating_add(3)
-                        .saturating_add(u16::try_from(budget.width()).unwrap_or(0))
+                        .saturating_add(u16::try_from(bw).unwrap_or(0))
                         .min(inner.right().saturating_sub(1));
                     cursor_pos = Some((cx, f1_val.y));
                 }
             }
 
-            // 底部校验错误或引导提示
+            // 底部校验错误或引导提示（矮终端下确保不覆写最后一个输入字段）
             let status_y = inner.bottom().saturating_sub(1);
-            let (msg, style) = if let Some(err) = error {
-                (format!(" ✕ {err}"), theme::error())
-            } else {
-                (
-                    " 提示：开启后将在每轮空闲自动推进，需逐项验证后才标记完成".into(),
-                    theme::faint(),
-                )
-            };
-            frame.render_widget(
-                Paragraph::new(Line::styled(
-                    linebreak::clip(&msg, inner.width.saturating_sub(1)),
-                    style,
-                )),
-                Rect::new(inner.x, status_y, inner.width, 1),
-            );
+            if status_y > last_field_y {
+                let (msg, style) = if let Some(err) = error {
+                    (format!(" ✕ {err}"), theme::error())
+                } else {
+                    (
+                        " 提示：开启后将在每轮空闲自动推进，需逐项验证后才标记完成".into(),
+                        theme::faint(),
+                    )
+                };
+                frame.render_widget(
+                    Paragraph::new(Line::styled(
+                        linebreak::clip(&msg, inner.width.saturating_sub(1)),
+                        style,
+                    )),
+                    Rect::new(inner.x, status_y, inner.width, 1),
+                );
+            }
         }
     }
 
@@ -359,25 +372,25 @@ pub fn draw(
 
 fn render_select_row(label: &str, width: u16, selected: bool) -> Line<'static> {
     let p = theme::palette();
-    let marker = if selected { " ❯ " } else { "   " };
+    let marker = if selected { " ▸ " } else { "   " };
     let clipped = linebreak::clip(label, width.saturating_sub(4));
     let pad = " ".repeat(usize::from(width).saturating_sub(marker.width() + clipped.width()));
     if selected {
+        let bg = p.row_focus_bg;
+        let transparent = bg == ratatui::style::Color::Reset;
+        let mut text_style = Style::new().fg(p.text).bg(bg).add_modifier(Modifier::BOLD);
+        if transparent {
+            text_style = text_style.add_modifier(Modifier::UNDERLINED);
+        }
         Line::from(vec![
             Span::styled(
                 marker,
                 Style::new()
                     .fg(p.accent)
-                    .bg(p.surface)
+                    .bg(bg)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(
-                format!("{clipped}{pad}"),
-                Style::new()
-                    .fg(p.text)
-                    .bg(p.surface)
-                    .add_modifier(Modifier::BOLD),
-            ),
+            Span::styled(format!("{clipped}{pad}"), text_style),
         ])
     } else {
         Line::from(vec![
