@@ -6,7 +6,8 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-const APP_DIR_NAME: &str = "agy-tui";
+const APP_DIR_NAME: &str = "sai-agent";
+const LEGACY_AGY_TUI_DIR_NAME: &str = "agy-tui";
 const LEGACY_APP_DIR_NAME: &str = "litemiyu-acp";
 
 /// 返回用户偏好配置文件路径。
@@ -50,10 +51,13 @@ pub fn wechat_inbound_dir() -> PathBuf {
 /// 按优先级返回旧版配置文件候选路径（仅用于首次升级时的只读兼容迁移，不再写入）。
 ///
 /// 返回:
-/// - 依次包含旧版独立目录 `litemiyu-acp/prefs.json` 与早期 `~/.gemini/litemiyu-acp.json`
+/// - 依次包含旧版 `agy-tui/prefs.json`、`litemiyu-acp/prefs.json` 与 `~/.gemini/litemiyu-acp.json`
 pub fn legacy_prefs_paths() -> Vec<PathBuf> {
     let mut paths = Vec::new();
-    // 1. 优先检查更名之前的独立配置目录 litemiyu-acp/prefs.json
+    // 1. 优先检查更名之前的 agy-tui/prefs.json 与 litemiyu-acp/prefs.json
+    if let Some(dir) = config_dir_for(LEGACY_AGY_TUI_DIR_NAME) {
+        paths.push(dir.join("prefs.json"));
+    }
     if let Some(dir) = config_dir_for(LEGACY_APP_DIR_NAME) {
         paths.push(dir.join("prefs.json"));
     }
@@ -120,6 +124,41 @@ pub fn rendered_media_dir() -> PathBuf {
     cache_dir()
         .map(|d| d.join("rendered"))
         .unwrap_or_else(|| std::env::temp_dir().join(APP_DIR_NAME).join("rendered"))
+}
+
+/// 返回内置内核供应商与模型配置文件路径（`models.json`）。
+///
+/// 返回:
+/// - Unix: `$XDG_CONFIG_HOME/agy-tui/models.json` 或 `~/.config/agy-tui/models.json`
+/// - Windows: `%APPDATA%\agy-tui\models.json`
+pub fn kernel_models_path() -> Option<PathBuf> {
+    config_dir().map(|d| d.join("models.json"))
+}
+
+/// 返回内置内核树状 JSONL 会话落盘根目录。
+///
+/// 返回:
+/// - Unix: `$XDG_CONFIG_HOME/agy-tui/sessions` 或 `~/.config/agy-tui/sessions`
+/// - Windows: `%APPDATA%\agy-tui\sessions`（回退系统临时目录）
+pub fn kernel_sessions_dir() -> PathBuf {
+    config_dir()
+        .map(|d| d.join("sessions"))
+        .unwrap_or_else(|| std::env::temp_dir().join(APP_DIR_NAME).join("sessions"))
+}
+
+/// 返回内置内核工具长输出落盘临时目录（命令或文件超长截断时写入完整日志）。
+///
+/// 返回:
+/// - Unix: `$XDG_CACHE_HOME/agy-tui/tool-outputs` 或 `~/.cache/agy-tui/tool-outputs`
+/// - Windows: `%LOCALAPPDATA%\agy-tui\tool-outputs`（回退系统临时目录）
+pub fn kernel_tool_output_dir() -> PathBuf {
+    cache_dir()
+        .map(|d| d.join("tool-outputs"))
+        .unwrap_or_else(|| {
+            std::env::temp_dir()
+                .join(APP_DIR_NAME)
+                .join("tool-outputs")
+        })
 }
 
 /// 折叠用户主目录前缀为 `~`（仅匹配完整路径边界，避免误替换相似前缀）。
@@ -375,7 +414,7 @@ fn cache_dir() -> Option<PathBuf> {
     )
 }
 
-fn home_dir() -> Option<PathBuf> {
+pub(crate) fn home_dir() -> Option<PathBuf> {
     std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
         .filter(|s| !s.is_empty())
@@ -434,10 +473,10 @@ mod tests {
     fn resolves_xdg_and_default_unix_paths_without_gemini_dir() {
         let home = Some(PathBuf::from("/home/tester"));
         let xdg_cfg = resolve_config_dir(false, None, Some(OsString::from("/etc/xdg-user")), home.clone());
-        assert_eq!(xdg_cfg, Some(PathBuf::from("/etc/xdg-user/agy-tui")));
+        assert_eq!(xdg_cfg, Some(PathBuf::from("/etc/xdg-user/sai-agent")));
 
         let def_cfg = resolve_config_dir(false, None, None, home.clone());
-        assert_eq!(def_cfg, Some(PathBuf::from("/home/tester/.config/agy-tui")));
+        assert_eq!(def_cfg, Some(PathBuf::from("/home/tester/.config/sai-agent")));
 
         let legacy_cfg = resolve_config_dir_for(
             false,
@@ -449,10 +488,10 @@ mod tests {
         assert_eq!(legacy_cfg, Some(PathBuf::from("/etc/xdg-user/litemiyu-acp")));
 
         let xdg_cache = resolve_cache_dir(false, None, Some(OsString::from("/tmp/cache")), home.clone());
-        assert_eq!(xdg_cache, Some(PathBuf::from("/tmp/cache/agy-tui")));
+        assert_eq!(xdg_cache, Some(PathBuf::from("/tmp/cache/sai-agent")));
 
         let def_cache = resolve_cache_dir(false, None, None, home);
-        assert_eq!(def_cache, Some(PathBuf::from("/home/tester/.cache/agy-tui")));
+        assert_eq!(def_cache, Some(PathBuf::from("/home/tester/.cache/sai-agent")));
     }
 
     #[test]
@@ -466,7 +505,7 @@ mod tests {
         );
         assert_eq!(
             cfg,
-            Some(PathBuf::from(r"C:\Users\tester\AppData\Roaming").join("agy-tui"))
+            Some(PathBuf::from(r"C:\Users\tester\AppData\Roaming").join("sai-agent"))
         );
 
         let cache = resolve_cache_dir(
@@ -477,7 +516,7 @@ mod tests {
         );
         assert_eq!(
             cache,
-            Some(PathBuf::from(r"C:\Users\tester\AppData\Local").join("agy-tui"))
+            Some(PathBuf::from(r"C:\Users\tester\AppData\Local").join("sai-agent"))
         );
     }
 

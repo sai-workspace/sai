@@ -1,0 +1,387 @@
+//! 【内置内核】【Google Gemini 线协议】支持 `streamGenerateContent?alt=sse` 流式正文、
+//! 思考片段（`thought: true` 与 `thoughtSignature`）、函数调用与多模态图片输入。
+
+use serde_json::{Value, json};
+use tokio::sync::{mpsc, watch};
+
+use super::retry::{RetryPolicy, RetryResponse, send_with_retry};
+use super::sse::{SseEvent, SseReadOutcome, read_sse_stream};
+use super::{
+    AssistantMessage, ContentBlock, LlmContext, LlmMessage, LlmUsage, ModelSpec, StopReason,
+    StreamDelta, StreamOptions, ThinkingLevel,
+};
+
+/// Google Gemini 流式 SSE 累积器。
+#[derive(Default)]
+pub struct GeminiAccumulator {
+    text: String,
+    thinking: String,
+    thinking_signature: Option<String>,
+    tool_calls: Vec<(String, String, Value)>,
+    call_seq: usize,
+    stop_reason: StopReason,
+    usage: LlmUsage,
+    error_message: Option<String>,
+}
+
+impl GeminiAccumulator {
+    /// 消费单条 Gemini SSE 候选块并同步推送流式增量。
+    ///
+    /// 参数:
+    /// - `ev`: 单条 SSE 事件
+    /// - `delta_tx`: 可选实时增量通道
+    ///
+    /// 返回:
+    /// - 返回 `false` 表示遇到错误终止
+    pub fn apply_event(
+        &mut self,
+        ev: &SseEvent,
+        delta_tx: Option<&mpsc::UnboundedSender<StreamDelta>>,
+    ) -> bool {
+        let Ok(payload) = serde_json::from_str::<Value>(ev.data.trim()) else {
+            return true;
+        };
+        if let Some(err) = payload.get("error") {
+            let msg = err["message"]
+                .as_str()
+                .unwrap_or("Gemini 接口返回错误")
+                .to_string();
+            self.error_message = Some(msg);
+            self.stop_reason = StopReason::Error;
+            return false;
+        }
+        if let Some(u) = payload.get("usageMetadata") {
+            let prompt = u["promptTokenCount"].as_u64().unwrap_or(0);
+            let cached = u["cachedContentTokenCount"].as_u64().unwrap_or(0);
+            let candidates = u["candidatesTokenCount"].as_u64().unwrap_or(0);
+            let thought = u["thoughtsTokenCount"].as_u64().unwrap_or(0);
+            self.usage.input = prompt.saturating_sub(cached);
+            self.usage.cache_read = cached;
+            self.usage.output = candidates.saturating_add(thought);
+            self.usage.thought = thought;
+            self.usage.total_tokens = u["totalTokenCount"]
+                .as_u64()
+                .unwrap_or_else(|| prompt.saturating_add(candidates).saturating_add(thought));
+        }
+
+        let Some(candidate) = payload
+            .get("candidates")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+        else {
+            return true;
+        };
+
+        if let Some(reason) = candidate["finishReason"].as_str() {
+            self.stop_reason = match reason {
+                "MAX_TOKENS" => StopReason::Length,
+                "SAFETY" | "RECITATION" | "PROHIBITED_CONTENT" => StopReason::Error,
+                _ => StopReason::Stop,
+            };
+        }
+
+        if let Some(parts) = candidate
+            .pointer("/content/parts")
+            .and_then(Value::as_array)
+        {
+            for part in parts {
+                if let Some(sig) = part["thoughtSignature"].as_str()
+                    && !sig.is_empty()
+                {
+                    self.thinking_signature = Some(sig.to_string());
+                }
+                let is_thought = part["thought"].as_bool().unwrap_or(false);
+                if let Some(text) = part["text"].as_str()
+                    && !text.is_empty()
+                {
+                    if is_thought {
+                        self.thinking.push_str(text);
+                        if let Some(tx) = delta_tx {
+                            let _ = tx.send(StreamDelta::Thinking(text.to_string()));
+                        }
+                    } else {
+                        self.text.push_str(text);
+                        if let Some(tx) = delta_tx {
+                            let _ = tx.send(StreamDelta::Text(text.to_string()));
+                        }
+                    }
+                }
+                if let Some(fc) = part.get("functionCall")
+                    && let Some(name) = fc["name"].as_str()
+                {
+                    self.call_seq += 1;
+                    let id = fc["id"]
+                        .as_str()
+                        .map(String::from)
+                        .unwrap_or_else(|| format!("gemini_call_{}", self.call_seq));
+                    let args = fc.get("args").cloned().unwrap_or_else(|| json!({}));
+                    if let Some(tx) = delta_tx {
+                        let _ = tx.send(StreamDelta::ToolCallStart {
+                            id: id.clone(),
+                            name: name.to_string(),
+                        });
+                    }
+                    self.tool_calls.push((id, name.to_string(), args));
+                }
+            }
+        }
+        true
+    }
+
+    /// 将累积内容收口为标准 `AssistantMessage`。
+    pub fn finish(mut self, model: &ModelSpec) -> AssistantMessage {
+        let mut content = Vec::new();
+        if !self.thinking.is_empty() || self.thinking_signature.is_some() {
+            content.push(ContentBlock::Thinking {
+                thinking: self.thinking,
+                signature: self.thinking_signature,
+            });
+        }
+        if !self.text.is_empty() {
+            content.push(ContentBlock::Text { text: self.text });
+        }
+        for (id, name, arguments) in self.tool_calls {
+            content.push(ContentBlock::ToolCall {
+                id,
+                name,
+                arguments,
+            });
+        }
+        if content
+            .iter()
+            .any(|b| matches!(b, ContentBlock::ToolCall { .. }))
+            && self.stop_reason == StopReason::Stop
+        {
+            self.stop_reason = StopReason::ToolUse;
+        }
+        self.usage.finalize_with_cost(&model.cost);
+        AssistantMessage {
+            content,
+            api: model.api,
+            provider: model.provider.clone(),
+            model: model.id.clone(),
+            usage: self.usage,
+            stop_reason: self.stop_reason,
+            error_message: self.error_message,
+            timestamp: chrono::Utc::now().timestamp_millis(),
+        }
+    }
+}
+
+/// 组装 Google Gemini `generateContent` 请求报文。
+pub fn build_request_body(
+    model: &ModelSpec,
+    context: &LlmContext,
+    options: &StreamOptions,
+) -> Value {
+    let mut contents: Vec<Value> = Vec::new();
+    let mut idx = 0usize;
+    while idx < context.messages.len() {
+        match &context.messages[idx] {
+            LlmMessage::User { content, .. } => {
+                let mut parts = Vec::new();
+                for block in content {
+                    match block {
+                        ContentBlock::Text { text } => parts.push(json!({ "text": text })),
+                        ContentBlock::Image { mime_type, data } if model.supports_images => {
+                            parts.push(json!({
+                                "inlineData": {
+                                    "mimeType": mime_type,
+                                    "data": data,
+                                }
+                            }));
+                        }
+                        _ => {}
+                    }
+                }
+                if !parts.is_empty() {
+                    contents.push(json!({ "role": "user", "parts": parts }));
+                }
+                idx += 1;
+            }
+            LlmMessage::Assistant(asst) => {
+                let mut parts = Vec::new();
+                let mut pending_sig: Option<&str> = None;
+                for block in &asst.content {
+                    match block {
+                        ContentBlock::Thinking {
+                            thinking,
+                            signature,
+                        } => {
+                            if let Some(sig) = signature.as_deref() {
+                                pending_sig = Some(sig);
+                            }
+                            if !thinking.is_empty() {
+                                let mut obj = json!({ "thought": true, "text": thinking });
+                                if let Some(sig) = signature.as_deref() {
+                                    obj["thoughtSignature"] = json!(sig);
+                                }
+                                parts.push(obj);
+                            }
+                        }
+                        ContentBlock::Text { text } if !text.is_empty() => {
+                            parts.push(json!({ "text": text }));
+                        }
+                        ContentBlock::ToolCall {
+                            id,
+                            name,
+                            arguments,
+                        } => {
+                            let mut obj = json!({
+                                "functionCall": {
+                                    "id": id,
+                                    "name": name,
+                                    "args": arguments,
+                                }
+                            });
+                            if let Some(sig) = pending_sig.take() {
+                                obj["thoughtSignature"] = json!(sig);
+                            }
+                            parts.push(obj);
+                        }
+                        _ => {}
+                    }
+                }
+                if !parts.is_empty() {
+                    contents.push(json!({ "role": "model", "parts": parts }));
+                }
+                idx += 1;
+            }
+            LlmMessage::ToolResult { .. } => {
+                let mut parts = Vec::new();
+                while idx < context.messages.len() {
+                    let LlmMessage::ToolResult {
+                        tool_call_id,
+                        tool_name,
+                        content,
+                        is_error,
+                        ..
+                    } = &context.messages[idx]
+                    else {
+                        break;
+                    };
+                    let text = content
+                        .iter()
+                        .filter_map(|b| match b {
+                            ContentBlock::Text { text } => Some(text.as_str()),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let resp_obj = if *is_error {
+                        json!({ "error": text })
+                    } else {
+                        json!({ "output": text })
+                    };
+                    parts.push(json!({
+                        "functionResponse": {
+                            "id": tool_call_id,
+                            "name": tool_name,
+                            "response": resp_obj,
+                        }
+                    }));
+                    idx += 1;
+                }
+                if !parts.is_empty() {
+                    contents.push(json!({ "role": "user", "parts": parts }));
+                }
+            }
+        }
+    }
+
+    let max_tokens = options.max_tokens.unwrap_or(model.max_tokens);
+    let mut gen_cfg = json!({ "maxOutputTokens": max_tokens });
+    if let Some(temp) = options.temperature {
+        gen_cfg["temperature"] = json!(temp);
+    }
+    if model.reasoning
+        && options.thinking_level != ThinkingLevel::Off
+        && let Some(budget) = options.thinking_level.budget_tokens()
+    {
+        gen_cfg["thinkingConfig"] = json!({
+            "includeThoughts": true,
+            "thinkingBudget": budget,
+        });
+    }
+
+    let mut body = json!({
+        "contents": contents,
+        "generationConfig": gen_cfg,
+    });
+    if !context.system_prompt.trim().is_empty() {
+        body["systemInstruction"] = json!({
+            "parts": [{ "text": context.system_prompt }]
+        });
+    }
+    if !context.tools.is_empty() {
+        let decls: Vec<Value> = context
+            .tools
+            .iter()
+            .map(|t| {
+                json!({
+                    "name": t.name,
+                    "description": t.description,
+                    "parameters": t.parameters,
+                })
+            })
+            .collect();
+        body["tools"] = json!([{ "functionDeclarations": decls }]);
+    }
+    body
+}
+
+/// 【内置内核】【发起 Gemini 流式请求】发送请求并消费 SSE 事件流。
+#[allow(clippy::too_many_arguments)]
+pub async fn stream_gemini(
+    http: &reqwest::Client,
+    retry: RetryPolicy,
+    model: &ModelSpec,
+    context: &LlmContext,
+    options: &StreamOptions,
+    api_key: &str,
+    delta_tx: Option<mpsc::UnboundedSender<StreamDelta>>,
+    mut cancel: watch::Receiver<bool>,
+) -> AssistantMessage {
+    let url = format!(
+        "{}/v1beta/models/{}:streamGenerateContent?alt=sse",
+        model.base_url.trim_end_matches('/'),
+        model.id
+    );
+    let body = build_request_body(model, context, options);
+
+    let resp = match send_with_retry(retry, &mut cancel, || {
+        let mut req = http
+            .post(&url)
+            .header("content-type", "application/json")
+            .header("accept", "text/event-stream");
+        if !api_key.is_empty() {
+            req = req.header("x-goog-api-key", api_key);
+        }
+        for (k, v) in &model.headers {
+            req = req.header(k.as_str(), v.as_str());
+        }
+        req.json(&body)
+    })
+    .await
+    {
+        RetryResponse::Ok(r) => r,
+        RetryResponse::Aborted => return AssistantMessage::failure(model, "已取消".into(), true),
+        RetryResponse::Err(msg) => return AssistantMessage::failure(model, msg, false),
+    };
+
+    let mut acc = GeminiAccumulator::default();
+    let outcome = read_sse_stream(resp, &mut cancel, |ev| {
+        acc.apply_event(&ev, delta_tx.as_ref())
+    })
+    .await;
+
+    match outcome {
+        SseReadOutcome::Completed => acc.finish(model),
+        SseReadOutcome::Aborted => {
+            let mut msg = acc.finish(model);
+            msg.stop_reason = StopReason::Aborted;
+            msg
+        }
+        SseReadOutcome::Error(err) => AssistantMessage::failure(model, err, false),
+    }
+}

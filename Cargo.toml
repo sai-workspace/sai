@@ -1,8 +1,8 @@
 [package]
-name = "agy-tui"
+name = "sai"
 version = "0.3.0"
 edition = "2024"
-description = "Lightweight high-aesthetics TUI frontend for Antigravity CLI (agy), with compatible ACP v1 backend support"
+description = "Lightweight high-aesthetics Rust Agent TUI with built-in multi-protocol kernel and ACP v1 backend support"
 license = "AGPL-3.0-or-later"
 
 [dependencies]
@@ -46,7 +46,7 @@ libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 clipboard-win = "5"
-windows-sys = { version = "0.59", features = ["Win32_System_Console"] }
+windows-sys = { version = "0.59", features = ["Win32_Globalization", "Win32_System_Console"] }
 
 [profile.release]
 lto = "thin"

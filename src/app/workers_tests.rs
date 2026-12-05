@@ -13,9 +13,10 @@ use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::acp::{
-    AcpClient, AcpCommand, AcpEvent, ConfigChoice, ConfigOption, PermissionOption,
-    PermissionRequest, SessionUpdate,
+    AcpCommand, AcpEvent, ConfigChoice, ConfigOption, PermissionOption, PermissionRequest,
+    SessionUpdate,
 };
+use crate::backend::BackendHandle;
 use crate::background::BackgroundTracker;
 use crate::input::InputEditor;
 use crate::theme::{self, ThemePreset};
@@ -46,7 +47,7 @@ fn insert_test_worker(
     let (tx, rx) = mpsc::unbounded_channel::<AcpCommand>();
     let backend_id = app
         .workers
-        .register_test_backend(AcpClient::dummy_for_test(tx), slot_key.clone());
+        .register_test_backend(BackendHandle::dummy_for_test(tx), slot_key.clone());
 
     let mut queued = VecDeque::new();
     if let Some(p) = initial_prompt {
@@ -211,7 +212,7 @@ fn worker_model_config_turn_reply_and_sidebar_separation() {
     theme::init(ThemePreset::CatppuccinMocha, true);
     let (primary_tx, mut primary_rx) = mpsc::unbounded_channel::<AcpCommand>();
     let mut app = App::new(
-        Some(AcpClient::dummy_for_test(primary_tx)),
+        Some(BackendHandle::dummy_for_test(primary_tx)),
         "/tmp/main-repo".into(),
         None,
         true,
@@ -474,7 +475,7 @@ fn worker_model_config_turn_reply_and_sidebar_separation() {
 fn worker_wait_and_oneshot_do_not_duplicate_parent_reply() {
     let (primary_tx, mut primary_rx) = mpsc::unbounded_channel::<AcpCommand>();
     let mut app = App::new(
-        Some(AcpClient::dummy_for_test(primary_tx)),
+        Some(BackendHandle::dummy_for_test(primary_tx)),
         "/tmp/main-repo".into(),
         None,
         true,

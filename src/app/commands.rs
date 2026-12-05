@@ -69,6 +69,18 @@ impl App {
                 self.should_quit = true;
                 true
             }
+            "connect" => {
+                self.open_connect_modal(arg);
+                true
+            }
+            "acp" => {
+                if arg.trim().is_empty() {
+                    self.open_acp_picker();
+                } else {
+                    let _ = self.switch_primary_backend(arg);
+                }
+                true
+            }
             "model" => {
                 self.open_config_picker("model", "选择模型", PickerKind::Model);
                 true
@@ -78,7 +90,15 @@ impl App {
                 true
             }
             "mode" => {
-                self.open_mode_picker();
+                self.handle_mode_command(arg);
+                true
+            }
+            "yolo" => {
+                self.handle_yolo_command(arg);
+                true
+            }
+            "plan" => {
+                self.handle_plan_command(arg);
                 true
             }
             "queue" => {

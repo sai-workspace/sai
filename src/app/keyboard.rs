@@ -32,6 +32,13 @@ impl App {
             return;
         }
 
+        // 0.5 `/connect` 供应商接入向导弹窗优先捕获按键
+        if self.connect_modal.is_some() {
+            self.windows_paste.reset();
+            self.handle_connect_key(key);
+            return;
+        }
+
         // 1. 权限审批抽屉与代理提问表单优先
         if self.permission.is_some() {
             self.windows_paste.reset();
@@ -432,6 +439,9 @@ impl App {
 
     pub fn handle_paste(&mut self, text: String) {
         self.windows_paste.reset();
+        if self.handle_connect_paste(&text) {
+            return;
+        }
         if let Some(picker) = &mut self.picker {
             if picker.kind != PickerKind::Help {
                 picker.query.push_str(text.trim());

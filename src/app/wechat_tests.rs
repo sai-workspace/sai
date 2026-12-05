@@ -10,10 +10,11 @@ use unicode_width::UnicodeWidthStr;
 use super::wechat::WechatLoginOverlay;
 use super::{App, UserPrefs};
 use crate::acp::{
-    AcpClient, AcpCommand, AcpEvent, ConfigChoice, ConfigOption, ElicitationField,
-    ElicitationFieldKind, ElicitationOption, ElicitationRequest, ModeInfo, PermissionOption,
-    PermissionRequest, PlanItem, SessionSummary, SessionUpdate,
+    AcpCommand, AcpEvent, ConfigChoice, ConfigOption, ElicitationField, ElicitationFieldKind,
+    ElicitationOption, ElicitationRequest, ModeInfo, PermissionOption, PermissionRequest, PlanItem,
+    SessionSummary, SessionUpdate,
 };
+use crate::backend::BackendHandle;
 use crate::clipboard::LoadedImage;
 use crate::theme::{self, ThemePreset};
 use crate::wechat::ipc::{ClientToBroker, InstanceActivity, OutboundKind};
@@ -43,7 +44,7 @@ fn wechat_bridge_end_to_end_turn_final_reply_cards_and_state_sync() {
     let (broker_tx, mut broker_rx) = mpsc::unbounded_channel();
 
     let mut app = App::new(
-        Some(AcpClient::dummy_for_test(acp_tx)),
+        Some(BackendHandle::dummy_for_test(acp_tx)),
         "/tmp/agy-tui".into(),
         None,
         false,
@@ -329,7 +330,7 @@ fn opt_out_session_does_not_connect_or_participate_in_wechat_routing() {
     let (wx_ev_tx, _wx_ev_rx) = mpsc::unbounded_channel();
 
     let mut app = App::new(
-        Some(AcpClient::dummy_for_test(acp_tx)),
+        Some(BackendHandle::dummy_for_test(acp_tx)),
         "/tmp/isolated".into(),
         None,
         false,
@@ -382,7 +383,7 @@ fn wechat_text_conversation_supports_model_workspace_new_resume_and_controls() {
         .into_owned();
 
     let mut app = App::new(
-        Some(AcpClient::dummy_for_test(acp_tx)),
+        Some(BackendHandle::dummy_for_test(acp_tx)),
         ws_a_str.clone(),
         None,
         false,

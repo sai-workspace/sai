@@ -9,9 +9,9 @@ use tokio::sync::mpsc;
 use unicode_width::UnicodeWidthStr;
 
 use crate::acp::{
-    AcpClient, AcpCommand, AcpEvent, PermissionOption, PermissionRequest, SessionSummary,
-    SessionUpdate,
+    AcpCommand, AcpEvent, PermissionOption, PermissionRequest, SessionSummary, SessionUpdate,
 };
+use crate::backend::BackendHandle;
 use crate::theme::{self, ThemePreset};
 
 use super::{App, SessionLiveStatus};
@@ -54,7 +54,7 @@ fn parallel_sessions_switch_seamlessly_and_distinguish_running_waiting_active_an
     let (tx, mut rx) = mpsc::unbounded_channel();
 
     let mut app = App::new(
-        Some(AcpClient::dummy_for_test(tx)),
+        Some(BackendHandle::dummy_for_test(tx)),
         "/repo/agy-tui".into(),
         None,
         true,
@@ -250,7 +250,7 @@ fn thought_level_preference_persists_and_auto_applies_on_session_ready_and_model
 
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut app = App::new(
-        Some(AcpClient::dummy_for_test(tx)),
+        Some(BackendHandle::dummy_for_test(tx)),
         "/tmp/agy-tui".into(),
         None,
         true,

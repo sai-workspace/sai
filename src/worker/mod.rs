@@ -61,21 +61,23 @@ impl WorkerPermissionPolicy {
     }
 }
 
-/// 解析后的 ACP 后端启动规格（可执行程序、参数与侧栏短标签）。
+/// 解析后的 ACP 后端启动规格（可执行程序、参数、侧栏短标签及是否内置内核）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedAcpSpec {
     pub program: String,
     pub args: Vec<String>,
     pub label: String,
     pub raw_cmd: String,
+    /// 为 `true` 时使用进程内内置内核而非拉起外部子进程
+    pub is_builtin: bool,
 }
 
-/// 解析 `--acp` 协议别名或自定义命令行，生成可执行的 ACP 后端启动配置。
+/// 解析 `--acp` 协议别名或自定义命令行，生成可执行的后端启动配置。
 ///
 /// 参数:
-/// - `spec`: 用户指定的 ACP 别名（如 `agy` / `codex` / `claude`）或完整命令字符串；
+/// - `spec`: 用户指定的后端别名（如 `builtin` / `agy` / `codex` / `claude`）或完整命令字符串；
 ///   为 `None` 或空白时沿用 `default_cmd`
-/// - `default_cmd`: 宿主 `agy-tui` 启动时使用的默认 ACP 命令（例如 `"agy acp"`）
+/// - `default_cmd`: 宿主启动时使用的默认后端命令（例如 `"agy acp"` 或 `"builtin"`）
 ///
 /// 返回:
 /// - 解析后的 `ResolvedAcpSpec`
@@ -86,24 +88,33 @@ pub fn resolve_acp_spec(spec: Option<&str>, default_cmd: &str) -> ResolvedAcpSpe
         .unwrap_or_else(|| {
             let trimmed = default_cmd.trim();
             if trimmed.is_empty() {
-                "agy acp"
+                "builtin"
             } else {
                 trimmed
             }
         });
     let lower = raw.to_ascii_lowercase();
     match lower.as_str() {
+        "builtin" | "internal" | "native" | "sai" | "sai-kernel" => ResolvedAcpSpec {
+            program: "builtin".into(),
+            args: Vec::new(),
+            label: "builtin".into(),
+            raw_cmd: "builtin".into(),
+            is_builtin: true,
+        },
         "agy" | "antigravity" => ResolvedAcpSpec {
             program: "agy".into(),
             args: vec!["acp".into()],
             label: "agy".into(),
             raw_cmd: "agy acp".into(),
+            is_builtin: false,
         },
         "codex" | "codex-acp" => ResolvedAcpSpec {
             program: "codex-acp".into(),
             args: Vec::new(),
             label: "codex".into(),
             raw_cmd: "codex-acp".into(),
+            is_builtin: false,
         },
         "claude" | "claude-acp" | "claude-agent-acp" | "claude-code-acp" => {
             let use_code_bin = lower == "claude-code-acp"
@@ -120,8 +131,23 @@ pub fn resolve_acp_spec(spec: Option<&str>, default_cmd: &str) -> ResolvedAcpSpe
                 program: bin,
                 args: Vec::new(),
                 label: "claude".into(),
+                is_builtin: false,
             }
         }
+        "gemini" | "gemini-acp" => ResolvedAcpSpec {
+            program: "gemini".into(),
+            args: vec!["--acp".into()],
+            label: "gemini".into(),
+            raw_cmd: "gemini --acp".into(),
+            is_builtin: false,
+        },
+        "opencode" | "opencode-acp" => ResolvedAcpSpec {
+            program: "opencode".into(),
+            args: vec!["acp".into()],
+            label: "opencode".into(),
+            raw_cmd: "opencode acp".into(),
+            is_builtin: false,
+        },
         _ => {
             let (program, args) = parse_command_line(raw);
             let label = infer_acp_label(&program);
@@ -130,6 +156,7 @@ pub fn resolve_acp_spec(spec: Option<&str>, default_cmd: &str) -> ResolvedAcpSpe
                 args,
                 label,
                 raw_cmd: raw.to_string(),
+                is_builtin: false,
             }
         }
     }

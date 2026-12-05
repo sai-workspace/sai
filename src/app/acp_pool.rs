@@ -8,7 +8,9 @@ use std::time::Instant;
 use anyhow::Result;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::acp::{AcpClient, AcpCommand, AcpEvent};
+use crate::acp::{AcpCommand, AcpEvent};
+use crate::backend::BackendHandle;
+use crate::kernel::BuiltinLaunchConfig;
 use crate::worker::artifacts::new_run_id;
 use crate::worker::{
     DEFAULT_MAX_DEPTH, DEFAULT_MAX_WORKERS, ENV_CALLER_SESSION, ENV_CTL_ADDR, ENV_CTL_TOKEN,
@@ -66,8 +68,10 @@ pub struct WorkerManager {
     pub ctl_token: Option<String>,
     /// 汇集所有 Worker 后端事件的带标签通道 `(backend_id, AcpEvent)`
     pub event_tx: Option<mpsc::UnboundedSender<(u64, AcpEvent)>>,
-    /// 存活的 Worker ACP 客户端映射（`backend_id >= 1`）
-    pub clients: HashMap<u64, AcpClient>,
+    /// 存活的 Worker 后端句柄映射（`backend_id >= 1`，兼容外置 ACP 与进程内内置内核）
+    pub clients: HashMap<u64, BackendHandle>,
+    /// 宿主继承的内置内核启动默认参数（供 `--acp builtin` Worker 沿用）
+    pub builtin_launch: BuiltinLaunchConfig,
     /// 后端 ID 到并行槽位键（`worker:<id>`）的反向索引
     pub backend_to_slot: HashMap<u64, String>,
     next_backend_id: u64,
@@ -89,11 +93,12 @@ pub struct WorkerManager {
 impl Default for WorkerManager {
     fn default() -> Self {
         Self {
-            default_acp_cmd: "agy acp".into(),
+            default_acp_cmd: "builtin".into(),
             ctl_addr: None,
             ctl_token: None,
             event_tx: None,
             clients: HashMap::new(),
+            builtin_launch: BuiltinLaunchConfig::default(),
             backend_to_slot: HashMap::new(),
             next_backend_id: 1,
             next_worker_seq: 1,
@@ -183,7 +188,7 @@ impl WorkerManager {
 
         let (raw_tx, mut raw_rx) = mpsc::unbounded_channel::<AcpEvent>();
         let env = self.build_worker_env(&slot_key, depth);
-        let client = AcpClient::spawn_with_env(program, args, cwd, env, raw_tx)?;
+        let client = BackendHandle::spawn_external_with_env(program, args, cwd, env, raw_tx)?;
 
         if let Some(agg_tx) = self.event_tx.clone() {
             tokio::spawn(async move {
@@ -200,9 +205,48 @@ impl WorkerManager {
         Ok(backend_id)
     }
 
-    /// 注册测试用模拟 ACP 后端（仅单元测试使用）。
+    /// 【Worker 编排】【启动进程内内置内核后端】为指定 Worker 在当前 Tokio 运行时拉起内置内核实例。
+    ///
+    /// 参数:
+    /// - `cwd`: Worker 工作目录
+    /// - `slot_key`: 对应的并行槽位键（`worker:<id>`）
+    /// - `depth`: 当前嵌套深度
+    ///
+    /// 返回:
+    /// - 成功时返回新分配的 `backend_id`
+    pub fn spawn_builtin_backend(
+        &mut self,
+        cwd: String,
+        slot_key: String,
+        depth: usize,
+    ) -> Result<u64> {
+        let backend_id = self.next_backend_id;
+        self.next_backend_id = self.next_backend_id.saturating_add(1);
+
+        let (raw_tx, mut raw_rx) = mpsc::unbounded_channel::<AcpEvent>();
+        let env = self.build_worker_env(&slot_key, depth);
+        let mut launch = self.builtin_launch.clone();
+        launch.ephemeral = true;
+        let client = BackendHandle::spawn_builtin(cwd, env, launch, raw_tx)?;
+
+        if let Some(agg_tx) = self.event_tx.clone() {
+            tokio::spawn(async move {
+                while let Some(ev) = raw_rx.recv().await {
+                    if agg_tx.send((backend_id, ev)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+
+        self.clients.insert(backend_id, client);
+        self.backend_to_slot.insert(backend_id, slot_key);
+        Ok(backend_id)
+    }
+
+    /// 注册测试用模拟后端（仅单元测试使用）。
     #[cfg(test)]
-    pub fn register_test_backend(&mut self, client: AcpClient, slot_key: String) -> u64 {
+    pub fn register_test_backend(&mut self, client: BackendHandle, slot_key: String) -> u64 {
         let backend_id = self.next_backend_id;
         self.next_backend_id = self.next_backend_id.saturating_add(1);
         self.clients.insert(backend_id, client);
@@ -231,7 +275,7 @@ impl WorkerManager {
         self.backend_to_slot.clear();
         self.barrier_waiters.clear();
         self.pending_batches.clear();
-        let clients: Vec<AcpClient> = self.clients.drain().map(|(_, c)| c).collect();
+        let clients: Vec<BackendHandle> = self.clients.drain().map(|(_, c)| c).collect();
         for client in clients {
             client.shutdown().await;
         }

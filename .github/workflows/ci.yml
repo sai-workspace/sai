@@ -28,13 +28,13 @@ jobs:
         include:
           - name: Linux (x86_64)
             os: ubuntu-latest
-            bin: target/release/agy-tui
+            bin: target/release/sai
           - name: Windows (x86_64)
             os: windows-latest
-            bin: target/release/agy-tui.exe
+            bin: target/release/sai.exe
           - name: macOS (arm64)
             os: macos-latest
-            bin: target/release/agy-tui
+            bin: target/release/sai
     steps:
       - name: Checkout
         uses: actions/checkout@v4

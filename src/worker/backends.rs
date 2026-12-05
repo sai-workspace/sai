@@ -59,6 +59,14 @@ pub fn inspect_capabilities(
 
     let mut backends = vec![
         BackendCapability {
+            alias: "builtin".into(),
+            command: "builtin".into(),
+            available: true,
+            is_host_default: default_trimmed.eq_ignore_ascii_case("builtin")
+                || default_trimmed.eq_ignore_ascii_case("sai-kernel"),
+            note: "进程内原生内置 Agent 内核（零子进程冷启动）".into(),
+        },
+        BackendCapability {
             alias: "agy".into(),
             command: "agy acp".into(),
             available: agy_ok,

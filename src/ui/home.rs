@@ -260,10 +260,10 @@ fn draw_header(frame: &mut Frame, area: Rect, view: &ViewState<'_>) {
     let ver = format!(" v{}", env!("CARGO_PKG_VERSION"));
     let left_spans = vec![
         Span::styled("◈ ", theme::accent()),
-        Span::styled("agy-tui", theme::accent_bold()),
+        Span::styled("sai", theme::accent_bold()),
         Span::styled(ver.clone(), theme::faint()),
     ];
-    let left_w = 2 + "agy-tui".width() + ver.width();
+    let left_w = 2 + "sai".width() + ver.width();
     frame.render_widget(Paragraph::new(Line::from(left_spans)), row0);
 
     let right_room = usize::from(area.width).saturating_sub(left_w + 3);
@@ -379,7 +379,14 @@ fn draw_meta_row(frame: &mut Frame, area: Rect, view: &ViewState<'_>, hits: &mut
 
     push_chip(view.model_label, theme::model(), HomeAction::Model);
     push_chip(view.effort_label, theme::dim(), HomeAction::Effort);
-    push_chip(view.mode_label, theme::faint(), HomeAction::Mode);
+    let mode_style = if view.mode_label.eq_ignore_ascii_case("yolo") {
+        theme::warn().add_modifier(Modifier::BOLD)
+    } else if view.mode_label.eq_ignore_ascii_case("plan") {
+        theme::accent()
+    } else {
+        theme::faint()
+    };
+    push_chip(view.mode_label, mode_style, HomeAction::Mode);
 
     if view.queued_mode == QueuedMode::SendImmediately {
         push_chip(view.queued_mode.short_label(), theme::warn(), HomeAction::Queue);

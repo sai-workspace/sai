@@ -1,14 +1,20 @@
 //! 应用核心状态机：整合 ACP 异步事件、键盘/鼠标交互、斜杠命令与用户偏好持久化。
 
 mod acp_pool;
+mod backend_switch;
 mod commands;
+mod connect;
+#[cfg(test)]
+mod connect_tests;
 mod demo;
 mod elicitation;
 mod events;
 mod keyboard;
+mod mode_commands;
 mod mouse;
 mod mouse_overlay;
 mod picker;
+mod picker_info;
 mod queue;
 mod session_slot;
 mod sessions;
@@ -30,6 +36,8 @@ mod workers_orchestration_tests;
 mod workers_tests;
 
 pub use acp_pool::WorkerManager;
+pub use backend_switch::PrimaryBackendHost;
+pub use connect::{ConnectEvent, ConnectModalState, ConnectPreset, ConnectStep};
 pub use elicitation::ElicitationState;
 pub use queue::{InFlightPrompt, QueuedMessage, QueuedMode};
 pub use session_slot::{
@@ -41,10 +49,12 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc;
 
 use crate::acp::{
-    AcpClient, ConfigOption, ModeInfo, PermissionRequest, SessionSummary, SlashCommandInfo,
+    ConfigOption, ModeInfo, PermissionRequest, SessionSummary, SlashCommandInfo,
 };
+use crate::backend::BackendHandle;
 use crate::background::BackgroundTracker;
 use crate::clipboard::LoadedImage;
 use crate::completion::{CompletionCache, CompletionMenu};
@@ -79,6 +89,9 @@ pub struct UserPrefs {
     pub thought_level: Option<String>,
     #[serde(default)]
     pub wechat_enabled: bool,
+    /// 可选显式指定的单个系统指令文件路径（不配置时默认不注入任何指令文件）
+    #[serde(default, alias = "instructionFile", skip_serializing_if = "Option::is_none")]
+    pub instruction_file: Option<String>,
 }
 
 fn default_theme_id() -> String {
@@ -101,6 +114,7 @@ impl Default for UserPrefs {
             todos_compact: true,
             thought_level: None,
             wechat_enabled: false,
+            instruction_file: None,
         }
     }
 }
@@ -146,9 +160,13 @@ impl UserPrefs {
 }
 
 const LOCAL_COMMANDS: &[(&str, &str)] = &[
+    ("connect", "接入模型供应商并自动拉取模型与上下文/思考变体"),
+    ("acp", "切换主后端 (builtin / agy / codex / claude / 自定义命令)"),
     ("model", "切换模型"),
     ("effort", "切换思考等级 (low/medium/high/xhigh)"),
-    ("mode", "切换执行模式 (default/accept-edits/plan)"),
+    ("mode", "切换执行模式 (default/accept-edits/yolo/plan)"),
+    ("yolo", "开启 / 关闭 YOLO 全自动免审批执行模式"),
+    ("plan", "开启 / 关闭 Plan 只读规划模式"),
     ("queue", "切换排队等待 / 即时插话模式或管理待发队列"),
     ("resume", "浏览并恢复历史会话"),
     ("new", "开启新会话"),
@@ -165,7 +183,7 @@ const LOCAL_COMMANDS: &[(&str, &str)] = &[
     ("copy", "复制回答原文（/copy [n|all]）；或鼠标直接拖拽划词自动复制"),
     ("mouse", "开关鼠标捕获（关闭后可直接终端划词）"),
     ("help", "查看快捷键与命令帮助"),
-    ("quit", "退出 agy-tui"),
+    ("quit", "退出 sai"),
 ];
 
 #[derive(Debug, Clone)]
@@ -175,7 +193,9 @@ pub struct PendingImage {
 }
 
 pub struct App {
-    pub client: Option<AcpClient>,
+    pub client: Option<BackendHandle>,
+    /// 主后端宿主上下文（支持 `/acp` 热切换与 `/connect` 写盘热重载）
+    pub primary_host: PrimaryBackendHost,
     /// 当前前台会话所绑定的 ACP 后端编号（`0` 为宿主默认后端，`>0` 为 Worker 独立后端）
     pub active_backend_id: u64,
     /// 当前前台若正在查看 Worker 会话则携带其编排元数据
@@ -207,6 +227,8 @@ pub struct App {
     pub todos_compact: bool,
     /// 持久化的模型思考等级偏好（重启/新建/恢复会话及切换模型后自动同步至后端）
     pub preferred_thought_level: Option<String>,
+    /// 用户偏好文件中配置的单个指令文件路径（保存其他偏好时原样保留）
+    pub instruction_file: Option<String>,
     /// 已自动尝试同步思考等级的 `(session_id, model_value)` 键，防止同一会话+模型循环下发
     pub last_auto_applied_thought: Option<(String, String)>,
     pub busy: bool,
@@ -240,6 +262,8 @@ pub struct App {
     pub dragging: bool,
     pub dragging_scrollbar: bool,
     pub picker: Option<PickerState>,
+    pub connect_modal: Option<ConnectModalState>,
+    pub connect_tx: Option<mpsc::UnboundedSender<ConnectEvent>>,
     pub theme_preview_origin: Option<(String, bool)>,
     pub permission: Option<(PermissionRequest, usize)>,
     pub elicitation: Option<ElicitationState>,
@@ -252,7 +276,7 @@ pub struct App {
 
 impl App {
     pub fn new(
-        client: Option<AcpClient>,
+        client: Option<BackendHandle>,
         cwd: String,
         pending_resume: Option<String>,
         show_sidebar: bool,
@@ -260,6 +284,11 @@ impl App {
     ) -> Self {
         let mut app = Self {
             client,
+            primary_host: PrimaryBackendHost {
+                current_spec: "builtin".into(),
+                is_builtin: true,
+                ..PrimaryBackendHost::default()
+            },
             active_backend_id: 0,
             active_worker: None,
             workers: WorkerManager::default(),
@@ -292,6 +321,7 @@ impl App {
             thought_compact: false,
             todos_compact: true,
             preferred_thought_level: None,
+            instruction_file: None,
             last_auto_applied_thought: None,
             busy: false,
             queued_mode: QueuedMode::default(),
@@ -324,6 +354,8 @@ impl App {
             dragging: false,
             dragging_scrollbar: false,
             picker: None,
+            connect_modal: None,
+            connect_tx: None,
             theme_preview_origin: None,
             permission: None,
             elicitation: None,
@@ -630,6 +662,7 @@ impl App {
             selection: self.selection,
             hover: &self.hover,
             picker: self.picker.as_ref(),
+            connect_modal: self.connect_modal.as_ref(),
             permission,
             elicitation: self.elicitation.as_ref(),
             wechat_login: self.wechat.login_overlay.as_ref(),
@@ -660,6 +693,7 @@ impl App {
             todos_compact: self.todos_compact,
             thought_level: self.preferred_thought_level.clone(),
             wechat_enabled: self.wechat.persisted_enabled,
+            instruction_file: self.instruction_file.clone(),
         };
         prefs.save();
     }

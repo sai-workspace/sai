@@ -12,8 +12,9 @@ use serde_json::json;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::acp::{
-    AcpClient, AcpCommand, AcpEvent, PermissionOption, PermissionRequest, SessionUpdate,
+    AcpCommand, AcpEvent, PermissionOption, PermissionRequest, SessionUpdate,
 };
+use crate::backend::BackendHandle;
 use crate::background::BackgroundTracker;
 use crate::input::InputEditor;
 use crate::theme::{self, ThemePreset};
@@ -42,7 +43,7 @@ fn inject_worker(
     let (tx, rx) = mpsc::unbounded_channel::<AcpCommand>();
     let bid = app
         .workers
-        .register_test_backend(AcpClient::dummy_for_test(tx), slot_key.clone());
+        .register_test_backend(BackendHandle::dummy_for_test(tx), slot_key.clone());
 
     let mut queued = VecDeque::new();
     if let Some(p) = prompt {
@@ -170,7 +171,7 @@ fn ready_and_finish_worker(
 fn grouped_fan_in_coalesces_callbacks_into_single_boss_wake() {
     let (primary_tx, mut primary_rx) = mpsc::unbounded_channel::<AcpCommand>();
     let mut app = App::new(
-        Some(AcpClient::dummy_for_test(primary_tx)),
+        Some(BackendHandle::dummy_for_test(primary_tx)),
         "/repo".into(),
         None,
         true,
@@ -233,7 +234,7 @@ fn grouped_fan_in_coalesces_callbacks_into_single_boss_wake() {
 fn worker_wait_barrier_and_status_last_deduplicate_async_callbacks() {
     let (primary_tx, mut primary_rx) = mpsc::unbounded_channel::<AcpCommand>();
     let mut app = App::new(
-        Some(AcpClient::dummy_for_test(primary_tx)),
+        Some(BackendHandle::dummy_for_test(primary_tx)),
         "/repo".into(),
         None,
         true,
@@ -353,7 +354,7 @@ fn worker_wait_barrier_and_status_last_deduplicate_async_callbacks() {
 fn readonly_scope_timeout_and_artifact_externalization_work_end_to_end() {
     let (primary_tx, mut primary_rx) = mpsc::unbounded_channel::<AcpCommand>();
     let mut app = App::new(
-        Some(AcpClient::dummy_for_test(primary_tx)),
+        Some(BackendHandle::dummy_for_test(primary_tx)),
         "/repo".into(),
         None,
         true,
@@ -506,7 +507,7 @@ fn sidebar_pins_blocked_and_errored_workers_and_supports_alt_hotkeys() {
     theme::init(ThemePreset::CatppuccinMocha, true);
     let (primary_tx, _primary_rx) = mpsc::unbounded_channel::<AcpCommand>();
     let mut app = App::new(
-        Some(AcpClient::dummy_for_test(primary_tx)),
+        Some(BackendHandle::dummy_for_test(primary_tx)),
         "/repo".into(),
         None,
         true,

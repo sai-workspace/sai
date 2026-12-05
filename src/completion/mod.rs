@@ -15,7 +15,8 @@ const FILES_CACHE_TTL: Duration = Duration::from_secs(10);
 const SKILLS_CACHE_TTL: Duration = Duration::from_secs(30);
 const MAX_RESULTS: usize = 40;
 
-use scan::{discover_skills, scan_workspace_files, score_file_path, score_skill};
+pub use scan::discover_kernel_skills;
+use scan::{discover_skills_with_options, scan_workspace_files, score_file_path, score_skill};
 
 /// 输入补全触发模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,9 +77,20 @@ pub struct CompletionCache {
     files_at: Option<Instant>,
     skills: Vec<SkillEntry>,
     skills_at: Option<Instant>,
+    /// 仅在使用外部 `agy acp` 后端时包含 `~/.gemini/antigravity-cli/builtin/skills`
+    include_agy_builtin_skills: bool,
 }
 
 impl CompletionCache {
+    /// 切换是否扫描 Antigravity CLI 内置 Skills 目录（仅接入 `agy acp` 时启用）。
+    pub fn set_include_agy_builtin_skills(&mut self, include: bool) {
+        if self.include_agy_builtin_skills != include {
+            self.include_agy_builtin_skills = include;
+            self.skills.clear();
+            self.skills_at = None;
+        }
+    }
+
     /// 切换工作区或重置会话时清空缓存，确保下次触发读取最新目录内容。
     pub fn invalidate(&mut self) {
         self.files.clear();
@@ -103,7 +115,7 @@ impl CompletionCache {
             .skills_at
             .is_none_or(|at| at.elapsed() >= SKILLS_CACHE_TTL);
         if stale {
-            self.skills = discover_skills(cwd);
+            self.skills = discover_skills_with_options(cwd, self.include_agy_builtin_skills);
             self.skills_at = Some(Instant::now());
         }
         &self.skills
@@ -558,5 +570,26 @@ mod tests {
         let hits = build_file_items("sbar", &files);
         assert_eq!(hits[0].insert_text, "@src/ui/sidebar.rs ");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn kernel_skill_roots_exclude_antigravity_cli_builtin_dir() {
+        let cwd = std::path::Path::new("/tmp/project");
+        let home = std::path::Path::new("/home/tester");
+
+        let kernel_roots = scan::skill_search_roots(cwd, Some(home), false);
+        assert!(
+            !kernel_roots
+                .iter()
+                .any(|p| p.to_string_lossy().contains("antigravity-cli/builtin/skills")),
+            "内置内核不得扫描 antigravity-cli 内置 skills 目录"
+        );
+        assert!(kernel_roots.contains(&home.join(".gemini/skills")));
+
+        let agy_roots = scan::skill_search_roots(cwd, Some(home), true);
+        assert!(
+            agy_roots.contains(&home.join(".gemini/antigravity-cli/builtin/skills")),
+            "外部 agy 后端应保留 antigravity-cli 内置 skills 目录"
+        );
     }
 }

@@ -33,28 +33,58 @@ const IGNORED_DIRS: &[&str] = &[
     ".cargo",
 ];
 
-/// 扫描跨 Agent 通用 Skills 目录（项目级优先、其次用户级与内置目录），解析 `SKILL.md` frontmatter。
+/// 扫描跨 Agent 通用 Skills 目录（默认含 `agy` 内置目录），解析 `SKILL.md` frontmatter。
+#[allow(dead_code)]
 pub fn discover_skills(cwd: &str) -> Vec<SkillEntry> {
+    discover_skills_with_options(cwd, true)
+}
+
+/// 扫描内置内核可用的 Skills 目录（不包含 `~/.gemini/antigravity-cli/builtin/skills`）。
+///
+/// 参数:
+/// - `cwd`: 当前工作区目录
+///
+/// 返回:
+/// - 发现的 `SkillEntry` 列表
+pub fn discover_kernel_skills(cwd: &str) -> Vec<SkillEntry> {
+    discover_skills_with_options(cwd, false)
+}
+
+/// 按选项扫描项目级与用户级 Skills 目录。
+///
+/// 参数:
+/// - `cwd`: 当前工作区目录
+/// - `include_agy_builtin`: 为 `true` 时额外包含 `~/.gemini/antigravity-cli/builtin/skills`
+///
+/// 返回:
+/// - 去重后的 `SkillEntry` 列表
+pub fn discover_skills_with_options(cwd: &str, include_agy_builtin: bool) -> Vec<SkillEntry> {
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let roots = skill_search_roots(Path::new(cwd), home.as_deref(), include_agy_builtin);
+    discover_skills_in_roots(&roots)
+}
+
+pub(super) fn skill_search_roots(
+    cwd_path: &Path,
+    home: Option<&Path>,
+    include_agy_builtin: bool,
+) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
-    let cwd_path = Path::new(cwd);
     for rel in [".agents/skills", ".claude/skills", ".gemini/skills"] {
         roots.push(cwd_path.join(rel));
     }
-    if let Some(home) = std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-    {
-        for rel in [
-            ".agents/skills",
-            ".claude/skills",
-            ".gemini/skills",
-            ".gemini/antigravity-cli/builtin/skills",
-        ] {
+    if let Some(home) = home {
+        for rel in [".agents/skills", ".claude/skills", ".gemini/skills"] {
             roots.push(home.join(rel));
         }
+        if include_agy_builtin {
+            roots.push(home.join(".gemini/antigravity-cli/builtin/skills"));
+        }
     }
-    discover_skills_in_roots(&roots)
+    roots
 }
 
 pub(super) fn discover_skills_in_roots(roots: &[PathBuf]) -> Vec<SkillEntry> {

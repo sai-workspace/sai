@@ -52,6 +52,7 @@ pub enum PickerKind {
     Model,
     Effort,
     Mode,
+    AcpBackend,
     Queue,
     ToolLabels,
     ThoughtDisplay,

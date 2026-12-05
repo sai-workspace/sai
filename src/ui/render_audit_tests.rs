@@ -477,7 +477,7 @@ fn home_screen_never_truncates_shortcuts_and_supports_clicking_actions_and_sessi
             .map(|row| app.last_hits.screen_snapshot.slice_row_text(row, 0, w))
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(text.contains("agy-tui"), "missing title at {w}x{h}:\n{text}");
+        assert!(text.contains("sai"), "missing title at {w}x{h}:\n{text}");
         assert!(text.contains("/resume 恢复会话"), "missing resume hint at {w}x{h}:\n{text}");
         assert!(text.contains("/help 帮助"), "help hint must never truncate at {w}x{h}:\n{text}");
         assert!(

@@ -427,7 +427,8 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::acp::{AcpClient, AcpEvent};
+    use crate::acp::AcpEvent;
+    use crate::backend::BackendHandle;
     use crate::clipboard::LoadedImage;
 
     fn make_test_image(label: &str) -> PendingImage {
@@ -445,7 +446,7 @@ mod tests {
     #[test]
     fn queue_mode_enqueues_while_busy_and_flushes_after_turn_finishes() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut app = App::new(Some(AcpClient::dummy_for_test(tx)), "/tmp".into(), None, false, false);
+        let mut app = App::new(Some(BackendHandle::dummy_for_test(tx)), "/tmp".into(), None, false, false);
         app.connecting = false;
         app.transcript.session_id = Some("sess-1".into());
         app.queued_mode = QueuedMode::Queue;
@@ -485,7 +486,7 @@ mod tests {
     #[test]
     fn steer_mode_and_rejection_rollback_restore_to_front_of_queue() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut app = App::new(Some(AcpClient::dummy_for_test(tx)), "/tmp".into(), None, false, false);
+        let mut app = App::new(Some(BackendHandle::dummy_for_test(tx)), "/tmp".into(), None, false, false);
         app.connecting = false;
         app.transcript.session_id = Some("sess-1".into());
         app.queued_mode = QueuedMode::SendImmediately;
@@ -540,7 +541,7 @@ mod tests {
     #[test]
     fn cancelled_turn_preserves_queue_and_allows_recall_to_editor() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut app = App::new(Some(AcpClient::dummy_for_test(tx)), "/tmp".into(), None, false, false);
+        let mut app = App::new(Some(BackendHandle::dummy_for_test(tx)), "/tmp".into(), None, false, false);
         app.connecting = false;
         app.transcript.session_id = Some("sess-1".into());
         app.queued_mode = QueuedMode::Queue;
@@ -573,7 +574,7 @@ mod tests {
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut app = App::new(Some(AcpClient::dummy_for_test(tx)), "/tmp".into(), None, false, false);
+        let mut app = App::new(Some(BackendHandle::dummy_for_test(tx)), "/tmp".into(), None, false, false);
         app.connecting = false;
         app.transcript.session_id = Some("sess-1".into());
         app.queued_mode = QueuedMode::Queue;

@@ -107,10 +107,10 @@ fn build_editor_command(editor: &str, path: &Path) -> Command {
         if let Some(cmd) = direct_windows_editor_command(editor, path) {
             return cmd;
         }
-        // `.cmd` / `.bat` shim（例如 `code --wait`）经 cmd.exe 调用
+        // `.cmd` / `.bat` shim（例如 `code --wait`）经 cmd.exe /S /C 调用以保留路径引号
         let mut cmd = Command::new("cmd.exe");
-        let quoted_path = format!("\"{}\"", path.display());
-        cmd.args(["/C", &format!("{editor} {quoted_path}")]);
+        let quoted_path = format!("\"{}\"", path.display().to_string().replace('"', "\"\""));
+        cmd.args(["/S", "/C", &format!("{editor} {quoted_path}")]);
         cmd
     }
     #[cfg(not(windows))]

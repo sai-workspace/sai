@@ -144,7 +144,7 @@ impl AcpClient {
                         }
                     },
                     "clientInfo": {
-                        "name": "agy-tui",
+                        "name": "sai",
                         "version": env!("CARGO_PKG_VERSION")
                     }
                 }

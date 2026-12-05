@@ -1,6 +1,7 @@
 //! 主 TUI 渲染协调器（复刻 LiteMiyu 首页 + 对话双栏视图 + 流光状态行 + 圆角输入框 + 极简底栏）。
 
 pub mod activity;
+mod connect_modal;
 mod elicitation;
 mod elicitation_layout;
 mod footer;
@@ -40,8 +41,8 @@ use ratatui::widgets::{Block, Paragraph};
 
 use crate::acp::{PermissionRequest, SessionSummary};
 use crate::app::{
-    ElicitationState, PendingImage, QueuedMode, SidebarSessionItem, SidebarWorkerItem,
-    WechatLoginOverlay,
+    ConnectModalState, ElicitationState, PendingImage, QueuedMode, SidebarSessionItem,
+    SidebarWorkerItem, WechatLoginOverlay,
 };
 use crate::background::BackgroundTask;
 use crate::completion::CompletionMenu;
@@ -223,6 +224,7 @@ pub struct ViewState<'a> {
     pub permission: Option<(&'a PermissionRequest, usize)>,
     pub elicitation: Option<&'a ElicitationState>,
     pub wechat_login: Option<&'a WechatLoginOverlay>,
+    pub connect_modal: Option<&'a ConnectModalState>,
 }
 
 pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> FrameHits {
@@ -241,6 +243,14 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     let is_home = view.transcript.entries.is_empty() && !view.busy && view.parallel_count <= 1;
     if is_home {
         let mut hits = home::draw(frame, full, view);
+        if let Some(cm) = view.connect_modal {
+            let cur = connect_modal::draw(frame, full, cm);
+            hits.image_placements.clear();
+            hits.cursor_pos = cur;
+            if let Some((cx, cy)) = cur {
+                frame.set_cursor_position((cx, cy));
+            }
+        }
         if let Some(wx) = view.wechat_login {
             wechat_qr::draw(frame, full, wx);
             hits.image_placements.clear();
@@ -629,6 +639,14 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     }
     if let Some(picker) = view.picker {
         overlay_hits.picker = overlay::draw_picker(frame, full, picker, view.hover);
+    }
+    if let Some(cm) = view.connect_modal {
+        let cur = connect_modal::draw(frame, full, cm);
+        image_placements.clear();
+        input_layout.cursor_pos = cur;
+        if let Some((cx, cy)) = cur {
+            frame.set_cursor_position((cx, cy));
+        }
     }
     if let Some(wx) = view.wechat_login {
         wechat_qr::draw(frame, full, wx);

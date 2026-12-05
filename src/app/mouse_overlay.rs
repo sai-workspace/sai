@@ -29,6 +29,23 @@ impl App {
             self.hover = HoverTarget::None;
             return Some(changed);
         }
+        if self.connect_modal.is_some() {
+            // `/connect` 供应商接入向导模态层拦截鼠标事件，支持滚轮滚动列表并防止穿透
+            let mut changed = self.selection.take().is_some() || self.hover != HoverTarget::None;
+            self.dragging = false;
+            self.dragging_scrollbar = false;
+            self.hover = HoverTarget::None;
+            match mouse.kind {
+                MouseEventKind::ScrollUp => {
+                    changed |= self.scroll_connect_modal(true);
+                }
+                MouseEventKind::ScrollDown => {
+                    changed |= self.scroll_connect_modal(false);
+                }
+                _ => {}
+            }
+            return Some(changed);
+        }
         if self.picker.is_some() {
             return Some(self.handle_picker_mouse(mouse));
         }

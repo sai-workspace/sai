@@ -1,8 +1,9 @@
-//! agy-tui：面向 Antigravity CLI (`agy`) 打造的超轻量终端 TUI 前端，附带兼容标准 ACP v1 后端。
-//! 默认直连 `agy acp`，亦可通过 `--cmd` 对接其他支持 ACP v1 的 Agent Server。
+//! sai：内置多协议 Agent 内核与 ACP v1 异构编排的高颜值轻量终端前端。
+//! 默认直连进程内内置内核（通过 `/connect` 接入模型供应商），亦可随时通过 `--acp` 或 `/acp` 切换外部 ACP v1 后端。
 
 mod acp;
 mod app;
+mod backend;
 mod background;
 mod clipboard;
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -11,6 +12,7 @@ mod completion;
 mod diff;
 mod editor;
 mod input;
+mod kernel;
 mod keyboard;
 mod linebreak;
 mod markdown;
@@ -20,6 +22,7 @@ mod rich_media;
 mod sanitize;
 mod subagent;
 mod term_image;
+mod term_input;
 mod theme;
 mod todo;
 mod transcript;
@@ -29,8 +32,6 @@ mod worker;
 
 use std::io::{self, BufWriter, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -49,8 +50,11 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use tokio::sync::mpsc;
 
-use crate::acp::{AcpClient, AcpEvent};
-use crate::app::{App, UserPrefs};
+use crate::acp::AcpEvent;
+use crate::app::{App, ConnectEvent, UserPrefs};
+use crate::backend::BackendHandle;
+use crate::kernel::BuiltinLaunchConfig;
+use crate::term_input::{NONBLOCK_POLL_TIMEOUT, TerminalInputReader};
 use crate::ui::rows::ToolLabelStyle;
 use crate::wechat::{WechatEvent, cli::WechatCliArgs};
 use crate::worker::{WorkerControlCall, cli::WorkerCliArgs, server::WorkerControlServer};
@@ -65,17 +69,49 @@ enum RootCommand {
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "agy-tui",
+    name = "sai",
     version,
-    about = "面向 Antigravity CLI (agy) 的高颜值轻量终端前端（附带兼容其他 ACP v1 后端）"
+    about = "内置多协议 Agent 内核与 ACP v1 异构编排的高颜值轻量终端前端"
 )]
 struct Cli {
     #[command(subcommand)]
     command: Option<RootCommand>,
 
-    /// ACP 后端命令（默认："agy acp"；支持附带参数如 "agy acp --sandbox"）
-    #[arg(long, default_value = "agy acp")]
-    cmd: String,
+    /// 启动时接入外部 ACP v1 后端别名或命令（如 agy / codex / claude / gemini / opencode / "agy acp --sandbox"）
+    #[arg(long)]
+    acp: Option<String>,
+
+    /// 自定义 ACP 后端命令（兼容旧版参数，等价于 --acp）
+    #[arg(long)]
+    cmd: Option<String>,
+
+    /// 显式强制使用进程内内置 Agent 内核（默认即为内置内核）
+    #[arg(long)]
+    builtin: bool,
+
+    /// 内置内核默认供应商覆盖（如 anthropic / openai / google / deepseek）
+    #[arg(long)]
+    provider: Option<String>,
+
+    /// 内置内核默认模型覆盖（支持 provider/model 或 provider/model:thinking 简写）
+    #[arg(long)]
+    model: Option<String>,
+
+    /// 显式启用 YOLO 全自动执行模式（内置内核免确认放行所有文件修改与命令）
+    #[arg(long, conflicts_with_all = ["plan", "mode"])]
+    yolo: bool,
+
+    /// 启动时进入 Plan 只读规划模式（禁止写入文件与执行变更命令）
+    #[arg(long, conflicts_with_all = ["yolo", "mode"])]
+    plan: bool,
+
+    /// 显式指定初始执行模式（default / accept-edits / yolo / plan）
+    #[arg(long, conflicts_with_all = ["yolo", "plan"])]
+    mode: Option<String>,
+
+    /// 显式指定单个系统指令文件路径并注入内置内核（默认不自动读取任何 AGENT.md / CLAUDE.md）
+    #[arg(long = "instruction-file")]
+    instruction_file: Option<PathBuf>,
 
     /// 会话工作目录（默认当前目录）
     #[arg(long)]
@@ -149,21 +185,79 @@ async fn main() -> Result<()> {
         .map(|srv| srv.env_vars(None, 0))
         .unwrap_or_default();
 
-    let (event_tx, mut event_rx) = mpsc::unbounded_channel::<AcpEvent>();
-    let (program, args) = parse_command(&cli.cmd);
-    let local_agy = !cli.demo && args.first().is_some_and(|arg| arg == "acp")
-        && std::path::Path::new(&program).file_name().and_then(|name| name.to_str())
-            .is_some_and(|name| name.eq_ignore_ascii_case("agy") || name.eq_ignore_ascii_case("agy.exe"));
+    let (primary_ev_tx, mut event_rx) = mpsc::unbounded_channel::<(u64, AcpEvent)>();
+    let (connect_tx, mut connect_rx) = mpsc::unbounded_channel::<ConnectEvent>();
+    let default_mode = if cli.yolo {
+        Some(kernel::agent::hooks::ExecutionMode::Yolo)
+    } else if cli.plan {
+        Some(kernel::agent::hooks::ExecutionMode::Plan)
+    } else if let Some(raw_mode) = cli.mode.as_deref() {
+        let parsed = kernel::agent::hooks::ExecutionMode::parse(raw_mode).ok_or_else(|| {
+            anyhow::anyhow!(
+                "无效的 --mode 参数「{raw_mode}」（可选: default / accept-edits / yolo / plan）"
+            )
+        })?;
+        Some(parsed)
+    } else {
+        None
+    };
+    let fallback_instruction_file = prefs
+        .instruction_file
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let builtin_launch = BuiltinLaunchConfig {
+        provider: cli.provider.clone(),
+        model: cli.model.clone(),
+        default_mode,
+        instruction_file: cli.instruction_file.clone(),
+        fallback_instruction_file,
+        ..BuiltinLaunchConfig::default()
+    };
+    let requested_spec = if cli.builtin {
+        Some("builtin")
+    } else {
+        cli.acp.as_deref().or(cli.cmd.as_deref())
+    };
+    let resolved = worker::resolve_acp_spec(requested_spec, "builtin");
+    let local_agy = !cli.demo
+        && !resolved.is_builtin
+        && resolved.args.first().is_some_and(|arg| arg == "acp")
+        && std::path::Path::new(&resolved.program)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| {
+                name.eq_ignore_ascii_case("agy") || name.eq_ignore_ascii_case("agy.exe")
+            });
     let client = if cli.demo {
         None
     } else {
-        Some(AcpClient::spawn_with_env(
-            program,
-            args,
-            cwd.clone(),
-            primary_env,
-            event_tx,
-        )?)
+        let (raw_ev_tx, mut raw_ev_rx) = mpsc::unbounded_channel::<AcpEvent>();
+        let agg_tx = primary_ev_tx.clone();
+        tokio::spawn(async move {
+            while let Some(ev) = raw_ev_rx.recv().await {
+                if agg_tx.send((1, ev)).is_err() {
+                    break;
+                }
+            }
+        });
+        if resolved.is_builtin {
+            Some(BackendHandle::spawn_builtin(
+                cwd.clone(),
+                primary_env.clone(),
+                builtin_launch.clone(),
+                raw_ev_tx,
+            )?)
+        } else {
+            Some(BackendHandle::spawn_external_with_env(
+                resolved.program.clone(),
+                resolved.args.clone(),
+                cwd.clone(),
+                primary_env.clone(),
+                raw_ev_tx,
+            )?)
+        }
     };
 
     let show_sidebar = if cli.no_sidebar {
@@ -172,9 +266,21 @@ async fn main() -> Result<()> {
         prefs.show_sidebar
     };
     let mut app = App::new(client, cwd, cli.resume, show_sidebar, cli.demo);
+    app.configure_connect_channel(connect_tx);
+    if !cli.demo {
+        app.configure_primary_host(
+            primary_ev_tx,
+            primary_env,
+            1,
+            resolved.raw_cmd.clone(),
+            resolved.is_builtin,
+            builtin_launch.clone(),
+        );
+    }
+    app.workers.builtin_launch = builtin_launch;
     if let Some(srv) = &worker_ctl {
         app.workers.configure(
-            cli.cmd.clone(),
+            resolved.raw_cmd,
             srv.addr.clone(),
             srv.token.clone(),
             worker_event_tx,
@@ -188,6 +294,8 @@ async fn main() -> Result<()> {
         .unwrap_or(prefs.tool_labels);
     app.apply_display_prefs(prefs.thought_compact, prefs.todos_compact);
     app.preferred_thought_level = prefs.thought_level.clone();
+    app.instruction_file = prefs.instruction_file.clone();
+    app.completion_cache.set_include_agy_builtin_skills(local_agy);
     if local_agy && let Some(root) = paths::agy_brain_dir() { app.subagents.enable_local(root); }
 
     // 2. 按配置异步启动微信接入守护（不阻塞终端初始化与首帧渲染）
@@ -225,6 +333,7 @@ async fn main() -> Result<()> {
         &mut terminal,
         &mut app,
         &mut event_rx,
+        &mut connect_rx,
         &mut wechat_rx,
         &mut worker_call_rx,
         &mut worker_event_rx,
@@ -242,140 +351,6 @@ async fn main() -> Result<()> {
     }
     let _ = restore_terminal();
     result
-}
-
-/// 非阻塞事件排空超时：
-/// 在 `crossterm` 的 `use-dev-tty` Unix 后端中，`Duration::ZERO` 会被 `while !t.is_zero()` 直接跳过；
-/// 使用 `200µs` 既不会在构造 `PollTimeout` 到进入循环的极短时间内过期，又在底层 `filedescriptor::poll`
-/// 中按毫秒截断为 `0ms` 纯非阻塞。
-const NONBLOCK_POLL_TIMEOUT: Duration = Duration::from_micros(200);
-
-/// 独立终端输入读取线程控制器（支持外部编辑器期间暂停释放 `/dev/tty` 与退出时优雅停机）。
-struct TerminalInputControl {
-    stop: AtomicBool,
-    pause_requested: AtomicBool,
-    paused: Mutex<bool>,
-    cv: Condvar,
-}
-
-struct TerminalInputReader {
-    ctrl: Arc<TerminalInputControl>,
-    rx: mpsc::UnboundedReceiver<Event>,
-}
-
-impl TerminalInputReader {
-    /// 启动后台阻塞输入线程，将终端事件转发至异步通道供 `tokio::select!` 即时消费。
-    ///
-    /// 返回:
-    /// - 包含事件接收端与暂停控制器的 `TerminalInputReader`
-    fn spawn() -> Self {
-        let ctrl = Arc::new(TerminalInputControl {
-            stop: AtomicBool::new(false),
-            pause_requested: AtomicBool::new(false),
-            paused: Mutex::new(false),
-            cv: Condvar::new(),
-        });
-        let (tx, rx) = mpsc::unbounded_channel();
-        let worker_ctrl = Arc::clone(&ctrl);
-
-        std::thread::spawn(move || {
-            loop {
-                if worker_ctrl.stop.load(Ordering::Acquire) {
-                    break;
-                }
-                // 1. 外部编辑器需要独占 /dev/tty 时，先确认暂停并等待恢复信号
-                if worker_ctrl.pause_requested.load(Ordering::Acquire) {
-                    let mut guard = worker_ctrl
-                        .paused
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    *guard = true;
-                    worker_ctrl.cv.notify_all();
-                    while worker_ctrl.pause_requested.load(Ordering::Acquire)
-                        && !worker_ctrl.stop.load(Ordering::Acquire)
-                    {
-                        guard = worker_ctrl
-                            .cv
-                            .wait(guard)
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    }
-                    *guard = false;
-                    continue;
-                }
-                // 2. 以 40ms 轮询终端事件，收到事件后立即排空积压批量送入异步通道
-                match poll(Duration::from_millis(40)) {
-                    Ok(true) => {
-                        if worker_ctrl.pause_requested.load(Ordering::Acquire)
-                            || worker_ctrl.stop.load(Ordering::Acquire)
-                        {
-                            continue;
-                        }
-                        if let Ok(ev) = read() {
-                            if tx.send(ev).is_err() {
-                                break;
-                            }
-                            while !worker_ctrl.pause_requested.load(Ordering::Acquire)
-                                && !worker_ctrl.stop.load(Ordering::Acquire)
-                                && poll(NONBLOCK_POLL_TIMEOUT).unwrap_or(false)
-                            {
-                                match read() {
-                                    Ok(next_ev) => {
-                                        if tx.send(next_ev).is_err() {
-                                            return;
-                                        }
-                                    }
-                                    Err(_) => break,
-                                }
-                            }
-                        }
-                    }
-                    Ok(false) => {}
-                    Err(_) => {
-                        std::thread::sleep(Duration::from_millis(20));
-                    }
-                }
-            }
-        });
-
-        Self { ctrl, rx }
-    }
-
-    /// 暂停输入线程并同步等待其彻底停止读取 `/dev/tty`（供 `$EDITOR` 外部编辑器安全接管终端）。
-    fn pause(&mut self) {
-        self.ctrl.pause_requested.store(true, Ordering::Release);
-        let mut guard = self
-            .ctrl
-            .paused
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        while !*guard {
-            guard = self
-                .ctrl
-                .cv
-                .wait(guard)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-        }
-        while self.rx.try_recv().is_ok() {}
-    }
-
-    /// 恢复输入线程继续读取终端事件（外部编辑器退出后调用）。
-    fn resume(&mut self) {
-        while self.rx.try_recv().is_ok() {}
-        let _guard = self
-            .ctrl
-            .paused
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.ctrl.pause_requested.store(false, Ordering::Release);
-        self.ctrl.cv.notify_all();
-    }
-
-    /// 通知输入线程退出。
-    fn stop(&self) {
-        self.ctrl.stop.store(true, Ordering::Release);
-        self.ctrl.pause_requested.store(false, Ordering::Release);
-        self.ctrl.cv.notify_all();
-    }
 }
 
 /// 使用 DEC Mode 2026 同步输出 + 帧内隐藏光标完成原子重绘，避免终端硬件光标在正文与输入框之间跳动。
@@ -433,10 +408,12 @@ fn draw_frame(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_loop(
     terminal: &mut Terminal<CrosstermBackend<BufWriter<io::Stdout>>>,
     app: &mut App,
-    event_rx: &mut mpsc::UnboundedReceiver<AcpEvent>,
+    event_rx: &mut mpsc::UnboundedReceiver<(u64, AcpEvent)>,
+    connect_rx: &mut mpsc::UnboundedReceiver<ConnectEvent>,
     wechat_rx: &mut mpsc::UnboundedReceiver<WechatEvent>,
     worker_call_rx: &mut mpsc::UnboundedReceiver<WorkerControlCall>,
     worker_event_rx: &mut mpsc::UnboundedReceiver<(u64, AcpEvent)>,
@@ -494,9 +471,13 @@ async fn run_loop(
             dirty = true;
         }
 
-        // 先非阻塞清空全部已到的 ACP、微信与 Worker 控制事件
-        while let Ok(ev) = event_rx.try_recv() {
-            app.handle_acp_event(ev);
+        // 先非阻塞清空全部已到的 ACP、接入向导、微信与 Worker 控制事件
+        while let Ok((epoch, ev)) = event_rx.try_recv() {
+            app.handle_primary_acp_event(epoch, ev);
+            dirty = true;
+        }
+        while let Ok(ev) = connect_rx.try_recv() {
+            app.handle_connect_event(ev);
             dirty = true;
         }
         while let Ok(ev) = wechat_rx.try_recv() {
@@ -522,7 +503,7 @@ async fn run_loop(
         }
 
         // 仅在有状态变化、动画帧间隔到达（>= 32ms）或后台任务节拍到期时重绘，消除生成期高频鼠标移动引发的无节流重绘风暴
-        let animating = app.is_generating() || app.connecting;
+        let animating = app.is_generating() || app.connecting || app.is_connect_fetching();
         let anim_due = animating && last_anim_draw.elapsed() >= Duration::from_millis(32);
         let bg_tick_due = app.has_background_tasks()
             && last_bg_draw.elapsed() >= Duration::from_millis(250);
@@ -594,11 +575,20 @@ async fn run_loop(
                 }
             }
             maybe_acp = event_rx.recv() => {
-                if let Some(ev) = maybe_acp {
-                    app.handle_acp_event(ev);
+                if let Some((epoch, ev)) = maybe_acp {
+                    app.handle_primary_acp_event(epoch, ev);
                     dirty = true;
-                    while let Ok(next_ev) = event_rx.try_recv() {
-                        app.handle_acp_event(next_ev);
+                    while let Ok((next_epoch, next_ev)) = event_rx.try_recv() {
+                        app.handle_primary_acp_event(next_epoch, next_ev);
+                    }
+                }
+            }
+            maybe_connect = connect_rx.recv() => {
+                if let Some(ev) = maybe_connect {
+                    app.handle_connect_event(ev);
+                    dirty = true;
+                    while let Ok(next_ev) = connect_rx.try_recv() {
+                        app.handle_connect_event(next_ev);
                     }
                 }
             }
@@ -667,37 +657,4 @@ fn resume_terminal(mouse_capture: bool) -> Result<()> {
     }
     keyboard::enable(&mut stdout);
     Ok(())
-}
-
-fn parse_command(raw: &str) -> (String, Vec<String>) {
-    let mut parts = Vec::new();
-    let mut cur = String::new();
-    let mut quote: Option<char> = None;
-    for ch in raw.chars() {
-        match (quote, ch) {
-            (Some(q), c) if c == q => quote = None,
-            (Some(_), c) => cur.push(c),
-            (None, q @ ('"' | '\'')) => quote = Some(q),
-            (None, c) if c.is_whitespace() => {
-                if !cur.is_empty() {
-                    parts.push(std::mem::take(&mut cur));
-                }
-            }
-            (None, c) => cur.push(c),
-        }
-    }
-    if !cur.is_empty() {
-        parts.push(cur);
-    }
-    if parts.is_empty() {
-        return ("agy".into(), vec!["acp".into()]);
-    }
-    let program = parts.remove(0);
-    #[cfg(windows)]
-    let program = if program.eq_ignore_ascii_case("agy") {
-        "agy.exe".into()
-    } else {
-        program
-    };
-    (program, parts)
 }

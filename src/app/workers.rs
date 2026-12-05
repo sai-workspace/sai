@@ -22,14 +22,14 @@ use super::session_slot::{SessionSlot, WorkerMeta};
 use super::{App, QueuedMessage};
 
 impl App {
-    /// 按 `backend_id` 查找对应的 ACP 客户端（`0` 指向宿主默认客户端，`>0` 指向 Worker 独立后端）。
+    /// 按 `backend_id` 查找对应的后端句柄（`0` 指向宿主默认后端，`>0` 指向 Worker 独立后端）。
     ///
     /// 参数:
-    /// - `backend_id`: ACP 后端编号
+    /// - `backend_id`: 后端编号
     ///
     /// 返回:
-    /// - 找到时返回 `Some(&AcpClient)`
-    pub(super) fn client_for_backend(&self, backend_id: u64) -> Option<&crate::acp::AcpClient> {
+    /// - 找到时返回 `Some(&BackendHandle)`
+    pub(super) fn client_for_backend(&self, backend_id: u64) -> Option<&crate::backend::BackendHandle> {
         if backend_id == 0 {
             self.client.as_ref()
         } else {
@@ -37,11 +37,11 @@ impl App {
         }
     }
 
-    /// 返回当前前台会话所绑定的 ACP 客户端。
+    /// 返回当前前台会话所绑定的后端句柄。
     ///
     /// 返回:
-    /// - 前台会话对应的 `Option<&AcpClient>`
-    pub(super) fn active_client(&self) -> Option<&crate::acp::AcpClient> {
+    /// - 前台会话对应的 `Option<&BackendHandle>`
+    pub(super) fn active_client(&self) -> Option<&crate::backend::BackendHandle> {
         self.client_for_backend(self.active_backend_id)
     }
 
@@ -313,21 +313,27 @@ impl App {
             (None, params.cwd)
         };
 
-        // 5. 拉起独立 ACP 后端子进程（失败时自动回滚刚创建的 worktree）
-        let backend_id = match self.workers.spawn_backend(
-            resolved_acp.program,
-            resolved_acp.args,
-            effective_cwd.clone(),
-            slot_key.clone(),
-            next_depth,
-        ) {
+        // 5. 拉起独立后端（内置内核进程内启动，外部 ACP 子进程隔离拉起；失败时回滚 worktree）
+        let spawn_result = if resolved_acp.is_builtin {
+            self.workers
+                .spawn_builtin_backend(effective_cwd.clone(), slot_key.clone(), next_depth)
+        } else {
+            self.workers.spawn_backend(
+                resolved_acp.program,
+                resolved_acp.args,
+                effective_cwd.clone(),
+                slot_key.clone(),
+                next_depth,
+            )
+        };
+        let backend_id = match spawn_result {
             Ok(id) => id,
             Err(err) => {
                 if let Some(handle) = worktree_handle {
                     remove_worktree(&handle);
                 }
                 let _ = reply.send(WorkerRpcResponse::Err {
-                    message: format!("启动 Worker ACP 后端失败: {err}"),
+                    message: format!("启动 Worker 后端失败: {err}"),
                 });
                 return;
             }

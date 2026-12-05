@@ -1,0 +1,118 @@
+//! 【内置内核】【模块入口】装配多协议模型层、工具集、树状 JSONL 会话、双层循环与 ACP 适配层，
+//! 对外提供进程内原生 `BuiltinBackend` 运行时句柄。
+
+pub mod adapter;
+mod adapter_commands;
+pub mod agent;
+pub mod ai;
+pub mod config;
+pub mod config_store;
+pub mod discovery;
+pub mod session;
+pub mod tools;
+
+#[cfg(test)]
+mod tests_connect;
+#[cfg(test)]
+mod tests_e2e;
+#[cfg(test)]
+mod tests_unit;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use anyhow::Result;
+use tokio::sync::mpsc;
+
+use crate::acp::{AcpCommand, AcpEvent};
+
+use ai::{HttpLlmClient, LlmClient};
+
+/// 内置内核启动参数覆盖项（来自 CLI 参数或宿主继承配置）。
+#[derive(Debug, Clone, Default)]
+pub struct BuiltinLaunchConfig {
+    /// 可选默认供应商覆盖（如 `anthropic` / `openai` / `google`）
+    pub provider: Option<String>,
+    /// 可选默认模型覆盖（支持 `provider/model` 或 `provider/model:thinking` 简写）
+    pub model: Option<String>,
+    /// 可选初始执行模式覆盖（如通过 `--yolo` / `--plan` / `--mode` 指定）
+    pub default_mode: Option<agent::hooks::ExecutionMode>,
+    /// 可选显式指定的单个指令文件路径（来自 `--instruction-file`，优先级高于配置文件）
+    pub instruction_file: Option<PathBuf>,
+    /// 可选来自 `prefs.json` 的指令文件路径回退（仅当 CLI 与 `models.json` 均未配置时生效）
+    pub fallback_instruction_file: Option<PathBuf>,
+    /// 可选自定义 `models.json` 路径（缺省读取用户配置目录）
+    pub models_path: Option<PathBuf>,
+    /// 可选自定义会话落盘根目录（缺省读取用户配置会话目录）
+    pub sessions_dir: Option<PathBuf>,
+    /// 是否关闭会话落盘（测试或一次性 Worker 场景使用）
+    pub ephemeral: bool,
+}
+
+/// 进程内运行的内置内核句柄（通过异步命令通道与后台协调循环通信）。
+pub struct BuiltinBackend {
+    cmd_tx: mpsc::UnboundedSender<AcpCommand>,
+    abort_handle: tokio::task::AbortHandle,
+}
+
+impl BuiltinBackend {
+    /// 【内置内核】【启动生产内置内核】使用默认多协议 HTTP 客户端拉起进程内 Agent 内核任务。
+    ///
+    /// 参数:
+    /// - `cwd`: 初始工作目录
+    /// - `extra_env`: 注入给内置 `bash` 工具的环境变量列表
+    /// - `launch`: 启动配置覆盖项
+    /// - `event_tx`: 对外回传 `AcpEvent` 的异步通道
+    ///
+    /// 返回:
+    /// - 成功时返回 `BuiltinBackend` 句柄
+    pub fn spawn(
+        cwd: String,
+        extra_env: Vec<(String, String)>,
+        launch: BuiltinLaunchConfig,
+        event_tx: mpsc::UnboundedSender<AcpEvent>,
+    ) -> Result<Self> {
+        let llm: Arc<dyn LlmClient> = Arc::new(HttpLlmClient::new());
+        Ok(Self::spawn_with_client(cwd, extra_env, launch, llm, event_tx))
+    }
+
+    /// 使用指定 `LlmClient` 实现启动内置内核（便于端到端单测注入确定性模拟模型）。
+    pub fn spawn_with_client(
+        cwd: String,
+        extra_env: Vec<(String, String)>,
+        launch: BuiltinLaunchConfig,
+        llm: Arc<dyn LlmClient>,
+        event_tx: mpsc::UnboundedSender<AcpEvent>,
+    ) -> Self {
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<AcpCommand>();
+        let join = tokio::spawn(adapter::run_builtin_kernel(
+            cwd, extra_env, launch, llm, cmd_rx, event_tx,
+        ));
+        Self {
+            cmd_tx,
+            abort_handle: join.abort_handle(),
+        }
+    }
+
+    /// 向内核调度任务发送一条异步控制命令。
+    ///
+    /// 参数:
+    /// - `cmd`: 待投递的 `AcpCommand`
+    pub fn send(&self, cmd: AcpCommand) {
+        let _ = self.cmd_tx.send(cmd);
+    }
+
+    /// 优雅通知内核关闭并终止挂起的后台任务。
+    pub async fn shutdown(&self) {
+        let _ = self.cmd_tx.send(AcpCommand::Shutdown);
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        self.abort_handle.abort();
+    }
+}
+
+impl Drop for BuiltinBackend {
+    fn drop(&mut self) {
+        let _ = self.cmd_tx.send(AcpCommand::Shutdown);
+        self.abort_handle.abort();
+    }
+}

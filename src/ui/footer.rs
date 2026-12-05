@@ -201,7 +201,14 @@ fn build_left_spans(
 
     push_item(view.model_label, theme::model(), Some(FooterChip::Model));
     push_item(view.effort_label, theme::dim(), Some(FooterChip::Effort));
-    push_item(view.mode_label, theme::faint(), Some(FooterChip::Mode));
+    let mode_style = if view.mode_label.eq_ignore_ascii_case("yolo") {
+        theme::warn().add_modifier(Modifier::BOLD)
+    } else if view.mode_label.eq_ignore_ascii_case("plan") {
+        theme::accent()
+    } else {
+        theme::faint()
+    };
+    push_item(view.mode_label, mode_style, Some(FooterChip::Mode));
     if view.queued_mode == QueuedMode::SendImmediately {
         push_item(
             view.queued_mode.short_label(),
