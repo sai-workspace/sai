@@ -78,8 +78,9 @@ pub(super) async fn handle_kernel_slash_command(
                 },
                 None => "未配置".to_string(),
             };
+            let bg_summary = runtime.background_tasks.running_summary_for_session(&session_id);
             format!(
-                "{base}\n- 激活模型：`{}`（协议 `{}` · reasoning={}）\n- 思考等级：`{}`（请求字段：{wire_preview}）\n- 执行模式：`{}`\n- 指令注入文件：{instr}",
+                "{base}\n- 激活模型：`{}`（协议 `{}` · reasoning={}）\n- 思考等级：`{}`（请求字段：{wire_preview}）\n- 执行模式：`{}`\n- 后台任务：{bg_summary}\n- 指令注入文件：{instr}",
                 guard.model.full_key(),
                 guard.model.api.as_str(),
                 guard.model.reasoning,

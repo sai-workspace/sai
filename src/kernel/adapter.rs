@@ -25,6 +25,7 @@ use super::config::ModelRegistry;
 use super::session::compaction::CompactionSettings;
 use super::session::jsonl_store::JsonlSessionStore;
 use super::session::{SessionEntryKind, SessionTree};
+use super::tools::background::{BackgroundTaskCompleted, BackgroundTaskManager};
 use super::tools::file_lock::FileLockTable;
 use super::tools::{BoxFuture, ElicitationAnswer, InteractiveHost, ToolRegistry};
 
@@ -209,6 +210,8 @@ pub async fn run_builtin_kernel(
     let tools = Arc::new(ToolRegistry::default_coding_tools());
     let host = Arc::new(AdapterHost::new(event_tx.clone()));
     let file_locks = Arc::new(FileLockTable::default());
+    let (bg_done_tx, mut bg_done_rx) = mpsc::unbounded_channel::<BackgroundTaskCompleted>();
+    let background_tasks = BackgroundTaskManager::new(event_tx.clone(), bg_done_tx);
     let store = (!launch.ephemeral).then(|| {
         let root = launch
             .sessions_dir
@@ -228,6 +231,7 @@ pub async fn run_builtin_kernel(
         tools,
         host: host.clone(),
         file_locks,
+        background_tasks: background_tasks.clone(),
         store: store.clone(),
         event_tx: event_tx.clone(),
         extra_env,
@@ -243,8 +247,39 @@ pub async fn run_builtin_kernel(
         agent_version: env!("CARGO_PKG_VERSION").into(),
     });
 
-    // 2. 非阻塞分派每条协议命令（长耗时 LLM 回合交由独立 tokio::spawn 任务执行）
-    while let Some(cmd) = cmd_rx.recv().await {
+    // 2. 非阻塞分派每条协议命令与后台任务完成唤醒事件（长耗时 LLM 回合交由独立 tokio::spawn 执行）
+    loop {
+        let cmd = tokio::select! {
+            next = cmd_rx.recv() => match next {
+                Some(c) => c,
+                None => break,
+            },
+            Some(done) = bg_done_rx.recv() => {
+                if let Some(sess) = sessions.get(&done.session_id).cloned() {
+                    let entry = QueuedPromptEntry {
+                        prompt_id: 0,
+                        message: build_user_llm_message(done.format_wakeup_prompt(), Vec::new()),
+                    };
+                    let mut guard = sess.lock().await;
+                    if let Some(turn) = &guard.active_turn {
+                        turn.queues.push_steer(entry);
+                    } else {
+                        let (cancel_tx, cancel_rx) = watch::channel(false);
+                        let queues = Arc::new(TurnQueues::default());
+                        guard.active_turn = Some(ActiveTurnHandle {
+                            cancel_tx,
+                            queues: Arc::clone(&queues),
+                        });
+                        drop(guard);
+                        let rt = runtime.clone();
+                        tokio::spawn(async move {
+                            run_agent_turn(rt, sess, entry, queues, cancel_rx).await;
+                        });
+                    }
+                }
+                continue;
+            }
+        };
         match cmd {
             AcpCommand::Shutdown => {
                 for sess in sessions.values() {
@@ -535,6 +570,9 @@ pub async fn run_builtin_kernel(
             }
         }
     }
+
+    // 退出内核前强杀全部仍在运行的后台任务进程树，避免孤儿进程残留
+    background_tasks.stop_all().await;
 }
 
 fn emit_session_ready_bundle(

@@ -252,8 +252,9 @@ pub fn build_request_body(
     options: &StreamOptions,
 ) -> Value {
     let mut input_items: Vec<Value> = Vec::new();
-    for msg in &context.messages {
-        match msg {
+    let mut idx = 0usize;
+    while idx < context.messages.len() {
+        match &context.messages[idx] {
             LlmMessage::User { content, .. } => {
                 let mut parts = Vec::new();
                 for block in content {
@@ -274,6 +275,7 @@ pub fn build_request_body(
                     "role": "user",
                     "content": parts,
                 }));
+                idx += 1;
             }
             LlmMessage::Assistant(asst) => {
                 let mut text_parts = Vec::new();
@@ -311,25 +313,68 @@ pub fn build_request_body(
                         "content": text_parts,
                     }));
                 }
+                idx += 1;
             }
-            LlmMessage::ToolResult {
-                tool_call_id,
-                content,
-                ..
-            } => {
-                let text = content
-                    .iter()
-                    .filter_map(|b| match b {
-                        ContentBlock::Text { text } => Some(text.as_str()),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                input_items.push(json!({
-                    "type": "function_call_output",
-                    "call_id": tool_call_id,
-                    "output": text,
-                }));
+            LlmMessage::ToolResult { .. } => {
+                // OpenAI Responses 要求全部 function_call_output 紧跟对应的 function_call；
+                // 为兼容仅接受字符串 output 的网关，先输出全部 function_call_output，
+                // 再在同批末尾追加一条携带 input_image 的 user 消息。
+                let mut pending_images: Vec<(&str, &str)> = Vec::new();
+                while idx < context.messages.len() {
+                    let LlmMessage::ToolResult {
+                        tool_call_id,
+                        content,
+                        ..
+                    } = &context.messages[idx]
+                    else {
+                        break;
+                    };
+                    let mut text_parts: Vec<String> = Vec::new();
+                    let mut has_image = false;
+                    for block in content {
+                        match block {
+                            ContentBlock::Text { text } => text_parts.push(text.clone()),
+                            ContentBlock::Image { mime_type, data } => {
+                                has_image = true;
+                                if model.supports_images {
+                                    pending_images.push((mime_type.as_str(), data.as_str()));
+                                } else {
+                                    text_parts.push(format!("[image: {mime_type}]"));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    let output_text = if text_parts.is_empty() && has_image && model.supports_images
+                    {
+                        "[image attached below]".to_string()
+                    } else {
+                        text_parts.join("\n")
+                    };
+                    input_items.push(json!({
+                        "type": "function_call_output",
+                        "call_id": tool_call_id,
+                        "output": output_text,
+                    }));
+                    idx += 1;
+                }
+                if !pending_images.is_empty() {
+                    let mut parts = Vec::with_capacity(pending_images.len() + 1);
+                    parts.push(json!({
+                        "type": "input_text",
+                        "text": "Attached image(s) from the tool result above:",
+                    }));
+                    for (mime_type, data) in pending_images {
+                        parts.push(json!({
+                            "type": "input_image",
+                            "image_url": format!("data:{mime_type};base64,{data}"),
+                        }));
+                    }
+                    input_items.push(json!({
+                        "role": "user",
+                        "content": parts,
+                    }));
+                }
             }
         }
     }

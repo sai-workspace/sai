@@ -237,13 +237,15 @@ pub fn build_request_body(
         }));
     }
 
-    for msg in &context.messages {
-        match msg {
+    let mut idx = 0usize;
+    while idx < context.messages.len() {
+        match &context.messages[idx] {
             LlmMessage::User { content, .. } => {
                 messages.push(json!({
                     "role": "user",
                     "content": serialize_user_content(content, model.supports_images),
                 }));
+                idx += 1;
             }
             LlmMessage::Assistant(asst) => {
                 let mut text_parts = Vec::new();
@@ -292,18 +294,53 @@ pub fn build_request_body(
                     obj.insert("tool_calls".into(), Value::Array(tool_calls));
                 }
                 messages.push(Value::Object(obj));
+                idx += 1;
             }
-            LlmMessage::ToolResult {
-                tool_call_id,
-                content,
-                ..
-            } => {
-                let text = flatten_blocks_to_text(content);
-                messages.push(json!({
-                    "role": "tool",
-                    "tool_call_id": tool_call_id,
-                    "content": text,
-                }));
+            LlmMessage::ToolResult { .. } => {
+                // OpenAI Chat Completions 要求连续 tool_calls 的全部 role="tool" 紧随其后；
+                // 若结果含图片且模型支持视觉，先输出本批全部 tool 消息，再追加一条 user 消息附带图片。
+                let mut pending_images: Vec<(&str, &str)> = Vec::new();
+                while idx < context.messages.len() {
+                    let LlmMessage::ToolResult {
+                        tool_call_id,
+                        content,
+                        ..
+                    } = &context.messages[idx]
+                    else {
+                        break;
+                    };
+                    let text = flatten_blocks_to_text(content);
+                    messages.push(json!({
+                        "role": "tool",
+                        "tool_call_id": tool_call_id,
+                        "content": text,
+                    }));
+                    if model.supports_images {
+                        for block in content {
+                            if let ContentBlock::Image { mime_type, data } = block {
+                                pending_images.push((mime_type.as_str(), data.as_str()));
+                            }
+                        }
+                    }
+                    idx += 1;
+                }
+                if !pending_images.is_empty() {
+                    let mut parts = Vec::with_capacity(pending_images.len() + 1);
+                    parts.push(json!({
+                        "type": "text",
+                        "text": "Attached image(s) from the tool result above:",
+                    }));
+                    for (mime_type, data) in pending_images {
+                        parts.push(json!({
+                            "type": "image_url",
+                            "image_url": { "url": format!("data:{mime_type};base64,{data}") },
+                        }));
+                    }
+                    messages.push(json!({
+                        "role": "user",
+                        "content": parts,
+                    }));
+                }
             }
         }
     }

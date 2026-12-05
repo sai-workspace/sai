@@ -90,6 +90,7 @@ impl KernelTool for WriteTool {
                 }],
                 images: Vec::new(),
                 terminate: false,
+                keep_open: false,
             }
         })
     }

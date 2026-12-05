@@ -41,7 +41,8 @@ pub fn build_system_prompt(
     let shell_label = prompt_shell_label();
     let shell_guideline = if cfg!(windows) {
         "- The `bash` tool runs non-interactive PowerShell directly on Windows (pwsh/powershell, cmd only as last fallback). \
-         Write PowerShell syntax directly without prefixing `pwsh`, `powershell -Command`, or `cmd /c`; quote paths with spaces and avoid POSIX-only syntax like `ls -la`, `grep -n`, `sed`, `awk`, or bash heredocs.\n"
+         Write PowerShell syntax directly without prefixing `pwsh`, `powershell -Command`, or `cmd /c`; quote paths with spaces and avoid POSIX-only syntax like `ls -la`, `grep -n`, `sed`, `awk`, or bash heredocs. \
+         Never hand-roll background jobs via `Start-Job` / `Start-Process` or poll with `Start-Sleep`; use `bash`'s `background` / `is_daemon` / `wait_seconds` parameters and `manage_task` instead.\n"
     } else {
         ""
     };
@@ -52,7 +53,7 @@ pub fn build_system_prompt(
          Guidelines:\n\
          - Inspect files with `read`, `grep`, `find`, and `ls` before editing.\n\
          - Use `edit` for surgical targeted modifications and `write` for new files or full rewrites.\n\
-         - Use `bash` for builds, tests, git operations, and CLI commands.\n\
+         - Use `bash` for builds, tests, git operations, and CLI commands. For long-running commands or dev servers/watchers, pass `background: true` / `is_daemon: true` or `wait_seconds`, and use `manage_task` to inspect, wait for, or stop background tasks instead of polling.\n\
          {shell_guideline}\
          - For multi-step work, keep `update_plan` up to date; use `ask_user` when critical requirements are ambiguous.\n\
          - Be concise, accurate, and verify changes with tests/checks whenever feasible.\n\

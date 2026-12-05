@@ -1,5 +1,6 @@
 //! 【内置内核】【工具注册与契约】定义内置工具 trait、风险类别、并发调度属性、交互宿主桥接与路径解析。
 
+pub mod background;
 pub mod bash;
 pub mod edit;
 pub mod file_lock;
@@ -78,6 +79,8 @@ pub struct ToolOutput {
     pub images: Vec<ToolImage>,
     /// 若本批所有工具均设置 `terminate = true`，循环提前收尾不再追问模型
     pub terminate: bool,
+    /// 工具已移交后台持续运行：本次仅向模型返回任务句柄，不向前端发送终态事件
+    pub keep_open: bool,
 }
 
 impl ToolOutput {
@@ -91,7 +94,15 @@ impl ToolOutput {
             diffs: Vec::new(),
             images: Vec::new(),
             terminate: false,
+            keep_open: false,
         }
+    }
+
+    /// 构造已转入后台继续运行的工具返回结果（保留前端 `in_progress` 状态直至后台任务结束）。
+    pub fn backgrounded(text: impl Into<String>) -> Self {
+        let mut out = Self::ok_text(text);
+        out.keep_open = true;
+        out
     }
 
     /// 构造标准纯文本错误结果。
@@ -104,6 +115,7 @@ impl ToolOutput {
             diffs: Vec::new(),
             images: Vec::new(),
             terminate: false,
+            keep_open: false,
         }
     }
 }
@@ -143,6 +155,8 @@ pub struct ToolContext {
     pub cancel: watch::Receiver<bool>,
     pub on_output_delta: Arc<dyn Fn(String) + Send + Sync>,
     pub host: Arc<dyn InteractiveHost>,
+    /// 可选的会话级后台任务托管器（生产环境由内核注入，独立单测可置 `None`）
+    pub background_tasks: Option<background::BackgroundTaskManager>,
 }
 
 /// 内置 Agent 工具统一接口。
@@ -191,6 +205,7 @@ impl ToolRegistry {
         reg.register(Arc::new(write::WriteTool));
         reg.register(Arc::new(edit::EditTool));
         reg.register(Arc::new(bash::BashTool));
+        reg.register(Arc::new(background::ManageTaskTool));
         reg.register(Arc::new(search::GrepTool));
         reg.register(Arc::new(search::FindTool));
         reg.register(Arc::new(search::LsTool));

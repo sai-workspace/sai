@@ -249,6 +249,7 @@ pub fn build_request_body(
             }
             LlmMessage::ToolResult { .. } => {
                 let mut parts = Vec::new();
+                let mut pending_images: Vec<(&str, &str)> = Vec::new();
                 while idx < context.messages.len() {
                     let LlmMessage::ToolResult {
                         tool_call_id,
@@ -260,14 +261,27 @@ pub fn build_request_body(
                     else {
                         break;
                     };
-                    let text = content
-                        .iter()
-                        .filter_map(|b| match b {
-                            ContentBlock::Text { text } => Some(text.as_str()),
-                            _ => None,
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n");
+                    let mut text_parts: Vec<String> = Vec::new();
+                    let mut has_image = false;
+                    for block in content {
+                        match block {
+                            ContentBlock::Text { text } => text_parts.push(text.clone()),
+                            ContentBlock::Image { mime_type, data } => {
+                                has_image = true;
+                                if model.supports_images {
+                                    pending_images.push((mime_type.as_str(), data.as_str()));
+                                } else {
+                                    text_parts.push(format!("[image: {mime_type}]"));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    let text = if text_parts.is_empty() && has_image && model.supports_images {
+                        "[image attached in parts]".to_string()
+                    } else {
+                        text_parts.join("\n")
+                    };
                     let resp_obj = if *is_error {
                         json!({ "error": text })
                     } else {
@@ -281,6 +295,14 @@ pub fn build_request_body(
                         }
                     }));
                     idx += 1;
+                }
+                for (mime_type, data) in pending_images {
+                    parts.push(json!({
+                        "inlineData": {
+                            "mimeType": mime_type,
+                            "data": data,
+                        }
+                    }));
                 }
                 if !parts.is_empty() {
                     contents.push(json!({ "role": "user", "parts": parts }));

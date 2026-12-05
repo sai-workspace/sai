@@ -139,6 +139,7 @@ impl KernelTool for EditTool {
                 }],
                 images: Vec::new(),
                 terminate: false,
+                keep_open: false,
             }
         })
     }

@@ -107,6 +107,7 @@ impl KernelTool for ReadTool {
                                 base64_data: Some(b64),
                             }],
                             terminate: false,
+                            keep_open: false,
                         };
                     }
                     Err(err) => {

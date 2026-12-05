@@ -16,6 +16,7 @@ use crate::kernel::ai::{
 use crate::kernel::session::compaction::{CompactionSettings, run_compaction, should_auto_compact};
 use crate::kernel::session::jsonl_store::JsonlSessionStore;
 use crate::kernel::session::{SessionEntry, SessionEntryKind};
+use crate::kernel::tools::background::BackgroundTaskManager;
 use crate::kernel::tools::file_lock::FileLockTable;
 use crate::kernel::tools::{
     InteractiveHost, KernelTool, ToolContext, ToolExecutionMode, ToolOutput, ToolRegistry,
@@ -32,6 +33,7 @@ pub struct LoopRuntime {
     pub tools: Arc<ToolRegistry>,
     pub host: Arc<dyn InteractiveHost>,
     pub file_locks: Arc<FileLockTable>,
+    pub background_tasks: BackgroundTaskManager,
     pub store: Option<JsonlSessionStore>,
     pub event_tx: mpsc::UnboundedSender<AcpEvent>,
     pub extra_env: Vec<(String, String)>,
@@ -272,8 +274,13 @@ pub async fn run_agent_turn(
         guard.active_turn = None;
     }
     let usage_opt = (total_usage.total_tokens > 0).then(|| total_usage.to_turn_usage());
-    let last_idx = settled_prompt_ids.len().saturating_sub(1);
-    for (idx, pid) in settled_prompt_ids.into_iter().enumerate() {
+    // 仅对真实用户提交的 prompt_id (> 0) 下发 PromptFinished；后台完成唤醒回合 (0) 由前端异步续答自然收尾
+    let real_prompt_ids: Vec<u64> = settled_prompt_ids
+        .into_iter()
+        .filter(|&pid| pid > 0)
+        .collect();
+    let last_idx = real_prompt_ids.len().saturating_sub(1);
+    for (idx, pid) in real_prompt_ids.into_iter().enumerate() {
         let _ = runtime.event_tx.send(AcpEvent::PromptFinished {
             prompt_id: pid,
             stop_reason: final_stop_reason.clone(),
@@ -522,6 +529,7 @@ fn build_tool_context(
         cancel,
         on_output_delta,
         host: Arc::clone(&runtime.host),
+        background_tasks: Some(runtime.background_tasks.clone()),
     }
 }
 
@@ -559,6 +567,13 @@ fn emit_tool_finish(
     call_id: &str,
     out: &ToolOutput,
 ) {
+    let status = if out.keep_open {
+        "in_progress"
+    } else if out.is_error {
+        "failed"
+    } else {
+        "completed"
+    };
     let _ = tx.send(AcpEvent::Update {
         session_id: session_id.to_string(),
         update: SessionUpdate::ToolCallUpdate {
@@ -566,7 +581,7 @@ fn emit_tool_finish(
             name: None,
             title: None,
             kind: None,
-            status: Some(if out.is_error { "failed" } else { "completed" }.into()),
+            status: Some(status.into()),
             raw_input: None,
             output: Some(out.display_output.clone()),
             diffs: out.diffs.clone(),
