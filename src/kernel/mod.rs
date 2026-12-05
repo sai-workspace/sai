@@ -4,6 +4,7 @@
 pub mod adapter;
 mod adapter_commands;
 pub mod adapter_host;
+pub mod adapter_knowledge_cmds;
 mod adapter_prompt_inspect;
 pub mod agent;
 pub mod ai;

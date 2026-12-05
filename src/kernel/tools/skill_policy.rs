@@ -29,6 +29,45 @@ pub enum SkillExposure {
 }
 
 impl SkillExposure {
+    /// 解析用户命令行或配置中的技能暴露档位字符串（支持中英文与常见别名）。
+    ///
+    /// 参数:
+    /// - `raw`: 原始档位字符串
+    ///
+    /// 返回:
+    /// - 合法档位返回 `Some(SkillExposure)`，否则返回 `None`
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "index" | "direct" | "summary" | "metadata" | "索引" => Some(Self::Index),
+            "name_only" | "name-only" | "name" | "仅名" | "仅名称" => Some(Self::NameOnly),
+            "jev_route" | "jev-route" | "jev" | "deferred" | "on_demand" | "路由" => {
+                Some(Self::JevRoute)
+            }
+            "hidden" | "disabled" | "deny" | "off" | "隐藏" | "禁用" => Some(Self::Hidden),
+            _ => None,
+        }
+    }
+
+    /// 按 4 态顺序循环切换至下一档暴露面（供交互界面快捷键快速切换）。
+    pub const fn cycle_next(self) -> Self {
+        match self {
+            Self::Index => Self::NameOnly,
+            Self::NameOnly => Self::JevRoute,
+            Self::JevRoute => Self::Hidden,
+            Self::Hidden => Self::Index,
+        }
+    }
+
+    /// 返回适合界面徽标展示的紧凑中文标签。
+    pub const fn label_zh(self) -> &'static str {
+        match self {
+            Self::Index => "索引",
+            Self::NameOnly => "仅名",
+            Self::JevRoute => "Jev",
+            Self::Hidden => "隐藏",
+        }
+    }
+
     /// 返回标准持久化字符串标识。
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -201,6 +240,88 @@ impl SkillPolicyConfig {
             }
         }
         counts
+    }
+
+    /// 判断指定技能是否存在显式配置覆盖（命中 `deny_skills`、`overrides` 或任一 `force_*` 列表）。
+    ///
+    /// 参数:
+    /// - `name`: 技能名称（大小写不敏感）
+    ///
+    /// 返回:
+    /// - 存在显式配置覆盖时返回 `true`
+    pub fn has_explicit_override(&self, name: &str) -> bool {
+        contains_ignore_case(&self.deny_skills, name)
+            || self
+                .overrides
+                .keys()
+                .any(|k| k.eq_ignore_ascii_case(name))
+            || contains_ignore_case(&self.force_index, name)
+            || contains_ignore_case(&self.force_name_only, name)
+            || contains_ignore_case(&self.force_jev_route, name)
+    }
+
+    /// 【内置内核】【设置单技能暴露档位】清理冲突列表项并写入 `overrides`，必要时同步维护非空白名单。
+    ///
+    /// 参数:
+    /// - `name`: 技能名称
+    /// - `exposure`: 目标暴露档位
+    pub fn set_skill_override(&mut self, name: &str, exposure: SkillExposure) {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        // 1. 清理历史大小写冲突条目，避免黑名单或 force_* 掩盖新的 overrides
+        self.clear_skill_override(trimmed);
+        // 2. 当配置了白名单且目标非隐藏时，确保该技能处于白名单内
+        if !self.allow_skills.is_empty()
+            && !exposure.is_hidden()
+            && !contains_ignore_case(&self.allow_skills, trimmed)
+        {
+            self.allow_skills.push(trimmed.to_string());
+        }
+        self.overrides.insert(trimmed.to_string(), exposure);
+    }
+
+    /// 【内置内核】【清除单技能显式覆盖】移除该技能在 `overrides`、`deny_skills` 与 `force_*` 中的条目，恢复默认策略。
+    ///
+    /// 参数:
+    /// - `name`: 技能名称
+    ///
+    /// 返回:
+    /// - 若实际移除了至少一项显式配置返回 `true`
+    pub fn clear_skill_override(&mut self, name: &str) -> bool {
+        let trimmed = name.trim();
+        let before = self.overrides.len()
+            + self.deny_skills.len()
+            + self.force_index.len()
+            + self.force_name_only.len()
+            + self.force_jev_route.len();
+        self.overrides.retain(|k, _| !k.eq_ignore_ascii_case(trimmed));
+        self.deny_skills.retain(|k| !k.eq_ignore_ascii_case(trimmed));
+        self.force_index.retain(|k| !k.eq_ignore_ascii_case(trimmed));
+        self.force_name_only
+            .retain(|k| !k.eq_ignore_ascii_case(trimmed));
+        self.force_jev_route
+            .retain(|k| !k.eq_ignore_ascii_case(trimmed));
+        let after = self.overrides.len()
+            + self.deny_skills.len()
+            + self.force_index.len()
+            + self.force_name_only.len()
+            + self.force_jev_route.len();
+        before != after
+    }
+
+    /// 设置内置或外部技能来源的默认暴露档位（传 `None` 恢复系统缺省 `index`）。
+    ///
+    /// 参数:
+    /// - `builtin`: `true` 修改内置技能默认档，`false` 修改外部技能默认档
+    /// - `exposure`: 目标默认暴露档位或 `None`
+    pub fn set_source_default(&mut self, builtin: bool, exposure: Option<SkillExposure>) {
+        if builtin {
+            self.builtin_default = exposure;
+        } else {
+            self.external_default = exposure;
+        }
     }
 }
 

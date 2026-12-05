@@ -73,6 +73,63 @@ pub fn read_memory_by_name(dir: &Path, raw_name: &str) -> Result<String, String>
     std::fs::read_to_string(&path).map_err(|e| format!("读取记忆 `{key}` 失败: {e}"))
 }
 
+/// 【内置内核】【写入或追加跨会话记忆】校验安全名称与 64KB 容量上限后落盘为 `<name>.md`。
+///
+/// 参数:
+/// - `dir`: 记忆存储根目录
+/// - `raw_name`: 记忆名称（自动去除 `.md` 后缀并校验字符）
+/// - `content`: Markdown 正文内容
+/// - `append`: 为 `true` 时在已有正文末尾换行追加，否则覆写
+///
+/// 返回:
+/// - 成功返回 `(规范名称, 落盘绝对路径)`，失败返回中文错误信息
+pub fn write_memory_by_name(
+    dir: &Path,
+    raw_name: &str,
+    content: &str,
+    append: bool,
+) -> Result<(String, PathBuf), String> {
+    // 1. 校验记忆名称并计算最终落盘正文
+    let key = sanitize_memory_name(raw_name)?;
+    let path = dir.join(format!("{key}.md"));
+    let final_text = if append && path.is_file() {
+        let existing = std::fs::read_to_string(&path).unwrap_or_default();
+        if existing.ends_with('\n') || existing.is_empty() {
+            format!("{existing}{content}")
+        } else {
+            format!("{existing}\n{content}")
+        }
+    } else {
+        content.to_string()
+    };
+    if final_text.len() > MAX_MEMORY_BYTES {
+        return Err(format!("记忆 `{key}` 超出 {} 字节上限", MAX_MEMORY_BYTES));
+    }
+
+    // 2. 创建目录并写入文件
+    std::fs::create_dir_all(dir).map_err(|e| format!("创建记忆目录失败: {e}"))?;
+    std::fs::write(&path, final_text).map_err(|e| format!("写入记忆 `{key}` 失败: {e}"))?;
+    Ok((key, path))
+}
+
+/// 【内置内核】【删除跨会话记忆】按安全名称删除对应 `<name>.md` 文件。
+///
+/// 参数:
+/// - `dir`: 记忆存储根目录
+/// - `raw_name`: 记忆名称
+///
+/// 返回:
+/// - 成功返回规范记忆名，不存在或删除失败返回中文错误信息
+pub fn delete_memory_by_name(dir: &Path, raw_name: &str) -> Result<String, String> {
+    let key = sanitize_memory_name(raw_name)?;
+    let path = dir.join(format!("{key}.md"));
+    if !path.exists() {
+        return Err(format!("记忆 `{key}` 不存在"));
+    }
+    std::fs::remove_file(&path).map_err(|e| format!("删除记忆 `{key}` 失败: {e}"))?;
+    Ok(key)
+}
+
 /// 在记忆目录下执行纯 Rust 中英文 BM25 检索。
 pub fn search_memories_bm25(
     dir: &Path,

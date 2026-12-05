@@ -58,6 +58,16 @@ pub(super) fn kernel_slash_commands() -> Vec<SlashCommandInfo> {
             name: "codemode".into(),
             description: "查看或切换 Code Mode 执行模式 (/codemode [status|off|on|only])".into(),
         },
+        SlashCommandInfo {
+            name: "skills".into(),
+            description: "查看与管理技能暴露策略 (/skills [list|show|set|reset|default|reload])"
+                .into(),
+        },
+        SlashCommandInfo {
+            name: "memory".into(),
+            description: "查看与管理跨会话持久记忆 (/memory [list|show|search|add|append|delete|dir])"
+                .into(),
+        },
     ]
 }
 
@@ -70,7 +80,16 @@ pub(super) fn is_kernel_slash_command(text: &str) -> bool {
     let cmd = rest.split_whitespace().next().unwrap_or("");
     matches!(
         cmd,
-        "goal" | "compact" | "tree" | "fork" | "session" | "tools" | "jev" | "codemode"
+        "goal"
+            | "compact"
+            | "tree"
+            | "fork"
+            | "session"
+            | "tools"
+            | "jev"
+            | "codemode"
+            | "skills"
+            | "memory"
     )
 }
 
@@ -154,6 +173,12 @@ pub(super) async fn handle_kernel_slash_command(
         "/tools" => handle_tools_slash(&session).await,
         "/jev" => handle_jev_slash(&runtime, &session, arg).await,
         "/codemode" => handle_codemode_slash(&runtime, &session, arg).await,
+        "/skills" => {
+            super::adapter_knowledge_cmds::handle_skills_slash(&runtime, &session, arg).await
+        }
+        "/memory" => {
+            super::adapter_knowledge_cmds::handle_memory_slash(&runtime, &session, arg).await
+        }
         "/goal" => {
             let goal_rt = { session.lock().await.goal_runtime.clone() };
             let Some(gr) = goal_rt else {
@@ -602,20 +627,48 @@ async fn handle_jev_slash(
 
     match (target.as_str(), flag) {
         ("routing", Some(enabled)) => {
+            let mut next_cfg = jev_cfg.clone();
+            next_cfg.routing.enabled = enabled;
+            let persist_note = persist_kernel_jev_config(runtime, &next_cfg);
             let mut guard = session.lock().await;
             guard.jev_routing_enabled = enabled;
             guard.rebuild_tool_router(&runtime.tools);
             format!(
-                "已将当前会话 Jev 语义路由设为 `{enabled}`，并已重建会话工具路由器（顶层工具 {} 个）。",
+                "已将当前会话 Jev 语义路由设为 `{enabled}`，并已重建会话工具路由器（顶层工具 {} 个）{persist_note}。",
                 guard.tool_router.direct_names().len()
             )
         }
         ("audit", Some(enabled)) => {
+            let mut next_cfg = jev_cfg.clone();
+            next_cfg.audit.enabled = enabled;
+            let persist_note = persist_kernel_jev_config(runtime, &next_cfg);
             let mut guard = session.lock().await;
             guard.jev_audit_enabled = enabled;
-            format!("已将当前会话 Jev 权限自动审计设为 `{enabled}`（连接：{conn_label}）。")
+            format!("已将当前会话 Jev 权限自动审计设为 `{enabled}`（连接：{conn_label}）{persist_note}。")
         }
         _ => "用法：`/jev [status|routing on|routing off|audit on|audit off]`".into(),
+    }
+}
+
+fn persist_kernel_jev_config(
+    runtime: &LoopRuntime,
+    cfg: &crate::kernel::jev::JevConfig,
+) -> String {
+    let launch = runtime.config.launch();
+    let save_path = launch.models_path.clone().or_else(|| {
+        (!launch.ephemeral)
+            .then(crate::paths::kernel_models_path)
+            .flatten()
+    });
+    let Some(path) = save_path else {
+        return String::new();
+    };
+    match crate::kernel::config_store::save_jev_config(&path, cfg) {
+        Ok(()) => {
+            let _ = runtime.config.reload_from_disk(false);
+            format!("，已持久化至 `{}`", path.display())
+        }
+        Err(err) => format!("（仅当前会话生效，写盘失败：{err}）"),
     }
 }
 

@@ -325,3 +325,48 @@ pub fn save_model_context_limit(
         .with_context(|| format!("写入配置文件失败 {}", path.display()))?;
     Ok(())
 }
+
+/// 【内置内核】【持久化技能暴露策略】将更新后的 `SkillPolicyConfig` 增量写回 `models.json`，
+/// 保留既有供应商、模型、上下文上限与工具配置；当策略恢复为全默认空值时自动清理 `skills` 键。
+///
+/// 参数:
+/// - `path`: `models.json` 目标路径
+/// - `policy`: 待持久化的 `SkillPolicyConfig`
+///
+/// 返回:
+/// - 写盘成功返回 `Ok(())`
+pub fn save_skill_policy(path: &Path, policy: &SkillPolicyConfig) -> Result<()> {
+    let mut doc = read_models_file(path).unwrap_or_default();
+    doc.skills = (*policy != SkillPolicyConfig::default()).then(|| policy.clone());
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("无法创建配置目录 {}", parent.display()))?;
+    }
+    let json_text = serde_json::to_string_pretty(&doc)?;
+    std::fs::write(path, json_text)
+        .with_context(|| format!("写入配置文件失败 {}", path.display()))?;
+    Ok(())
+}
+
+/// 【内置内核】【持久化 Jev 配置】先校验数值边界，再将 `JevConfig` 增量写回 `models.json`，
+/// 保留既有供应商、模型、上下文上限、工具与技能配置；全缺省时清理 `jev` 键。
+///
+/// 参数:
+/// - `path`: `models.json` 目标路径
+/// - `jev`: 待持久化的 `JevConfig`
+///
+/// 返回:
+/// - 校验并写盘成功返回 `Ok(())`
+pub fn save_jev_config(path: &Path, jev: &JevConfig) -> Result<()> {
+    jev.validate()?;
+    let mut doc = read_models_file(path).unwrap_or_default();
+    doc.jev = (*jev != JevConfig::default()).then(|| jev.clone());
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("无法创建配置目录 {}", parent.display()))?;
+    }
+    let json_text = serde_json::to_string_pretty(&doc)?;
+    std::fs::write(path, json_text)
+        .with_context(|| format!("写入配置文件失败 {}", path.display()))?;
+    Ok(())
+}
