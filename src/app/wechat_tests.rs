@@ -184,6 +184,7 @@ fn wechat_bridge_end_to_end_turn_final_reply_cards_and_state_sync() {
                 kind: "reject_once".into(),
             },
         ],
+        audit_escalation: None,
     }));
     let perm_cmds = drain_cmds(&mut broker_rx);
     assert!(perm_cmds.iter().any(|c| matches!(

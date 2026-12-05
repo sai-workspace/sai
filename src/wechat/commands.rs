@@ -4,10 +4,10 @@
 use std::path::{Path, PathBuf};
 
 use crate::acp::PlanItem;
-use crate::todo::{TodoStatus, count_items, parse_status};
-use crate::transcript::{format_short, short_id};
+use crate::transcript::short_id;
 use crate::ui::overlay::{format_relative_time, same_directory};
 
+pub use super::insights::format_help_card;
 use super::ipc::project_name_from_cwd;
 
 /// 历史会话分页展示时每页最大条目数。
@@ -17,6 +17,7 @@ pub const RESUME_PAGE_SIZE: usize = 8;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WechatCommand {
     Help,
+    Now,
     Status,
     Model(String),
     Effort(String),
@@ -27,6 +28,11 @@ pub enum WechatCommand {
     Stop,
     Queue(String),
     Todo,
+    Tail(usize),
+    Diff(String),
+    Bg,
+    Pending,
+    GoalStatus,
     Last(usize),
     Cancel,
 }
@@ -136,6 +142,7 @@ pub fn parse_wechat_command(raw: &str) -> Option<WechatCommand> {
 
     match head.as_str() {
         "help" | "?" | "帮助" | "菜单" => Some(WechatCommand::Help),
+        "now" | "snap" | "概览" | "最新" => Some(WechatCommand::Now),
         "status" | "info" | "状态" => Some(WechatCommand::Status),
         "model" | "models" | "模型" => Some(WechatCommand::Model(arg)),
         "effort" | "think" | "thinking" | "思考" => Some(WechatCommand::Effort(arg)),
@@ -149,7 +156,15 @@ pub fn parse_wechat_command(raw: &str) -> Option<WechatCommand> {
         }
         "stop" | "abort" | "interrupt" | "停止" | "中断" => Some(WechatCommand::Stop),
         "queue" | "队列" => Some(WechatCommand::Queue(arg)),
-        "todo" | "plan" | "tasks" | "任务" => Some(WechatCommand::Todo),
+        "todo" | "todos" | "plan" | "tasks" | "任务" => Some(WechatCommand::Todo),
+        "tail" | "log" | "logs" | "进度" | "末尾" => {
+            let n = arg.parse::<usize>().unwrap_or(8).clamp(1, 20);
+            Some(WechatCommand::Tail(n))
+        }
+        "diff" | "changes" | "改动" => Some(WechatCommand::Diff(arg)),
+        "bg" | "workers" | "worker" | "后台" | "进程" => Some(WechatCommand::Bg),
+        "pending" | "approval" | "审批" => Some(WechatCommand::Pending),
+        "goal" | "目标" if arg.is_empty() => Some(WechatCommand::GoalStatus),
         "last" | "最近" => {
             let n = arg.parse::<usize>().unwrap_or(1).max(1);
             Some(WechatCommand::Last(n))
@@ -169,7 +184,16 @@ pub fn parse_wechat_command(raw: &str) -> Option<WechatCommand> {
 pub fn is_readonly_command(cmd: &WechatCommand) -> bool {
     matches!(
         cmd,
-        WechatCommand::Help | WechatCommand::Status | WechatCommand::Todo | WechatCommand::Last(_)
+        WechatCommand::Help
+            | WechatCommand::Now
+            | WechatCommand::Status
+            | WechatCommand::Todo
+            | WechatCommand::Tail(_)
+            | WechatCommand::Diff(_)
+            | WechatCommand::Bg
+            | WechatCommand::Pending
+            | WechatCommand::GoalStatus
+            | WechatCommand::Last(_)
     )
 }
 
@@ -514,123 +538,6 @@ pub fn format_queue_menu(mode_label: &str, previews: &[String]) -> String {
     lines.push("4. 清空待发队列".into());
     lines.push("回复序号操作，回复 0 或 /cancel 取消。".into());
     lines.join("\n")
-}
-
-/// 渲染当前会话完整状态卡片。
-///
-/// 参数:
-/// - `snap`: 当前会话状态快照
-///
-/// 返回:
-/// - 微信纯文本状态报告
-pub fn format_status_card(snap: &StatusSnapshot<'_>) -> String {
-    let sid = snap
-        .session_id
-        .map(short_id)
-        .unwrap_or_else(|| "未连接".into());
-    let title = snap
-        .title
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("未命名会话");
-    let pct = if snap.context_window > 0 {
-        (snap.context_used as f64 / snap.context_window as f64) * 100.0
-    } else {
-        0.0
-    };
-    let denom = snap.total_input + snap.total_cached_read;
-    let hit = (snap.total_cached_read * 100)
-        .checked_div(denom)
-        .unwrap_or(0);
-    let model_line = if snap.effort.trim().is_empty() {
-        snap.model.to_string()
-    } else {
-        format!("{} (思考: {})", snap.model, snap.effort)
-    };
-    let mut lines = vec![
-        format!("[会话状态] {}", snap.instance_label),
-        format!("状态: {} · 模式: {}", snap.activity_label, snap.mode),
-        format!("模型: {model_line}"),
-        format!("会话: #{sid} · {title}"),
-        format!("工作区: {}", snap.cwd),
-        format!(
-            "上下文: {}/{} ({:.1}%) · 输入 {} / 输出 {} / 缓存命中 {}%",
-            format_short(snap.context_used),
-            format_short(snap.context_window),
-            pct,
-            format_short(snap.total_input),
-            format_short(snap.total_output),
-            hit
-        ),
-        format!(
-            "队列: {}（待发 {} 条）· 后台任务: {} 项",
-            snap.queue_mode_label, snap.queued_count, snap.background_count
-        ),
-    ];
-    if !snap.plan_items.is_empty() {
-        let counts = count_items(snap.plan_items);
-        lines.push(format!("任务清单: {}/{}", counts.finished(), counts.total));
-    }
-    lines.join("\n")
-}
-
-/// 渲染当前任务清单文本卡片。
-///
-/// 参数:
-/// - `items`: 当前任务步骤切片
-///
-/// 返回:
-/// - 微信纯文本任务清单
-pub fn format_todo_card(items: &[PlanItem]) -> String {
-    if items.is_empty() {
-        return "当前会话暂无任务清单。".into();
-    }
-    let counts = count_items(items);
-    let mut lines = vec![format!("[任务清单] 进度 {}/{}", counts.finished(), counts.total)];
-    for (idx, item) in items.iter().enumerate() {
-        let mark = match parse_status(&item.status) {
-            TodoStatus::Completed => "[x]",
-            TodoStatus::InProgress => "[~]",
-            TodoStatus::Failed => "[!]",
-            TodoStatus::Skipped => "[-]",
-            TodoStatus::Pending => "[ ]",
-        };
-        lines.push(format!("{}. {mark} {}", idx + 1, item.content));
-    }
-    lines.join("\n")
-}
-
-/// 渲染微信文本对话指令总览帮助卡片。
-///
-/// 返回:
-/// - 分组清晰的帮助说明文本
-pub fn format_help_card() -> String {
-    [
-        "[微信指令帮助]",
-        "会话与工作区:",
-        "  /new [路径或目录名]  创建新会话（可指定工作区，/new ? 交互选目录）",
-        "  /ws [路径]          选择或输入工作区并新建会话（别名 /cd /工作区）",
-        "  /resume [关键词|all] 浏览并切换历史会话（别名 /switch /sessions /会话）",
-        "  /last [n]           重看最近第 n 条助手回复",
-        "",
-        "模型与执行策略:",
-        "  /model [序号|名称]   查看并切换模型（别名 /模型）",
-        "  /effort [等级]      切换思考等级（别名 /思考）",
-        "  /mode [模式]        切换执行模式（别名 /模式）",
-        "  /queue [操作]       切换排队/插话策略或管理待发队列（别名 /队列）",
-        "  /compact            压缩当前会话上下文",
-        "",
-        "状态与控制:",
-        "  /status             查看模型、工作区、上下文与队列状态（别名 /状态）",
-        "  /todo               查看当前任务清单进度（别名 /任务）",
-        "  /stop               中断当前正在进行的回复（别名 /停止）",
-        "  /cancel             取消当前交互菜单、提问或图片暂存",
-        "",
-        "多实例与发图:",
-        "  /ls · /use <N>      查看在线实例并切换默认目标（或用 #N 消息 定向）",
-        "  发送图片后发 /end    暂存多张图片，发 /end [说明] 一次提交",
-    ]
-    .join("\n")
 }
 
 #[cfg(test)]

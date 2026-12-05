@@ -41,9 +41,36 @@ pub enum ElicitationReply {
 ///
 /// 返回:
 /// - 可直接通过微信发送的文本内容
+#[allow(dead_code)]
 pub fn format_permission_card(req: &PermissionRequest) -> String {
+    format_permission_card_with_source(req, None)
+}
+
+/// 【微信接入】【渲染带来源与审计归因的权限卡】支持附加后台会话/Worker 来源标签与
+/// Jev 审计超时/降级说明，帮助用户在微信端快速判断审批背景。
+///
+/// 参数:
+/// - `req`: ACP 权限请求
+/// - `source_label`: 可选来源标识（前台主会话为 `None`，后台会话或 Worker 传入可读名称）
+///
+/// 返回:
+/// - 可直接通过微信发送的文本内容
+pub fn format_permission_card_with_source(
+    req: &PermissionRequest,
+    source_label: Option<&str>,
+) -> String {
     let mut lines = Vec::new();
-    lines.push(format!("[权限确认] {}", req.title.trim()));
+    let prefix = req
+        .audit_escalation
+        .as_ref()
+        .map_or("[权限确认]", |esc| esc.kind.wechat_prefix());
+    lines.push(format!("{prefix} {}", req.title.trim()));
+    if let Some(src) = source_label.map(str::trim).filter(|s| !s.is_empty()) {
+        lines.push(format!("来源: {src}"));
+    }
+    if let Some(esc) = &req.audit_escalation {
+        lines.push(format!("审计: {}", esc.summary.trim()));
+    }
     if !req.kind.trim().is_empty() {
         lines.push(format!("类型: {}", req.kind.trim()));
     }
@@ -568,6 +595,7 @@ mod tests {
                     kind: "reject_once".into(),
                 },
             ],
+            audit_escalation: None,
         };
         let card = format_permission_card(&req);
         assert!(card.contains("[权限确认] 运行 cargo test"));

@@ -10,6 +10,7 @@ pub mod commands;
 pub mod daemon;
 pub mod diag;
 pub mod inbound;
+pub mod insights;
 pub mod ipc;
 pub mod login;
 pub mod media;

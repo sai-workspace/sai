@@ -4,11 +4,9 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::acp::PermissionRequest;
 use crate::clipboard::{self, LoadedImage};
 use crate::wechat::cards::{
-    ElicitationReply, PermissionReply, apply_elicitation_reply, format_elicitation_card,
-    format_permission_card, parse_permission_reply,
+    ElicitationReply, apply_elicitation_reply, format_elicitation_card,
 };
 use crate::wechat::commands::{
     WechatCommand, WechatDialog, is_readonly_command, parse_wechat_command,
@@ -77,6 +75,8 @@ pub struct WechatRuntime {
     pub dialog: Option<WechatDialog>,
     /// 等待 ACP 后端返回结果后推送回执的异步动作
     pub pending_action: Option<PendingWechatAction>,
+    /// 最近一次推送至微信的后台会话/Worker 权限审批槽位键（前台审批为 `None`）
+    pub pending_permission_slot: Option<String>,
 }
 
 impl Default for WechatRuntime {
@@ -91,6 +91,7 @@ impl Default for WechatRuntime {
             last_pushed_entry_id: None,
             dialog: None,
             pending_action: None,
+            pending_permission_slot: None,
         }
     }
 }
@@ -201,7 +202,7 @@ impl App {
     /// 返回:
     /// - 当前 `InstanceActivity`
     pub(super) fn current_wechat_activity(&self) -> InstanceActivity {
-        if self.permission.is_some() {
+        if self.has_pending_wechat_permission() {
             InstanceActivity::WaitingPermission
         } else if self.elicitation.is_some() {
             InstanceActivity::WaitingElicitation
@@ -462,30 +463,21 @@ impl App {
         if let Some(ref cmd) = parsed_cmd
             && (*cmd == WechatCommand::Stop
                 || (is_readonly_command(cmd)
-                    && (self.permission.is_some() || self.elicitation.is_some())))
+                    && (self.has_pending_wechat_permission() || self.elicitation.is_some())))
         {
             self.execute_wechat_command(cmd.clone(), target);
             return;
         }
 
-        // 1. 活跃权限卡优先消费纯文本审批回复
+        // 1. 活跃权限卡（含前台、后台并行会话与 Worker）优先消费纯文本审批回复
         if images.is_empty()
             && !text.trim().is_empty()
-            && let Some((req, _)) = self.permission.as_ref()
+            && self.try_handle_wechat_permission_reply(
+                &from_user_id,
+                context_token.as_deref(),
+                &text,
+            )
         {
-            match parse_permission_reply(req, &text) {
-                PermissionReply::Answered { option_id, label } => {
-                    self.answer_permission(option_id);
-                    self.send_wechat_direct(
-                        &from_user_id,
-                        context_token.as_deref(),
-                        format!("已提交权限选择：{label}"),
-                    );
-                }
-                PermissionReply::Invalid(hint) => {
-                    self.send_wechat_direct(&from_user_id, context_token.as_deref(), hint);
-                }
-            }
             return;
         }
 
@@ -603,20 +595,6 @@ impl App {
             && bridge.send_outbound(OutboundKind::TurnReply, final_text)
         {
             self.wechat.last_pushed_entry_id = Some(entry_id);
-        }
-    }
-
-    /// 【微信接入】【推送权限卡】收到 ACP 权限请求时同步将审批卡片经 Broker 发送给微信用户。
-    ///
-    /// 参数:
-    /// - `req`: ACP 权限请求
-    pub(super) fn notify_wechat_permission(&self, req: &PermissionRequest) {
-        if !self.wechat.enabled {
-            return;
-        }
-        if let Some(bridge) = &self.wechat.bridge {
-            let card = format_permission_card(req);
-            let _ = bridge.send_outbound(OutboundKind::PermissionCard, card);
         }
     }
 

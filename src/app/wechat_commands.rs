@@ -3,11 +3,9 @@
 
 use crate::transcript::short_id;
 use crate::wechat::commands::{
-    ChoiceEntry, ChoiceMatch, StatusSnapshot, WechatCommand, WechatDialog, format_choice_menu,
-    format_help_card, format_queue_menu, format_status_card, format_todo_card, is_dialog_cancel,
-    resolve_choice,
+    ChoiceEntry, ChoiceMatch, WechatCommand, WechatDialog, format_choice_menu, format_help_card,
+    format_queue_menu, is_dialog_cancel, resolve_choice,
 };
-use crate::wechat::ipc::project_name_from_cwd;
 
 use super::{App, QueuedMessage, QueuedMode};
 
@@ -50,13 +48,29 @@ impl App {
             WechatCommand::Help => {
                 self.reply_wechat_target(&target, format_help_card());
             }
+            WechatCommand::Now => {
+                self.handle_wechat_now(&target);
+            }
             WechatCommand::Status => {
-                let card = self.build_wechat_status_card();
-                self.reply_wechat_target(&target, card);
+                self.handle_wechat_status(&target);
             }
             WechatCommand::Todo => {
-                let card = format_todo_card(&self.transcript.latest_plan);
-                self.reply_wechat_target(&target, card);
+                self.handle_wechat_todo(&target);
+            }
+            WechatCommand::Tail(n) => {
+                self.handle_wechat_tail(n, &target);
+            }
+            WechatCommand::Diff(arg) => {
+                self.handle_wechat_diff(&arg, &target);
+            }
+            WechatCommand::Bg => {
+                self.handle_wechat_bg(&target);
+            }
+            WechatCommand::Pending => {
+                self.handle_wechat_pending(&target);
+            }
+            WechatCommand::GoalStatus => {
+                self.handle_wechat_goal_status(&target);
             }
             WechatCommand::Last(n) => {
                 let msg = match self.transcript.nth_assistant_text(n) {
@@ -538,38 +552,6 @@ impl App {
                 active: m.id == self.current_mode,
             })
             .collect()
-    }
-
-    fn build_wechat_status_card(&self) -> String {
-        let instance_label = match &self.wechat.state {
-            crate::wechat::WechatBridgeState::Running { instance_id, .. } => {
-                format!("#{instance_id} {}", project_name_from_cwd(&self.cwd))
-            }
-            _ => project_name_from_cwd(&self.cwd),
-        };
-        let model = self.model_label();
-        let effort = self.effort_label();
-        let mode = self.mode_label();
-        let activity = self.current_wechat_activity().label();
-        format_status_card(&StatusSnapshot {
-            instance_label: &instance_label,
-            cwd: &self.cwd,
-            session_id: self.transcript.session_id.as_deref(),
-            title: self.transcript.title.as_deref(),
-            model: &model,
-            effort: &effort,
-            mode: &mode,
-            activity_label: activity,
-            queue_mode_label: self.queued_mode.label(),
-            queued_count: self.queued_messages.len(),
-            context_used: self.transcript.context_used,
-            context_window: self.transcript.context_window,
-            total_input: self.transcript.total_input,
-            total_output: self.transcript.total_output,
-            total_cached_read: self.transcript.total_cached_read,
-            background_count: self.background.running_tasks().len(),
-            plan_items: &self.transcript.latest_plan,
-        })
     }
 
     fn update_local_config_value(&mut self, config_id: &str, value: &str) {
