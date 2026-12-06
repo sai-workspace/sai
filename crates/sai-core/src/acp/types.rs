@@ -1,0 +1,478 @@
+//! ACP v1 协议数据结构（兼容 `agy acp` 与标准 Agent Client Protocol v1）。
+#![allow(dead_code)]
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[derive(Debug, Clone)]
+pub struct SessionSummary {
+    pub session_id: String,
+    pub cwd: String,
+    pub title: String,
+    pub updated_at: String,
+    /// 会话所属后端短标识（`builtin` / `agy` / `codex` / `claude` 等，空串表示沿用当前活跃后端）。
+    pub backend: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct SlashCommandInfo {
+    pub name: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ConfigChoice {
+    pub value: String,
+    pub name: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ConfigOption {
+    pub id: String,
+    pub name: String,
+    pub category: String,
+    pub current_value: String,
+    pub options: Vec<ConfigChoice>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ModeInfo {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct PermissionOption {
+    pub option_id: String,
+    pub name: String,
+    pub kind: String,
+}
+
+/// Jev 自动权限审计未能直接放行/拦截而降级至人工确认的归因类别。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuditEscalationKind {
+    /// 审计请求超过硬超时上限
+    Timeout,
+    /// 审计明确弃权或未达概率/置信度双阈值
+    Abstain,
+    /// 审计网络请求失败或返回格式无效
+    Error,
+}
+
+impl AuditEscalationKind {
+    /// 返回用于 TUI 权限抽屉顶栏的紧凑状态标签。
+    pub const fn drawer_badge(self) -> &'static str {
+        match self {
+            Self::Timeout => "Jev审计超时",
+            Self::Abstain => "Jev审计降级",
+            Self::Error => "Jev审计异常",
+        }
+    }
+
+    /// 返回用于微信权限转发卡片首行的前缀标签。
+    pub const fn wechat_prefix(self) -> &'static str {
+        match self {
+            Self::Timeout => "[Jev审计超时 · 权限确认]",
+            Self::Abstain => "[Jev审计降级 · 权限确认]",
+            Self::Error => "[Jev审计异常 · 权限确认]",
+        }
+    }
+}
+
+/// 附着在 `PermissionRequest` 上的 Jev 审计降级说明（用于 TUI 抽屉与微信转发卡片展示）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditEscalation {
+    pub kind: AuditEscalationKind,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct PermissionRequest {
+    pub rpc_id: Value,
+    pub session_id: String,
+    pub tool_call_id: String,
+    pub title: String,
+    pub kind: String,
+    pub raw_input: Option<Value>,
+    pub options: Vec<PermissionOption>,
+    /// 可选 Jev 审计超时或降级归因说明（由内置内核在 fail-closed 回退人工审批时填充）
+    pub audit_escalation: Option<AuditEscalation>,
+}
+
+/// Elicitation 表单单选/多选候选项。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ElicitationOption {
+    pub value: String,
+    pub label: String,
+    pub description: String,
+}
+
+/// Elicitation 表单字段类型。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ElicitationFieldKind {
+    SingleSelect(Vec<ElicitationOption>),
+    MultiSelect {
+        options: Vec<ElicitationOption>,
+        min_items: Option<usize>,
+        max_items: Option<usize>,
+    },
+    Text {
+        default: String,
+    },
+    Boolean {
+        default: bool,
+    },
+    Number {
+        integer: bool,
+        default: String,
+    },
+}
+
+/// 解析后的单个 Elicitation 提问/表单字段。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ElicitationField {
+    pub key: String,
+    pub title: String,
+    pub description: String,
+    pub required: bool,
+    pub kind: ElicitationFieldKind,
+    /// `agy` 为带选项问题伴随生成的自由补充字段名（如 `q0_other`）。
+    pub other_key: Option<String>,
+    pub other_title: String,
+}
+
+/// 服务端发起的 `elicitation/create` 提问/表单交互请求。
+#[derive(Debug, Clone)]
+pub struct ElicitationRequest {
+    pub rpc_id: Value,
+    pub session_id: String,
+    pub elicitation_id: String,
+    pub mode: String,
+    pub message: String,
+    pub url: Option<String>,
+    pub fields: Vec<ElicitationField>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TurnUsage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cached_read_tokens: u64,
+    pub thought_tokens: u64,
+    pub total_tokens: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct PlanItem {
+    pub content: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ToolDiff {
+    pub path: String,
+    pub old_text: String,
+    pub new_text: String,
+}
+
+/// 工具调用产出的图片附件（支持本地文件路径与 ACP 内联 Base64 图像块）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolImage {
+    pub path: Option<String>,
+    pub mime_type: Option<String>,
+    pub base64_data: Option<String>,
+}
+
+/// 单个线程/会话的持久化目标单次最大目标正文字符数（超长由 TUI 自动物化落盘引用）。
+pub const MAX_THREAD_GOAL_OBJECTIVE_CHARS: usize = 32_768;
+
+/// 会话级长程目标（Goal）的 6 态持久化状态机（与 `openai/codex` 完全对齐）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadGoalStatus {
+    /// 活跃推进中：回合空闲时自动续跑
+    Active,
+    /// 已暂停：保留目标与统计，等待用户 `/goal resume`
+    Paused,
+    /// 阻塞/停滞：同一阻塞连续 3 轮或命中执行故障/空回复/异常熔断
+    Blocked,
+    /// 配额/限流受限：等待配额恢复后由用户恢复
+    UsageLimited,
+    /// 预算耗尽终态：已达到用户设定的 Token 预算上限
+    BudgetLimited,
+    /// 已达成终态：通过逐项权威证据审计确认目标完成
+    Complete,
+}
+
+impl ThreadGoalStatus {
+    /// 返回协议规范小写状态标识。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Paused => "paused",
+            Self::Blocked => "blocked",
+            Self::UsageLimited => "usage_limited",
+            Self::BudgetLimited => "budget_limited",
+            Self::Complete => "complete",
+        }
+    }
+
+    /// 返回面向 TUI 展示的简洁状态文本（与 Codex `goal_status_label` 保持一致）。
+    pub const fn display_label(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Paused => "paused",
+            Self::Blocked => "stalled",
+            Self::UsageLimited => "usage limited",
+            Self::BudgetLimited => "limited by budget",
+            Self::Complete => "complete",
+        }
+    }
+
+    /// 解析大小写不敏感的目标状态字符串。
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "active" => Some(Self::Active),
+            "paused" | "pause" => Some(Self::Paused),
+            "blocked" | "stalled" => Some(Self::Blocked),
+            "usage_limited" | "usage-limited" => Some(Self::UsageLimited),
+            "budget_limited" | "budget-limited" => Some(Self::BudgetLimited),
+            "complete" | "completed" | "done" => Some(Self::Complete),
+            _ => None,
+        }
+    }
+
+    /// 当前目标是否处于活跃自动续跑态。
+    pub const fn is_active(self) -> bool {
+        matches!(self, Self::Active)
+    }
+
+    /// 当前目标是否已进入不可再自动推进的终态（预算耗尽或已完成）。
+    pub const fn is_terminal(self) -> bool {
+        matches!(self, Self::BudgetLimited | Self::Complete)
+    }
+}
+
+/// 单个会话的持久化目标快照（含目标正文、状态、Token 预算/已耗与墙钟秒数）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadGoal {
+    pub goal_id: String,
+    pub objective: String,
+    pub status: ThreadGoalStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_budget: Option<u64>,
+    #[serde(default)]
+    pub tokens_used: u64,
+    #[serde(default)]
+    pub time_used_seconds: u64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+impl ThreadGoal {
+    /// 返回当前剩余 Token 预算（未设预算时返回 `None`）。
+    pub fn remaining_tokens(&self) -> Option<u64> {
+        self.token_budget
+            .map(|budget| budget.saturating_sub(self.tokens_used))
+    }
+
+    /// 校验目标正文非空且未超出单字段上限。
+    pub fn validate_objective(objective: &str) -> Result<(), String> {
+        let trimmed = objective.trim();
+        if trimmed.is_empty() {
+            return Err("目标内容不能为空".into());
+        }
+        if trimmed.chars().count() > MAX_THREAD_GOAL_OBJECTIVE_CHARS {
+            return Err(format!(
+                "目标内容超过 {MAX_THREAD_GOAL_OBJECTIVE_CHARS} 字符上限，请精简或引用本地文件"
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// 前端下发给内置内核的结构化 Goal 控制指令。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GoalCommandOp {
+    /// 创建新目标或替换已完成/耗尽的旧目标
+    Set {
+        objective: String,
+        token_budget: Option<u64>,
+    },
+    /// 编辑现有目标的正文与可选预算（运行中即时注入 steering 转向）
+    Edit {
+        objective: String,
+        token_budget: Option<u64>,
+        status: ThreadGoalStatus,
+    },
+    /// 变更现有目标状态（暂停 / 恢复 / 标记阻塞等）
+    UpdateStatus(ThreadGoalStatus),
+    /// 彻底清除当前会话目标
+    Clear,
+}
+
+#[derive(Debug, Clone)]
+pub enum SessionUpdate {
+    UserMessageChunk {
+        text: String,
+        images: Vec<ToolImage>,
+    },
+    AgentMessageChunk(String),
+    AgentThoughtChunk(String),
+    ToolCall {
+        call_id: String,
+        name: String,
+        title: String,
+        kind: String,
+        status: String,
+        raw_input: Option<Value>,
+        output: Option<String>,
+        diffs: Vec<ToolDiff>,
+        images: Vec<ToolImage>,
+    },
+    ToolCallUpdate {
+        call_id: String,
+        name: Option<String>,
+        title: Option<String>,
+        kind: Option<String>,
+        status: Option<String>,
+        raw_input: Option<Value>,
+        output: Option<String>,
+        diffs: Vec<ToolDiff>,
+        images: Vec<ToolImage>,
+    },
+    /// 工具流式输出增量片段（兼容 Codex `_meta.terminal_output_delta` / `_meta.mcp_output_delta` 与 Claude `_meta.terminal_output`）
+    ToolCallOutputDelta {
+        call_id: String,
+        chunk: String,
+    },
+    Plan(Vec<PlanItem>),
+    AvailableCommands(Vec<SlashCommandInfo>),
+    ConfigOptions(Vec<ConfigOption>),
+    CurrentMode(String),
+    SessionTitle(String),
+    Usage {
+        used: u64,
+        size: u64,
+    },
+    /// 会话级长程目标（Goal）最新状态快照（`None` 表示已清空）
+    GoalUpdated(Option<ThreadGoal>),
+}
+
+#[derive(Debug, Clone)]
+pub struct ImagePayload {
+    pub mime_type: String,
+    pub base64_data: String,
+}
+
+#[derive(Debug)]
+pub enum AcpCommand {
+    NewSession {
+        cwd: String,
+    },
+    LoadSession {
+        session_id: String,
+        cwd: String,
+    },
+    ListSessions {
+        cwd: Option<String>,
+    },
+    Prompt {
+        prompt_id: u64,
+        session_id: String,
+        text: String,
+        images: Vec<ImagePayload>,
+    },
+    Cancel {
+        session_id: String,
+    },
+    SetConfigOption {
+        session_id: String,
+        config_id: String,
+        value: String,
+    },
+    SetMode {
+        session_id: String,
+        mode_id: String,
+    },
+    /// 内置内核原生 Goal 生命周期操作（新建/编辑/暂停/恢复/清空）
+    GoalOp {
+        session_id: String,
+        op: GoalCommandOp,
+    },
+    /// 请求内置内核导出当前会话的系统提示词与工具定义快照（供 TUI `/system-prompt` 离屏阅读器展示）
+    InspectSystemPrompt {
+        session_id: String,
+    },
+    /// 请求内置内核导出当前会话的分支树快照（供 TUI `/tree` 交互分支跳转视图展示）
+    InspectSessionTree {
+        session_id: String,
+    },
+    /// 请求内置内核原地切换激活分支至指定节点（或 `"root"`）并回传新分支时间线回放
+    NavigateSessionTree {
+        session_id: String,
+        target_id: String,
+    },
+    /// 请求内置内核从指定历史节点（缺省为当前叶节点）分叉出独立新会话
+    ForkSessionFromNode {
+        session_id: String,
+        target_id: Option<String>,
+    },
+    AnswerPermission {
+        rpc_id: Value,
+        option_id: Option<String>,
+    },
+    AnswerElicitation {
+        rpc_id: Value,
+        action: String,
+        content: Option<Value>,
+    },
+    Shutdown,
+}
+
+#[derive(Debug)]
+pub enum AcpEvent {
+    Initialized {
+        agent_name: String,
+        agent_version: String,
+    },
+    SessionReady {
+        session_id: String,
+        config_options: Vec<ConfigOption>,
+        modes: Vec<ModeInfo>,
+        current_mode: Option<String>,
+        current_model_name: Option<String>,
+        tier: Option<String>,
+        is_load: bool,
+    },
+    SessionsListed(Vec<SessionSummary>),
+    Update {
+        session_id: String,
+        update: SessionUpdate,
+    },
+    PermissionRequested(PermissionRequest),
+    ElicitationRequested(ElicitationRequest),
+    PromptFinished {
+        prompt_id: u64,
+        stop_reason: String,
+        usage: Option<TurnUsage>,
+    },
+    PromptRejected {
+        prompt_id: u64,
+        message: String,
+    },
+    ConfigUpdated(Vec<ConfigOption>),
+    /// 内核 `reload_config` 完成后通知前端宿主热重载 `prefs.json`、自定义主题与补全缓存
+    HostConfigReloaded,
+    /// 内置内核导出当前会话的系统提示词与工具定义完整快照，触发全屏离屏阅读器
+    SystemPromptSnapshot(super::SystemPromptSnapshot),
+    /// 内置内核导出当前会话的树状分支快照，触发 `/tree` 全屏交互跳转视图
+    SessionTreeSnapshot(super::SessionTreeSnapshot),
+    /// 内置内核原地切换分支完成，携带新分支完整回放事件供前端重建对话时间线
+    SessionTreeNavigated(super::SessionTreeNavigated),
+    Error(String),
+    Disconnected(String),
+}

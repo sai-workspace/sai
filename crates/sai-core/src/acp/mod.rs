@@ -1,0 +1,39 @@
+//! ACP v1 JSON-RPC 2.0 异步协议模型与客户端（stdio 子进程传输与统一后端句柄）。
+
+#![allow(missing_docs)]
+
+pub mod backend;
+mod client;
+mod elicitation_parse;
+mod incoming;
+mod parse;
+mod process;
+pub mod session_tree;
+pub mod system_prompt;
+pub mod tool_images;
+pub mod tool_norm;
+#[cfg(test)]
+mod tool_norm_tests;
+mod tool_title;
+pub mod types;
+
+pub use backend::{BackendHandle, ResolvedAcpSpec, binary_exists_in_path, resolve_acp_spec};
+pub use client::AcpClient;
+pub use parse::decode_acp_cwd;
+pub use session_tree::{
+    SessionTreeNavigated, SessionTreeNode, SessionTreeNodeKind, SessionTreeSnapshot,
+};
+pub use system_prompt::{SystemPromptSnapshot, ToolDefinitionSnapshot};
+pub use types::*;
+
+/// 挂起等待 ACP 后端响应的请求类别。
+pub(super) enum PendingKind {
+    Initialize,
+    NewSession,
+    LoadSession { session_id: String },
+    ListSessions,
+    Prompt { prompt_id: u64 },
+    SetConfigOption,
+    SetLegacyModel { model_id: String },
+    SetMode,
+}

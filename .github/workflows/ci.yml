@@ -48,8 +48,11 @@ jobs:
           shared-key: ci-${{ matrix.os }}
           cache-on-failure: true
 
-      - name: Run unit tests
-        run: cargo test --verbose
+      - name: Run headless sai-core tests
+        run: cargo test -p sai-core --no-default-features
+
+      - name: Run workspace unit tests
+        run: cargo test --workspace --verbose
 
       - name: Build release binary
         run: cargo build --release

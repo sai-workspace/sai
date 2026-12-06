@@ -1,0 +1,642 @@
+//! 【内置内核】【双层 Agent Loop】实现外层 `followUp` 循环 + 内层工具执行与 `steer` 插话循环、
+//! 冻结静态系统提示词与尾部 `<runtime-context>` 增量注入、精准闲置心跳维护以及回合结算。
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
+
+use crate::acp::{AcpEvent, SessionUpdate, ThreadGoalStatus};
+use crate::kernel::ai::{
+    ContentBlock, LlmClient, LlmContext, LlmMessage, LlmUsage, StopReason, StreamDelta,
+    StreamOptions,
+};
+use crate::kernel::goal::accounting::{
+    ActiveGoalStopReason, BudgetLimitedGoalDisposition, is_usage_limit_error,
+};
+use crate::kernel::jev::{HttpJevClient, JevConfig, JevEvaluator};
+use crate::kernel::session::compaction::{CompactionSettings, is_context_overflow_error};
+use crate::kernel::session::jsonl_store::JsonlSessionStore;
+use crate::kernel::session::microcompact::is_image_request_error;
+use crate::kernel::session::{
+    SessionEntry, SessionEntryKind, estimate_fixed_prefix_tokens, generate_entry_id,
+};
+use crate::kernel::tools::background::BackgroundTaskManager;
+use crate::kernel::tools::exposure::ToolPolicyConfig;
+use crate::kernel::tools::file_lock::FileLockTable;
+use crate::kernel::tools::skill_policy::SkillPolicyConfig;
+use crate::kernel::tools::{InteractiveHost, ToolRegistry, UserSteerSignal};
+
+use super::compaction_driver::{
+    ensure_frozen_system_prompt, force_compact_now, idle_microcompact_threshold,
+    maybe_auto_compact, maybe_idle_microcompact, offload_images_for_error_recovery,
+};
+use super::jev_bridge::run_turn_jev_preselect;
+use super::runtime_config::SharedRuntimeConfig;
+use super::runtime_context::{RuntimeToolGuides, diff_runtime_context_message_with_options};
+use super::streamed_tools::StreamedReadPrefetcher;
+use super::tool_executor::{execute_tool_batch, fail_truncated_tool_calls};
+use super::{BuiltinSession, QueuedPromptEntry, TurnQueues};
+
+/// 驱动单个内置回合所需的全部共享依赖。
+#[derive(Clone)]
+pub struct LoopRuntime {
+    pub llm: Arc<dyn LlmClient>,
+    pub tools: Arc<ToolRegistry>,
+    pub host: Arc<dyn InteractiveHost>,
+    pub file_locks: Arc<FileLockTable>,
+    pub background_tasks: BackgroundTaskManager,
+    pub store: Option<JsonlSessionStore>,
+    pub event_tx: mpsc::UnboundedSender<AcpEvent>,
+    pub extra_env: Vec<(String, String)>,
+    pub compaction: CompactionSettings,
+    /// 线程安全的共享配置状态（支持模型调用 `reload_config` 与 `/connect` 无重启热重载）
+    pub config: SharedRuntimeConfig,
+    /// 可选注入的 Jev 评估器（单测可注入 Mock，生产按 `config.jev_config()` 自动构建 `HttpJevClient`）
+    pub jev_evaluator: Option<Arc<dyn JevEvaluator>>,
+    /// 跨会话记忆文件根目录
+    pub memories_dir: PathBuf,
+}
+
+impl LoopRuntime {
+    /// 获取当前最新生效的单指令文件路径（热重载后即时反映最新配置）。
+    pub fn instruction_file(&self) -> Option<PathBuf> {
+        self.config.instruction_file()
+    }
+
+    /// 获取当前最新生效的 Jev System One 路由与审计配置。
+    pub fn jev_config(&self) -> JevConfig {
+        self.config.jev_config()
+    }
+
+    /// 获取当前最新生效的工具暴露策略与 Code Mode 配置。
+    pub fn tool_policy(&self) -> ToolPolicyConfig {
+        self.config.tool_policy()
+    }
+
+    /// 获取当前最新生效的技能 4 态暴露与路由策略配置。
+    pub fn skill_policy(&self) -> SkillPolicyConfig {
+        self.config.skill_policy()
+    }
+
+    /// 解析当前可用的 Jev System One 评估器（优先使用显式注入实例，其次按最新配置自动构建 HTTP 客户端）。
+    pub fn resolve_jev_evaluator(&self) -> Option<Arc<dyn JevEvaluator>> {
+        if let Some(eval) = &self.jev_evaluator {
+            return Some(Arc::clone(eval));
+        }
+        let conn = self.jev_config().resolve_connection().ok()?;
+        HttpJevClient::new(&conn)
+            .ok()
+            .map(|c| Arc::new(c) as Arc<dyn JevEvaluator>)
+    }
+}
+
+/// 【内置内核】【执行双层 Agent 回合】处理一次用户输入、多轮工具调用、运行中插话与自动压缩，
+/// 并在结束时结算全部在途 `prompt_id`。
+///
+/// 参数:
+/// - `runtime`: 共享内核运行依赖
+/// - `session`: 目标会话共享状态锁
+/// - `initial_prompt`: 首条用户输入（含 `prompt_id`）
+/// - `queues`: 共享 `steer`/`follow_up` 双队列
+/// - `cancel`: 回合取消监听通道
+pub async fn run_agent_turn(
+    runtime: LoopRuntime,
+    session: Arc<AsyncMutex<BuiltinSession>>,
+    initial_prompt: QueuedPromptEntry,
+    queues: Arc<TurnQueues>,
+    cancel: watch::Receiver<bool>,
+) {
+    run_agent_turn_with_options(runtime, session, initial_prompt, queues, cancel, false).await;
+}
+
+/// 【内置内核】【带目标续跑标记执行双层 Agent 回合】支持普通用户回合与 Goal 自动续跑回合（`is_auto_goal_turn = true`）。
+///
+/// 参数:
+/// - `runtime`: 共享内核运行依赖
+/// - `session`: 目标会话共享状态锁
+/// - `initial_prompt`: 首条用户输入或目标续跑指令
+/// - `queues`: 共享 `steer`/`follow_up` 双队列
+/// - `cancel`: 回合取消监听通道
+/// - `is_auto_goal_turn`: 是否为系统触发的长程目标自动续跑回合
+pub async fn run_agent_turn_with_options(
+    runtime: LoopRuntime,
+    session: Arc<AsyncMutex<BuiltinSession>>,
+    initial_prompt: QueuedPromptEntry,
+    queues: Arc<TurnQueues>,
+    cancel: watch::Receiver<bool>,
+    is_auto_goal_turn: bool,
+) {
+    let mut settled_prompt_ids: Vec<u64> = vec![initial_prompt.prompt_id];
+    let mut total_usage = LlmUsage::default();
+    let mut final_stop_reason = "end_turn".to_string();
+    let turn_id = format!("turn-{}", generate_entry_id());
+
+    let initial_user_text = extract_user_message_text(&initial_prompt.message);
+
+    // 1. 判定真实闲置冷窗、冻结静态系统提示词、尾部注入运行期差异并落盘首条用户消息
+    let (
+        session_id,
+        goal_runtime,
+        history_handle,
+        initial_mode,
+        initial_goal,
+        was_idle_expired,
+        turn_router,
+    ) = {
+        let mut guard = session.lock().await;
+        let idle_threshold = idle_microcompact_threshold(guard.model.cache_retention);
+        let idle_expired = guard.idle_elapsed() >= idle_threshold;
+        guard.touch_activity();
+
+        let just_captured = ensure_frozen_system_prompt(&mut guard, &runtime);
+        let frozen = guard
+            .frozen_system_prompt
+            .clone()
+            .expect("frozen system prompt initialized");
+        let cwd_snap = guard.cwd.clone();
+        let mode_snap = guard.mode;
+        let skill_policy_snap = guard.skill_policy.clone();
+        let jev_routing_snap = guard.jev_routing_enabled;
+        let tool_guides = RuntimeToolGuides {
+            history_recall_exposed: guard.has_exposed_history_recall_tools(),
+            goal_tools_exposed: guard.has_exposed_goal_tools(),
+        };
+        let instr_path = runtime.instruction_file();
+        if let Some(ctx_msg) = diff_runtime_context_message_with_options(
+            &mut guard.runtime_context,
+            &frozen,
+            &cwd_snap,
+            mode_snap,
+            instr_path.as_deref(),
+            !just_captured,
+            &skill_policy_snap,
+            jev_routing_snap,
+            tool_guides,
+        ) {
+            let ctx_entry = guard
+                .tree
+                .append(SessionEntryKind::Message { message: ctx_msg });
+            persist_entry_best_effort(&runtime.store, guard.file_path.as_deref(), &ctx_entry);
+        }
+
+        let sid = guard.tree.header.id.clone();
+        let had_title = !guard.tree.derived_title().is_empty();
+        let entry = guard.tree.append(SessionEntryKind::Message {
+            message: initial_prompt.message,
+        });
+        persist_entry_best_effort(&runtime.store, guard.file_path.as_deref(), &entry);
+        if !had_title && !is_auto_goal_turn {
+            let derived = guard.tree.derived_title();
+            if !derived.is_empty() {
+                let info_entry = guard.tree.append(SessionEntryKind::SessionInfo {
+                    title: derived.clone(),
+                });
+                persist_entry_best_effort(&runtime.store, guard.file_path.as_deref(), &info_entry);
+                let _ = runtime.event_tx.send(AcpEvent::Update {
+                    session_id: sid.clone(),
+                    update: SessionUpdate::SessionTitle(derived),
+                });
+            }
+        }
+        (
+            sid,
+            guard.goal_runtime.clone(),
+            guard.history_handle.clone(),
+            guard.mode,
+            guard.tree.build_context().goal,
+            idle_expired,
+            Arc::clone(&guard.tool_router),
+        )
+    };
+    if let Some(hh) = &history_handle {
+        hh.recall_tracker().reset_turn();
+    }
+    if was_idle_expired {
+        maybe_idle_microcompact(&runtime, &session, &session_id).await;
+    }
+
+    // 1.5 真人回合起点执行 Jev 语义前导预选（同步向前端广播卡片，结果以尾部 `<jev-preselect>` 注入）
+    if !is_auto_goal_turn
+        && !initial_user_text.trim().is_empty()
+        && let Some(preselect_msg) = run_turn_jev_preselect(
+            &runtime,
+            &session,
+            &session_id,
+            &turn_router,
+            &initial_user_text,
+        )
+        .await
+    {
+        let mut guard = session.lock().await;
+        let pre_entry = guard.tree.append(SessionEntryKind::Message {
+            message: preselect_msg,
+        });
+        persist_entry_best_effort(&runtime.store, guard.file_path.as_deref(), &pre_entry);
+    }
+
+    // 2. Goal 回合开始钩子（Plan 模式暂停计费，Active/BudgetLimited 绑定本回合）
+    if let Some(gr) = &goal_runtime {
+        let accounting = gr.accounting();
+        if let Ok(_permit) = accounting.turn_start_permit().await {
+            accounting.start_turn(&turn_id, initial_mode, &total_usage, is_auto_goal_turn);
+            if initial_mode == super::hooks::ExecutionMode::Plan {
+                accounting.clear_current_turn_goal();
+            } else if let Some(goal) = initial_goal
+                && matches!(
+                    goal.status,
+                    ThreadGoalStatus::Active | ThreadGoalStatus::BudgetLimited
+                )
+            {
+                accounting.mark_turn_goal_active(&turn_id, goal.goal_id);
+            }
+        }
+    }
+
+    let mut pending_messages: Vec<QueuedPromptEntry> = queues.drain_steering();
+
+    // 3. 外层循环：无工具调用且无插话时检查 follow-up 队列，支持无缝续跑
+    'outer: loop {
+        let mut has_more_tool_calls = true;
+        let mut overflow_compacted = false;
+        let mut image_recovery_attempted = false;
+
+        // 4. 内层循环：持续推进工具调用与中途 steer 插话
+        while has_more_tool_calls || !pending_messages.is_empty() {
+            if *cancel.borrow() {
+                final_stop_reason = "cancelled".into();
+                break 'outer;
+            }
+
+            // 4.1 注入中途插话或后续消息至会话历史尾部
+            if !pending_messages.is_empty() {
+                let mut guard = session.lock().await;
+                for item in pending_messages.drain(..) {
+                    settled_prompt_ids.push(item.prompt_id);
+                    let entry = guard.tree.append(SessionEntryKind::Message {
+                        message: item.message,
+                    });
+                    persist_entry_best_effort(&runtime.store, guard.file_path.as_deref(), &entry);
+                }
+            }
+
+            // 4.2 在发起 LLM 调用前检查大图滞回卸载与共享前缀自动压缩阈值
+            maybe_auto_compact(&runtime, &session, &session_id, cancel.clone()).await;
+            if *cancel.borrow() {
+                final_stop_reason = "cancelled".into();
+                break 'outer;
+            }
+
+            // 4.3 拍取本轮只读快照（冻结 system_prompt 与顶层 direct_schemas 恒定；仅在尾部追加差异）
+            let (
+                model,
+                thinking,
+                cwd,
+                system_prompt,
+                context_messages,
+                context_window,
+                router,
+                visibility_snap,
+            ) = {
+                let mut guard = session.lock().await;
+                ensure_frozen_system_prompt(&mut guard, &runtime);
+                let frozen = guard
+                    .frozen_system_prompt
+                    .clone()
+                    .expect("frozen system prompt initialized");
+                let cwd_snap = guard.cwd.clone();
+                let mode_snap = guard.mode;
+                let skill_policy_snap = guard.skill_policy.clone();
+                let jev_routing_snap = guard.jev_routing_enabled;
+                let tool_guides = RuntimeToolGuides {
+                    history_recall_exposed: guard.has_exposed_history_recall_tools(),
+                    goal_tools_exposed: guard.has_exposed_goal_tools(),
+                };
+                let force_disk_check = std::mem::take(&mut guard.pending_disk_context_refresh);
+                let instr_path = runtime.instruction_file();
+                if let Some(delta_msg) = diff_runtime_context_message_with_options(
+                    &mut guard.runtime_context,
+                    &frozen,
+                    &cwd_snap,
+                    mode_snap,
+                    instr_path.as_deref(),
+                    force_disk_check,
+                    &skill_policy_snap,
+                    jev_routing_snap,
+                    tool_guides,
+                ) {
+                    let delta_entry = guard.tree.append(SessionEntryKind::Message {
+                        message: delta_msg,
+                    });
+                    persist_entry_best_effort(
+                        &runtime.store,
+                        guard.file_path.as_deref(),
+                        &delta_entry,
+                    );
+                }
+                let built = guard.tree.build_context();
+                (
+                    guard.model.clone(),
+                    guard.thinking,
+                    cwd_snap,
+                    frozen.text,
+                    built.messages,
+                    guard.model.effective_context_window(),
+                    Arc::clone(&guard.tool_router),
+                    guard.tool_visibility.clone(),
+                )
+            };
+            let tools_schema = router.direct_schemas();
+            let fixed_prefix_tokens = estimate_fixed_prefix_tokens(&system_prompt, &tools_schema);
+            let llm_ctx = LlmContext {
+                system_prompt,
+                messages: context_messages,
+                tools: tools_schema,
+            };
+            let effective_thinking = model.clamp_thinking(thinking);
+            let stream_opts = StreamOptions {
+                thinking_level: effective_thinking,
+                max_tokens: Some(model.max_tokens),
+                temperature: None,
+                session_id: Some(session_id.clone()),
+                cache_retention: model.cache_retention,
+                api_key: None,
+            };
+
+            // 4.4 启动流式增量转发任务（同步对前导纯只读并行工具发起零副作用预执行）并调用 LLM
+            let (delta_tx, mut delta_rx) = mpsc::unbounded_channel::<StreamDelta>();
+            let fwd_rt = runtime.clone();
+            let fwd_router = Arc::clone(&router);
+            let fwd_sid = session_id.clone();
+            let fwd_cwd = cwd.clone();
+            let fwd_goal = goal_runtime.clone();
+            let fwd_hist = history_handle.clone();
+            let fwd_steer =
+                UserSteerSignal::new(queues.subscribe_user_steer(), queues.has_pending_user_steer());
+            let fwd_cancel = cancel.clone();
+            let fwd_task = tokio::spawn(async move {
+                let mut prefetcher = StreamedReadPrefetcher::default();
+                while let Some(delta) = delta_rx.recv().await {
+                    let update = match delta {
+                        StreamDelta::Text(t) => SessionUpdate::AgentMessageChunk(t),
+                        StreamDelta::Thinking(t) => SessionUpdate::AgentThoughtChunk(t),
+                        StreamDelta::ToolCallStart { .. } => continue,
+                        StreamDelta::ToolCallReady {
+                            id,
+                            name,
+                            arguments,
+                        } => {
+                            prefetcher.on_tool_call_ready(
+                                id,
+                                name,
+                                arguments,
+                                &fwd_rt,
+                                &fwd_router,
+                                &visibility_snap,
+                                &fwd_sid,
+                                &fwd_cwd,
+                                fwd_goal.clone(),
+                                fwd_hist.clone(),
+                                Some(fwd_steer.clone()),
+                                fwd_cancel.clone(),
+                            );
+                            continue;
+                        }
+                    };
+                    let _ = fwd_rt.event_tx.send(AcpEvent::Update {
+                        session_id: fwd_sid.clone(),
+                        update,
+                    });
+                }
+                prefetcher
+            });
+
+            let assistant_msg = runtime
+                .llm
+                .stream(&model, &llm_ctx, &stream_opts, Some(delta_tx), cancel.clone())
+                .await;
+            let mut prefetcher = fwd_task.await.unwrap_or_default();
+
+            // 4.5 刷新真实 LLM 活动时间、持久化助手消息、更新 Goal 账本并上报上下文占用
+            total_usage.accumulate(&assistant_msg.usage);
+            if let Some(gr) = &goal_runtime {
+                let accounting = gr.accounting();
+                let _ = accounting.record_token_usage(&turn_id, &total_usage);
+                let has_non_empty = !assistant_msg.joined_text().trim().is_empty()
+                    || assistant_msg.content.iter().any(|b| {
+                        matches!(b, ContentBlock::Thinking { thinking, .. } if !thinking.trim().is_empty())
+                            || matches!(b, ContentBlock::OpaqueReasoning { data, .. } if !data.is_empty())
+                    });
+                accounting.record_assistant_step(
+                    &turn_id,
+                    has_non_empty,
+                    !assistant_msg.tool_calls().is_empty(),
+                );
+            }
+            let used_ctx = assistant_msg.usage.context_tokens();
+            {
+                let mut guard = session.lock().await;
+                guard.touch_activity();
+                let entry = guard.tree.append(SessionEntryKind::Message {
+                    message: LlmMessage::Assistant(assistant_msg.clone()),
+                });
+                persist_entry_best_effort(&runtime.store, guard.file_path.as_deref(), &entry);
+                let reported_used = if used_ctx > 0 {
+                    used_ctx
+                } else {
+                    guard
+                        .tree
+                        .estimate_context_tokens_with_overhead(fixed_prefix_tokens)
+                };
+                let _ = runtime.event_tx.send(AcpEvent::Update {
+                    session_id: session_id.clone(),
+                    update: SessionUpdate::Usage {
+                        used: reported_used,
+                        size: context_window,
+                    },
+                });
+            }
+
+            // 4.6 处理错误或取消终止（上下文超限时自动触发一次紧急压缩并重试）
+            if assistant_msg.stop_reason == StopReason::Aborted || *cancel.borrow() {
+                final_stop_reason = "cancelled".into();
+                break 'outer;
+            }
+            if assistant_msg.stop_reason == StopReason::Error {
+                let err_text = assistant_msg
+                    .error_message
+                    .clone()
+                    .unwrap_or_else(|| "模型调用发生未知错误".into());
+                if !overflow_compacted
+                    && is_context_overflow_error(&err_text)
+                    && force_compact_now(&runtime, &session, &session_id, cancel.clone()).await
+                {
+                    overflow_compacted = true;
+                    has_more_tool_calls = true;
+                    continue;
+                }
+                if !image_recovery_attempted
+                    && is_image_request_error(&err_text)
+                    && offload_images_for_error_recovery(&runtime, &session, &session_id).await
+                {
+                    image_recovery_attempted = true;
+                    has_more_tool_calls = true;
+                    continue;
+                }
+                final_stop_reason = "error".into();
+                if let Some(gr) = &goal_runtime {
+                    let stop_reason = if is_usage_limit_error(&err_text) {
+                        ActiveGoalStopReason::UsageLimit
+                    } else {
+                        ActiveGoalStopReason::TurnError
+                    };
+                    let _ = gr.stop_active_goal_for_turn(&turn_id, stop_reason).await;
+                }
+                let _ = runtime.event_tx.send(AcpEvent::Error(err_text));
+                break 'outer;
+            }
+            overflow_compacted = false;
+            image_recovery_attempted = false;
+
+            // 4.7 执行工具调用批次（若截断则立刻丢弃预执行缓存并中止未完成任务）
+            let tool_calls = assistant_msg.tool_calls();
+            has_more_tool_calls = false;
+            if !tool_calls.is_empty() {
+                let batch_terminate = if assistant_msg.stop_reason == StopReason::Length {
+                    drop(prefetcher);
+                    fail_truncated_tool_calls(&runtime, &session, &session_id, &tool_calls).await;
+                    false
+                } else {
+                    execute_tool_batch(
+                        &runtime,
+                        &session,
+                        &router,
+                        &mut prefetcher,
+                        &session_id,
+                        &turn_id,
+                        &cwd,
+                        &tool_calls,
+                        goal_runtime.as_ref(),
+                        history_handle.as_ref(),
+                        &queues,
+                        cancel.clone(),
+                    )
+                    .await
+                };
+                has_more_tool_calls = !batch_terminate;
+            } else {
+                drop(prefetcher);
+                final_stop_reason = assistant_msg.stop_reason.as_acp_str().into();
+            }
+
+            if *cancel.borrow() {
+                final_stop_reason = "cancelled".into();
+                break 'outer;
+            }
+
+            // 4.8 提取本轮工具执行期间到达的 steer 插话
+            pending_messages = queues.drain_steering();
+        }
+
+        let follow_ups = queues.drain_follow_up();
+        if !follow_ups.is_empty() {
+            pending_messages = follow_ups;
+            continue 'outer;
+        }
+
+        // 5. 在会话锁内原子检查竞态队列并释放 active_turn，同时刷新收尾活动时间
+        let mut guard = session.lock().await;
+        if !*cancel.borrow() && !queues.is_empty() {
+            let mut late = queues.drain_steering();
+            late.extend(queues.drain_follow_up());
+            if !late.is_empty() {
+                drop(guard);
+                pending_messages = late;
+                continue 'outer;
+            }
+        }
+        guard.touch_activity();
+        guard.active_turn = None;
+        break 'outer;
+    }
+
+    // 兜底确保非正常跳出外层循环（取消/错误）时也清理在途句柄并刷新时间戳
+    {
+        let mut guard = session.lock().await;
+        guard.touch_activity();
+        guard.active_turn = None;
+    }
+
+    // 6. Goal 回合收尾与在途 prompt_id 结算
+    if let Some(gr) = &goal_runtime {
+        let accounting = gr.accounting();
+        if final_stop_reason == "cancelled" || *cancel.borrow() {
+            let _ = gr
+                .account_active_goal_progress(&turn_id, BudgetLimitedGoalDisposition::ClearActive)
+                .await;
+            accounting.interrupt_turn(&turn_id);
+        } else if final_stop_reason == "error" {
+            accounting.finish_turn(&turn_id);
+        } else {
+            if let Some(expected_goal_id) = accounting.execution_failure_goal(&turn_id) {
+                let _ = gr
+                    .stop_active_goal_for_turn(
+                        &turn_id,
+                        ActiveGoalStopReason::ExecutionUnavailable { expected_goal_id },
+                    )
+                    .await;
+            }
+            let _ = gr
+                .stop_active_goal_for_turn(&turn_id, ActiveGoalStopReason::EmptyResponse)
+                .await;
+            let _ = gr
+                .account_active_goal_progress(&turn_id, BudgetLimitedGoalDisposition::ClearActive)
+                .await;
+            accounting.finish_turn(&turn_id);
+            gr.notify_idle();
+        }
+    }
+    let usage_opt = (total_usage.total_tokens > 0).then(|| total_usage.to_turn_usage());
+    let real_prompt_ids: Vec<u64> = settled_prompt_ids
+        .into_iter()
+        .filter(|&pid| pid > 0)
+        .collect();
+    let last_idx = real_prompt_ids.len().saturating_sub(1);
+    for (idx, pid) in real_prompt_ids.into_iter().enumerate() {
+        let _ = runtime.event_tx.send(AcpEvent::PromptFinished {
+            prompt_id: pid,
+            stop_reason: final_stop_reason.clone(),
+            usage: if idx == last_idx {
+                usage_opt.clone()
+            } else {
+                None
+            },
+        });
+    }
+}
+
+/// 提取 `LlmMessage::User` 中的纯文本段落，供回合起点 Jev 路由使用。
+fn extract_user_message_text(msg: &LlmMessage) -> String {
+    match msg {
+        LlmMessage::User { content, .. } => content
+            .iter()
+            .filter_map(|b| match b {
+                ContentBlock::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// 尽最大努力追加持久化节点（内存临时会话无文件路径时静默跳过）。
+pub fn persist_entry_best_effort(
+    store: &Option<JsonlSessionStore>,
+    file_path: Option<&std::path::Path>,
+    entry: &SessionEntry,
+) {
+    if let (Some(st), Some(path)) = (store, file_path) {
+        let _ = st.append(path, entry);
+    }
+}

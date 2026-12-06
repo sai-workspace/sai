@@ -1,0 +1,54 @@
+[package]
+name = "sai"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+description = "Lightweight high-aesthetics Rust Agent TUI with built-in multi-protocol kernel and ACP v1 backend support"
+license = "AGPL-3.0-or-later"
+
+[dependencies]
+sai-core = { path = "../sai-core", features = ["cli", "image-decode"] }
+aes = "0.8"
+anyhow = "1"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+clap = { version = "4", features = ["derive"] }
+crossterm = "0.28"
+ecb = { version = "0.1", features = ["alloc"] }
+hex = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+material-colors = { version = "0.5", default-features = false, features = ["std"] }
+md5 = "0.7"
+mermaid-rs-renderer = { version = "0.2.2", default-features = false, features = ["png"] }
+mime_guess = "2.0"
+png = "0.18"
+pulldown-cmark = { version = "0.13", default-features = false }
+qrcode = { version = "0.14", default-features = false }
+rand = "0.8"
+ratex-layout = "0.1.12"
+ratex-parser = "0.1.12"
+ratex-render = { version = "0.1.12", features = ["embed-fonts"] }
+ratex-types = "0.1.12"
+ratatui = { version = "0.29", default-features = false, features = ["crossterm"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+resvg = "0.46"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+similar = { version = "2", default-features = false, features = ["text"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "process", "sync", "time"] }
+unicode-segmentation = "1"
+unicode-width = "0.2"
+urlencoding = "2.1"
+usvg = "0.46"
+
+[dev-dependencies]
+sai-core = { path = "../sai-core", features = ["cli", "image-decode", "test-support"] }
+
+[target.'cfg(unix)'.dependencies]
+# Unix 启用 use-dev-tty 电平触发 poll(2)，避免默认 mio EPOLLET 在高频鼠标滚轮与连续按键时停滞
+crossterm = { version = "0.28", features = ["use-dev-tty"] }
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+clipboard-win = "5"
+windows-sys = { version = "0.59", features = ["Win32_Globalization", "Win32_System_Console"] }
