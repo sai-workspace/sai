@@ -8,7 +8,7 @@ use crate::term_image::ImagePlacement;
 
 use super::overlay_hits::OverlayHits;
 use super::{
-    ViewState, connect_modal, goal_modal, model_config_modal, overlay, wechat_qr,
+    ViewState, acp_config_modal, connect_modal, goal_modal, model_config_modal, overlay, wechat_qr,
 };
 
 /// 按全局唯一优先级绘制最顶层阻断型模态弹窗。
@@ -55,6 +55,10 @@ pub(super) fn draw_blocking_modal(
     } else if let Some(mc) = view.model_config_modal {
         let (mc_hits, cur) = model_config_modal::draw(frame, full, mc, view.hover, lang);
         overlay_hits.model_config = mc_hits;
+        cur
+    } else if let Some(acp_cfg) = view.acp_config_modal {
+        let (acp_hits, cur) = acp_config_modal::draw(frame, full, acp_cfg, view.hover, lang);
+        overlay_hits.acp_config = acp_hits;
         cur
     } else if let Some(picker) = view.picker {
         let (pk_hits, cur) = overlay::draw_picker(frame, full, picker, view.hover, lang);

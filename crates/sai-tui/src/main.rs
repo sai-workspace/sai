@@ -227,12 +227,17 @@ async fn main() -> Result<()> {
         worker_bridge: tui_worker_bridge,
         ..BuiltinLaunchConfig::default()
     };
+    let acp_config = kernel::config_store::load_acp_config(None);
     let requested_spec = if cli.builtin {
         Some("builtin")
     } else {
         cli.acp.as_deref().or(cli.cmd.as_deref())
     };
-    let resolved = worker::resolve_acp_spec(requested_spec, "builtin");
+    let resolved = worker::resolve_acp_spec_with_config(
+        requested_spec,
+        acp_config.effective_default_backend(),
+        &acp_config,
+    );
     let local_agy = !cli.demo
         && !resolved.is_builtin
         && resolved.args.first().is_some_and(|arg| arg == "acp")

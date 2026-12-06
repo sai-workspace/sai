@@ -83,11 +83,23 @@ impl App {
                 true
             }
             "acp" => {
-                if arg.trim().is_empty() {
+                let trimmed_arg = arg.trim();
+                if trimmed_arg.is_empty() {
                     self.open_acp_picker();
                 } else {
-                    let _ = self.switch_primary_backend(arg);
+                    let mut sub_parts = trimmed_arg.splitn(2, char::is_whitespace);
+                    let first = sub_parts.next().unwrap_or("").to_ascii_lowercase();
+                    let tail = sub_parts.next().unwrap_or("").trim();
+                    if matches!(first.as_str(), "config" | "cfg" | "setup") {
+                        self.handle_acp_config_subcommand(tail);
+                    } else {
+                        let _ = self.switch_primary_backend(trimmed_arg);
+                    }
                 }
+                true
+            }
+            "acp-config" => {
+                self.handle_acp_config_subcommand(arg);
                 true
             }
             "worker" => {

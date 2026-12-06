@@ -74,6 +74,13 @@ impl App {
             return;
         }
 
+        // 0.75 `/acp config` 共享 ACP 入口与启动命令配置弹窗捕获按键
+        if self.acp_config_modal.is_some() {
+            self.windows_paste.reset();
+            self.handle_acp_config_key(key);
+            return;
+        }
+
         // 1. 模态选择器（视觉与鼠标均位于底部抽屉之上，按键路由必须一致防止误操作隐藏抽屉）
         if self.picker.is_some() {
             self.windows_paste.reset();
@@ -488,6 +495,9 @@ impl App {
             return;
         }
         if self.handle_model_config_paste(&text) {
+            return;
+        }
+        if self.handle_acp_config_paste(&text) {
             return;
         }
         if self.handle_goal_modal_paste(&text) {

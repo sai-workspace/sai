@@ -1,5 +1,9 @@
 //! 应用核心状态机：整合 ACP 异步事件、键盘/鼠标交互、斜杠命令与用户偏好持久化。
 
+pub mod acp_config_modal;
+mod acp_config_state;
+#[cfg(test)]
+mod acp_config_tests;
 mod acp_pool;
 mod backend_switch;
 mod commands;
@@ -70,6 +74,7 @@ mod workers_orchestration_tests;
 #[cfg(test)]
 mod workers_tests;
 
+pub use acp_config_modal::AcpConfigModalState;
 pub use acp_pool::WorkerManager;
 pub use backend_switch::PrimaryBackendHost;
 pub use connect::{ConnectEvent, ConnectModalState, ConnectPreset, ConnectStep};
@@ -100,7 +105,6 @@ use crate::clipboard::LoadedImage;
 use crate::completion::{CompletionCache, CompletionMenu};
 use crate::input::InputEditor;
 use crate::paste::WindowsPasteState;
-use crate::theme;
 use crate::transcript::Transcript;
 use crate::ui::overlay::PickerState;
 use crate::ui::rows::{MdCache, ToolLabelStyle};
@@ -191,6 +195,7 @@ pub struct App {
     pub dragging_scrollbar: bool,
     pub picker: Option<PickerState>,
     pub model_config_modal: Option<ModelConfigModalState>,
+    pub acp_config_modal: Option<AcpConfigModalState>,
     pub pending_model_config_followup: Option<PendingModelFollowup>,
     pub current_goal: Option<GoalViewState>,
     pub goal_modal: Option<GoalModalState>,
@@ -298,6 +303,7 @@ impl App {
             dragging_scrollbar: false,
             picker: None,
             model_config_modal: None,
+            acp_config_modal: None,
             pending_model_config_followup: None,
             current_goal: None,
             goal_modal: None,
@@ -675,6 +681,7 @@ impl App {
             hover: &self.hover,
             picker: self.picker.as_ref(),
             model_config_modal: self.model_config_modal.as_ref(),
+            acp_config_modal: self.acp_config_modal.as_ref(),
             current_goal: self.current_goal.as_ref(),
             goal_modal: self.goal_modal.as_ref(),
             connect_modal: self.connect_modal.as_ref(),
@@ -729,22 +736,5 @@ impl App {
             tree.preview_scroll = tree.preview_scroll.min(tree.preview_max_scroll);
         }
         self.last_hits = hits;
-    }
-
-    pub(super) fn save_prefs(&self) {
-        let prefs = UserPrefs {
-            theme: theme::current_theme_id(),
-            paint_bg: theme::paint_bg(),
-            show_sidebar: self.show_sidebar,
-            queued_mode: self.queued_mode,
-            tool_labels: self.tool_labels,
-            thought_compact: self.thought_compact,
-            todos_compact: self.todos_compact,
-            thought_level: self.preferred_thought_level.clone(),
-            execution_mode: self.preferred_mode.clone(),
-            wechat_enabled: self.wechat.persisted_enabled,
-            instruction_file: self.instruction_file.clone(),
-        };
-        prefs.save();
     }
 }

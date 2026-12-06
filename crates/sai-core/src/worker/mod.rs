@@ -16,7 +16,8 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
 pub use crate::acp::backend::{
-    ResolvedAcpSpec, binary_exists_in_path, infer_acp_label, parse_command_line, resolve_acp_spec,
+    ResolvedAcpSpec, binary_exists_in_path, infer_acp_label, parse_command_line, program_exists,
+    resolve_acp_spec, resolve_acp_spec_with_config,
 };
 
 use self::backends::WorkerCapabilitiesSnapshot;

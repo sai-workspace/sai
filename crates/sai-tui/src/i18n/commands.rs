@@ -5,7 +5,8 @@ use super::{UiLang, is_en};
 /// 中文模式本地斜杠命令注册表。
 pub const LOCAL_COMMANDS_ZH: &[(&str, &str)] = &[
     ("connect", "接入模型供应商并自动拉取模型与上下文/思考变体"),
-    ("acp", "切换主后端 (builtin / agy / codex / claude / 自定义命令)"),
+    ("acp", "切换主后端或配置 ACP 入口/启动命令 (/acp [builtin|agy|codex|claude|config])"),
+    ("acp-config", "打开 ACP 配置面板（配置入口命令、启动命令、自定义后端与默认启动后端）"),
     ("worker", "会话与 Worker 双向转换 (/worker attach ... | /worker detach [target])"),
     ("goal", "长程自主目标管理 (/goal [目标 [--budget 500k]|edit|pause|resume|clear])"),
     ("model", "切换模型（自动联动配置思考等级；内置内核同步配置上下文窗口）"),
@@ -43,7 +44,8 @@ pub const LOCAL_COMMANDS_ZH: &[(&str, &str)] = &[
 /// 英文模式本地斜杠命令注册表。
 pub const LOCAL_COMMANDS_EN: &[(&str, &str)] = &[
     ("connect", "Connect model provider and auto-fetch models, context & reasoning variants"),
-    ("acp", "Switch primary backend (builtin / agy / codex / claude / custom command)"),
+    ("acp", "Switch primary backend or configure ACP entry/launch (/acp [builtin|agy|codex|claude|config])"),
+    ("acp-config", "Open ACP config panel (entry command, launch command, custom backends & default)"),
     ("worker", "Convert between session and Worker (/worker attach ... | /worker detach [target])"),
     ("goal", "Long-running autonomous goal (/goal [objective [--budget 500k]|edit|pause|resume|clear])"),
     ("model", "Switch model (auto-configures effort & built-in context window)"),

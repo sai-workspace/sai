@@ -4,6 +4,7 @@ use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 
+use crate::app::acp_config_modal::AcpConfigFocus;
 use crate::app::knowledge_manager::{KnowledgeTab, SkillFilter};
 use crate::app::prompt_viewer::PromptViewerTab;
 use crate::app::tree_viewer::TreeFilterMode;
@@ -111,6 +112,23 @@ pub struct GoalModalHits {
     /// 可点击动作行或输入字段热区：`(区域, 索引)`
     pub items: Vec<(Rect, usize)>,
     /// 底部边框动作按钮热区（`Enter 确认` / `Esc 关闭`）
+    pub footer_actions: Vec<(Rect, OverlayFooterAction)>,
+}
+
+/// `/acp config` 共享 ACP 入口与启动命令配置弹窗鼠标热区。
+#[derive(Default, Debug, Clone)]
+pub struct AcpConfigHits {
+    /// 弹窗外框整体区域（点击外部关闭）
+    pub popup: Rect,
+    /// 左侧后端列表项热区：`(行区域, items 下标)`
+    pub backend_items: Vec<(Rect, usize)>,
+    /// 右侧各文本输入框热区：`(输入框区域, 焦点目标)`
+    pub field_boxes: Vec<(Rect, AcpConfigFocus)>,
+    /// 「设为默认」快捷按钮热区
+    pub set_default_btn: Rect,
+    /// 「恢复默认 / 删除」快捷按钮热区
+    pub reset_btn: Rect,
+    /// 底部边框动作按钮热区（保存 / 关闭）
     pub footer_actions: Vec<(Rect, OverlayFooterAction)>,
 }
 
@@ -258,6 +276,7 @@ pub struct TreeViewerHits {
 pub struct OverlayHits {
     pub picker: PickerHits,
     pub model_config: ModelConfigHits,
+    pub acp_config: AcpConfigHits,
     pub goal_modal: GoalModalHits,
     pub prompt_viewer: PromptViewerHits,
     pub knowledge_manager: KnowledgeManagerHits,

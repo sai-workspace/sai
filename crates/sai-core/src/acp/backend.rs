@@ -7,6 +7,7 @@ use tokio::sync::mpsc;
 
 use crate::kernel::{BuiltinBackend, BuiltinLaunchConfig};
 
+use super::config::AcpConfig;
 use super::{AcpClient, AcpCommand, AcpEvent};
 
 /// 解析后的 ACP 后端启动规格（可执行程序、参数、短标签及是否内置内核）。
@@ -98,19 +99,55 @@ impl From<AcpClient> for BackendHandle {
     }
 }
 
-/// 解析后端别名或自定义命令行，生成可执行的启动配置。
+/// 解析后端别名或自定义命令行，生成可执行的启动配置（非测试环境自动合并 `models.json -> acp` 共享配置）。
+///
+/// 参数:
+/// - `spec`: 可选后端别名或完整命令行
+/// - `default_cmd`: `spec` 留空时的回退命令或别名
+///
+/// 返回:
+/// - 解析后的可执行 `ResolvedAcpSpec`
 pub fn resolve_acp_spec(spec: Option<&str>, default_cmd: &str) -> ResolvedAcpSpec {
+    let config = if cfg!(test) {
+        AcpConfig::default()
+    } else {
+        crate::kernel::config_store::load_acp_config(None)
+    };
+    resolve_acp_spec_with_config(spec, default_cmd, &config)
+}
+
+/// 基于显式传入的共享 `AcpConfig` 解析后端别名或自定义命令行，生成可执行的启动配置。
+///
+/// 参数:
+/// - `spec`: 可选后端别名或完整命令行
+/// - `default_cmd`: `spec` 留空时的回退命令（再为空时回退 `config.effective_default_backend()`）
+/// - `config`: 共享持久化 ACP 配置
+///
+/// 返回:
+/// - 解析后的可执行 `ResolvedAcpSpec`
+pub fn resolve_acp_spec_with_config(
+    spec: Option<&str>,
+    default_cmd: &str,
+    config: &AcpConfig,
+) -> ResolvedAcpSpec {
     let raw = spec
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| {
             let trimmed = default_cmd.trim();
             if trimmed.is_empty() {
-                "builtin"
+                config.effective_default_backend()
             } else {
                 trimmed
             }
         });
+
+    // 1. 优先命中共享配置中的自定义覆盖或自定义 ACP 后端条目
+    if let Some(configured) = config.resolve_configured_spec(raw) {
+        return configured;
+    }
+
+    // 2. 回退到内置别名与 ad-hoc 自定义命令行解析
     let lower = raw.to_ascii_lowercase();
     match lower.as_str() {
         "builtin" | "internal" | "native" | "sai" | "sai-kernel" => ResolvedAcpSpec {
@@ -201,8 +238,14 @@ pub fn infer_acp_label(program: &str) -> String {
     }
 }
 
-/// 解析带单双引号的简易命令行字符串为 `(program, args)`。
-pub fn parse_command_line(cmd: &str) -> (String, Vec<String>) {
+/// 解析带单双引号的命令行字符串为词元数组。
+///
+/// 参数:
+/// - `cmd`: 原始命令行或参数串
+///
+/// 返回:
+/// - 解析得到的词元列表
+pub fn split_command_tokens(cmd: &str) -> Vec<String> {
     let mut parts: Vec<String> = Vec::new();
     let mut cur = String::new();
     let mut quote: Option<char> = None;
@@ -230,11 +273,47 @@ pub fn parse_command_line(cmd: &str) -> (String, Vec<String>) {
     if !cur.is_empty() {
         parts.push(cur);
     }
+    parts
+}
+
+/// 解析带单双引号的简易命令行字符串为 `(program, args)`。
+pub fn parse_command_line(cmd: &str) -> (String, Vec<String>) {
+    let mut parts = split_command_tokens(cmd);
     if parts.is_empty() {
         return ("agy".into(), vec!["acp".into()]);
     }
     let program = parts.remove(0);
     (program, parts)
+}
+
+/// 检查指定可执行程序（支持绝对/相对路径或 `PATH` 中的命令名）在当前环境是否可用。
+///
+/// 参数:
+/// - `program`: 可执行程序名或路径
+///
+/// 返回:
+/// - 存在对应可执行文件返回 `true`
+pub fn program_exists(program: &str) -> bool {
+    let trimmed = program.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let path = Path::new(trimmed);
+    if path.is_absolute() || trimmed.contains('/') || trimmed.contains('\\') {
+        if path.is_file() {
+            return true;
+        }
+        #[cfg(windows)]
+        {
+            for ext in ["exe", "cmd", "bat"] {
+                if Path::new(&format!("{trimmed}.{ext}")).is_file() {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+    binary_exists_in_path(trimmed)
 }
 
 /// 检查指定可执行程序名是否存在于当前进程 `PATH` 中。

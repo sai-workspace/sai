@@ -4,14 +4,16 @@
 
 use tokio::sync::mpsc;
 
-use crate::acp::{AcpCommand, AcpEvent};
+use crate::acp::{AcpCommand, AcpConfig, AcpEvent, resolve_acp_spec_with_config};
 use crate::backend::BackendHandle;
 use crate::kernel::BuiltinLaunchConfig;
+use crate::kernel::config_store::load_acp_config;
 use crate::transcript::Transcript;
 use crate::ui::overlay::{PickerItem, PickerKind, PickerState};
-use crate::worker::{binary_exists_in_path, resolve_acp_spec};
+use crate::worker::resolve_acp_spec;
 
 use super::App;
+use super::acp_config_modal::ACP_PICKER_OPEN_CONFIG_ID;
 
 /// 挂载在 `App` 上的主后端宿主上下文（支持运行期热切换与 `/connect` 热重载）。
 #[derive(Default)]
@@ -59,105 +61,92 @@ impl App {
         self.handle_acp_event(ev);
     }
 
-    /// 【后端热切换】【打开 /acp 后端选择器】列出内置内核与主流 ACP v1 后端及其本机可用状态。
+    /// 【后端热切换】【打开 /acp 后端选择器】列出内置内核、共享配置的全部 ACP 后端（含自定义命令）与配置入口。
     pub(super) fn open_acp_picker(&mut self) {
         use crate::i18n::{is_en, t};
         let lang = self.tool_labels;
+        let acp_config = if cfg!(test) {
+            AcpConfig::default()
+        } else {
+            load_acp_config(None)
+        };
+        let def_backend = acp_config.effective_default_backend().to_string();
         let cur = self.primary_host.current_spec.trim();
-        let cur_resolved = resolve_acp_spec(Some(cur), "builtin");
+        let cur_resolved = resolve_acp_spec_with_config(Some(cur), "builtin", &acp_config);
 
-        let candidates: &[(&str, &str, &str, bool)] = &[
-            (
-                "builtin",
-                t(lang, "内置内核 (sai-kernel)", "Built-in Kernel (sai-kernel)"),
-                t(
-                    lang,
-                    "默认进程内多协议内核 · 零外部依赖 · 支持 /connect",
-                    "Default in-process multi-protocol kernel · zero external deps · /connect",
-                ),
-                true,
-            ),
-            (
-                "agy",
-                "Antigravity CLI (agy acp)",
-                if binary_exists_in_path("agy") {
-                    t(lang, "本机已检测到 agy · 原生 ACP v1", "Found agy in PATH · Native ACP v1")
-                } else {
-                    t(lang, "PATH 未找到 agy，需先安装 Antigravity CLI", "agy not found in PATH")
-                },
-                binary_exists_in_path("agy"),
-            ),
-            (
-                "codex",
-                "OpenAI Codex ACP (codex-acp)",
-                if binary_exists_in_path("codex-acp") {
-                    t(lang, "本机已检测到 codex-acp", "Found codex-acp in PATH")
-                } else {
-                    t(
-                        lang,
-                        "未检测到本地 codex-acp（亦可用 /acp npx -y @agentclientprotocol/codex-acp）",
-                        "codex-acp not found (or run /acp npx -y @agentclientprotocol/codex-acp)",
-                    )
-                },
-                binary_exists_in_path("codex-acp"),
-            ),
-            (
-                "claude",
-                "Claude Agent ACP (claude-agent-acp)",
-                if binary_exists_in_path("claude-agent-acp")
-                    || binary_exists_in_path("claude-code-acp")
-                {
-                    t(lang, "本机已检测到 Claude ACP 适配器", "Found Claude ACP adapter in PATH")
-                } else {
-                    t(
-                        lang,
-                        "未检测到本地适配器（亦可用 /acp npx -y @agentclientprotocol/claude-agent-acp）",
-                        "Adapter not found (or run /acp npx -y @agentclientprotocol/claude-agent-acp)",
-                    )
-                },
-                binary_exists_in_path("claude-agent-acp")
-                    || binary_exists_in_path("claude-code-acp"),
-            ),
-            (
-                "gemini",
-                "Gemini CLI (gemini --acp)",
-                if binary_exists_in_path("gemini") {
-                    t(lang, "本机已检测到 gemini", "Found gemini in PATH")
-                } else {
-                    t(lang, "PATH 未找到 gemini CLI", "gemini CLI not found in PATH")
-                },
-                binary_exists_in_path("gemini"),
-            ),
-            (
-                "opencode",
-                "OpenCode (opencode acp)",
-                if binary_exists_in_path("opencode") {
-                    t(lang, "本机已检测到 opencode", "Found opencode in PATH")
-                } else {
-                    t(lang, "PATH 未找到 opencode CLI", "opencode CLI not found in PATH")
-                },
-                binary_exists_in_path("opencode"),
-            ),
-        ];
-
-        let mut items: Vec<PickerItem> = Vec::with_capacity(candidates.len() + 1);
+        let effective_rows = acp_config.effective_backends();
+        let mut items: Vec<PickerItem> = Vec::with_capacity(effective_rows.len() + 3);
         let mut active_idx = 0usize;
         let mut matched_known = false;
 
-        for (i, &(id, label, desc, avail)) in candidates.iter().enumerate() {
-            let is_cur = if id == "builtin" {
-                self.primary_host.is_builtin
-            } else {
-                !self.primary_host.is_builtin && cur_resolved.label.eq_ignore_ascii_case(id)
-            };
+        // 1. 内置内核入口
+        let builtin_is_cur = self.primary_host.is_builtin;
+        if builtin_is_cur {
+            matched_known = true;
+        }
+        let mut builtin_item = PickerItem::simple(
+            "builtin",
+            t(lang, "内置内核 (sai-kernel)", "Built-in Kernel (sai-kernel)"),
+            t(
+                lang,
+                "默认进程内多协议内核 · 零外部依赖 · 支持 /connect",
+                "Default in-process multi-protocol kernel · zero external deps · /connect",
+            ),
+            builtin_is_cur,
+        );
+        builtin_item.meta = if builtin_is_cur {
+            t(lang, "当前", "Active").into()
+        } else if def_backend == "builtin" {
+            t(lang, "默认", "Default").into()
+        } else {
+            t(lang, "可用", "Ready").into()
+        };
+        items.push(builtin_item);
+
+        // 2. 合并展示内置预设（含自定义覆盖）与用户新增的自定义 ACP 后端
+        for row in effective_rows {
+            let is_cur = !self.primary_host.is_builtin
+                && cur_resolved.label.eq_ignore_ascii_case(&row.id);
             if is_cur {
-                active_idx = i;
+                active_idx = items.len();
                 matched_known = true;
             }
-            let mut item = PickerItem::simple(id, label, desc, is_cur);
+            let title = if row.effective_cmd.is_empty() {
+                format!("{} ({})", row.label, row.id)
+            } else {
+                format!("{} ({})", row.label, row.effective_cmd)
+            };
+            let desc = if row.is_customized {
+                if is_en(lang) {
+                    format!(
+                        "Entry: {} · Launch: {}",
+                        if row.entry_command.is_empty() { "-" } else { &row.entry_command },
+                        if row.launch_command.is_empty() { "-" } else { &row.launch_command }
+                    )
+                } else {
+                    format!(
+                        "入口：{} · 启动：{}",
+                        if row.entry_command.is_empty() { "-" } else { &row.entry_command },
+                        if row.launch_command.is_empty() { "-" } else { &row.launch_command }
+                    )
+                }
+            } else if row.available {
+                if is_en(lang) {
+                    format!("Found {} in PATH · ACP v1", row.program)
+                } else {
+                    format!("本机已检测到 {} · 原生 ACP v1", row.program)
+                }
+            } else if is_en(lang) {
+                format!("{} not found (configure via /acp config)", row.program)
+            } else {
+                format!("未检测到 {}（可通过 /acp config 配置入口与启动命令）", row.program)
+            };
+            let mut item = PickerItem::simple(row.id.clone(), title, desc, is_cur);
             item.meta = if is_cur {
                 t(lang, "当前", "Active").into()
-            } else if avail {
+            } else if def_backend == row.id {
+                t(lang, "默认", "Default").into()
+            } else if row.available {
                 t(lang, "可用", "Ready").into()
             } else {
                 t(lang, "未安装", "Missing").into()
@@ -181,12 +170,30 @@ impl App {
             items.push(custom);
         }
 
+        // 3. 末尾提供一键打开共享 ACP 入口/启动命令配置弹窗的快捷项
+        let mut cfg_item = PickerItem::simple(
+            ACP_PICKER_OPEN_CONFIG_ID,
+            t(
+                lang,
+                "配置 ACP 入口命令与启动命令…",
+                "Configure ACP Entry & Launch Commands…",
+            ),
+            t(
+                lang,
+                "编辑各后端入口/启动命令、新增自定义 ACP 或设置默认启动后端（共享保存至 models.json）",
+                "Edit entry/launch commands, add custom ACP backends, or set default startup backend (shared models.json)",
+            ),
+            false,
+        );
+        cfg_item.meta = t(lang, "配置", "Config").into();
+        items.push(cfg_item);
+
         self.picker = Some(PickerState::new(
             PickerKind::AcpBackend,
             t(
                 lang,
-                "切换主后端 (/acp [builtin|agy|codex|claude|自定义命令])",
-                "Switch Primary Backend (/acp [builtin|agy|codex|claude|cmd])",
+                "切换主后端 (/acp [builtin|agy|codex|claude|config|自定义命令])",
+                "Switch Primary Backend (/acp [builtin|agy|codex|claude|config|cmd])",
             ),
             items,
             active_idx,
@@ -285,6 +292,7 @@ impl App {
         self.permission = None;
         self.elicitation = None;
         self.model_config_modal = None;
+        self.acp_config_modal = None;
         self.pending_model_config_followup = None;
         self.goal_modal = None;
         self.current_goal = None;

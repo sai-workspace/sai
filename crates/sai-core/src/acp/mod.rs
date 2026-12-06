@@ -4,6 +4,9 @@
 
 pub mod backend;
 mod client;
+pub mod config;
+#[cfg(test)]
+mod config_tests;
 mod elicitation_parse;
 mod incoming;
 mod parse;
@@ -17,8 +20,16 @@ mod tool_norm_tests;
 mod tool_title;
 pub mod types;
 
-pub use backend::{BackendHandle, ResolvedAcpSpec, binary_exists_in_path, resolve_acp_spec};
+pub use backend::{
+    BackendHandle, ResolvedAcpSpec, binary_exists_in_path, program_exists, resolve_acp_spec,
+    resolve_acp_spec_with_config, split_command_tokens,
+};
 pub use client::AcpClient;
+pub use config::{
+    AcpBackendEntry, AcpConfig, BUILTIN_ACP_PRESET_IDS, EffectiveAcpBackend,
+    builtin_acp_preset_defaults, combine_entry_and_launch, format_command_preview,
+    is_builtin_kernel_alias, is_builtin_preset_id, normalize_backend_key,
+};
 pub use parse::decode_acp_cwd;
 pub use session_tree::{
     SessionTreeNavigated, SessionTreeNode, SessionTreeNodeKind, SessionTreeSnapshot,

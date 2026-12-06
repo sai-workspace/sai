@@ -3,8 +3,10 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::acp::{AcpConfig, normalize_backend_key};
+
 use super::roles::{WorkerRolePreset, load_role_presets};
-use super::{binary_exists_in_path, parse_command_line};
+use super::{parse_command_line, program_exists};
 
 /// 单个 ACP 后端的可用性探测摘要。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -46,63 +48,50 @@ pub fn inspect_capabilities(
     let default_trimmed = default_acp_cmd.trim();
     let (default_prog, _) = parse_command_line(default_trimmed);
 
-    // 1. 探测三大内置别名对应的可执行文件
-    let agy_ok = binary_exists_in_path("agy");
-    let codex_ok = binary_exists_in_path("codex-acp");
-    let claude_agent_ok = binary_exists_in_path("claude-agent-acp");
-    let claude_code_ok = binary_exists_in_path("claude-code-acp");
-    let claude_cmd = if claude_agent_ok || !claude_code_ok {
-        "claude-agent-acp"
+    // 1. 载入共享 ACP 配置并汇总内置内核与全部有效 ACP 后端（含自定义覆盖与新增条目）
+    let acp_config = if cfg!(test) {
+        AcpConfig::default()
     } else {
-        "claude-code-acp"
+        crate::kernel::config_store::load_acp_config(None)
     };
+    let effective = acp_config.effective_backends();
+    let default_key = normalize_backend_key(default_trimmed);
 
-    let mut backends = vec![
-        BackendCapability {
-            alias: "builtin".into(),
-            command: "builtin".into(),
-            available: true,
-            is_host_default: default_trimmed.eq_ignore_ascii_case("builtin")
-                || default_trimmed.eq_ignore_ascii_case("sai-kernel"),
-            note: "进程内原生内置 Agent 内核（零子进程冷启动）".into(),
-        },
-        BackendCapability {
-            alias: "agy".into(),
-            command: "agy acp".into(),
-            available: agy_ok,
-            is_host_default: default_prog.eq_ignore_ascii_case("agy")
-                || default_prog.eq_ignore_ascii_case("agy.exe"),
-            note: "Antigravity 原生 ACP v1 后端".into(),
-        },
-        BackendCapability {
-            alias: "codex".into(),
-            command: "codex-acp".into(),
-            available: codex_ok,
-            is_host_default: default_prog.to_ascii_lowercase().contains("codex"),
-            note: if codex_ok {
-                "本地 codex-acp 可直接调用".into()
-            } else {
-                "未在 PATH 找到 codex-acp，可用 --acp \"npx -y @agentclientprotocol/codex-acp\""
-                    .into()
-            },
-        },
-        BackendCapability {
-            alias: "claude".into(),
-            command: claude_cmd.into(),
-            available: claude_agent_ok || claude_code_ok,
-            is_host_default: default_prog.to_ascii_lowercase().contains("claude"),
-            note: if claude_agent_ok || claude_code_ok {
-                format!("本地 {claude_cmd} 可直接调用")
-            } else {
-                "未在 PATH 找到 claude-agent-acp，可用 --acp \"npx -y @agentclientprotocol/claude-agent-acp\"".into()
-            },
-        },
-    ];
+    let mut backends = vec![BackendCapability {
+        alias: "builtin".into(),
+        command: "builtin".into(),
+        available: true,
+        is_host_default: default_key == "builtin",
+        note: "进程内原生内置 Agent 内核（零子进程冷启动）".into(),
+    }];
 
-    // 2. 若宿主使用自定义 ACP 命令（非内置三别名），补充一条宿主默认项
+    for row in effective {
+        let is_host_default = default_key == row.id
+            || (!row.effective_cmd.is_empty() && default_trimmed == row.effective_cmd)
+            || (!row.program.is_empty() && default_prog.eq_ignore_ascii_case(&row.program));
+        let note = if row.is_customized {
+            if row.available {
+                format!("已配置自定义命令：{}", row.effective_cmd)
+            } else {
+                format!("已配置命令 `{}`，但当前环境未找到入口 `{}`", row.effective_cmd, row.program)
+            }
+        } else if row.available {
+            format!("本地 {} 可直接调用", row.program)
+        } else {
+            format!("未找到入口 `{}`，可通过 /acp config 配置入口与启动命令", row.program)
+        };
+        backends.push(BackendCapability {
+            alias: row.id,
+            command: row.effective_cmd,
+            available: row.available,
+            is_host_default,
+            note,
+        });
+    }
+
+    // 2. 若宿主使用临时 ad-hoc ACP 命令（不在已知预设或自定义配置内），补充一条宿主默认项
     if !backends.iter().any(|b| b.is_host_default) && !default_trimmed.is_empty() {
-        let host_ok = std::path::Path::new(&default_prog).is_file()
-            || binary_exists_in_path(&default_prog);
+        let host_ok = program_exists(&default_prog);
         backends.push(BackendCapability {
             alias: "default".into(),
             command: default_trimmed.to_string(),

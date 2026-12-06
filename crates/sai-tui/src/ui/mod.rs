@@ -1,5 +1,6 @@
 //! 主 TUI 渲染协调器（复刻 LiteMiyu 首页 + 对话双栏视图 + 流光状态行 + 圆角输入框 + 极简底栏）。
 
+mod acp_config_modal;
 pub mod activity;
 mod connect_modal;
 mod connect_modal_models;

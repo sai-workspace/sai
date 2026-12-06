@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::acp::AcpConfig;
+
 use super::ai::{CacheRetention, ModelCost, ThinkingLevel, WireApi};
 use super::context_budget::deserialize_optional_context_tokens;
 use super::discovery::DiscoveredModel;
@@ -40,6 +42,9 @@ pub struct ModelsFile {
     /// 可选技能暴露与 Jev 路由策略配置（控制内置/外部及单技能的 index/name_only/jev_route/hidden）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skills: Option<SkillPolicyConfig>,
+    /// 可选共享 ACP 后端配置（入口命令、启动命令、自定义后端与默认启动后端）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp: Option<AcpConfig>,
     #[serde(default)]
     pub providers: HashMap<String, ProviderFileEntry>,
 }
@@ -361,6 +366,49 @@ pub fn save_jev_config(path: &Path, jev: &JevConfig) -> Result<()> {
     jev.validate()?;
     let mut doc = read_models_file(path).unwrap_or_default();
     doc.jev = (*jev != JevConfig::default()).then(|| jev.clone());
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("无法创建配置目录 {}", parent.display()))?;
+    }
+    let json_text = serde_json::to_string_pretty(&doc)?;
+    std::fs::write(path, json_text)
+        .with_context(|| format!("写入配置文件失败 {}", path.display()))?;
+    Ok(())
+}
+
+/// 【ACP 配置】【加载共享 ACP 配置】从指定或默认 `models.json` 读取 `acp` 配置段。
+///
+/// 参数:
+/// - `path`: 可选显式 `models.json` 路径；为空时自动定位 `sai-agent/models.json`
+///
+/// 返回:
+/// - 读取到的 `AcpConfig`；文件缺失或未配置时返回默认空配置
+pub fn load_acp_config(path: Option<&Path>) -> AcpConfig {
+    let resolved = path
+        .map(Path::to_path_buf)
+        .or_else(crate::paths::kernel_models_path);
+    let Some(file_path) = resolved else {
+        return AcpConfig::default();
+    };
+    read_models_file(&file_path)
+        .and_then(|doc| doc.acp)
+        .unwrap_or_default()
+}
+
+/// 【ACP 配置】【持久化共享 ACP 配置】先校验并规范化配置，再增量写回 `models.json`，
+/// 完整保留既有供应商、模型、上下文上限、工具、技能与 Jev 配置；全缺省时自动清理 `acp` 键。
+///
+/// 参数:
+/// - `path`: `models.json` 目标路径
+/// - `acp`: 待持久化的 `AcpConfig`
+///
+/// 返回:
+/// - 校验并写盘成功返回 `Ok(())`
+pub fn save_acp_config(path: &Path, acp: &AcpConfig) -> Result<()> {
+    acp.validate().map_err(|msg| anyhow::anyhow!(msg))?;
+    let normalized = acp.normalized();
+    let mut doc = read_models_file(path).unwrap_or_default();
+    doc.acp = (!normalized.is_empty()).then_some(normalized);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("无法创建配置目录 {}", parent.display()))?;

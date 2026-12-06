@@ -379,7 +379,11 @@ impl App {
                 _ => {}
             },
             PickerKind::AcpBackend => {
-                let _ = self.switch_primary_backend(&item.id);
+                if item.id == super::acp_config_modal::ACP_PICKER_OPEN_CONFIG_ID {
+                    self.open_acp_config_modal();
+                } else {
+                    let _ = self.switch_primary_backend(&item.id);
+                }
             }
             PickerKind::Help => {}
         }
