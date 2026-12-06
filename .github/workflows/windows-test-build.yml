@@ -37,7 +37,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref || github.ref }}
 
@@ -63,7 +63,9 @@ jobs:
 
       - name: Run unit tests
         if: ${{ inputs.run_tests }}
-        run: cargo test
+        run: |
+          cargo test -p sai-core --no-default-features
+          cargo test --workspace
 
       - name: Build Windows release binary
         run: cargo build --release --target x86_64-pc-windows-msvc
@@ -95,7 +97,7 @@ jobs:
           (cd dist && sha256sum "$asset.zip" > "$asset.zip.sha256")
 
       - name: Upload Windows test artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.meta.outputs.asset }}
           path: |

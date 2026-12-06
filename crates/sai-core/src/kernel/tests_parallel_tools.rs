@@ -1,10 +1,10 @@
 //! 【内置内核】【并行工具批执行与审批解耦回归测试】验证分段 `RwLock` 屏障、免审批只读工具穿透、
 //! 可变工具按序审批链与 `allow_always` 同批传播、插话短路与同路径文件锁一致性。
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
@@ -255,6 +255,34 @@ async fn readonly_tools_complete_immediately_while_mutating_tool_awaits_approval
     let _ = std::fs::remove_dir_all(&ws);
 }
 
+/// 构造跨平台并发握手命令：创建 `self_flag` 后轮询等待并发伙伴的 `peer_flag` 出现；
+/// 若被误降级为串行执行则超时并退出非零，严格数学证明同段并发而不依赖墙钟耗时阈值。
+fn parallel_handshake_cmd(self_flag: &str, peer_flag: &str) -> String {
+    if cfg!(windows) {
+        format!(
+            "Set-Content -Path '{self_flag}' -Value '1'; \
+             $ok = $false; \
+             for ($i = 0; $i -lt 150; $i++) {{ \
+                 if (Test-Path '{peer_flag}') {{ $ok = $true; break }} \
+                 Start-Sleep -Milliseconds 20 \
+             }}; \
+             if (-not $ok) {{ Write-Error 'PEER_TIMEOUT'; exit 1 }}; \
+             Write-Output 'HANDSHAKE_OK:{self_flag}'"
+        )
+    } else {
+        format!(
+            "touch '{self_flag}'; \
+             i=0; \
+             while [ ! -f '{peer_flag}' ] && [ $i -lt 150 ]; do \
+                 sleep 0.02; \
+                 i=$((i + 1)); \
+             done; \
+             [ -f '{peer_flag}' ] || {{ echo 'PEER_TIMEOUT' >&2; exit 1; }}; \
+             echo 'HANDSHAKE_OK:{self_flag}'"
+        )
+    }
+}
+
 /// 【回归】批次中夹带 `Sequential` 工具（`ask_user`）时，仅在其前后形成读写屏障，
 /// 不再将整批降级为串行；前后两段并发工具各自并行执行并按原序落盘结果。
 #[tokio::test]
@@ -263,8 +291,16 @@ async fn sequential_tool_creates_barrier_without_downgrading_parallel_segments()
 
     let llm = Arc::new(ParallelMockLlm::new(vec![
         ParallelMockLlm::tool_batch(vec![
-            ("b1", "bash", json!({ "command": "sleep 0.25 && echo b1" })),
-            ("b2", "bash", json!({ "command": "sleep 0.25 && echo b2" })),
+            (
+                "b1",
+                "bash",
+                json!({ "command": parallel_handshake_cmd("b1.flag", "b2.flag") }),
+            ),
+            (
+                "b2",
+                "bash",
+                json!({ "command": parallel_handshake_cmd("b2.flag", "b1.flag") }),
+            ),
             (
                 "ask1",
                 "ask_user",
@@ -273,14 +309,21 @@ async fn sequential_tool_creates_barrier_without_downgrading_parallel_segments()
                     "questions": [{ "question": "是否继续?", "options": ["继续", "取消"] }]
                 }),
             ),
-            ("b3", "bash", json!({ "command": "sleep 0.25 && echo b3" })),
-            ("b4", "bash", json!({ "command": "sleep 0.25 && echo b4" })),
+            (
+                "b3",
+                "bash",
+                json!({ "command": parallel_handshake_cmd("b3.flag", "b4.flag") }),
+            ),
+            (
+                "b4",
+                "bash",
+                json!({ "command": parallel_handshake_cmd("b4.flag", "b3.flag") }),
+            ),
         ]),
         ParallelMockLlm::text("barrier ok"),
     ]));
     let (backend, mut ev_rx, sid) = boot_session(&ws, ExecutionMode::Yolo, llm.clone()).await;
 
-    let started = Instant::now();
     backend.send(AcpCommand::Prompt {
         prompt_id: 1,
         session_id: sid,
@@ -289,6 +332,7 @@ async fn sequential_tool_creates_barrier_without_downgrading_parallel_segments()
     });
 
     let mut completed: HashSet<String> = HashSet::new();
+    let mut outputs: HashMap<String, String> = HashMap::new();
     let mut saw_elicitation = false;
     loop {
         match recv_ev(&mut ev_rx).await {
@@ -297,10 +341,14 @@ async fn sequential_tool_creates_barrier_without_downgrading_parallel_segments()
                     SessionUpdate::ToolCallUpdate {
                         call_id,
                         status: Some(status),
+                        output,
                         ..
                     },
                 ..
             } if status == "completed" => {
+                if let Some(text) = output {
+                    outputs.insert(call_id.clone(), text);
+                }
                 completed.insert(call_id);
             }
             AcpEvent::ElicitationRequested(req) => {
@@ -309,6 +357,8 @@ async fn sequential_tool_creates_barrier_without_downgrading_parallel_segments()
                 assert!(completed.contains("b2"), "串行工具启动前 b2 必须完成");
                 assert!(!completed.contains("b3"), "串行工具完成前 b3 不得越过屏障");
                 assert!(!completed.contains("b4"), "串行工具完成前 b4 不得越过屏障");
+                assert!(!ws.join("b3.flag").exists(), "屏障释放前 b3 不得启动");
+                assert!(!ws.join("b4.flag").exists(), "屏障释放前 b4 不得启动");
                 saw_elicitation = true;
                 backend.send(AcpCommand::AnswerElicitation {
                     rpc_id: req.rpc_id,
@@ -320,16 +370,23 @@ async fn sequential_tool_creates_barrier_without_downgrading_parallel_segments()
             _ => {}
         }
     }
-    let elapsed = started.elapsed();
 
     assert!(saw_elicitation);
     for id in ["b1", "b2", "ask1", "b3", "b4"] {
         assert!(completed.contains(id), "工具 {id} 应执行完成");
     }
-    assert!(
-        elapsed < Duration::from_millis(900),
-        "4 个 0.25s 命令分为两段并发执行应明显快于全串行 (>=1.0s)，实际耗时: {elapsed:?}"
-    );
+    for (id, flag) in [
+        ("b1", "b1.flag"),
+        ("b2", "b2.flag"),
+        ("b3", "b3.flag"),
+        ("b4", "b4.flag"),
+    ] {
+        let out = outputs.get(id).map(String::as_str).unwrap_or("");
+        assert!(
+            out.contains(&format!("HANDSHAKE_OK:{flag}")),
+            "工具 {id} 应完成同段并发握手，实际输出: {out:?}"
+        );
+    }
 
     let seen = llm.seen.lock().unwrap().clone();
     assert_eq!(seen.len(), 2);

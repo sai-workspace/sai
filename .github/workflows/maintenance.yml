@@ -23,7 +23,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
@@ -32,6 +32,8 @@ jobs:
 
       - name: Resolve latest compatible dependencies & test
         run: |
-          cargo test
+          cargo clippy -p sai-core --all-features --all-targets -- -D warnings
+          cargo test -p sai-core --no-default-features
+          cargo test --workspace
           cargo build --release
-          ./target/release/agy-tui --version
+          ./target/release/sai --version

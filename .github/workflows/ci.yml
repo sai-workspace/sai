@@ -37,16 +37,21 @@ jobs:
             bin: target/release/sai
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci-${{ matrix.os }}
           cache-on-failure: true
+
+      - name: Clippy sai-core
+        run: cargo clippy -p sai-core --all-features --all-targets -- -D warnings
 
       - name: Run headless sai-core tests
         run: cargo test -p sai-core --no-default-features
