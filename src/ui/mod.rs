@@ -35,6 +35,8 @@ pub mod rows;
 pub mod selection;
 pub mod sidebar;
 pub mod sidebar_changes;
+#[cfg(test)]
+mod sidebar_changes_tests;
 mod sidebar_telemetry;
 mod sidebar_workers;
 mod sticky_prompt;
