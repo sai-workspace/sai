@@ -12,12 +12,14 @@ mod fold;
 mod format;
 mod question;
 mod tool_merge;
+mod turn_fold;
 pub use fold::{FoldReveal, FoldSection, ThoughtDisplay};
 pub use format::{format_duration, format_short, short_id};
 pub use question::{
     QuestionAnswer, QuestionRecord, QuestionRecordItem, is_generic_elicitation_message,
     is_question_tool,
 };
+pub use turn_fold::TurnProcessFold;
 use format::{format_latency, format_token_speed, generated_tokens};
 
 /// 工具条目的合并状态快照（供子代理追踪器读取完整入参、输出与状态）。
@@ -103,6 +105,8 @@ pub struct Transcript {
     fold_reveals: HashMap<(u64, FoldSection), FoldReveal>,
     full_file_reads: HashSet<u64>,
     expanded_read_groups: HashSet<u64>,
+    /// 已完成回合的“最后一条非空助手正文之前”折叠状态（键为最终助手条目 ID，值为是否折叠）
+    turn_process_folds: HashMap<u64, bool>,
     pub(crate) question_records: HashMap<u64, QuestionRecord>,
     next_id: u64,
 }
@@ -128,6 +132,7 @@ impl Transcript {
             fold_reveals: HashMap::new(),
             full_file_reads: HashSet::new(),
             expanded_read_groups: HashSet::new(),
+            turn_process_folds: HashMap::new(),
             question_records: HashMap::new(),
             next_id: 1,
         }
@@ -149,6 +154,7 @@ impl Transcript {
         self.fold_reveals.clear();
         self.full_file_reads.clear();
         self.expanded_read_groups.clear();
+        self.turn_process_folds.clear();
         self.question_records.clear();
     }
 
@@ -417,12 +423,14 @@ impl Transcript {
         }
         let meta = format!("▣ {}", parts.join(" · "));
 
-        // 1. 末条为未关闭的助手回答时直接附着轮次结束行
+        // 1. 末条为未关闭的助手回答时直接附着轮次结束行，并在存在最终正文时自动折叠其前置过程
         if let Some(last) = self.entries.last_mut()
             && let EntryKind::Assistant { done_line } = &mut last.kind
                 && done_line.is_none()
             {
                 *done_line = Some(meta);
+                let anchor_idx = self.entries.len() - 1;
+                self.collapse_turn_before_anchor(anchor_idx, stop_reason);
                 return;
             }
         // 2. 本轮以工具/计划/思考结尾或被中断时，追加独立的轮次结束行，避免 ▣ 汇总丢失
@@ -494,8 +502,12 @@ impl Transcript {
                 break;
             }
         }
-        if matched && !expand {
-            self.reset_entry_reveals(id);
+        if matched {
+            if expand {
+                self.expand_turn_containing_entry(id);
+            } else {
+                self.reset_entry_reveals(id);
+            }
         }
         matched
     }
@@ -642,6 +654,9 @@ impl Transcript {
         self.fold_reveals.clear();
         self.full_file_reads.clear();
         self.expanded_read_groups.clear();
+        for collapsed in self.turn_process_folds.values_mut() {
+            *collapsed = !expand;
+        }
         for e in &mut self.entries {
             match &mut e.kind {
                 EntryKind::Thought { display, .. } => {

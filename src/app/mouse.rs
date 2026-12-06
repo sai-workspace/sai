@@ -492,7 +492,9 @@ impl App {
                 .iter()
                 .find(|(y, _)| *y == row)
             {
-                if let Some(&target_row) = self.last_hits.entry_starts.get(eid) {
+                let eid = *eid;
+                self.transcript.expand_turn_containing_entry(eid);
+                if let Some(&target_row) = self.last_hits.entry_starts.get(&eid) {
                     self.auto_follow = false;
                     self.scroll = target_row;
                 }
@@ -527,6 +529,10 @@ impl App {
                 {
                     clipboard::open_target(url);
                     self.toast(format!("已打开 {url}"), false);
+                    return;
+                }
+                if let Some(&anchor_id) = self.last_hits.turn_fold_rows.get(&row) {
+                    self.transcript.toggle_turn_fold(anchor_id);
                     return;
                 }
                 if let Some(&group_id) = self.last_hits.read_group_rows.get(&row) {

@@ -146,5 +146,7 @@ impl App {
         );
         self.transcript
             .finish_turn("Gemini 4 Neon · High", "end_turn", None);
+        // 示例预览默认展开首屏思考/工具卡片并保留可点击的「执行过程 ▾ / ▴ 收起过程」控制条
+        self.transcript.expand_all_turn_folds();
     }
 }

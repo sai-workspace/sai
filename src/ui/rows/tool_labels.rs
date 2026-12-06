@@ -511,6 +511,108 @@ impl ToolLabelStyle {
             (Self::Semantic, WorkStatusKind::JevAuditing) => "Jev Auditing",
         }
     }
+
+    /// 返回回合过程折叠条的标题文案（收起态 vs 展开态）。
+    ///
+    /// 参数:
+    /// - `collapsed`: 当前是否处于收起态
+    ///
+    /// 返回:
+    /// - 对应语言的简短标题
+    pub const fn turn_fold_title(self, collapsed: bool) -> &'static str {
+        match (self, collapsed) {
+            (Self::Zh, true) => "已折叠过程",
+            (Self::Zh, false) => "执行过程",
+            (Self::Semantic, true) => "Collapsed process",
+            (Self::Semantic, false) => "Process",
+        }
+    }
+
+    /// 返回回合过程展开后底部轻量收起按钮文案。
+    pub const fn turn_fold_collapse_footer(self) -> &'static str {
+        match self {
+            Self::Zh => "▴ 收起过程",
+            Self::Semantic => "▴ Collapse process",
+        }
+    }
+
+    /// 返回回合过程摘要中的思考次数文案。
+    pub fn turn_fold_thoughts(self, count: usize) -> String {
+        match self {
+            Self::Zh => format!("{count} 次思考"),
+            Self::Semantic => {
+                if count == 1 {
+                    "1 thought".into()
+                } else {
+                    format!("{count} thoughts")
+                }
+            }
+        }
+    }
+
+    /// 返回回合过程摘要中的工具调用次数文案。
+    pub fn turn_fold_tools(self, count: usize) -> String {
+        match self {
+            Self::Zh => format!("{count} 次工具"),
+            Self::Semantic => {
+                if count == 1 {
+                    "1 tool".into()
+                } else {
+                    format!("{count} tools")
+                }
+            }
+        }
+    }
+
+    /// 返回回合过程摘要中的计划卡片次数文案。
+    pub fn turn_fold_plans(self, count: usize) -> String {
+        match self {
+            Self::Zh => format!("{count} 份计划"),
+            Self::Semantic => {
+                if count == 1 {
+                    "1 plan".into()
+                } else {
+                    format!("{count} plans")
+                }
+            }
+        }
+    }
+
+    /// 返回回合过程摘要中的中间回复段数文案。
+    pub fn turn_fold_interim_replies(self, count: usize) -> String {
+        match self {
+            Self::Zh => format!("{count} 段中间回复"),
+            Self::Semantic => {
+                if count == 1 {
+                    "1 interim reply".into()
+                } else {
+                    format!("{count} interim replies")
+                }
+            }
+        }
+    }
+
+    /// 返回回合过程摘要中的过程提示条数文案。
+    pub fn turn_fold_notices(self, count: usize) -> String {
+        match self {
+            Self::Zh => format!("{count} 条提示"),
+            Self::Semantic => {
+                if count == 1 {
+                    "1 notice".into()
+                } else {
+                    format!("{count} notices")
+                }
+            }
+        }
+    }
+
+    /// 返回回合过程摘要中仍有运行中工具的计数尾缀。
+    pub fn turn_fold_running_suffix(self, count: usize) -> String {
+        match self {
+            Self::Zh => format!(" · {count} 运行中"),
+            Self::Semantic => format!(" · {count} running"),
+        }
+    }
 }
 
 /// 底部实时状态行对应的抽象工作状态类别。

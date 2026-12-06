@@ -562,6 +562,7 @@ impl App {
             self.handle_session_update(update);
         }
         self.connecting = was_connecting;
+        self.transcript.collapse_completed_turns();
 
         self.transcript.context_used = nav.used_tokens;
         self.transcript.context_window = nav.context_window;

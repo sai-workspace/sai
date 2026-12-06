@@ -27,6 +27,7 @@ pub mod tool_labels;
 mod tool_labels_tests;
 mod tool_labels_ui;
 mod tool_meta;
+mod turn_fold;
 mod user_image;
 
 pub use cache::MdCache;
@@ -59,6 +60,7 @@ pub enum RowAction {
     None,
     Toggle,
     ToggleReadGroup,
+    ToggleTurnFold,
     Fold(FoldSection),
 }
 
@@ -97,10 +99,34 @@ pub fn build_body(
     let mut entry_starts = HashMap::new();
     let mut inline_images = Vec::new();
 
+    let turn_folds = turn_fold::TurnFoldLookup::from_transcript(transcript);
     let entries = &transcript.entries;
     let mut idx = 0usize;
     while idx < entries.len() {
-        if idx > 0 {
+        let mut skip_gap = false;
+        // 0. 已完成回合最终助手正文前的过程：收起态直接跳至最终正文，展开态输出顶部控制条后继续绘制明细
+        if let Some(jump_to) = turn_folds.render_at_start(
+            idx,
+            entries,
+            width,
+            busy,
+            elapsed_ms,
+            tool_labels,
+            &mut entry_starts,
+            &mut rows,
+        ) {
+            if let Some(next_idx) = jump_to {
+                idx = next_idx;
+                continue;
+            }
+            skip_gap = true;
+        }
+        // 0.1 已展开的过程明细在最终正文前追加底部收起行，避免长过程来回滚动寻找顶栏
+        if let Some(&fold) = turn_folds.expanded_by_anchor.get(&idx) {
+            turn_fold::build_expanded_turn_fold_footer(fold.anchor_id, width, tool_labels, &mut rows);
+        }
+
+        if idx > 0 && !skip_gap {
             let need_gap = match (&entries[idx - 1].kind, &entries[idx].kind) {
                 (
                     EntryKind::Tool {

@@ -115,6 +115,7 @@ pub struct FrameHits {
     pub body_rows: Vec<BodyRowHit>,
     pub fold_rows: HashMap<u16, (u64, FoldSection)>,
     pub read_group_rows: HashMap<u16, u64>,
+    pub turn_fold_rows: HashMap<u16, u64>,
     pub inline_buttons: HashMap<u16, (u64, Vec<InlineButton>)>,
     pub total_body_rows: usize,
     pub visible_body_rows: usize,

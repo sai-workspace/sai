@@ -74,6 +74,7 @@ impl App {
                     self.tier = tier;
                 }
                 if is_load {
+                    self.transcript.collapse_completed_turns();
                     self.subagents.on_session_loaded(Some(&session_id));
                     self.toast(format!("已恢复会话 #{}", short_id(&session_id)), false);
                     self.auto_follow = true;

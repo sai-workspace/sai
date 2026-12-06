@@ -41,6 +41,8 @@ mod sticky_prompt;
 mod tests;
 mod todo_bar;
 pub mod tree_viewer;
+#[cfg(test)]
+mod turn_fold_tests;
 pub mod types;
 mod wechat_qr;
 mod zorder;
@@ -365,6 +367,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     let mut body_hits = Vec::new();
     let mut fold_rows = HashMap::new();
     let mut read_group_rows = HashMap::new();
+    let mut turn_fold_rows = HashMap::new();
     let mut inline_buttons = HashMap::new();
     let mut row_copy_meta = HashMap::new();
     let mut render_lines = Vec::with_capacity(visible_rows);
@@ -390,6 +393,9 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
             }
             rows::RowAction::ToggleReadGroup => {
                 read_group_rows.insert(screen_y, row.entry_id);
+            }
+            rows::RowAction::ToggleTurnFold => {
+                turn_fold_rows.insert(screen_y, row.entry_id);
             }
             rows::RowAction::None | rows::RowAction::Toggle => {}
         }
@@ -632,6 +638,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
         body_rows: body_hits,
         fold_rows,
         read_group_rows,
+        turn_fold_rows,
         inline_buttons,
         total_body_rows: total_rows,
         visible_body_rows: visible_rows,
