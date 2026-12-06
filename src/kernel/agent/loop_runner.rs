@@ -215,11 +215,17 @@ pub async fn run_agent_turn_with_options(
         maybe_idle_microcompact(&runtime, &session, &session_id).await;
     }
 
-    // 1.5 真人回合起点执行 Jev 语义前导预选（结果以尾部 `<jev-preselect>` 注入，不改写前缀）
+    // 1.5 真人回合起点执行 Jev 语义前导预选（同步向前端广播卡片，结果以尾部 `<jev-preselect>` 注入）
     if !is_auto_goal_turn
         && !initial_user_text.trim().is_empty()
-        && let Some(preselect_msg) =
-            run_turn_jev_preselect(&runtime, &session, &turn_router, &initial_user_text).await
+        && let Some(preselect_msg) = run_turn_jev_preselect(
+            &runtime,
+            &session,
+            &session_id,
+            &turn_router,
+            &initial_user_text,
+        )
+        .await
     {
         let mut guard = session.lock().await;
         let pre_entry = guard.tree.append(SessionEntryKind::Message {

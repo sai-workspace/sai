@@ -244,7 +244,7 @@ pub fn infer_work_status_styled(
                 status, kind, name, ..
             } if !matches!(
                 status.as_str(),
-                "completed" | "failed" | "error" | "cancelled"
+                "completed" | "failed" | "error" | "cancelled" | "escalated" | "degraded"
             ) =>
             {
                 status_kind_for_tool(kind, name)
@@ -272,6 +272,8 @@ fn status_kind_for_tool(kind: &str, name: &str) -> crate::ui::rows::tool_labels:
         return WorkStatusKind::Compacting;
     }
     match kind {
+        "jev_route" => WorkStatusKind::JevRouting,
+        "jev_audit" => WorkStatusKind::JevAuditing,
         "edit" | "delete" | "move" => WorkStatusKind::Editing,
         "read" => WorkStatusKind::Reading,
         "execute" | "mcp" | "skill" => WorkStatusKind::Running,
@@ -280,7 +282,11 @@ fn status_kind_for_tool(kind: &str, name: &str) -> crate::ui::rows::tool_labels:
         "think" => WorkStatusKind::Thinking,
         "question" => WorkStatusKind::Waiting,
         _ => {
-            if lower.contains("write")
+            if lower == "request_capability" || lower == "jev_route" {
+                WorkStatusKind::JevRouting
+            } else if lower == "jev_audit" {
+                WorkStatusKind::JevAuditing
+            } else if lower.contains("write")
                 || lower.contains("edit")
                 || lower.contains("replace")
                 || lower.contains("patch")

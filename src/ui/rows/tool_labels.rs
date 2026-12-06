@@ -99,6 +99,9 @@ impl ToolLabelStyle {
                 "subagent" => "子代理",
                 "question" => "提问",
                 "skill" => "技能",
+                "jev_route" => "Jev 路由",
+                "jev_audit" => "Jev 审计",
+                _ if lower == "request_capability" => "Jev 能力",
                 _ if lower == "ask_question" || lower == "askuserquestion" => "提问",
                 _ if lower == "kill_shell" || lower == "killshell" => "终止进程",
                 _ if lower == "bash_output" || lower == "bashoutput" => "终端输出",
@@ -199,6 +202,27 @@ impl ToolLabelStyle {
                             "Running skill"
                         } else {
                             "Ran skill"
+                        }
+                    }
+                    "jev_route" => {
+                        if in_progress {
+                            "Jev Routing"
+                        } else {
+                            "Jev Route"
+                        }
+                    }
+                    "jev_audit" => {
+                        if in_progress {
+                            "Jev Auditing"
+                        } else {
+                            "Jev Audit"
+                        }
+                    }
+                    _ if lower == "request_capability" => {
+                        if in_progress {
+                            "Jev Routing"
+                        } else {
+                            "Jev Capability"
                         }
                     }
                     _ if lower == "ask_question" || lower == "askuserquestion" => {
@@ -471,6 +495,8 @@ impl ToolLabelStyle {
             (Self::Zh, WorkStatusKind::Searching) => "正在搜索",
             (Self::Zh, WorkStatusKind::Fetching) => "正在获取",
             (Self::Zh, WorkStatusKind::Working) => "正在处理",
+            (Self::Zh, WorkStatusKind::JevRouting) => "Jev 路由评估中",
+            (Self::Zh, WorkStatusKind::JevAuditing) => "Jev 权限审计中",
             (Self::Semantic, WorkStatusKind::Thinking) => "Thinking",
             (Self::Semantic, WorkStatusKind::Generating) => "Generating",
             (Self::Semantic, WorkStatusKind::Waiting) => "Waiting",
@@ -481,6 +507,8 @@ impl ToolLabelStyle {
             (Self::Semantic, WorkStatusKind::Searching) => "Searching",
             (Self::Semantic, WorkStatusKind::Fetching) => "Fetching",
             (Self::Semantic, WorkStatusKind::Working) => "Working",
+            (Self::Semantic, WorkStatusKind::JevRouting) => "Jev Routing",
+            (Self::Semantic, WorkStatusKind::JevAuditing) => "Jev Auditing",
         }
     }
 }
@@ -498,251 +526,27 @@ pub enum WorkStatusKind {
     Searching,
     Fetching,
     Working,
+    JevRouting,
+    JevAuditing,
 }
 
 /// 判断工具状态是否属于未完成/进行中态（用于语义英文选择进行时动词）。
 fn is_in_progress_status(status: &str) -> bool {
     !matches!(
         status.trim().to_ascii_lowercase().as_str(),
-        "completed" | "failed" | "error" | "cancelled" | "canceled" | "done" | "succeeded"
+        "completed"
+            | "failed"
+            | "error"
+            | "cancelled"
+            | "canceled"
+            | "done"
+            | "succeeded"
+            | "escalated"
+            | "degraded"
     )
 }
 
 /// 判断编辑类工具名称是否语义偏向整文件写入/创建（展示 Writing / Wrote）。
 fn is_write_tool_name(lower_name: &str) -> bool {
     lower_name.starts_with("write") || lower_name.starts_with("create")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_and_serializes_tool_label_styles() {
-        assert_eq!(ToolLabelStyle::default(), ToolLabelStyle::Zh);
-        assert_eq!(ToolLabelStyle::parse("zh"), Some(ToolLabelStyle::Zh));
-        assert_eq!(ToolLabelStyle::parse("中文"), Some(ToolLabelStyle::Zh));
-        assert_eq!(ToolLabelStyle::parse("en"), Some(ToolLabelStyle::Semantic));
-        assert_eq!(ToolLabelStyle::parse("semantic"), Some(ToolLabelStyle::Semantic));
-        assert_eq!(ToolLabelStyle::parse("语义"), Some(ToolLabelStyle::Semantic));
-        assert_eq!(ToolLabelStyle::parse("unknown"), None);
-
-        assert_eq!(serde_json::to_string(&ToolLabelStyle::Zh).unwrap(), "\"zh\"");
-        assert_eq!(serde_json::to_string(&ToolLabelStyle::Semantic).unwrap(), "\"en\"");
-        assert_eq!(
-            serde_json::from_str::<ToolLabelStyle>("\"semantic\"").unwrap(),
-            ToolLabelStyle::Semantic
-        );
-        assert_eq!(
-            serde_json::from_str::<ToolLabelStyle>("\"chinese\"").unwrap(),
-            ToolLabelStyle::Zh
-        );
-    }
-
-    #[test]
-    fn semantic_verbs_reflect_tool_kind_and_tense() {
-        let s = ToolLabelStyle::Semantic;
-        assert_eq!(s.tool_verb("execute", "run_command", "in_progress"), "Running");
-        assert_eq!(s.tool_verb("execute", "run_command", "completed"), "Ran");
-        assert_eq!(s.tool_verb("read", "read_file", "in_progress"), "Reading");
-        assert_eq!(s.tool_verb("read", "read_file", "completed"), "Read");
-        assert_eq!(s.tool_verb("edit", "edit_file", "in_progress"), "Editing");
-        assert_eq!(s.tool_verb("edit", "edit_file", "completed"), "Edited");
-        assert_eq!(s.tool_verb("edit", "write_file", "in_progress"), "Writing");
-        assert_eq!(s.tool_verb("edit", "write_file", "completed"), "Wrote");
-        assert_eq!(s.tool_verb("search", "grep_search", "completed"), "Searched");
-        assert_eq!(s.tool_verb("fetch", "web_fetch", "completed"), "Fetched");
-        assert_eq!(s.tool_verb("other", "ask_question", "completed"), "Asked");
-        assert_eq!(s.tool_verb("other", "custom_mcp", "completed"), "custom_mcp");
-        assert_eq!(s.read_group_prefix(true), "Exploring ");
-        assert_eq!(s.read_group_prefix(false), "Explored ");
-        assert_eq!(s.read_group_expanded_header(3, false), "Explored · 3 reads");
-        assert_eq!(s.thought_label(true), "Thinking");
-        assert_eq!(s.thought_label(false), "Thought");
-        assert_eq!(s.plan_title(), "Todos");
-        assert_eq!(s.todo_bar_badge(2, 3), "Todos 2/3");
-        assert_eq!(s.todo_bar_toggle_hint(true), "▴ Ctrl+T Hide");
-        assert_eq!(s.todo_bar_toggle_hint(false), "▸ Ctrl+T Show");
-        assert_eq!(s.work_status_label(WorkStatusKind::Thinking), "Thinking");
-        assert_eq!(s.work_status_label(WorkStatusKind::Running), "Running");
-        assert_eq!(s.work_status_label(WorkStatusKind::Generating), "Generating");
-        assert_eq!(ToolLabelStyle::Zh.work_status_label(WorkStatusKind::Editing), "正在编辑");
-        assert_eq!(ToolLabelStyle::Zh.work_status_label(WorkStatusKind::Working), "正在处理");
-    }
-
-    #[test]
-    fn switching_tool_labels_updates_thought_bottom_pulse_and_tasks_live() {
-        use ratatui::Terminal;
-        use ratatui::backend::TestBackend;
-        use unicode_width::UnicodeWidthStr;
-
-        use crate::acp::PlanItem;
-        use crate::app::App;
-        use crate::theme::{self, ThemePreset};
-
-        fn screen_text(term: &Terminal<TestBackend>) -> String {
-            let buf = term.backend().buffer();
-            let mut out = String::new();
-            for y in 0..buf.area.height {
-                let mut x = 0u16;
-                while x < buf.area.width {
-                    let sym = buf[(x, y)].symbol();
-                    out.push_str(sym);
-                    x += u16::try_from(sym.width()).unwrap_or(1).max(1);
-                }
-                out.push('\n');
-            }
-            out
-        }
-
-        theme::init(ThemePreset::CatppuccinMocha, true);
-        let mut app = App::new(None, "/tmp/agy-tui".into(), None, true, false);
-        app.connecting = false;
-        app.busy = true;
-        app.transcript.push_user("分析并推进任务".into(), Vec::new());
-        app.transcript.update_plan(vec![
-            PlanItem {
-                content: "检查思考渲染".into(),
-                status: "completed".into(),
-            },
-            PlanItem {
-                content: "检查任务条渲染".into(),
-                status: "in_progress".into(),
-            },
-        ]);
-        // 保持一个正在流式生成的思考块在末尾，同时触发正文思考标题与底部流光「思考中 / Thinking」动效
-        app.transcript.append_thought("正在排查标签状态");
-
-        let mut term = Terminal::new(TestBackend::new(120, 32)).unwrap();
-
-        // 1. 中文风格下应显示「思考中」「待办」（Todos 默认单行收起）
-        term.draw(|f| app.render(f)).unwrap();
-        let zh = screen_text(&term);
-        assert!(zh.contains("思考中"), "expected zh thought/pulse:\n{zh}");
-        assert!(zh.contains("待办 · 1/2"), "expected zh timeline todos card:\n{zh}");
-        assert!(zh.lines().any(|l| l.contains("待办") && l.trim_end().ends_with("1/2")), "expected zh sidebar todos:\n{zh}");
-
-        // 2. 切换 /tools en 后，思考块、底部流光动效、时间线待办卡与侧边栏同步切换为英文 Todos
-        app.submit_text("/tools en".into());
-        term.draw(|f| app.render(f)).unwrap();
-        let en = screen_text(&term);
-        assert!(en.contains("Thinking"), "expected en Thinking thought & pulse:\n{en}");
-        assert!(!en.contains("思考中"), "unexpected zh 思考中 in en mode:\n{en}");
-        assert!(en.contains("Todos · 1/2"), "expected en timeline todos card:\n{en}");
-        assert!(en.lines().any(|l| l.contains("Todos") && l.trim_end().ends_with("1/2")), "expected en sidebar todos:\n{en}");
-        assert!(!en.contains("待办"), "unexpected zh 待办 in en mode:\n{en}");
-
-        // 2.5 手动展开底栏 Todos（Ctrl+T / /todos expand）后应显示底部 Todos 条与英文切换提示
-        app.todo_bar_expanded = true;
-        term.draw(|f| app.render(f)).unwrap();
-        let en_exp = screen_text(&term);
-        assert!(en_exp.contains("Todos 1/2"), "expected en bottom todo bar:\n{en_exp}");
-        assert!(en_exp.contains("Ctrl+T Hide"), "expected en todo bar toggle hint:\n{en_exp}");
-
-        // 3. 思考完成后应由 Thinking 切换为 Thought
-        app.transcript.append_assistant("已完成排查。");
-        app.busy = false;
-        term.draw(|f| app.render(f)).unwrap();
-        let done_en = screen_text(&term);
-        assert!(done_en.contains("Thought"), "expected completed en Thought:\n{done_en}");
-    }
-
-    #[test]
-    fn switching_tool_labels_command_and_picker_updates_rendered_rows_live() {
-        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-        use ratatui::Terminal;
-        use ratatui::backend::TestBackend;
-        use unicode_width::UnicodeWidthStr;
-
-        use crate::app::{App, UserPrefs};
-        use crate::theme::{self, ThemePreset};
-        use crate::ui::overlay::PickerKind;
-
-        fn screen_text(term: &Terminal<TestBackend>) -> String {
-            let buf = term.backend().buffer();
-            let mut out = String::new();
-            for y in 0..buf.area.height {
-                let mut x = 0u16;
-                while x < buf.area.width {
-                    let sym = buf[(x, y)].symbol();
-                    out.push_str(sym);
-                    x += u16::try_from(sym.width()).unwrap_or(1).max(1);
-                }
-                out.push('\n');
-            }
-            out
-        }
-
-        theme::init(ThemePreset::CatppuccinMocha, true);
-        let mut app = App::new(None, "/tmp/agy-tui".into(), None, false, false);
-        app.connecting = false;
-        app.transcript.push_user("检查并修复代码".into(), Vec::new());
-
-        // 1. 构造连续读取组、命令执行与编辑工具
-        for (cid, path) in [("r1", "src/a.rs"), ("r2", "src/b.rs")] {
-            app.transcript.upsert_tool(
-                cid.into(),
-                Some("read_file".into()),
-                Some(path.into()),
-                Some("read".into()),
-                Some("completed".into()),
-                Some(serde_json::json!({ "Path": path })),
-                Some("1: fn demo() {}".into()),
-                Vec::new(),
-            );
-        }
-        app.transcript.upsert_tool(
-            "c_run".into(),
-            Some("run_command".into()),
-            Some("cargo test".into()),
-            Some("execute".into()),
-            Some("completed".into()),
-            Some(serde_json::json!({ "CommandLine": "cargo test" })),
-            Some("ok".into()),
-            Vec::new(),
-        );
-        app.transcript.upsert_tool(
-            "c_edit".into(),
-            Some("edit_file".into()),
-            Some("src/a.rs".into()),
-            Some("edit".into()),
-            Some("completed".into()),
-            None,
-            None,
-            Vec::new(),
-        );
-
-        let mut term = Terminal::new(TestBackend::new(90, 26)).unwrap();
-
-        // 2. 默认中文风格渲染
-        term.draw(|f| app.render(f)).unwrap();
-        let zh = screen_text(&term);
-        assert!(zh.contains("探索 a.rs b.rs ▸"), "expected zh explore group:\n{zh}");
-        assert!(zh.contains("执行 · $ cargo test"), "expected zh execute row:\n{zh}");
-        assert!(zh.contains("编辑 · src/a.rs"), "expected zh edit row:\n{zh}");
-
-        // 3. 通过 /tools en 实时切换为语义英文风格
-        app.submit_text("/tools en".into());
-        assert_eq!(app.tool_labels, ToolLabelStyle::Semantic);
-        term.draw(|f| app.render(f)).unwrap();
-        let en = screen_text(&term);
-        assert!(en.contains("Explored a.rs b.rs ▸"), "expected en explored group:\n{en}");
-        assert!(en.contains("Ran · $ cargo test"), "expected en ran row:\n{en}");
-        assert!(en.contains("Edited · src/a.rs"), "expected en edited row:\n{en}");
-
-        // 4. 通过无参 /tools 打开选择器并回车切回中文
-        app.submit_text("/tools".into());
-        assert!(app.picker.as_ref().is_some_and(|p| p.kind == PickerKind::ToolLabels));
-        app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
-        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-        assert!(app.picker.is_none());
-        assert_eq!(app.tool_labels, ToolLabelStyle::Zh);
-
-        // 5. 旧版缺少 tool_labels 字段的 prefs.json 反序列化应平滑回退默认值 Zh
-        let legacy: UserPrefs = serde_json::from_str(r#"{"theme":"nord"}"#).unwrap();
-        assert_eq!(legacy.tool_labels, ToolLabelStyle::Zh);
-        let semantic: UserPrefs =
-            serde_json::from_str(r#"{"theme":"nord","tool_labels":"en"}"#).unwrap();
-        assert_eq!(semantic.tool_labels, ToolLabelStyle::Semantic);
-    }
 }

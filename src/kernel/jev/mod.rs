@@ -10,6 +10,6 @@ pub use audit::{AuditFacts, AuditOutcome, review_permission_outcome};
 pub use client::{HttpJevClient, JevEvaluator};
 pub use config::{JevAuditConfig, JevConfig};
 pub use routing::{
-    Candidate, CandidateKind, Selection, SelectionLimits, build_routing_questions,
-    build_routing_state, pending_candidates, select_candidates,
+    Candidate, CandidateKind, DetailedSelection, Selection, SelectionLimits,
+    build_routing_questions, build_routing_state, pending_candidates, select_candidates_detailed,
 };

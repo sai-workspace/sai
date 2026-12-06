@@ -364,7 +364,15 @@ impl App {
                 }
                 let is_active = !matches!(
                     status.trim().to_ascii_lowercase().as_str(),
-                    "completed" | "failed" | "error" | "cancelled" | "canceled" | "done" | "succeeded"
+                    "completed"
+                        | "failed"
+                        | "error"
+                        | "cancelled"
+                        | "canceled"
+                        | "done"
+                        | "succeeded"
+                        | "escalated"
+                        | "degraded"
                 );
                 if is_active {
                     self.mark_async_turn_activity();
@@ -415,7 +423,15 @@ impl App {
                 let is_terminal = status.as_deref().is_some_and(|st| {
                     matches!(
                         st.trim().to_ascii_lowercase().as_str(),
-                        "completed" | "failed" | "error" | "cancelled" | "canceled" | "done" | "succeeded"
+                        "completed"
+                            | "failed"
+                            | "error"
+                            | "cancelled"
+                            | "canceled"
+                            | "done"
+                            | "succeeded"
+                            | "escalated"
+                            | "degraded"
                     )
                 });
                 // 【任务清单】【拦截增量更新】处理延迟回传 `rawInput` 的 Todo 工具更新事件

@@ -69,6 +69,25 @@ pub(super) fn build_tool(
         return;
     }
 
+    // 0.5 Jev System One 路由预选、权限审计与能力申请走紧凑专用卡片渲染
+    if super::jev::is_jev_tool(name, kind) {
+        super::jev::build_jev_tool(
+            entry_id,
+            name,
+            title,
+            kind,
+            status,
+            output,
+            expanded,
+            width,
+            busy,
+            elapsed_ms,
+            tool_labels,
+            out,
+        );
+        return;
+    }
+
     let (icon, icon_style) = match status {
         "completed" => ("✓", theme::good()),
         "failed" | "error" | "cancelled" => ("✕", theme::error()),

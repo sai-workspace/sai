@@ -189,7 +189,10 @@ pub fn is_placeholder_name(raw: &str) -> bool {
 /// 返回:
 /// - 若禁止作为 `$ ` Shell 命令渲染则返回 `true`
 pub fn is_non_shell_tool(name: &str, kind: &str) -> bool {
-    if kind == "mcp" || kind == "subagent" || kind == "question" || kind == "skill" {
+    if matches!(
+        kind,
+        "mcp" | "subagent" | "question" | "skill" | "jev_route" | "jev_audit"
+    ) {
         return true;
     }
     let lower = name.trim().to_ascii_lowercase();
@@ -400,6 +403,8 @@ fn normalize_raw_kind(raw: &str) -> String {
         "subagent" | "agent" => "subagent".into(),
         "question" | "ask" => "question".into(),
         "skill" => "skill".into(),
+        "jev_route" => "jev_route".into(),
+        "jev_audit" => "jev_audit".into(),
         "other" => "other".into(),
         custom if custom.starts_with('_') => "other".into(),
         _ => "other".into(),
@@ -410,6 +415,8 @@ fn map_known_tool_name(raw: &str) -> Option<(&'static str, &'static str)> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "read" | "read_file" | "view_file" | "cat" | "read_resource" | "view_file_outline"
         | "view_code_item" => Some(("read_file", "read")),
+        "jev_route" => Some(("jev_route", "jev_route")),
+        "jev_audit" => Some(("jev_audit", "jev_audit")),
         "view_image" | "inspect_image" | "viewimage" => Some(("view_image", "read")),
         "ls" | "list_dir" | "list_files" | "list_resources" => Some(("list_dir", "read")),
         "write" | "write_file" | "write_to_file" | "create_file" => Some(("write_file", "edit")),

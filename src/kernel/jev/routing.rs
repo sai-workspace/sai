@@ -128,6 +128,22 @@ pub fn build_routing_questions(candidates: &[Candidate]) -> BTreeMap<String, Nou
         .collect()
 }
 
+/// 单条带概率分数的 Jev 路由评估条目（供 TUI 展板呈现决策依据）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScoredCandidate {
+    pub kind: CandidateKind,
+    pub name: String,
+    pub probability: f64,
+}
+
+/// 包含概率明细与近阈值未命中候选的完整路由筛选结果。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DetailedSelection {
+    pub selection: Selection,
+    pub selected: Vec<ScoredCandidate>,
+    pub near_misses: Vec<ScoredCandidate>,
+}
+
 /// 按概率阈值过滤并按各类上限截取最终命中结果。
 ///
 /// 参数:
@@ -137,36 +153,74 @@ pub fn build_routing_questions(candidates: &[Candidate]) -> BTreeMap<String, Nou
 ///
 /// 返回:
 /// - 概率降序排列的 `Selection`
+#[cfg(test)]
 pub fn select_candidates(
     candidates: &[Candidate],
     answers: &BTreeMap<String, f64>,
     limits: SelectionLimits,
 ) -> Selection {
-    // 1. 过滤低于阈值的候选并按概率降序排列
-    let mut scored: Vec<(f64, &Candidate)> = candidates
+    select_candidates_detailed(candidates, answers, limits).selection
+}
+
+/// 按概率阈值与配额筛选候选，同时保留每项命中概率与最高分未命中参考项（供 TUI 展示与调参）。
+///
+/// 参数:
+/// - `candidates`: 与问题顺序一致的候选切片
+/// - `answers`: 问题 ID 到概率值的映射
+/// - `limits`: 最低概率与各类型数量上限
+///
+/// 返回:
+/// - 带概率明细的 `DetailedSelection`
+pub fn select_candidates_detailed(
+    candidates: &[Candidate],
+    answers: &BTreeMap<String, f64>,
+    limits: SelectionLimits,
+) -> DetailedSelection {
+    // 1. 收集全部已返回分数的候选并按概率降序排列
+    let mut all_scored: Vec<(f64, &Candidate)> = candidates
         .iter()
         .enumerate()
         .filter_map(|(idx, cand)| {
             let prob = *answers.get(&question_id(idx))?;
-            (prob >= limits.threshold).then_some((prob, cand))
+            Some((prob, cand))
         })
         .collect();
-    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+    all_scored.sort_by(|a, b| b.0.total_cmp(&a.0));
 
-    // 2. 按资源类别分别应用上限配额
-    let mut out = Selection::default();
-    for (_, cand) in scored {
-        match cand.kind {
-            CandidateKind::Tool if out.tools.len() < limits.max_tools => {
-                out.tools.push(cand.name.clone());
+    // 2. 达标候选按资源类别配额入选，未达标或超配额的高分候选保留前 3 条作为调参参考
+    let mut out = DetailedSelection::default();
+    for (prob, cand) in all_scored {
+        if prob >= limits.threshold {
+            let accepted = match cand.kind {
+                CandidateKind::Tool if out.selection.tools.len() < limits.max_tools => {
+                    out.selection.tools.push(cand.name.clone());
+                    true
+                }
+                CandidateKind::Skill if out.selection.skills.len() < limits.max_skills => {
+                    out.selection.skills.push(cand.name.clone());
+                    true
+                }
+                CandidateKind::Memory if out.selection.memories.len() < limits.max_memories => {
+                    out.selection.memories.push(cand.name.clone());
+                    true
+                }
+                _ => false,
+            };
+            if accepted {
+                out.selected.push(ScoredCandidate {
+                    kind: cand.kind,
+                    name: cand.name.clone(),
+                    probability: prob,
+                });
+                continue;
             }
-            CandidateKind::Skill if out.skills.len() < limits.max_skills => {
-                out.skills.push(cand.name.clone());
-            }
-            CandidateKind::Memory if out.memories.len() < limits.max_memories => {
-                out.memories.push(cand.name.clone());
-            }
-            _ => {}
+        }
+        if out.near_misses.len() < 3 {
+            out.near_misses.push(ScoredCandidate {
+                kind: cand.kind,
+                name: cand.name.clone(),
+                probability: prob,
+            });
         }
     }
     out

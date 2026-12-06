@@ -3,7 +3,7 @@
 //! 运行中 `request_capability` 能力申请（Jev 失败自动降级本地 BM25）与近期对话摘要构建。
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 use tokio::sync::Mutex as AsyncMutex;
@@ -13,9 +13,9 @@ use crate::kernel::ai::{ContentBlock, LlmMessage};
 use crate::kernel::jev::client::evaluate_nouls;
 use crate::kernel::jev::{
     Candidate, CandidateKind, Selection, SelectionLimits, build_routing_questions,
-    build_routing_state, pending_candidates, select_candidates,
+    build_routing_state, pending_candidates, select_candidates_detailed,
 };
-use crate::kernel::session::{SessionEntry, SessionEntryKind, SessionTree};
+use crate::kernel::session::{SessionEntry, SessionEntryKind, SessionTree, generate_entry_id};
 use crate::kernel::tools::bm25::{Bm25Doc, score_bm25_docs};
 use crate::kernel::tools::exposure::{SessionToolVisibility, ToolMode};
 use crate::kernel::tools::memory::{
@@ -27,6 +27,9 @@ use crate::kernel::tools::skills::read_skill_document_with_policy;
 use crate::kernel::tools::ToolOutput;
 
 use super::BuiltinSession;
+use super::jev_events::{
+    CandidateCounts, emit_jev_route_degraded, emit_jev_route_finish, emit_jev_route_start,
+};
 use super::loop_runner::{LoopRuntime, persist_entry_best_effort};
 use super::runtime_context::is_internal_context_message;
 
@@ -116,11 +119,12 @@ pub fn build_recent_dialogue_summary(tree: &SessionTree, max_chars: usize) -> St
 }
 
 /// 【内置内核】【回合起点 Jev 预选】在主模型调用前对未暴露延迟工具、技能与跨会话记忆批量打分，
-/// 命中项通过尾部 `<jev-preselect>` 内部消息注入，零改写冻结系统提示词与顶层 `tools` 数组。
+/// 同步向 TUI 广播实时路由卡片，命中项通过尾部 `<jev-preselect>` 内部消息注入，零改写冻结前缀。
 ///
 /// 参数:
 /// - `runtime`: 共享内核运行依赖
 /// - `session`: 目标会话状态锁
+/// - `session_id`: 当前会话 ID（用于向前端广播 Jev 路由卡片）
 /// - `router`: 当前生效的不可变 `ToolRouter`
 /// - `user_input`: 本轮用户原始输入文本
 ///
@@ -129,6 +133,7 @@ pub fn build_recent_dialogue_summary(tree: &SessionTree, max_chars: usize) -> St
 pub async fn run_turn_jev_preselect(
     runtime: &LoopRuntime,
     session: &Arc<AsyncMutex<BuiltinSession>>,
+    session_id: &str,
     router: &ToolRouter,
     user_input: &str,
 ) -> Option<LlmMessage> {
@@ -170,14 +175,35 @@ pub async fn run_turn_jev_preselect(
         return None;
     }
 
-    // 2. 单次批量 System One Noul 评估（超时或网络异常静默降级，不阻断主对话）
+    // 2. 广播开始卡片并执行单次批量 System One Noul 评估（超时或异常平滑降级，不阻断主对话）
+    let counts = CandidateCounts::from_candidates(&candidates);
+    let call_id = format!("jev-route-{}", generate_entry_id());
+    let started = Instant::now();
+    emit_jev_route_start(
+        &runtime.event_tx,
+        session_id,
+        &call_id,
+        counts,
+        jev_cfg.routing.threshold,
+    );
+
     let state = build_routing_state(trimmed, &dialogue, &available);
     let questions = build_routing_questions(&candidates);
     let timeout = Duration::from_secs(jev_cfg.routing.timeout_seconds);
-    let answers = evaluate_nouls(evaluator.as_ref(), &state, &questions, timeout)
-        .await
-        .ok()?;
-    let selection = select_candidates(
+    let answers = match evaluate_nouls(evaluator.as_ref(), &state, &questions, timeout).await {
+        Ok(ans) => ans,
+        Err(err) => {
+            emit_jev_route_degraded(
+                &runtime.event_tx,
+                session_id,
+                &call_id,
+                &err.to_string(),
+                started.elapsed().as_millis(),
+            );
+            return None;
+        }
+    };
+    let detailed = select_candidates_detailed(
         &candidates,
         &answers,
         SelectionLimits {
@@ -187,7 +213,16 @@ pub async fn run_turn_jev_preselect(
             max_memories: jev_cfg.routing.max_memories,
         },
     );
-    if selection.is_empty() {
+    emit_jev_route_finish(
+        &runtime.event_tx,
+        session_id,
+        &call_id,
+        &detailed,
+        counts,
+        jev_cfg.routing.threshold,
+        started.elapsed().as_millis(),
+    );
+    if detailed.selection.is_empty() {
         return None;
     }
 
@@ -199,7 +234,7 @@ pub async fn run_turn_jev_preselect(
             &mut guard.tool_visibility,
             &skill_policy,
             jev_routing_enabled,
-            &selection,
+            &detailed.selection,
             &cwd,
             &runtime.memories_dir,
         );
@@ -249,7 +284,9 @@ pub async fn execute_request_capability(
     };
 
     // 1. 优先尝试 Jev 语义路由；若未配置密钥或网络报错则降级至本地 BM25
+    let started = Instant::now();
     let mut router_tag = "jev";
+    let mut scored_hits = Vec::new();
     let selection = if let Some(evaluator) = runtime.resolve_jev_evaluator()
         && !candidates.is_empty()
     {
@@ -257,16 +294,20 @@ pub async fn execute_request_capability(
         let questions = build_routing_questions(&candidates);
         let timeout = Duration::from_secs(jev_cfg.routing.timeout_seconds);
         match evaluate_nouls(evaluator.as_ref(), &state, &questions, timeout).await {
-            Ok(answers) => select_candidates(
-                &candidates,
-                &answers,
-                SelectionLimits {
-                    threshold: jev_cfg.routing.threshold,
-                    max_tools: jev_cfg.routing.max_tools,
-                    max_skills: jev_cfg.routing.max_skills,
-                    max_memories: jev_cfg.routing.max_memories,
-                },
-            ),
+            Ok(answers) => {
+                let detailed = select_candidates_detailed(
+                    &candidates,
+                    &answers,
+                    SelectionLimits {
+                        threshold: jev_cfg.routing.threshold,
+                        max_tools: jev_cfg.routing.max_tools,
+                        max_skills: jev_cfg.routing.max_skills,
+                        max_memories: jev_cfg.routing.max_memories,
+                    },
+                );
+                scored_hits = detailed.selected;
+                detailed.selection
+            }
             Err(_) => {
                 router_tag = "bm25-fallback";
                 bm25_fallback_selection(
@@ -358,7 +399,41 @@ pub async fn execute_request_capability(
     } else {
         call_instruction_for_mode(router.mode())
     };
-    ToolOutput::ok_text(
+    let elapsed_ms = started.elapsed().as_millis();
+    let router_label = if router_tag == "jev" {
+        "Jev 语义路由"
+    } else {
+        "BM25 离线降级"
+    };
+    let mut display_lines = vec![format!(
+        "路由引擎: {router_label} | 耗时: {elapsed_ms}ms | 需求: {}",
+        clip_inline(need, 72)
+    )];
+    if !scored_hits.is_empty() {
+        for item in &scored_hits {
+            let tag = match item.kind {
+                CandidateKind::Tool => "工具",
+                CandidateKind::Skill => "技能",
+                CandidateKind::Memory => "记忆",
+            };
+            display_lines.push(format!("  [{tag}] {}  p={:.2}", item.name, item.probability));
+        }
+    } else {
+        if !selection.tools.is_empty() {
+            display_lines.push(format!("  [工具] {}", selection.tools.join(", ")));
+        }
+        if !selection.skills.is_empty() {
+            display_lines.push(format!("  [技能] {}", selection.skills.join(", ")));
+        }
+        if !selection.memories.is_empty() {
+            display_lines.push(format!("  [记忆] {}", selection.memories.join(", ")));
+        }
+    }
+    if display_lines.len() == 1 {
+        display_lines.push("命中结果: 未匹配新增工具、技能或记忆".into());
+    }
+
+    let mut out = ToolOutput::ok_text(
         serde_json::to_string_pretty(&json!({
             "ok": true,
             "router": router_tag,
@@ -369,7 +444,9 @@ pub async fn execute_request_capability(
             "instruction": instruction,
         }))
         .unwrap_or_default(),
-    )
+    );
+    out.display_output = display_lines.join("\n");
+    out
 }
 
 fn collect_already_available(

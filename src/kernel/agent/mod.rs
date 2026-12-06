@@ -4,6 +4,7 @@
 pub mod compaction_driver;
 pub mod hooks;
 pub mod jev_bridge;
+pub(crate) mod jev_events;
 pub mod loop_runner;
 pub mod prompt;
 mod runtime_bridge;

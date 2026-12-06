@@ -14,6 +14,7 @@ use crate::transcript::{
 
 mod cache;
 mod fold;
+mod jev;
 mod plan;
 mod question;
 mod read_group;
@@ -22,6 +23,8 @@ mod subagent;
 mod tool;
 mod tool_image;
 pub mod tool_labels;
+#[cfg(test)]
+mod tool_labels_tests;
 mod tool_labels_ui;
 mod tool_meta;
 mod user_image;

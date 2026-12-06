@@ -4,6 +4,8 @@
 use std::collections::HashMap;
 
 use crate::acp::{SessionUpdate, ToolImage};
+use crate::kernel::agent::jev_bridge::is_internal_jev_preselect;
+use crate::kernel::agent::jev_events::replay_preselect_tool_update;
 use crate::kernel::agent::runtime_context::is_internal_context_message;
 use crate::kernel::ai::{ContentBlock, LlmMessage};
 
@@ -81,6 +83,12 @@ impl SessionTree {
                             _ => {}
                         }
                     }
+                    if images.is_empty() && is_internal_jev_preselect(&text) {
+                        if let Some(jev_update) = replay_preselect_tool_update(&entry.id, &text) {
+                            updates.push(jev_update);
+                        }
+                        continue;
+                    }
                     if images.is_empty() && is_internal_context_message(&text) {
                         continue;
                     }
@@ -132,15 +140,11 @@ impl SessionTree {
         updates
     }
 
-    /// 渲染可读的会话分支树概览（用于 `/tree` 指令，对内部 `SystemPromptSnapshot` 节点透明穿透父指针）。
+    /// 渲染可读的会话分支树概览（用于 `/tree` 指令，对内部元数据与系统上下文节点透明穿透父指针）。
     pub fn render_tree_outline(&self) -> String {
         let mut skipped_parent: HashMap<&str, Option<&str>> = HashMap::new();
         for entry in &self.entries {
-            if matches!(
-                entry.kind,
-                SessionEntryKind::SystemPromptSnapshot { .. }
-                    | SessionEntryKind::ToolVisibility { .. }
-            ) {
+            if is_tree_internal_entry(entry) {
                 skipped_parent.insert(entry.id.as_str(), entry.parent_id.as_deref());
             }
         }
@@ -148,11 +152,9 @@ impl SessionTree {
         for entry in &self.entries {
             if matches!(
                 entry.kind,
-                SessionEntryKind::Leaf { .. }
-                    | SessionEntryKind::SessionInfo { .. }
-                    | SessionEntryKind::SystemPromptSnapshot { .. }
-                    | SessionEntryKind::ToolVisibility { .. }
-            ) {
+                SessionEntryKind::Leaf { .. } | SessionEntryKind::SessionInfo { .. }
+            ) || is_tree_internal_entry(entry)
+            {
                 continue;
             }
             let mut parent = entry.parent_id.as_deref();
@@ -301,6 +303,34 @@ fn render_branch_nodes(
         out.push(format!("{prefix}{connector}{short_id} {label}{active_tag}"));
         let next_prefix = format!("{prefix}{}", if is_last { "   " } else { "│  " });
         render_branch_nodes(Some(&entry.id), &next_prefix, children, active_leaf, out);
+    }
+}
+
+/// 判断会话树节点是否属于对用户隐藏的内部快照或运行期上下文注入消息（父指针应透明穿透）。
+pub(crate) fn is_tree_internal_entry(entry: &SessionEntry) -> bool {
+    match &entry.kind {
+        SessionEntryKind::SystemPromptSnapshot { .. }
+        | SessionEntryKind::ToolVisibility { .. } => true,
+        SessionEntryKind::Message {
+            message: LlmMessage::User { content, .. },
+        } => {
+            let has_image = content
+                .iter()
+                .any(|b| matches!(b, ContentBlock::Image { .. }));
+            if has_image {
+                return false;
+            }
+            let text = content
+                .iter()
+                .filter_map(|b| match b {
+                    ContentBlock::Text { text } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            is_internal_context_message(&text)
+        }
+        _ => false,
     }
 }
 

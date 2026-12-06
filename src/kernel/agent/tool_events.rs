@@ -68,6 +68,7 @@ pub(super) async fn run_preflight_with_session(
             config: &effective_audit_cfg,
             cwd: &cwd,
             recent_dialogue: &recent_dialogue,
+            event_tx: Some(&runtime.event_tx),
         }
     });
     let decision = preflight_tool_call_with_audit(

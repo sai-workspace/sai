@@ -2,14 +2,18 @@
 //! 会话级永久放行记忆与宿主权限审批卡（TUI / 微信 / Worker 策略）裁决每次工具调用。
 
 use std::collections::HashSet;
+use std::time::Instant;
 
 use serde_json::Value;
+use tokio::sync::mpsc;
 
-use crate::acp::{AuditEscalation, ModeInfo, PermissionOption, PermissionRequest};
+use crate::acp::{AcpEvent, AuditEscalation, ModeInfo, PermissionOption, PermissionRequest};
 use crate::kernel::jev::{
     AuditFacts, AuditOutcome, JevAuditConfig, JevEvaluator, review_permission_outcome,
 };
 use crate::kernel::tools::{InteractiveHost, KernelTool, ToolRisk};
+
+use super::jev_events::{emit_jev_audit_finish, emit_jev_audit_start};
 
 /// 内置内核支持的四种执行模式（与前端 `Shift+Tab` / `/mode` / `/yolo` 切换完全对齐）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -91,6 +95,8 @@ pub struct JevAuditContext<'a> {
     pub config: &'a JevAuditConfig,
     pub cwd: &'a str,
     pub recent_dialogue: &'a str,
+    /// 可选 ACP 事件通道：传入时同步向 TUI 广播实时 Jev 权限审计卡片
+    pub event_tx: Option<&'a mpsc::UnboundedSender<AcpEvent>>,
 }
 
 /// 【内置内核】【带 Jev 审计的工具前置权限评估】在模式与会话记忆之后、人工弹窗之前插入
@@ -145,11 +151,25 @@ pub async fn preflight_tool_call_with_audit(
         };
     }
 
-    // 6. 可选 Jev System One 三态 Choice 自动权限审计（硬超时/abstain/低置信/异常均带归因安全回退人工与微信审批）
+    // 6. 可选 Jev System One 三态 Choice 自动权限审计（实时向 TUI 广播审计状态；硬超时/abstain/低置信/异常均带归因回退人工审批）
     let mut audit_escalation: Option<AuditEscalation> = None;
     if let Some(audit) = jev_audit
         && audit.config.enabled
     {
+        let tool_title = tool.title_for_args(args);
+        let audit_call_id = format!("jev-audit-{call_id}");
+        let started = Instant::now();
+        if let Some(tx) = audit.event_tx {
+            emit_jev_audit_start(
+                tx,
+                session_id,
+                &audit_call_id,
+                tool.name(),
+                &tool_title,
+                audit.config.minimum_probability,
+                audit.config.minimum_confidence,
+            );
+        }
         let args_json = serde_json::to_string(args).unwrap_or_default();
         let facts = AuditFacts {
             tool: tool.name(),
@@ -158,7 +178,19 @@ pub async fn preflight_tool_call_with_audit(
             workdir: audit.cwd,
             policy: audit.config.effective_policy(),
         };
-        match review_permission_outcome(audit.evaluator, &facts, audit.config).await {
+        let outcome = review_permission_outcome(audit.evaluator, &facts, audit.config).await;
+        if let Some(tx) = audit.event_tx {
+            emit_jev_audit_finish(
+                tx,
+                session_id,
+                &audit_call_id,
+                tool.name(),
+                &tool_title,
+                &outcome,
+                started.elapsed().as_millis(),
+            );
+        }
+        match outcome {
             AuditOutcome::Allow(_) => {
                 return PreflightDecision::Allow {
                     remember_kind: None,

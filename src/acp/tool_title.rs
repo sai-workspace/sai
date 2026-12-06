@@ -67,6 +67,7 @@ pub(super) fn normalize_tool_title(
         "question" => normalize_question_title(&cleaned_raw, name, raw_input),
         "skill" => normalize_skill_title(&cleaned_raw, name, raw_input),
         "switch_mode" => normalize_switch_mode_title(&cleaned_raw, name, raw_input),
+        "jev_route" | "jev_audit" => cleaned_raw,
         _ => normalize_other_title(&cleaned_raw, name, raw_input),
     }
 }

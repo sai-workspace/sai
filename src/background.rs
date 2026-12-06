@@ -88,11 +88,12 @@ impl BackgroundTracker {
             return None;
         }
 
-        // 1. 交互式提问、子代理/多代理与任务清单工具由各自专属模块处理，不纳入通用后台命令追踪
+        // 1. 交互式提问、子代理/多代理、任务清单与 Jev 路由/审计卡片不纳入后台命令追踪
         let raw_name = name.unwrap_or("");
         if is_interactive_question_tool(raw_name)
             || crate::subagent::is_subagent_family_tool(raw_name)
             || crate::todo::is_todo_tool(raw_name)
+            || matches!(raw_name, "jev_route" | "jev_audit")
         {
             self.ignored_calls.insert(call_id.to_string());
             if let Some(pos) = self.active.iter().position(|t| t.call_id == call_id) {
@@ -237,7 +238,15 @@ impl BackgroundTracker {
 fn is_terminal_status(status: &str) -> bool {
     matches!(
         status.trim().to_ascii_lowercase().as_str(),
-        "completed" | "failed" | "error" | "cancelled" | "canceled" | "done" | "succeeded"
+        "completed"
+            | "failed"
+            | "error"
+            | "cancelled"
+            | "canceled"
+            | "done"
+            | "succeeded"
+            | "escalated"
+            | "degraded"
     )
 }
 
