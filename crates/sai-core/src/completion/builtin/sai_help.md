@@ -64,21 +64,17 @@ description: "Built-in sai Agent guide: explains sai's architecture, config file
 - `/jev`（无参打开全屏离屏 Jev 交互配置面板，支持实时编辑端点、密钥、模型、路由/审计开关、阈值、超时与审核策略并持久化至 `models.json`）；带参 `/jev status`、`/jev routing on|off`、`/jev audit on|off` 直接执行并落盘。
 - 权限审计遵循 fail-closed 原则：超时、弃权或异常时自动降级人工确认，在 TUI 权限抽屉标明归因，并在微信渠道启用时自动附带超时/降级标签推送至微信远程审批。
 
-## 5. Agent 可直接调用的 `sai` CLI 子命令
+## 5. Worker 编排与 Agent 可调用能力
 
-在 `bash` 工具中可直接运行 `sai` 子命令操作宿主能力：
+- **内置内核优先使用原生 `worker` 工具**（延迟工具，经 `tool_search("worker")` + `invoke_tool` 或 Code Mode `tools.worker(...)` 直接调用，无需经过 `bash` 拼接 CLI，且支持 `PLAN` 模式下安全派发只读 `researcher`/`reviewer` Worker）：
+  - `worker({ "action": "backends" })`：探测可用后端（`builtin`/`codex`/`claude`/`agy`）、并发配额与角色预设
+  - `worker({ "action": "spawn", "acp": "builtin|codex|claude|agy", "role": "researcher|coder|reviewer|qa", "name": "...", "group": "...", "worktree": true, "readonly": true, "wait": true, "prompt": "..." })`
+  - `worker({ "action": "send", "target": "w-1", "prompt": "...", "wait": true })` / `worker({ "action": "wait", "group": "..." })`
+  - `worker({ "action": "list" })` / `worker({ "action": "status", "target": "w-1" })` / `worker({ "action": "merge", "target": "w-1" })` / `worker({ "action": "cancel", "target": "w-1" })` / `worker({ "action": "close", "target": "w-1" })`
 
-- **多 ACP Worker 并行编排**：
-  - `sai worker backends`：查看可用 ACP 后端与角色模板
-  - `sai worker spawn --name <名> [--acp builtin|codex|claude|agy] [--role researcher|coder|reviewer|qa] [--group <组>] [--worktree] [--readonly] [--timeout <秒>] [--oneshot] [--wait] --prompt "..."`
-  - `sai worker attach <session_id> [--parent <父会话>] [--name <名>] [--role <角色>] [--group <组>] [--readonly] [--scope <目录>] [--timeout <秒>] [--oneshot] [--wait] [--prompt "..."]`：将已有普通会话纳管为 Worker（保留原上下文；CLI 纳管禁止静默 `--permission auto`）
-  - `sai worker detach <target>`：将运行中 Worker 脱离父子编排转为独立普通会话（保留上下文、后端进程与隔离 worktree）
-  - `sai worker send <target> "..."` / `sai worker wait [--group <组> | <target>]`
-  - `sai worker list` / `sai worker status <target>` / `sai worker merge <target>` / `sai worker cancel <target>` / `sai worker close <target>`
-- **微信通道操作**：
-  - `sai wechat status`：查看微信登录、守护与最近对话对象状态
-  - `sai wechat send-file <路径> [--caption "说明"] [--kind auto|file|image|video]`：向微信发送文件、图片或视频
-  - `sai wechat send-text "消息正文"`：向微信发送纯文本消息
+- **外部 ACP 后端与终端 `bash` 子命令**：
+  - `sai worker backends` / `sai worker spawn ...` / `sai worker attach ...` / `sai worker detach ...` / `sai worker send|wait|list|status|merge|cancel|close`
+  - `sai wechat status` / `sai wechat send-file <路径>` / `sai wechat send-text "消息正文"`
 
 ## 6. 常用斜杠命令速查
 

@@ -31,6 +31,14 @@ pub use session_discovery::{
     discover_all_backend_sessions, discover_sessions_from_roots, merge_backend_sessions,
 };
 pub use transcript::{ToolLabelStyle, Transcript};
+pub use worker::bridge::WorkerHostBridge;
+pub use worker::runtime::{
+    WorkerBackendFactory, WorkerDetailSnapshot, WorkerRuntimeConfig, WorkerRuntimeEvent,
+    WorkerRuntimeHandle, WorkerTranscriptLine,
+};
+pub use worker::{
+    WorkerPermissionPolicy, WorkerRpcRequest, WorkerRpcResponse, WorkerSummary,
+};
 
 /// 将原始字节编码为标准 Base64 字符串。
 ///

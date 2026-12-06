@@ -233,6 +233,7 @@ impl WorkerManager {
         let env = self.build_worker_env(&slot_key, depth);
         let mut launch = self.builtin_launch.clone();
         launch.ephemeral = true;
+        launch.worker_depth = depth;
         let client = BackendHandle::spawn_builtin(cwd, env, launch, raw_tx)?;
 
         if let Some(agg_tx) = self.event_tx.clone() {

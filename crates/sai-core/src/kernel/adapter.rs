@@ -84,6 +84,8 @@ pub async fn run_builtin_kernel_with_clients(
         .memories_dir
         .clone()
         .unwrap_or_else(crate::paths::kernel_memories_dir);
+    let worker_bridge = launch.worker_bridge.clone();
+    let worker_depth = launch.worker_depth;
     let config = SharedRuntimeConfig::new(launch);
 
     let runtime = LoopRuntime {
@@ -99,6 +101,8 @@ pub async fn run_builtin_kernel_with_clients(
         config,
         jev_evaluator,
         memories_dir,
+        worker_bridge,
+        worker_depth,
     };
 
     let mut sessions: HashMap<String, Arc<AsyncMutex<BuiltinSession>>> = HashMap::new();

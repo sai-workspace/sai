@@ -235,6 +235,8 @@ async fn hot_cache_skips_pressure_microcompact_and_mid_turn_goal_op_uses_steer_q
         ),
         jev_evaluator: None,
         memories_dir: std::env::temp_dir().join("sai-prefix-cache-test-memories"),
+        worker_bridge: None,
+        worker_depth: 0,
     };
     let (_cancel_tx, cancel_rx) = watch::channel(false);
     maybe_auto_compact(&runtime, &session, "sess-hot", cancel_rx).await;

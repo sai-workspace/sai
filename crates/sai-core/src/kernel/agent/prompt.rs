@@ -63,7 +63,7 @@ pub fn build_static_system_prompt(
     }
     if tool_names.contains(&"tool_search") || tool_names.contains(&"invoke_tool") {
         extra_guidelines.push_str(
-            "- Deferred tools: call `tool_search` to discover on-demand tools (cross-session memory, skills, config hot-reload via `reload_config`, context budget, clock) and invoke unlocked tools via `invoke_tool`.\n",
+            "- Deferred tools: call `tool_search` to discover on-demand tools (parallel/heterogeneous `worker` orchestration, cross-session memory, skills, config hot-reload via `reload_config`, context budget, clock) and invoke unlocked tools via `invoke_tool`.\n",
         );
     }
     if tool_names.contains(&"request_capability") {

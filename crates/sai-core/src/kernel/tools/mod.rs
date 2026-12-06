@@ -24,6 +24,7 @@ pub mod skill_policy;
 pub mod skills;
 pub mod truncate;
 pub mod utility;
+pub mod worker;
 pub mod write;
 
 use std::borrow::Cow;
@@ -301,6 +302,10 @@ pub struct ToolContext {
     pub memories_dir: Option<PathBuf>,
     /// 可选的会话控制面桥接（供 `tool_search`/`request_capability`/`skills_read`/`get_context_remaining`/`exec`/`wait` 使用）
     pub runtime_bridge: Option<Arc<dyn KernelRuntimeBridge>>,
+    /// 可选的宿主 Worker 编排桥接（供内置原生 `worker` 工具直连宿主 `WorkerRuntime`）
+    pub worker_bridge: Option<Arc<dyn crate::worker::bridge::WorkerHostBridge>>,
+    /// 当前会话所处的 Worker 嵌套派生深度（主会话为 `0`）
+    pub worker_depth: usize,
 }
 
 /// 内置 Agent 工具统一接口。
@@ -321,6 +326,11 @@ pub trait KernelTool: Send + Sync {
 
     /// 工具风险等级分类。
     fn risk(&self) -> ToolRisk;
+
+    /// 结合具体入参计算动态风险等级（默认直接回退静态 `risk()`；多动作工具可按参数分级）。
+    fn effective_risk(&self, _args: &Value) -> ToolRisk {
+        self.risk()
+    }
 
     /// 工具并发执行策略。
     fn execution_mode(&self) -> ToolExecutionMode {
@@ -351,6 +361,7 @@ pub trait KernelTool: Send + Sync {
                     | "get_context_remaining"
                     | history::HISTORY_SEARCH_TOOL_NAME
                     | history::HISTORY_READ_TOOL_NAME
+                    | worker::WORKER_TOOL_NAME
             )
     }
 
@@ -411,6 +422,8 @@ impl ToolRegistry {
         reg.register(Arc::new(reload_config::ReloadConfigTool));
         reg.register(Arc::new(utility::GetContextRemainingTool));
         reg.register(Arc::new(utility::ClockNowTool));
+        // 4. 原生并行/异构 Worker 编排工具（默认 Deferred，不占初始前缀 Token）
+        reg.register(Arc::new(worker::WorkerTool));
         reg
     }
 

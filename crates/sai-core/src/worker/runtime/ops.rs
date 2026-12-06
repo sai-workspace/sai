@@ -1,0 +1,308 @@
+//! 【Worker 编排】【运行时操作命令】承载 `send`/`wait`/`merge`/`cancel`/`close`、
+//! 人工权限审批答复与全量优雅停机，保持 `actor.rs` 精简清晰。
+
+use std::time::{Duration, Instant};
+
+use tokio::sync::oneshot;
+
+use crate::acp::AcpCommand;
+use crate::worker::worktree::{merge_worktree, remove_worktree};
+use crate::worker::WorkerRpcResponse;
+
+use super::actor::WorkerActorState;
+use super::state::PendingWaiter;
+
+impl WorkerActorState {
+    /// 向已存在的空闲 Worker 发送新一轮提示词。
+    pub(super) fn handle_send(
+        &mut self,
+        target: &str,
+        prompt: String,
+        timeout_secs: Option<u64>,
+        wait: bool,
+        reply: oneshot::Sender<WorkerRpcResponse>,
+    ) {
+        let Some(wid) = self.resolve_target_id(target) else {
+            let _ = reply.send(WorkerRpcResponse::Err {
+                message: format!("未找到 Worker: {target}"),
+            });
+            return;
+        };
+        let Some(w) = self.workers.get_mut(&wid) else {
+            return;
+        };
+        if !w.is_alive() {
+            let _ = reply.send(WorkerRpcResponse::Err {
+                message: format!("Worker `{}` ({wid}) 已结束，无法继续发送指令", w.name),
+            });
+            return;
+        }
+        if w.is_in_flight() {
+            let _ = reply.send(WorkerRpcResponse::Err {
+                message: format!(
+                    "Worker `{}` ({wid}) 当前仍在执行中，请先等待完成或 cancel",
+                    w.name
+                ),
+            });
+            return;
+        }
+        let (Some(handle), Some(sid)) = (&w.handle, w.session_id.clone()) else {
+            let _ = reply.send(WorkerRpcResponse::Err {
+                message: format!("Worker `{}` ({wid}) 尚未完成会话握手", w.name),
+            });
+            return;
+        };
+        if let Some(t) = timeout_secs {
+            w.timeout_secs = Some(t);
+        }
+        self.next_prompt_id = self.next_prompt_id.wrapping_add(1).max(1);
+        let prompt_id = self.next_prompt_id;
+        w.busy = true;
+        w.status = "running".into();
+        w.last_error = None;
+        w.turn_started_at = Some(Instant::now());
+        w.transcript.begin_turn();
+        w.transcript.push_user(prompt.clone(), Vec::new());
+        handle.send(AcpCommand::Prompt {
+            prompt_id,
+            session_id: sid,
+            text: prompt,
+            images: Vec::new(),
+        });
+        let summary = w.to_summary(false);
+        self.publish_snapshots();
+
+        if wait {
+            let secs = timeout_secs.or(summary.timeout_secs).unwrap_or(600).max(1);
+            self.waiters.push(PendingWaiter {
+                targets: vec![wid.clone()],
+                single_target: Some(wid),
+                deadline: Instant::now() + Duration::from_secs(secs),
+                reply,
+            });
+        } else {
+            let _ = reply.send(WorkerRpcResponse::Ok {
+                message: format!("已向 Worker `{}` ({}) 发送任务", summary.name, summary.worker_id),
+                worker: Some(Box::new(summary)),
+                workers: Vec::new(),
+                reply: None,
+                capabilities: None,
+            });
+        }
+    }
+
+    /// 挂起等待指定 Worker 列表或分组全部完成。
+    pub(super) fn handle_wait(
+        &mut self,
+        targets: Vec<String>,
+        group: Option<String>,
+        timeout_secs: Option<u64>,
+        reply: oneshot::Sender<WorkerRpcResponse>,
+    ) {
+        let mut resolved_ids = Vec::new();
+        if let Some(grp) = group.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            for id in &self.order {
+                if let Some(w) = self.workers.get(id)
+                    && w.group.as_deref().is_some_and(|g| g.eq_ignore_ascii_case(grp))
+                {
+                    resolved_ids.push(id.clone());
+                }
+            }
+        }
+        for t in targets {
+            if let Some(id) = self.resolve_target_id(&t)
+                && !resolved_ids.contains(&id)
+            {
+                resolved_ids.push(id);
+            }
+        }
+        if resolved_ids.is_empty() {
+            let _ = reply.send(WorkerRpcResponse::Err {
+                message: "未匹配到需要等待的目标 Worker 或分组".into(),
+            });
+            return;
+        }
+        let secs = timeout_secs.unwrap_or(600).max(1);
+        let single_target = (resolved_ids.len() == 1).then(|| resolved_ids[0].clone());
+        self.waiters.push(PendingWaiter {
+            targets: resolved_ids,
+            single_target,
+            deadline: Instant::now() + Duration::from_secs(secs),
+            reply,
+        });
+        self.flush_waiters();
+    }
+
+    /// 将隔离 Worktree Worker 的代码变更安全合并回源仓库。
+    pub(super) fn handle_merge(
+        &mut self,
+        target: &str,
+        squash: bool,
+        keep: bool,
+    ) -> WorkerRpcResponse {
+        let Some(wid) = self.resolve_target_id(target) else {
+            return WorkerRpcResponse::Err {
+                message: format!("未找到 Worker: {target}"),
+            };
+        };
+        let Some(w) = self.workers.get_mut(&wid) else {
+            return WorkerRpcResponse::Err {
+                message: format!("未找到 Worker: {target}"),
+            };
+        };
+        if w.is_in_flight() {
+            return WorkerRpcResponse::Err {
+                message: format!("Worker `{}` ({wid}) 仍在运行中，请等待其完成后再合并", w.name),
+            };
+        }
+        let Some(wt) = w.worktree.clone() else {
+            return WorkerRpcResponse::Err {
+                message: format!("Worker `{}` ({wid}) 未启用隔离 Worktree，无需合并", w.name),
+            };
+        };
+        match merge_worktree(&wt, &w.name, squash) {
+            Ok(msg) => {
+                w.transcript.push_notice(msg.clone(), false);
+                if !keep {
+                    w.worktree = None;
+                    remove_worktree(&wt);
+                    w.changed_files.clear();
+                    w.diff_stat = None;
+                } else {
+                    w.refresh_worktree_diff();
+                }
+                let summary = w.to_summary(false);
+                WorkerRpcResponse::Ok {
+                    message: msg,
+                    worker: Some(Box::new(summary)),
+                    workers: Vec::new(),
+                    reply: None,
+                    capabilities: None,
+                }
+            }
+            Err(err) => WorkerRpcResponse::Err {
+                message: err.to_string(),
+            },
+        }
+    }
+
+    /// 取消指定运行中 Worker 的当前回合。
+    pub(super) fn handle_cancel(&mut self, target: &str) -> WorkerRpcResponse {
+        let Some(wid) = self.resolve_target_id(target) else {
+            return WorkerRpcResponse::Err {
+                message: format!("未找到 Worker: {target}"),
+            };
+        };
+        if let Some(w) = self.workers.get_mut(&wid) {
+            if let (Some(handle), Some(sid)) = (&w.handle, &w.session_id) {
+                handle.send(AcpCommand::Cancel {
+                    session_id: sid.clone(),
+                });
+            }
+            w.busy = false;
+            w.connecting = false;
+            w.pending_permission = None;
+            w.status = "cancelled".into();
+            w.exit_reason = Some("cancelled".into());
+            w.transcript.push_notice("已取消当前回合", false);
+            let summary = w.to_summary(false);
+            WorkerRpcResponse::Ok {
+                message: format!("已取消 Worker `{}` ({wid})", summary.name),
+                worker: Some(Box::new(summary)),
+                workers: Vec::new(),
+                reply: None,
+                capabilities: None,
+            }
+        } else {
+            WorkerRpcResponse::Err {
+                message: format!("未找到 Worker: {target}"),
+            }
+        }
+    }
+
+    /// 关闭单个或全部 Worker，停止底层后端并清理隔离 Worktree。
+    pub(super) fn handle_close(&mut self, target: Option<&str>, all: bool) -> WorkerRpcResponse {
+        let ids: Vec<String> = if all {
+            self.order.clone()
+        } else if let Some(t) = target {
+            match self.resolve_target_id(t) {
+                Some(id) => vec![id],
+                None => {
+                    return WorkerRpcResponse::Err {
+                        message: format!("未找到 Worker: {t}"),
+                    };
+                }
+            }
+        } else {
+            return WorkerRpcResponse::Err {
+                message: "请指定目标 Worker 或传入 all=true".into(),
+            };
+        };
+
+        let mut closed = 0usize;
+        for id in ids {
+            if let Some(mut w) = self.workers.remove(&id) {
+                closed += 1;
+                if let Some(handle) = w.handle.take() {
+                    tokio::spawn(async move {
+                        handle.shutdown().await;
+                    });
+                }
+                if let Some(wt) = w.worktree.take() {
+                    remove_worktree(&wt);
+                }
+            }
+            self.order.retain(|x| x != &id);
+        }
+        WorkerRpcResponse::Ok {
+            message: format!("已关闭 {closed} 个 Worker"),
+            worker: None,
+            workers: Vec::new(),
+            reply: None,
+            capabilities: None,
+        }
+    }
+
+    /// 处理 GUI 人工审批回复并投递给目标 Worker 后端。
+    pub(super) fn handle_answer_permission(
+        &mut self,
+        worker_id: &str,
+        rpc_id: serde_json::Value,
+        option_id: Option<String>,
+    ) {
+        if let Some(w) = self.workers.get_mut(worker_id) {
+            let label = if option_id.is_some() {
+                "人工已批准权限请求"
+            } else {
+                "人工已拒绝权限请求"
+            };
+            w.pending_permission = None;
+            if w.busy {
+                w.status = "running".into();
+            }
+            w.transcript.push_notice(label, option_id.is_none());
+            if let Some(handle) = &w.handle {
+                handle.send(AcpCommand::AnswerPermission { rpc_id, option_id });
+            }
+        }
+        self.publish_snapshots();
+    }
+
+    /// 退出前优雅关闭全部托管 Worker 与清理隔离 Worktree。
+    pub(super) async fn shutdown_all(&mut self) {
+        for (_, mut w) in self.workers.drain() {
+            if let Some(handle) = w.handle.take() {
+                handle.shutdown().await;
+            }
+            if let Some(wt) = w.worktree.take() {
+                remove_worktree(&wt);
+            }
+        }
+        self.order.clear();
+        for waiter in self.waiters.drain(..) {
+            let _ = waiter.reply.send(WorkerRpcResponse::Err {
+                message: "Worker 运行时已关闭".into(),
+            });
+        }
+    }
+}

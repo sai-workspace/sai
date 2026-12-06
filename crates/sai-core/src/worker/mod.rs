@@ -3,10 +3,12 @@
 
 pub mod artifacts;
 pub mod backends;
+pub mod bridge;
 #[cfg(feature = "cli")]
 pub mod cli;
 pub mod policy;
 pub mod roles;
+pub mod runtime;
 pub mod server;
 pub mod worktree;
 

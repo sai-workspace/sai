@@ -56,6 +56,10 @@ pub struct LoopRuntime {
     pub jev_evaluator: Option<Arc<dyn JevEvaluator>>,
     /// 跨会话记忆文件根目录
     pub memories_dir: PathBuf,
+    /// 可选的宿主 Worker 编排桥接（供内置原生 `worker` 工具直连宿主 `WorkerRuntime`）
+    pub worker_bridge: Option<Arc<dyn crate::worker::bridge::WorkerHostBridge>>,
+    /// 当前内核实例所处的 Worker 嵌套派生深度（主会话为 `0`）
+    pub worker_depth: usize,
 }
 
 impl LoopRuntime {

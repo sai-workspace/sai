@@ -1,0 +1,368 @@
+//! 【Worker 编排】【运行时与原生工具单元测试】覆盖多后端派生、Group Fan-in 等待、
+//! 权限审批挂起与人工放行、并发/深度上限校验、以及内置原生 `worker` 工具的风险分级与调用。
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use serde_json::json;
+use tokio::sync::mpsc;
+
+use crate::acp::{
+    AcpCommand, AcpEvent, BackendHandle, PermissionOption, PermissionRequest, SessionUpdate,
+};
+use crate::kernel::tools::file_lock::FileLockTable;
+use crate::kernel::tools::worker::WorkerTool;
+use crate::kernel::tools::{
+    BoxFuture, ElicitationAnswer, InteractiveHost, KernelTool, ToolContext, ToolRisk,
+};
+use crate::worker::runtime::{
+    WorkerBackendFactory, WorkerRuntimeConfig, WorkerRuntimeEvent, WorkerRuntimeHandle,
+};
+use crate::worker::{WorkerPermissionPolicy, WorkerRpcRequest, WorkerRpcResponse};
+
+struct NoopHost;
+
+impl InteractiveHost for NoopHost {
+    fn request_permission<'a>(
+        &'a self,
+        _req: PermissionRequest,
+    ) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async { Some("allow_once".into()) })
+    }
+
+    fn request_elicitation<'a>(
+        &'a self,
+        _req: crate::acp::ElicitationRequest,
+    ) -> BoxFuture<'a, Option<ElicitationAnswer>> {
+        Box::pin(async { None })
+    }
+
+    fn update_plan(&self, _session_id: &str, _items: Vec<crate::acp::PlanItem>) {}
+}
+
+/// 构造确定性模拟后端工厂：自动完成握手与会话创建，按配置回传文本或先发起权限审批。
+fn fake_backend_factory(require_permission: bool) -> WorkerBackendFactory {
+    Arc::new(move |spec, _cwd, _env, _launch, ev_tx| {
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<AcpCommand>();
+        let label = spec.label.clone();
+        tokio::spawn(async move {
+            let _ = ev_tx.send(AcpEvent::Initialized {
+                agent_name: format!("mock-{label}"),
+                agent_version: "1.0".into(),
+            });
+            let mut active_sid = String::new();
+            let mut pending_prompt_id: Option<u64> = None;
+            let mut pending_text = String::new();
+            while let Some(cmd) = cmd_rx.recv().await {
+                match cmd {
+                    AcpCommand::NewSession { .. } => {
+                        active_sid = format!("sid-{label}-{}", rand::random::<u16>());
+                        let _ = ev_tx.send(AcpEvent::SessionReady {
+                            session_id: active_sid.clone(),
+                            config_options: Vec::new(),
+                            modes: Vec::new(),
+                            current_mode: None,
+                            current_model_name: Some(format!("{label}-model")),
+                            tier: None,
+                            is_load: false,
+                        });
+                    }
+                    AcpCommand::Prompt {
+                        prompt_id,
+                        session_id,
+                        text,
+                        ..
+                    } => {
+                        if require_permission {
+                            pending_prompt_id = Some(prompt_id);
+                            pending_text = text;
+                            let _ = ev_tx.send(AcpEvent::PermissionRequested(PermissionRequest {
+                                rpc_id: json!(99),
+                                session_id,
+                                tool_call_id: "tc-1".into(),
+                                title: "edit src/lib.rs".into(),
+                                kind: "edit".into(),
+                                raw_input: Some(json!({"path": "src/lib.rs"})),
+                                options: vec![PermissionOption {
+                                    option_id: "allow_once".into(),
+                                    name: "Allow once".into(),
+                                    kind: "allow_once".into(),
+                                }],
+                                audit_escalation: None,
+                            }));
+                        } else {
+                            let _ = ev_tx.send(AcpEvent::Update {
+                                session_id,
+                                update: SessionUpdate::AgentMessageChunk(format!(
+                                    "[{label}] 完成: {text}"
+                                )),
+                            });
+                            let _ = ev_tx.send(AcpEvent::PromptFinished {
+                                prompt_id,
+                                stop_reason: "end_turn".into(),
+                                usage: None,
+                            });
+                        }
+                    }
+                    AcpCommand::AnswerPermission { option_id, .. } => {
+                        if let Some(pid) = pending_prompt_id.take() {
+                            let reply = if option_id.is_some() {
+                                format!("[{label}] 审批通过: {pending_text}")
+                            } else {
+                                format!("[{label}] 审批被拒")
+                            };
+                            let _ = ev_tx.send(AcpEvent::Update {
+                                session_id: active_sid.clone(),
+                                update: SessionUpdate::AgentMessageChunk(reply),
+                            });
+                            let _ = ev_tx.send(AcpEvent::PromptFinished {
+                                prompt_id: pid,
+                                stop_reason: "end_turn".into(),
+                                usage: None,
+                            });
+                        }
+                    }
+                    AcpCommand::Shutdown => break,
+                    _ => {}
+                }
+            }
+        });
+        Ok(BackendHandle::dummy_for_test(cmd_tx))
+    })
+}
+
+fn temp_test_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "sai_worker_rt_{tag}_{}_{}",
+        std::process::id(),
+        rand::random::<u32>()
+    ));
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+#[tokio::test]
+async fn spawns_heterogeneous_workers_and_waits_group_fan_in() {
+    let tmp = temp_test_dir("group");
+    let handle = WorkerRuntimeHandle::spawn(WorkerRuntimeConfig {
+        runs_root: Some(tmp.join("runs")),
+        worktrees_root: Some(tmp.join("wt")),
+        backend_factory: Some(fake_backend_factory(false)),
+        ..WorkerRuntimeConfig::default()
+    });
+
+    // 1. 并发派发 builtin 与 codex 两个异构 Worker 到同一分组
+    let r1 = handle
+        .dispatch_rpc(WorkerRpcRequest::Spawn {
+            cwd: tmp.to_string_lossy().into_owned(),
+            acp: Some("builtin".into()),
+            model: None,
+            effort: None,
+            mode: None,
+            name: Some("scan-a".into()),
+            role: Some("researcher".into()),
+            group: Some("audit".into()),
+            prompt: Some("检查模块 A".into()),
+            permission: None,
+            readonly: true,
+            scope: None,
+            timeout_secs: Some(30),
+            worktree: false,
+            oneshot: false,
+            wait: false,
+            parent_session_id: Some("main-sess".into()),
+            depth: 0,
+        })
+        .await;
+    assert!(matches!(r1, WorkerRpcResponse::Ok { .. }));
+
+    let r2 = handle
+        .dispatch_rpc(WorkerRpcRequest::Spawn {
+            cwd: tmp.to_string_lossy().into_owned(),
+            acp: Some("codex".into()),
+            model: None,
+            effort: None,
+            mode: None,
+            name: Some("scan-b".into()),
+            role: Some("reviewer".into()),
+            group: Some("audit".into()),
+            prompt: Some("检查模块 B".into()),
+            permission: None,
+            readonly: true,
+            scope: None,
+            timeout_secs: Some(30),
+            worktree: false,
+            oneshot: false,
+            wait: false,
+            parent_session_id: Some("main-sess".into()),
+            depth: 0,
+        })
+        .await;
+    assert!(matches!(r2, WorkerRpcResponse::Ok { .. }));
+
+    // 2. 通过 group 屏障一次性等待两个异构 Worker 完成并取回回复
+    let waited = handle
+        .dispatch_rpc(WorkerRpcRequest::Wait {
+            targets: Vec::new(),
+            group: Some("audit".into()),
+            timeout_secs: Some(10),
+        })
+        .await;
+    match waited {
+        WorkerRpcResponse::Ok { workers, .. } => {
+            assert_eq!(workers.len(), 2);
+            assert!(workers.iter().any(|w| w.acp == "builtin"
+                && w.last_reply.as_deref().is_some_and(|s| s.contains("检查模块 A"))));
+            assert!(workers.iter().any(|w| w.acp == "codex"
+                && w.last_reply.as_deref().is_some_and(|s| s.contains("检查模块 B"))));
+        }
+        other => panic!("预期 Wait 成功，实际: {other:?}"),
+    }
+
+    handle.shutdown_all();
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn suspends_ask_permission_for_manual_approval_and_resumes() {
+    let tmp = temp_test_dir("perm");
+    let perm_events: Arc<Mutex<Vec<(String, serde_json::Value)>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let perm_sink = Arc::clone(&perm_events);
+    let handle = WorkerRuntimeHandle::spawn(WorkerRuntimeConfig {
+        runs_root: Some(tmp.join("runs")),
+        worktrees_root: Some(tmp.join("wt")),
+        backend_factory: Some(fake_backend_factory(true)),
+        on_event: Some(Arc::new(move |ev| {
+            if let WorkerRuntimeEvent::PermissionRequested { worker_id, request } = ev {
+                perm_sink.lock().unwrap().push((worker_id, request.rpc_id));
+            }
+        })),
+        ..WorkerRuntimeConfig::default()
+    });
+
+    let waiter_handle = handle.clone();
+    let spawn_cwd = tmp.to_string_lossy().into_owned();
+    let spawn_task = tokio::spawn(async move {
+        waiter_handle
+            .dispatch_rpc(WorkerRpcRequest::Spawn {
+                cwd: spawn_cwd,
+                acp: Some("builtin".into()),
+                model: None,
+                effort: None,
+                mode: None,
+                name: Some("editor".into()),
+                role: None,
+                group: None,
+                prompt: Some("修改 lib.rs".into()),
+                permission: Some(WorkerPermissionPolicy::Ask),
+                readonly: false,
+                scope: None,
+                timeout_secs: Some(15),
+                worktree: false,
+                oneshot: false,
+                wait: true,
+                parent_session_id: Some("main-sess".into()),
+                depth: 0,
+            })
+            .await
+    });
+
+    // 等待权限事件挂起并通过人工审批接口放行
+    let mut approved = false;
+    for _ in 0..40 {
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        let maybe = perm_events.lock().unwrap().pop();
+        if let Some((wid, rpc_id)) = maybe {
+            let snaps = handle.snapshots();
+            assert!(snaps
+                .iter()
+                .any(|s| s.summary.worker_id == wid && s.pending_permission.is_some()));
+            handle.answer_permission(wid, rpc_id, Some("allow_once".into()));
+            approved = true;
+            break;
+        }
+    }
+    assert!(approved, "应收到挂起权限请求并成功人工放行");
+
+    let resp = spawn_task.await.unwrap();
+    match resp {
+        WorkerRpcResponse::Ok { reply, .. } => {
+            assert!(
+                reply.as_deref().is_some_and(|s| s.contains("审批通过")),
+                "应收到审批通过后的回复: {reply:?}"
+            );
+        }
+        other => panic!("预期审批后完成，实际: {other:?}"),
+    }
+
+    handle.shutdown_all();
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn enforces_depth_limit_and_native_tool_risk_classification() {
+    // 1. 验证原生 WorkerTool 按参数分级风险（PLAN 模式安全放行只读、拦截可写与 merge）
+    let tool = WorkerTool;
+    assert_eq!(
+        tool.effective_risk(&json!({"action": "backends"})),
+        ToolRisk::Read
+    );
+    assert_eq!(
+        tool.effective_risk(&json!({"action": "spawn", "role": "researcher", "prompt": "查代码"})),
+        ToolRisk::Read
+    );
+    assert_eq!(
+        tool.effective_risk(&json!({"action": "spawn", "readonly": true, "prompt": "查代码"})),
+        ToolRisk::Read
+    );
+    assert_eq!(
+        tool.effective_risk(&json!({"action": "spawn", "role": "coder", "prompt": "改代码"})),
+        ToolRisk::Execute
+    );
+    assert_eq!(
+        tool.effective_risk(&json!({"action": "merge", "target": "w-1"})),
+        ToolRisk::Write
+    );
+
+    // 2. 验证通过原生 WorkerTool 触发超深度派发会被运行时拦截
+    let tmp = temp_test_dir("depth");
+    let handle = WorkerRuntimeHandle::spawn(WorkerRuntimeConfig {
+        max_depth: 1,
+        runs_root: Some(tmp.join("runs")),
+        worktrees_root: Some(tmp.join("wt")),
+        backend_factory: Some(fake_backend_factory(false)),
+        ..WorkerRuntimeConfig::default()
+    });
+    let (_tx, cancel) = tokio::sync::watch::channel(false);
+    let ctx = ToolContext {
+        session_id: "sess-nested".into(),
+        cwd: tmp.clone(),
+        extra_env: Vec::new(),
+        file_locks: Arc::new(FileLockTable::default()),
+        cancel,
+        user_steer: None,
+        on_output_delta: Arc::new(|_| {}),
+        host: Arc::new(NoopHost),
+        background_tasks: None,
+        goal_runtime: None,
+        session_history: None,
+        memories_dir: None,
+        runtime_bridge: None,
+        worker_bridge: Some(Arc::new(handle.clone())),
+        worker_depth: 1,
+    };
+
+    let out = tool
+        .execute(
+            "call-1",
+            json!({"action": "spawn", "readonly": true, "prompt": "深层嵌套"}),
+            ctx,
+        )
+        .await;
+    assert!(out.is_error);
+    assert!(out.display_output.contains("max_depth=1"));
+
+    handle.shutdown_all();
+    let _ = std::fs::remove_dir_all(&tmp);
+}

@@ -112,7 +112,7 @@ pub async fn preflight_tool_call_with_audit(
     host: &dyn InteractiveHost,
     jev_audit: Option<JevAuditContext<'_>>,
 ) -> PreflightDecision {
-    let risk = tool.risk();
+    let risk = tool.effective_risk(args);
 
     // 1. 只读检索与交互式工具无需审批直接放行
     if !risk.is_mutating() {

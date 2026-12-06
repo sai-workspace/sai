@@ -69,6 +69,8 @@ fn make_ctx(cwd: PathBuf, memories_dir: Option<PathBuf>) -> ToolContext {
         session_history: None,
         memories_dir,
         runtime_bridge: None,
+        worker_bridge: None,
+        worker_depth: 0,
     }
 }
 

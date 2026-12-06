@@ -196,6 +196,8 @@ pub(super) fn build_tool_context(
         session_history,
         memories_dir: Some(runtime.memories_dir.clone()),
         runtime_bridge,
+        worker_bridge: runtime.worker_bridge.clone(),
+        worker_depth: runtime.worker_depth,
     }
 }
 

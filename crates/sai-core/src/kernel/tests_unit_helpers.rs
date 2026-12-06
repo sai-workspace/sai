@@ -105,6 +105,8 @@ pub(super) fn make_tool_ctx(cwd: PathBuf) -> ToolContext {
         session_history: None,
         memories_dir: None,
         runtime_bridge: None,
+        worker_bridge: None,
+        worker_depth: 0,
     }
 }
 

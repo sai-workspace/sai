@@ -99,7 +99,7 @@ pub struct WincAiBridge {
 }
 
 /// 内置内核启动参数覆盖项（来自 CLI 参数或宿主继承配置）。
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct BuiltinLaunchConfig {
     /// 可选默认供应商覆盖（如 `anthropic` / `openai` / `google`）
     pub provider: Option<String>,
@@ -127,6 +127,32 @@ pub struct BuiltinLaunchConfig {
     pub memories_dir: Option<PathBuf>,
     /// 从 Winc `ai.*` 设置桥接注入的供应商/模型配置
     pub winc_bridge: Option<WincAiBridge>,
+    /// 可选宿主 Worker 编排桥接（存在时内置内核原生 `worker` 工具直连宿主 `WorkerRuntime`）
+    pub worker_bridge: Option<Arc<dyn crate::worker::bridge::WorkerHostBridge>>,
+    /// 当前内核实例的 Worker 嵌套派生深度（主会话为 `0`，子 Worker 依次递增）
+    pub worker_depth: usize,
+}
+
+impl std::fmt::Debug for BuiltinLaunchConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BuiltinLaunchConfig")
+            .field("provider", &self.provider)
+            .field("model", &self.model)
+            .field("default_mode", &self.default_mode)
+            .field("instruction_file", &self.instruction_file)
+            .field("fallback_instruction_file", &self.fallback_instruction_file)
+            .field("models_path", &self.models_path)
+            .field("sessions_dir", &self.sessions_dir)
+            .field("ephemeral", &self.ephemeral)
+            .field("jev", &self.jev)
+            .field("tool_policy", &self.tool_policy)
+            .field("skill_policy", &self.skill_policy)
+            .field("memories_dir", &self.memories_dir)
+            .field("winc_bridge", &self.winc_bridge)
+            .field("worker_bridge", &self.worker_bridge.is_some())
+            .field("worker_depth", &self.worker_depth)
+            .finish()
+    }
 }
 
 /// 进程内运行的内置内核句柄（通过异步命令通道与后台协调循环通信）。

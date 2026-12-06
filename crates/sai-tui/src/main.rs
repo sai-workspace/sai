@@ -175,7 +175,7 @@ async fn main() -> Result<()> {
     let mut worker_ctl = if cli.demo {
         None
     } else {
-        WorkerControlServer::start(worker_call_tx).await.ok()
+        WorkerControlServer::start(worker_call_tx.clone()).await.ok()
     };
     let primary_env = worker_ctl
         .as_ref()
@@ -207,12 +207,19 @@ async fn main() -> Result<()> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(PathBuf::from);
+    let tui_worker_bridge: Option<std::sync::Arc<dyn sai_core::WorkerHostBridge>> = (!cli.demo)
+        .then(|| {
+            std::sync::Arc::new(TuiWorkerBridge {
+                tx: worker_call_tx.clone(),
+            }) as std::sync::Arc<dyn sai_core::WorkerHostBridge>
+        });
     let builtin_launch = BuiltinLaunchConfig {
         provider: cli.provider.clone(),
         model: cli.model.clone(),
         default_mode,
         instruction_file: cli.instruction_file.clone(),
         fallback_instruction_file,
+        worker_bridge: tui_worker_bridge,
         ..BuiltinLaunchConfig::default()
     };
     let requested_spec = if cli.builtin {
@@ -667,4 +674,38 @@ fn resume_terminal(mouse_capture: bool) -> Result<()> {
     }
     keyboard::enable(&mut stdout);
     Ok(())
+}
+
+/// 将 TUI 主循环的 `worker_call_tx` 通道适配为 `sai-core` 统一 [`WorkerHostBridge`]，
+/// 使内置内核原生 `worker` 工具在终端模式直接复用现有右侧栏 Worker 编排器。
+struct TuiWorkerBridge {
+    tx: mpsc::UnboundedSender<WorkerControlCall>,
+}
+
+impl sai_core::WorkerHostBridge for TuiWorkerBridge {
+    fn dispatch<'a>(
+        &'a self,
+        request: sai_core::WorkerRpcRequest,
+    ) -> sai_core::worker::bridge::WorkerBridgeFuture<'a, sai_core::WorkerRpcResponse> {
+        let tx = self.tx.clone();
+        Box::pin(async move {
+            let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+            if tx
+                .send(WorkerControlCall {
+                    request,
+                    reply: reply_tx,
+                })
+                .is_err()
+            {
+                return sai_core::WorkerRpcResponse::Err {
+                    message: "TUI Worker 控制通道已关闭".into(),
+                };
+            }
+            reply_rx
+                .await
+                .unwrap_or_else(|_| sai_core::WorkerRpcResponse::Err {
+                    message: "TUI Worker 控制器未返回响应".into(),
+                })
+        })
+    }
 }
