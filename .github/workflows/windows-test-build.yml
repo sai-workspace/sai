@@ -1,6 +1,10 @@
-name: Windows Test Build
+name: Windows Build
 
 on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
     inputs:
       ref:
@@ -27,7 +31,7 @@ env:
   RUSTFLAGS: "-D warnings"
 
 concurrency:
-  group: windows-test-build-${{ inputs.ref || github.ref }}
+  group: windows-build-${{ inputs.ref || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -36,6 +40,10 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
+      - name: Keep LF line endings
+        shell: pwsh
+        run: git config --global core.autocrlf false
+
       - name: Checkout
         uses: actions/checkout@v7
         with:
@@ -58,17 +66,17 @@ jobs:
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: windows-test-x86_64-pc-windows-msvc
+          shared-key: windows-build-x86_64-pc-windows-msvc
           cache-on-failure: true
 
       - name: Run unit tests
-        if: ${{ inputs.run_tests }}
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_tests }}
         run: |
           cargo test -p sai-core --no-default-features
           cargo test --workspace
 
       - name: Build Windows release binary
-        run: cargo build --release --target x86_64-pc-windows-msvc
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc
 
       - name: Smoke test binary
         shell: bash
@@ -79,29 +87,51 @@ jobs:
           "$bin" --version
           help_out="$("$bin" --help)"
           echo "$help_out" >/dev/null
+          if printf '%s' "$help_out" | grep -q "worker"; then
+            "$bin" worker --help >/dev/null
+          fi
           if printf '%s' "$help_out" | grep -q "wechat"; then
             "$bin" wechat --help >/dev/null
           fi
 
-      - name: Package Windows test archive
+      - name: Package Windows archive and collect binary
         shell: bash
         run: |
           set -euo pipefail
           asset="${{ steps.meta.outputs.asset }}"
-          stage="dist/$asset"
-          mkdir -p "$stage"
-          cp "target/x86_64-pc-windows-msvc/release/sai.exe" "$stage/sai.exe"
-          cp README.md LICENSE "$stage/"
-          pwsh -NoProfile -Command "Compress-Archive -Path '$stage/*' -DestinationPath 'dist/$asset.zip' -Force"
-          rm -rf "$stage"
-          (cd dist && sha256sum "$asset.zip" > "$asset.zip.sha256")
+          bin="target/x86_64-pc-windows-msvc/release/sai.exe"
 
-      - name: Upload Windows test artifact
+          # 1. 打包便携 ZIP（含 sai.exe、README.md、LICENSE）与校验文件
+          stage="dist/stage/$asset"
+          mkdir -p "$stage" dist/package dist/binary
+          cp "$bin" "$stage/sai.exe"
+          cp README.md LICENSE "$stage/"
+          pwsh -NoProfile -Command "Compress-Archive -Path '$stage/*' -DestinationPath 'dist/package/$asset.zip' -Force"
+          (cd dist/package && sha256sum "$asset.zip" > SHA256SUMS.txt)
+
+          # 2. 单独整理裸可执行文件与校验文件
+          cp "$bin" dist/binary/sai.exe
+          (cd dist/binary && sha256sum sai.exe > SHA256SUMS.txt)
+
+          echo "=== Package Outputs ==="
+          ls -lh dist/package
+          cat dist/package/SHA256SUMS.txt
+          echo "=== Binary Outputs ==="
+          ls -lh dist/binary
+          cat dist/binary/SHA256SUMS.txt
+
+      - name: Upload Windows portable package
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ steps.meta.outputs.asset }}
-          path: |
-            dist/${{ steps.meta.outputs.asset }}.zip
-            dist/${{ steps.meta.outputs.asset }}.zip.sha256
-          retention-days: ${{ inputs.retention_days }}
+          name: sai-windows-x86_64-package
+          path: dist/package
+          retention-days: ${{ inputs.retention_days || 14 }}
+          if-no-files-found: error
+
+      - name: Upload Windows release binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: sai-windows-x86_64-binary
+          path: dist/binary
+          retention-days: ${{ inputs.retention_days || 14 }}
           if-no-files-found: error
