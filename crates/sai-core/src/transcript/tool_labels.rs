@@ -20,6 +20,22 @@ pub enum ToolLabelStyle {
 }
 
 impl ToolLabelStyle {
+    /// 按指定界面语言返回用于在选择器与提示中展示的完整名称。
+    ///
+    /// 参数:
+    /// - `ui_lang`: 当前界面显示语言
+    ///
+    /// 返回:
+    /// - 对应界面语言的选项名称
+    pub const fn label_styled(self, ui_lang: Self) -> &'static str {
+        match (ui_lang, self) {
+            (Self::Zh, Self::Zh) => "中文 (zh)",
+            (Self::Zh, Self::Semantic) => "英文 / 语义动词 (en)",
+            (Self::Semantic, Self::Zh) => "Chinese (zh)",
+            (Self::Semantic, Self::Semantic) => "English (en)",
+        }
+    }
+
     /// 返回用于在选择器与提示中展示的完整名称。
     ///
     /// 返回:

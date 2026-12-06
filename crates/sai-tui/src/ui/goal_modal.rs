@@ -27,7 +27,9 @@ pub fn draw(
     current_goal: Option<&GoalViewState>,
     busy: bool,
     hover: &HoverTarget,
+    lang: crate::i18n::UiLang,
 ) -> (GoalModalHits, Option<(u16, u16)>) {
+    use crate::i18n::{is_en, t};
     let max_w = area.width.max(1);
     let max_h = area.height.max(1);
     let w = area
@@ -57,10 +59,16 @@ pub fn draw(
     frame.render_widget(Clear, popup);
 
     let title = match &modal.mode {
-        GoalModalMode::Manage { .. } => " 长程目标 (/goal) ",
-        GoalModalMode::EditForm { is_new: true, .. } => " 新建长程目标 (/goal) ",
-        GoalModalMode::EditForm { is_new: false, .. } => " 编辑长程目标 (/goal edit) ",
-        GoalModalMode::ResumePrompt { .. } => " 恢复已暂停目标？ ",
+        GoalModalMode::Manage { .. } => t(lang, " 长程目标 (/goal) ", " Autonomous Goal (/goal) "),
+        GoalModalMode::EditForm { is_new: true, .. } => {
+            t(lang, " 新建长程目标 (/goal) ", " New Goal (/goal) ")
+        }
+        GoalModalMode::EditForm { is_new: false, .. } => {
+            t(lang, " 编辑长程目标 (/goal edit) ", " Edit Goal (/goal edit) ")
+        }
+        GoalModalMode::ResumePrompt { .. } => {
+            t(lang, " 恢复已暂停目标？ ", " Resume Paused Goal? ")
+        }
     };
     let bottom_y = popup.bottom().saturating_sub(1);
     let (hint_line, footer_actions) = match &modal.mode {
@@ -68,10 +76,10 @@ pub fn draw(
             popup,
             bottom_y,
             &[
-                ("Tab 切换字段 · ", None),
-                ("Enter 提交", Some(OverlayFooterAction::Confirm)),
+                (t(lang, "Tab 切换字段 · ", "Tab Switch Field · "), None),
+                (t(lang, "Enter 提交", "Enter Submit"), Some(OverlayFooterAction::Confirm)),
                 (" · ", None),
-                ("Esc 取消", Some(OverlayFooterAction::Close)),
+                (t(lang, "Esc 取消", "Esc Cancel"), Some(OverlayFooterAction::Close)),
             ],
             hover,
         ),
@@ -79,10 +87,10 @@ pub fn draw(
             popup,
             bottom_y,
             &[
-                ("↑↓/点击 选择 · ", None),
-                ("Enter 确认", Some(OverlayFooterAction::Confirm)),
+                (t(lang, "↑↓/点击 选择 · ", "↑↓/Click Select · "), None),
+                (t(lang, "Enter 确认", "Enter Confirm"), Some(OverlayFooterAction::Confirm)),
                 (" · ", None),
-                ("Esc 关闭", Some(OverlayFooterAction::Close)),
+                (t(lang, "Esc 关闭", "Esc Close"), Some(OverlayFooterAction::Close)),
             ],
             hover,
         ),
@@ -111,9 +119,9 @@ pub fn draw(
                 let g = &gv.goal;
                 let elapsed = gv.live_time_used_seconds(Instant::now(), busy);
                 let status_line = Line::from(vec![
-                    Span::styled(" 状态：", theme::dim()),
+                    Span::styled(t(lang, " 状态：", " Status: "), theme::dim()),
                     Span::styled(g.status.display_label().to_string(), theme::accent_bold()),
-                    Span::styled("  ·  已耗时：", theme::dim()),
+                    Span::styled(t(lang, "  ·  已耗时：", "  ·  Elapsed: "), theme::dim()),
                     Span::styled(format_goal_elapsed_seconds(elapsed), theme::text()),
                 ]);
                 frame.render_widget(
@@ -123,17 +131,28 @@ pub fn draw(
                 y_cur += 1;
 
                 let budget_text = match g.token_budget {
-                    Some(b) => format!(
-                        "{} / {}（剩余 {}）",
-                        format_context_tokens(g.tokens_used),
-                        format_context_tokens(b),
-                        format_context_tokens(b.saturating_sub(g.tokens_used))
-                    ),
-                    None => format!("{}（无上限）", format_context_tokens(g.tokens_used)),
+                    Some(b) => {
+                        let used = format_context_tokens(g.tokens_used);
+                        let cap = format_context_tokens(b);
+                        let rem = format_context_tokens(b.saturating_sub(g.tokens_used));
+                        if is_en(lang) {
+                            format!("{used} / {cap} ({rem} left)")
+                        } else {
+                            format!("{used} / {cap}（剩余 {rem}）")
+                        }
+                    }
+                    None => {
+                        let used = format_context_tokens(g.tokens_used);
+                        if is_en(lang) {
+                            format!("{used} (unlimited)")
+                        } else {
+                            format!("{used}（无上限）")
+                        }
+                    }
                 };
                 frame.render_widget(
                     Paragraph::new(Line::from(vec![
-                        Span::styled(" 用量：", theme::dim()),
+                        Span::styled(t(lang, " 用量：", " Usage: "), theme::dim()),
                         Span::styled(budget_text, theme::text()),
                     ])),
                     Rect::new(inner.x, y_cur, inner.width, 1),
@@ -142,11 +161,11 @@ pub fn draw(
 
                 let obj_preview = linebreak::clip(
                     &g.objective.replace('\n', " "),
-                    inner.width.saturating_sub(9),
+                    inner.width.saturating_sub(11),
                 );
                 frame.render_widget(
                     Paragraph::new(Line::from(vec![
-                        Span::styled(" 目标：", theme::dim()),
+                        Span::styled(t(lang, " 目标：", " Goal: "), theme::dim()),
                         Span::styled(obj_preview, theme::text()),
                     ])),
                     Rect::new(inner.x, y_cur, inner.width, 1),
@@ -174,7 +193,7 @@ pub fn draw(
                 let row = Rect::new(inner.x, y_cur, inner.width, 1);
                 hits.items.push((row, idx));
                 let is_sel = idx == *selected;
-                let line = render_select_row(act.label(), inner.width, is_sel);
+                let line = render_select_row(act.label_styled(lang), inner.width, is_sel);
                 frame.render_widget(Paragraph::new(line), row);
                 y_cur += 1;
             }
@@ -189,7 +208,7 @@ pub fn draw(
             );
             frame.render_widget(
                 Paragraph::new(Line::from(vec![
-                    Span::styled(" 目标：", theme::dim()),
+                    Span::styled(t(lang, " 目标：", " Goal: "), theme::dim()),
                     Span::styled(preview, theme::text()),
                 ])),
                 Rect::new(inner.x, inner.y, inner.width, 1),
@@ -202,8 +221,16 @@ pub fn draw(
                 Rect::new(inner.x, inner.y + 1, inner.width, 1),
             );
             let choices = [
-                "恢复目标 · 标记为 active 并在空闲时自动推进",
-                "保持暂停 · 稍后手动执行 /goal resume",
+                t(
+                    lang,
+                    "恢复目标 · 标记为 active 并在空闲时自动推进",
+                    "Resume goal · mark active and auto-continue on idle",
+                ),
+                t(
+                    lang,
+                    "保持暂停 · 稍后手动执行 /goal resume",
+                    "Keep paused · run /goal resume manually later",
+                ),
             ];
             for (idx, label) in choices.iter().enumerate() {
                 let row_y = inner.y + 2 + idx as u16;
@@ -230,9 +257,13 @@ pub fn draw(
             frame.render_widget(
                 Paragraph::new(Line::styled(
                     if *focused == 0 {
-                        " ▸ 目标内容（必填，超长将自动落盘引用）"
+                        t(
+                            lang,
+                            " ▸ 目标内容（必填，超长将自动落盘引用）",
+                            " ▸ Objective (required; long text auto-saved to file)",
+                        )
                     } else {
-                        "   目标内容"
+                        t(lang, "   目标内容", "   Objective")
                     },
                     if *focused == 0 {
                         theme::accent_bold()
@@ -244,7 +275,12 @@ pub fn draw(
             );
             let obj_single = objective.replace('\n', " ↵ ");
             let obj_shown = if obj_single.is_empty() {
-                "输入具体可验证的最终目标…".to_string()
+                t(
+                    lang,
+                    "输入具体可验证的最终目标…",
+                    "Enter a concrete, verifiable final goal…",
+                )
+                .to_string()
             } else {
                 tail_clip(&obj_single, inner.width.saturating_sub(5))
             };
@@ -292,9 +328,13 @@ pub fn draw(
                 frame.render_widget(
                     Paragraph::new(Line::styled(
                         if *focused == 1 {
-                            " ▸ Token 预算（可选，如 500k / 2m，留空表示不限）"
+                            t(
+                                lang,
+                                " ▸ Token 预算（可选，如 500k / 2m，留空表示不限）",
+                                " ▸ Token Budget (optional, e.g. 500k / 2m; empty = unlimited)",
+                            )
                         } else {
-                            "   Token 预算（可选）"
+                            t(lang, "   Token 预算（可选）", "   Token Budget (optional)")
                         },
                         if *focused == 1 {
                             theme::accent_bold()
@@ -305,7 +345,7 @@ pub fn draw(
                     f1_hdr,
                 );
                 let bud_shown = if budget.is_empty() {
-                    "不限（留空）".to_string()
+                    t(lang, "不限（留空）", "Unlimited (leave empty)").to_string()
                 } else {
                     tail_clip(budget, inner.width.saturating_sub(5))
                 };
@@ -352,7 +392,12 @@ pub fn draw(
                     (format!(" ✕ {err}"), theme::error())
                 } else {
                     (
-                        " 提示：开启后将在每轮空闲自动推进，需逐项验证后才标记完成".into(),
+                        t(
+                            lang,
+                            " 提示：开启后将在每轮空闲自动推进，需逐项验证后才标记完成",
+                            " Tip: auto-continues on idle until every requirement is verified",
+                        )
+                        .into(),
                         theme::faint(),
                     )
                 };

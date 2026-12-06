@@ -369,7 +369,10 @@ pub(super) fn build_tool(
                     entry_id,
                     spans: vec![
                         Span::raw(" "),
-                        Span::styled("(无文本变更)", theme::faint()),
+                        Span::styled(
+                            crate::i18n::t(tool_labels, "(无文本变更)", "(No text changes)"),
+                            theme::faint(),
+                        ),
                     ],
                     links: Vec::new(),
                     buttons: Vec::new(),
@@ -486,7 +489,10 @@ pub(super) fn build_tool(
                 entry_id,
                 spans: vec![
                     Span::raw(" "),
-                    Span::styled("(无预览内容)", theme::faint()),
+                    Span::styled(
+                        crate::i18n::t(tool_labels, "(无预览内容)", "(No preview content)"),
+                        theme::faint(),
+                    ),
                 ],
                 links: Vec::new(),
                 buttons: Vec::new(),

@@ -31,7 +31,9 @@ pub fn draw_completion_menu(
     menu: &CompletionMenu,
     selected: usize,
     hover: &HoverTarget,
+    lang: crate::i18n::UiLang,
 ) -> CompletionHits {
+    use crate::i18n::{is_en, t};
     let suggestions = &menu.items;
     if suggestions.is_empty() || input_frame.y < 3 {
         return CompletionHits::default();
@@ -51,20 +53,42 @@ pub fn draw_completion_menu(
     };
 
     let (title, accept_label) = match menu.kind {
-        CompletionKind::Command => (format!(" 命令 ({}) ", suggestions.len()), "Enter 执行"),
+        CompletionKind::Command => (
+            if is_en(lang) {
+                format!(" Commands ({}) ", suggestions.len())
+            } else {
+                format!(" 命令 ({}) ", suggestions.len())
+            },
+            t(lang, "Enter 执行", "Enter Run"),
+        ),
         CompletionKind::Skill => {
             let builtin_cnt = suggestions.iter().filter(|i| i.accent_primary).count();
             let ext_cnt = suggestions.len().saturating_sub(builtin_cnt);
             let title = if builtin_cnt > 0 && ext_cnt > 0 {
-                format!(" Skills (sai内置 {builtin_cnt} · 外部 {ext_cnt}) ")
+                if is_en(lang) {
+                    format!(" Skills (built-in {builtin_cnt} · external {ext_cnt}) ")
+                } else {
+                    format!(" Skills (sai内置 {builtin_cnt} · 外部 {ext_cnt}) ")
+                }
             } else if builtin_cnt > 0 {
-                format!(" Skills (sai内置 {builtin_cnt}) ")
+                if is_en(lang) {
+                    format!(" Skills (built-in {builtin_cnt}) ")
+                } else {
+                    format!(" Skills (sai内置 {builtin_cnt}) ")
+                }
             } else {
                 format!(" Skills ({ext_cnt}) ")
             };
-            (title, "Enter 插入")
+            (title, t(lang, "Enter 插入", "Enter Insert"))
         }
-        CompletionKind::File => (format!(" 工作区文件 ({}) ", suggestions.len()), "Enter 插入"),
+        CompletionKind::File => (
+            if is_en(lang) {
+                format!(" Workspace Files ({}) ", suggestions.len())
+            } else {
+                format!(" 工作区文件 ({}) ", suggestions.len())
+            },
+            t(lang, "Enter 插入", "Enter Insert"),
+        ),
     };
     let narrow_hdr = usize::from(area.width) < title.width() + 42;
     let hint_segs: &[(&str, Option<OverlayFooterAction>)] = if narrow_hdr {
@@ -75,10 +99,10 @@ pub fn draw_completion_menu(
         ]
     } else {
         &[
-            ("↑↓/点击 选择 · ", None),
+            (t(lang, "↑↓/点击 选择 · ", "↑↓/Click Select · "), None),
             (accept_label, Some(OverlayFooterAction::AcceptCompletion)),
             (" · ", None),
-            ("Esc 关闭", Some(OverlayFooterAction::Close)),
+            (t(lang, "Esc 关闭", "Esc Close"), Some(OverlayFooterAction::Close)),
         ]
     };
     let (hint_line, footer_actions) = build_right_hint_line(area, area.y, hint_segs, hover);

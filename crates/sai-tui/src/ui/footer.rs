@@ -203,7 +203,9 @@ fn build_left_spans(
         used += w;
     };
 
-    push_item(view.model_label, theme::model(), Some(FooterChip::Model));
+    let lang = view.tool_labels;
+    let model_shown = crate::i18n::localize_banner(view.model_label, lang);
+    push_item(&model_shown, theme::model(), Some(FooterChip::Model));
     push_item(view.effort_label, theme::dim(), Some(FooterChip::Effort));
     let mode_style = if view.mode_label.eq_ignore_ascii_case("yolo") {
         theme::warn().add_modifier(Modifier::BOLD)
@@ -225,13 +227,13 @@ fn build_left_spans(
     }
     if view.queued_mode == QueuedMode::SendImmediately {
         push_item(
-            view.queued_mode.short_label(),
+            view.queued_mode.short_label_styled(lang),
             theme::warn(),
             Some(FooterChip::QueueMode),
         );
     }
     if view.queued_count > 0 {
-        let q_label = format!("队列 {}", view.queued_count);
+        let q_label = crate::i18n::ui_copy::footer_queue_chip(lang, view.queued_count);
         push_item(&q_label, theme::accent(), Some(FooterChip::Queue));
     }
     if !view.background_tasks.is_empty() {

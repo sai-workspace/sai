@@ -5,236 +5,21 @@
 //! 3. 提供管理面板（状态/耗时/预算/一键暂停恢复编辑清空）、双字段编辑表单（目标 + 可选预算）与暂停恢复确认弹窗。
 
 use std::path::PathBuf;
-use std::time::Instant;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
-use crate::acp::{AcpCommand, GoalCommandOp, ThreadGoal, ThreadGoalStatus};
+use crate::acp::{AcpCommand, GoalCommandOp, ThreadGoalStatus};
 use crate::kernel::context_budget::format_context_tokens;
 use crate::kernel::goal::{parse_positive_goal_budget, split_goal_objective_and_budget};
-use crate::ui::format::format_compact_tokens;
 use crate::ui::{HoverTarget, OverlayFooterAction};
 
-use super::goal_files::{load_objective_for_edit, materialize_goal_draft};
+use super::goal_files::materialize_goal_draft;
+pub use super::goal_modal_state::{
+    GoalBadgeTone, GoalManageAction, GoalModalMode, GoalModalState, GoalViewState,
+    format_goal_elapsed_seconds,
+};
 use super::mouse::rect_contains;
 use super::{App, PendingImage};
-
-/// 底栏/侧栏 Goal 指示徽标的语义配色档位。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GoalBadgeTone {
-    Active,
-    Paused,
-    Warning,
-    Complete,
-}
-
-/// 挂在当前会话或并行槽位上的 Goal 视图状态（携带观测时间戳以支持实时跳秒）。
-#[derive(Debug, Clone)]
-pub struct GoalViewState {
-    pub goal: ThreadGoal,
-    pub observed_at: Instant,
-}
-
-impl GoalViewState {
-    pub fn new(goal: ThreadGoal) -> Self {
-        Self {
-            goal,
-            observed_at: Instant::now(),
-        }
-    }
-
-    /// 计算包含当前在途与活跃推进流逝在内的实时累计秒数（与内核 `GoalWallClockAccounting` 单调对齐）。
-    pub fn live_time_used_seconds(&self, now: Instant, _busy: bool) -> u64 {
-        if self.goal.status == ThreadGoalStatus::Active {
-            let delta = now.saturating_duration_since(self.observed_at).as_secs();
-            self.goal.time_used_seconds.saturating_add(delta)
-        } else {
-            self.goal.time_used_seconds
-        }
-    }
-
-    /// 构造底栏紧凑 Goal 徽标文案与语义色调（对齐 Codex `goal_status_indicator_from_app_goal`）。
-    pub fn footer_badge(&self, now: Instant, busy: bool) -> (String, GoalBadgeTone) {
-        let elapsed = self.live_time_used_seconds(now, busy);
-        match self.goal.status {
-            ThreadGoalStatus::Active => {
-                let usage = if let Some(budget) = self.goal.token_budget {
-                    format!(
-                        "{}/{}",
-                        format_compact_tokens(self.goal.tokens_used),
-                        format_compact_tokens(budget)
-                    )
-                } else {
-                    format_goal_elapsed_seconds(elapsed)
-                };
-                (format!("◎ Goal {usage}"), GoalBadgeTone::Active)
-            }
-            ThreadGoalStatus::Paused => ("‖ Goal paused".into(), GoalBadgeTone::Paused),
-            ThreadGoalStatus::Blocked => ("△ Goal stalled".into(), GoalBadgeTone::Warning),
-            ThreadGoalStatus::UsageLimited => {
-                ("△ Goal usage limited".into(), GoalBadgeTone::Warning)
-            }
-            ThreadGoalStatus::BudgetLimited => {
-                let text = match self.goal.token_budget {
-                    Some(budget) => format!(
-                        "■ Goal {}/{}",
-                        format_compact_tokens(self.goal.tokens_used),
-                        format_compact_tokens(budget)
-                    ),
-                    None => "■ Goal budget".into(),
-                };
-                (text, GoalBadgeTone::Warning)
-            }
-            ThreadGoalStatus::Complete => {
-                let usage = if self.goal.token_budget.is_some() {
-                    format!("{} tok", format_compact_tokens(self.goal.tokens_used))
-                } else {
-                    format_goal_elapsed_seconds(elapsed)
-                };
-                (format!("✓ Goal {usage}"), GoalBadgeTone::Complete)
-            }
-        }
-    }
-}
-
-/// 将秒数格式化为简洁可读时长（与 Codex `format_goal_elapsed_seconds` 一致：`45s` / `2m` / `2m 15s` / `1h 05m`）。
-pub fn format_goal_elapsed_seconds(seconds: u64) -> String {
-    if seconds < 60 {
-        return format!("{seconds}s");
-    }
-    let mins = seconds / 60;
-    let rem_secs = seconds % 60;
-    if mins < 60 {
-        if rem_secs == 0 {
-            format!("{mins}m")
-        } else {
-            format!("{mins}m {rem_secs}s")
-        }
-    } else {
-        let hours = mins / 60;
-        let rem_mins = mins % 60;
-        if rem_mins == 0 {
-            format!("{hours}h")
-        } else {
-            format!("{hours}h {rem_mins}m")
-        }
-    }
-}
-
-/// `/goal` 管理弹窗中的动作条目。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GoalManageAction {
-    Resume,
-    Pause,
-    Edit,
-    Clear,
-}
-
-impl GoalManageAction {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Resume => "恢复目标并继续推进 (/goal resume)",
-            Self::Pause => "暂停目标 (/goal pause)",
-            Self::Edit => "编辑目标与预算 (/goal edit)",
-            Self::Clear => "清空当前目标 (/goal clear)",
-        }
-    }
-}
-
-/// `/goal` 模态弹窗的三种视图模式。
-#[derive(Debug, Clone)]
-pub enum GoalModalMode {
-    /// 现有目标详情与快捷操作面板
-    Manage {
-        selected: usize,
-        actions: Vec<GoalManageAction>,
-    },
-    /// 新建或编辑目标双字段表单（0: 目标正文, 1: 可选 Token 预算）
-    EditForm {
-        is_new: bool,
-        focused: usize,
-        objective: String,
-        budget: String,
-        error: Option<String>,
-    },
-    /// 恢复已暂停目标的二次确认弹窗（对齐 Codex `show_resume_paused_goal_prompt`）
-    ResumePrompt {
-        selected: usize,
-        objective: String,
-    },
-}
-
-/// 挂载在 `App` 上的 `/goal` 交互弹窗状态。
-#[derive(Debug, Clone)]
-pub struct GoalModalState {
-    pub mode: GoalModalMode,
-}
-
-impl GoalModalState {
-    pub fn manage_for(goal: &ThreadGoal) -> Self {
-        let mut actions = Vec::new();
-        match goal.status {
-            ThreadGoalStatus::Active => {
-                actions.push(GoalManageAction::Pause);
-                actions.push(GoalManageAction::Edit);
-                actions.push(GoalManageAction::Clear);
-            }
-            ThreadGoalStatus::Paused
-            | ThreadGoalStatus::Blocked
-            | ThreadGoalStatus::UsageLimited => {
-                actions.push(GoalManageAction::Resume);
-                actions.push(GoalManageAction::Edit);
-                actions.push(GoalManageAction::Clear);
-            }
-            ThreadGoalStatus::BudgetLimited | ThreadGoalStatus::Complete => {
-                actions.push(GoalManageAction::Edit);
-                actions.push(GoalManageAction::Clear);
-            }
-        }
-        Self {
-            mode: GoalModalMode::Manage {
-                selected: 0,
-                actions,
-            },
-        }
-    }
-
-    pub fn new_form() -> Self {
-        Self {
-            mode: GoalModalMode::EditForm {
-                is_new: true,
-                focused: 0,
-                objective: String::new(),
-                budget: String::new(),
-                error: None,
-            },
-        }
-    }
-
-    pub fn edit_form(goal: &ThreadGoal) -> Self {
-        Self {
-            mode: GoalModalMode::EditForm {
-                is_new: false,
-                focused: 0,
-                objective: load_objective_for_edit(&goal.objective),
-                budget: goal
-                    .token_budget
-                    .map(format_context_tokens)
-                    .unwrap_or_default(),
-                error: None,
-            },
-        }
-    }
-
-    pub fn resume_prompt(objective: String) -> Self {
-        Self {
-            mode: GoalModalMode::ResumePrompt {
-                selected: 0,
-                objective,
-            },
-        }
-    }
-}
 
 impl App {
     /// 处理 `/goal` 本地命令（内置内核走结构化 `GoalOp` + 弹窗，外部 ACP 后端返回 `false` 透传给后端）。
@@ -243,7 +28,10 @@ impl App {
             return false;
         }
         if self.transcript.session_id.is_none() {
-            self.toast("会话尚未就绪，请稍候", true);
+            self.toast(
+                crate::i18n::t(self.tool_labels, "会话尚未就绪，请稍候", "Session not ready yet"),
+                true,
+            );
             return true;
         }
 
@@ -260,15 +48,24 @@ impl App {
         match sub.as_str() {
             "pause" if rest.is_empty() && images.is_empty() => {
                 self.send_goal_op(GoalCommandOp::UpdateStatus(ThreadGoalStatus::Paused));
-                self.toast("已暂停当前目标", false);
+                self.toast(
+                    crate::i18n::t(self.tool_labels, "已暂停当前目标", "Goal paused"),
+                    false,
+                );
             }
             "resume" if rest.is_empty() && images.is_empty() => {
                 self.send_goal_op(GoalCommandOp::UpdateStatus(ThreadGoalStatus::Active));
-                self.toast("已恢复目标并继续推进", false);
+                self.toast(
+                    crate::i18n::t(self.tool_labels, "已恢复目标并继续推进", "Goal resumed"),
+                    false,
+                );
             }
             "clear" if rest.is_empty() && images.is_empty() => {
                 self.send_goal_op(GoalCommandOp::Clear);
-                self.toast("已清空当前目标", false);
+                self.toast(
+                    crate::i18n::t(self.tool_labels, "已清空当前目标", "Goal cleared"),
+                    false,
+                );
             }
             "edit" if rest.is_empty() && images.is_empty() => {
                 self.picker = None;
@@ -310,13 +107,23 @@ impl App {
                         token_budget,
                         status,
                     });
-                    self.toast("已更新目标（运行中将自动转向）", false);
+                    self.toast(
+                        crate::i18n::t(
+                            self.tool_labels,
+                            "已更新目标（运行中将自动转向）",
+                            "Goal updated (will steer automatically)",
+                        ),
+                        false,
+                    );
                 } else {
                     self.send_goal_op(GoalCommandOp::Set {
                         objective: materialized,
                         token_budget,
                     });
-                    self.toast("已启动长程目标", false);
+                    self.toast(
+                        crate::i18n::t(self.tool_labels, "已启动长程目标", "Goal started"),
+                        false,
+                    );
                 }
             }
             _ => {
@@ -338,10 +145,18 @@ impl App {
                     objective: materialized,
                     token_budget,
                 });
+                let en = crate::i18n::is_en(self.tool_labels);
                 let budget_note = token_budget
-                    .map(|b| format!(" · 预算 {}", format_context_tokens(b)))
+                    .map(|b| {
+                        if en {
+                            format!(" · budget {}", format_context_tokens(b))
+                        } else {
+                            format!(" · 预算 {}", format_context_tokens(b))
+                        }
+                    })
                     .unwrap_or_default();
-                self.toast(format!("已启动长程目标{budget_note}"), false);
+                let prefix = if en { "Goal started" } else { "已启动长程目标" };
+                self.toast(format!("{prefix}{budget_note}"), false);
             }
         }
         true
@@ -350,7 +165,14 @@ impl App {
     /// 打开 `/goal` 管理或新建弹窗（由 `/goal` 命令、底栏徽标或侧栏卡片触发）。
     pub(super) fn open_goal_panel(&mut self) {
         if self.active_backend_id == 0 && !self.primary_host.is_builtin {
-            self.toast("外部 ACP 后端请直接输入 `/goal <目标>`", false);
+            self.toast(
+                crate::i18n::t(
+                    self.tool_labels,
+                    "外部 ACP 后端请直接输入 `/goal <目标>`",
+                    "On external ACP backends, enter `/goal <objective>` directly",
+                ),
+                false,
+            );
             return;
         }
         self.picker = None;
@@ -635,7 +457,10 @@ impl App {
                                 self.send_goal_op(GoalCommandOp::UpdateStatus(
                                     ThreadGoalStatus::Active,
                                 ));
-                                self.toast("已恢复目标并继续推进", false);
+                                self.toast(
+                                    crate::i18n::t(self.tool_labels, "已恢复目标并继续推进", "Goal resumed"),
+                                    false,
+                                );
                             }
                         }
                         None => {}
@@ -657,12 +482,18 @@ impl App {
             GoalManageAction::Resume => {
                 self.goal_modal = None;
                 self.send_goal_op(GoalCommandOp::UpdateStatus(ThreadGoalStatus::Active));
-                self.toast("已恢复目标并继续推进", false);
+                self.toast(
+                    crate::i18n::t(self.tool_labels, "已恢复目标并继续推进", "Goal resumed"),
+                    false,
+                );
             }
             GoalManageAction::Pause => {
                 self.goal_modal = None;
                 self.send_goal_op(GoalCommandOp::UpdateStatus(ThreadGoalStatus::Paused));
-                self.toast("已暂停当前目标", false);
+                self.toast(
+                    crate::i18n::t(self.tool_labels, "已暂停当前目标", "Goal paused"),
+                    false,
+                );
             }
             GoalManageAction::Edit => {
                 if let Some(state) = &self.current_goal {
@@ -674,12 +505,16 @@ impl App {
             GoalManageAction::Clear => {
                 self.goal_modal = None;
                 self.send_goal_op(GoalCommandOp::Clear);
-                self.toast("已清空当前目标", false);
+                self.toast(
+                    crate::i18n::t(self.tool_labels, "已清空当前目标", "Goal cleared"),
+                    false,
+                );
             }
         }
     }
 
     fn submit_goal_edit_form(&mut self) {
+        let lang = self.tool_labels;
         let Some(modal) = &mut self.goal_modal else {
             return;
         };
@@ -696,7 +531,7 @@ impl App {
 
         let raw_obj = objective.trim().to_string();
         if raw_obj.is_empty() {
-            *error = Some("目标内容不能为空".into());
+            *error = Some(crate::i18n::t(lang, "目标内容不能为空", "Goal objective cannot be empty").into());
             return;
         }
         let budget_raw = budget.trim();
@@ -731,7 +566,7 @@ impl App {
                 objective: materialized,
                 token_budget: parsed_budget,
             });
-            self.toast("已启动长程目标", false);
+            self.toast(crate::i18n::t(lang, "已启动长程目标", "Goal started"), false);
         } else {
             let status = self
                 .current_goal
@@ -748,7 +583,14 @@ impl App {
                 token_budget: parsed_budget,
                 status,
             });
-            self.toast("已更新目标（运行中将自动转向）", false);
+            self.toast(
+                crate::i18n::t(
+                    lang,
+                    "已更新目标（运行中将自动转向）",
+                    "Goal updated (will steer automatically)",
+                ),
+                false,
+            );
         }
     }
 }

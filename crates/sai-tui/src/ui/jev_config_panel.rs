@@ -31,16 +31,17 @@ pub(super) fn render_jev_list_row(
     cfg: &JevConfig,
     selected: bool,
     text_w: u16,
+    lang: crate::i18n::UiLang,
 ) -> Line<'static> {
     let marker = if selected { "› " } else { "  " };
-    let grp = field.group_label();
+    let grp = field.group_label_styled(lang);
     let mark = if field.is_customized(cfg) { "*" } else { "" };
-    let val = format!("{}{mark}", field.short_value(cfg));
+    let val = format!("{}{mark}", field.short_value_styled(cfg, lang));
     let val_w = UnicodeWidthStr::width(val.as_str()) as u16;
     let grp_w = UnicodeWidthStr::width(grp) as u16;
     let suffix_w = grp_w + val_w + 3;
     let avail_name = usize::from(text_w.saturating_sub(suffix_w + 2));
-    let name = clip_head(field.label(), avail_name.max(6));
+    let name = clip_head(field.label_styled(lang), avail_name.max(6));
     let name_w = UnicodeWidthStr::width(name.as_str()) as u16;
     let pad = text_w.saturating_sub(2 + name_w + suffix_w);
 
@@ -77,7 +78,9 @@ pub(super) fn draw_jev_field_action_bar(
     cfg: &JevConfig,
     hover: &HoverTarget,
     actions: &mut Vec<(Rect, KnowledgeManagerAction)>,
+    lang: crate::i18n::UiLang,
 ) {
+    use crate::i18n::t;
     let mut spans: Vec<Span<'static>> = Vec::new();
     let mut cur_x = area.x;
     let mut push_btn = |label: &str, act: KnowledgeManagerAction| {
@@ -93,19 +96,19 @@ pub(super) fn draw_jev_field_action_bar(
 
     match field.kind() {
         JevFieldKind::Bool => {
-            push_btn("[Space 切换开关]", KnowledgeManagerAction::JevToggleOrEdit);
+            push_btn(t(lang, "[Space 切换开关]", "[Space Toggle]"), KnowledgeManagerAction::JevToggleOrEdit);
         }
         JevFieldKind::Number => {
-            push_btn("[← 减小]", KnowledgeManagerAction::JevStep { delta: -1 });
-            push_btn("[→ 增大]", KnowledgeManagerAction::JevStep { delta: 1 });
-            push_btn("[e 精确输入]", KnowledgeManagerAction::JevToggleOrEdit);
+            push_btn(t(lang, "[← 减小]", "[← Dec]"), KnowledgeManagerAction::JevStep { delta: -1 });
+            push_btn(t(lang, "[→ 增大]", "[→ Inc]"), KnowledgeManagerAction::JevStep { delta: 1 });
+            push_btn(t(lang, "[e 精确输入]", "[e Edit Value]"), KnowledgeManagerAction::JevToggleOrEdit);
         }
         JevFieldKind::Text | JevFieldKind::Secret | JevFieldKind::Multiline => {
-            push_btn("[Enter/e 编辑]", KnowledgeManagerAction::JevToggleOrEdit);
+            push_btn(t(lang, "[Enter/e 编辑]", "[Enter/e Edit]"), KnowledgeManagerAction::JevToggleOrEdit);
         }
     }
     if field.is_customized(cfg) {
-        push_btn("[0 恢复默认]", KnowledgeManagerAction::JevResetField);
+        push_btn(t(lang, "[0 恢复默认]", "[0 Reset]"), KnowledgeManagerAction::JevResetField);
     }
 
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
@@ -128,7 +131,9 @@ pub(super) fn draw_jev_field_editor_pane(
     ed: &JevFieldEditorState,
     hover: &HoverTarget,
     actions: &mut Vec<(Rect, KnowledgeManagerAction)>,
+    lang: crate::i18n::UiLang,
 ) -> Option<(u16, u16)> {
+    use crate::i18n::t;
     if area.width < 16 || area.height < 7 {
         return None;
     }
@@ -144,15 +149,20 @@ pub(super) fn draw_jev_field_editor_pane(
     let input_box = Rect::new(area.x + 1, box_y, area.width.saturating_sub(2), box_h);
 
     // 1. 顶栏标题与保存/取消按钮
-    let title_text = format!("编辑 {} ({})", ed.field.label(), ed.field.json_path());
+    let title_text = format!(
+        "{} {} ({})",
+        t(lang, "编辑", "Edit"),
+        ed.field.label_styled(lang),
+        ed.field.json_path()
+    );
     let save_lbl = if is_multiline {
-        "[保存 Ctrl+S]"
+        t(lang, "[保存 Ctrl+S]", "[Save Ctrl+S]")
     } else {
-        "[保存 Enter]"
+        t(lang, "[保存 Enter]", "[Save Enter]")
     };
     let btns = [
         (save_lbl, KnowledgeManagerAction::JevSaveEdit),
-        ("[取消 Esc]", KnowledgeManagerAction::JevCancelEdit),
+        (t(lang, "[取消 Esc]", "[Cancel Esc]"), KnowledgeManagerAction::JevCancelEdit),
     ];
     let btns_w: u16 = btns
         .iter()
@@ -179,18 +189,18 @@ pub(super) fn draw_jev_field_editor_pane(
 
     // 2. 字段说明（自动折行提示范围与默认值语义）
     frame.render_widget(
-        Paragraph::new(Line::styled(ed.field.description(), theme::dim()))
+        Paragraph::new(Line::styled(ed.field.description_styled(lang), theme::dim()))
             .wrap(ratatui::widgets::Wrap { trim: false }),
         desc_row,
     );
 
     // 3. 输入框（同色系圆角细边框）
     let border_title = if is_multiline {
-        " 留空恢复内置默认策略 · Ctrl+S 保存 · Esc 取消 "
+        t(lang, " 留空恢复内置默认策略 · Ctrl+S 保存 · Esc 取消 ", " Leave empty for default · Ctrl+S Save · Esc Cancel ")
     } else if ed.field.kind() == JevFieldKind::Secret {
-        " 支持明文或 $TYPESAFE_API_KEY 引用 · 留空回退环境变量 · Enter 保存 "
+        t(lang, " 支持明文或 $TYPESAFE_API_KEY 引用 · 留空回退环境变量 · Enter 保存 ", " Plain key or $TYPESAFE_API_KEY · Empty uses env · Enter Save ")
     } else {
-        " 输入新值（留空恢复缺省）· Enter 保存 · Esc 取消 "
+        t(lang, " 输入新值（留空恢复缺省）· Enter 保存 · Esc 取消 ", " Enter value (empty resets default) · Enter Save · Esc Cancel ")
     };
     let block = Block::default()
         .borders(Borders::ALL)

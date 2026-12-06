@@ -166,29 +166,31 @@ impl ContextDraft {
         self.error.is_none()
     }
 
-    /// 返回指定行号的展示文本。
-    pub fn option_label(&self, idx: usize) -> String {
+    /// 按当前界面语言返回指定行号的展示文本。
+    pub fn option_label_styled(&self, idx: usize, lang: crate::i18n::UiLang) -> String {
+        use crate::i18n::{is_en, t};
         match idx {
             CONTEXT_CUSTOM_INDEX => format!(
-                "输入: {}",
-                if self.input.is_empty() {
-                    "_"
-                } else {
-                    self.input.as_str()
-                }
+                "{}{}",
+                t(lang, "输入: ", "Input: "),
+                if self.input.is_empty() { "_" } else { self.input.as_str() }
             ),
             CONTEXT_MAXIMUM_INDEX => {
                 if self.capacity > 0 {
-                    format!("最大 ({})", format_context_tokens(self.capacity))
+                    format!(
+                        "{} ({})",
+                        t(lang, "最大", "Max"),
+                        format_context_tokens(self.capacity)
+                    )
                 } else {
-                    "最大 (模型默认)".into()
+                    t(lang, "最大 (模型默认)", "Max (model default)").into()
                 }
             }
             i => match CONTEXT_PRESETS.get(i).copied() {
                 Some(preset) => {
                     let base = format_context_tokens(preset);
                     if matches!(preset, 300_000 | 400_000) && self.capacity > preset {
-                        format!("{base} · 甜点")
+                        if is_en(lang) { format!("{base} · recommended") } else { format!("{base} · 甜点") }
                     } else {
                         base
                     }
@@ -198,29 +200,52 @@ impl ContextDraft {
         }
     }
 
-    /// 生成实时预览状态行与错误标记。
-    pub fn status_line(&self) -> (String, bool) {
+    /// 返回指定行号的展示文本。
+    #[allow(dead_code)]
+    pub fn option_label(&self, idx: usize) -> String {
+        self.option_label_styled(idx, crate::i18n::UiLang::Zh)
+    }
+
+    /// 按当前界面语言生成实时预览状态行与错误标记。
+    pub fn status_line_styled(&self, lang: crate::i18n::UiLang) -> (String, bool) {
+        use crate::i18n::{is_en, t};
         if let Some(err) = &self.error {
             return (err.clone(), true);
         }
         let Ok(limit) = self.selected_limit() else {
-            return ("请输入 token 数量，例如 300k、400k 或 350000".into(), false);
+            return (
+                t(
+                    lang,
+                    "请输入 token 数量，例如 300k、400k 或 350000",
+                    "Enter a token count, e.g. 300k, 400k, or 350000",
+                )
+                .into(),
+                false,
+            );
         };
         let eff = effective_context_tokens(limit, self.capacity);
         let eff_text = if eff > 0 {
             format_context_tokens(eff)
         } else {
-            "默认".into()
+            t(lang, "默认", "Default").into()
         };
         let cap_text = if self.capacity > 0 {
             format_context_tokens(self.capacity)
         } else {
-            "未知".into()
+            t(lang, "未知", "Unknown").into()
         };
-        (
-            format!("生效上下文: {eff_text} · 模型容量: {cap_text}"),
-            false,
-        )
+        let msg = if is_en(lang) {
+            format!("Effective: {eff_text} · Model max: {cap_text}")
+        } else {
+            format!("生效上下文: {eff_text} · 模型容量: {cap_text}")
+        };
+        (msg, false)
+    }
+
+    /// 生成实时预览状态行与错误标记。
+    #[allow(dead_code)]
+    pub fn status_line(&self) -> (String, bool) {
+        self.status_line_styled(crate::i18n::UiLang::Zh)
     }
 }
 
@@ -242,13 +267,23 @@ impl ModelConfigModalState {
         self.thinking_config_id.is_some() && !self.thinking_choices.is_empty()
     }
 
-    /// 返回弹窗标题。
-    pub fn title(&self) -> String {
+    /// 按当前界面语言返回弹窗标题。
+    pub fn title_styled(&self, lang: crate::i18n::UiLang) -> String {
         if self.has_thinking() {
-            format!("模型配置 · {}", self.model_label)
+            format!("{} · {}", crate::i18n::t(lang, "模型配置", "Model Config"), self.model_label)
         } else {
-            format!("上下文窗口 (/context) · {}", self.model_label)
+            format!(
+                "{} · {}",
+                crate::i18n::t(lang, "上下文窗口 (/context)", "Context Window (/context)"),
+                self.model_label
+            )
         }
+    }
+
+    /// 返回弹窗标题。
+    #[allow(dead_code)]
+    pub fn title(&self) -> String {
+        self.title_styled(crate::i18n::UiLang::Zh)
     }
 
     /// 返回当前选中的思考等级条目。
@@ -256,17 +291,26 @@ impl ModelConfigModalState {
         self.thinking_choices.get(self.thinking_index)
     }
 
-    /// 返回底部实时摘要行与错误状态。
-    pub fn status_line(&self) -> (String, bool) {
-        let (ctx_status, is_err) = self.context.status_line();
+    /// 按当前界面语言返回底部实时摘要行与错误状态。
+    pub fn status_line_styled(&self, lang: crate::i18n::UiLang) -> (String, bool) {
+        let (ctx_status, is_err) = self.context.status_line_styled(lang);
         if is_err {
             return (ctx_status, true);
         }
         if let Some(th) = self.selected_thinking() {
-            (format!("思考: {} · {ctx_status}", th.name), false)
+            (
+                format!("{}{} · {ctx_status}", crate::i18n::t(lang, "思考: ", "Effort: "), th.name),
+                false,
+            )
         } else {
             (ctx_status, false)
         }
+    }
+
+    /// 返回底部实时摘要行与错误状态。
+    #[allow(dead_code)]
+    pub fn status_line(&self) -> (String, bool) {
+        self.status_line_styled(crate::i18n::UiLang::Zh)
     }
 }
 
@@ -289,8 +333,16 @@ impl App {
 
     /// 处理 `/context [200k|300k|400k|500k|350000|max]` 命令。
     pub(super) fn handle_context_command(&mut self, arg: &str) {
+        let lang = self.tool_labels;
         let Some((config_id, _, capacity)) = self.current_context_option_info() else {
-            self.toast("当前后端不支持上下文窗口配置（仅内置内核 builtin 支持）", true);
+            self.toast(
+                crate::i18n::t(
+                    lang,
+                    "当前后端不支持上下文窗口配置（仅内置内核 builtin 支持）",
+                    "Context window configuration is only supported by the builtin kernel",
+                ),
+                true,
+            );
             return;
         };
         let trimmed = arg.trim();
@@ -306,9 +358,18 @@ impl App {
                 self.set_config_option(&config_id, &wire);
                 let eff = effective_context_tokens(limit, capacity);
                 let msg = match limit {
+                    Some(_) if crate::i18n::is_en(lang) => format!(
+                        "Context window set to {} (model capacity {})",
+                        format_context_tokens(eff),
+                        format_context_tokens(capacity)
+                    ),
                     Some(_) => format!(
                         "已设置上下文窗口：{}（模型容量 {}）",
                         format_context_tokens(eff),
+                        format_context_tokens(capacity)
+                    ),
+                    None if crate::i18n::is_en(lang) => format!(
+                        "Context window restored to model max ({})",
                         format_context_tokens(capacity)
                     ),
                     None => format!(
@@ -325,7 +386,14 @@ impl App {
     /// 打开 `/context` 单栏上下文窗口配置弹窗。
     pub(super) fn open_context_modal(&mut self) {
         let Some((config_id, current_limit, capacity)) = self.current_context_option_info() else {
-            self.toast("当前后端不支持上下文窗口配置（仅内置内核 builtin 支持）", true);
+            self.toast(
+                crate::i18n::t(
+                    self.tool_labels,
+                    "当前后端不支持上下文窗口配置（仅内置内核 builtin 支持）",
+                    "Context window configuration is only supported by the builtin kernel",
+                ),
+                true,
+            );
             return;
         };
         self.picker = None;
@@ -388,25 +456,30 @@ impl App {
             && opt.options.len() > 1
         {
             let selected = self.resolve_initial_thought_index(&opt);
+            let lang = self.tool_labels;
             let items: Vec<PickerItem> = opt
                 .options
                 .iter()
                 .map(|o| {
+                    let detail = if o.description.is_empty() {
+                        o.value.clone()
+                    } else {
+                        crate::i18n::localize_builtin_choice_desc(&o.description, lang)
+                    };
                     PickerItem::simple(
                         o.value.clone(),
                         o.name.clone(),
-                        if o.description.is_empty() {
-                            o.value.clone()
-                        } else {
-                            o.description.clone()
-                        },
+                        detail,
                         o.value == opt.current_value,
                     )
                 })
                 .collect();
             self.picker = Some(PickerState::new(
                 PickerKind::Effort,
-                format!("配置思考等级 · {model_label}"),
+                format!(
+                    "{} · {model_label}",
+                    crate::i18n::t(lang, "配置思考等级", "Configure Reasoning Effort")
+                ),
                 items,
                 selected,
             ));
@@ -525,19 +598,32 @@ impl App {
             ctx_wire.clone()
         };
 
+        let lang = self.tool_labels;
         let mut summary_parts = Vec::new();
         if let (Some(th_id), Some(th_choice)) = (
             modal.thinking_config_id.as_deref(),
             modal.selected_thinking(),
         ) {
             self.set_config_option(th_id, &th_choice.value);
-            summary_parts.push(format!("思考: {}", th_choice.name));
+            summary_parts.push(format!(
+                "{}{}",
+                crate::i18n::t(lang, "思考: ", "Effort: "),
+                th_choice.name
+            ));
         }
         self.set_config_option(&modal.context_config_id, &ctx_wire);
-        summary_parts.push(format!("上下文: {ctx_label}"));
+        summary_parts.push(format!(
+            "{}{ctx_label}",
+            crate::i18n::t(lang, "上下文: ", "Context: ")
+        ));
 
         self.toast(
-            format!("已配置 {} · {}", modal.model_label, summary_parts.join(" · ")),
+            format!(
+                "{}{} · {}",
+                crate::i18n::t(lang, "已配置 ", "Configured "),
+                modal.model_label,
+                summary_parts.join(" · ")
+            ),
             false,
         );
     }

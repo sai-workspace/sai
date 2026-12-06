@@ -4,11 +4,12 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::acp::{AcpCommand, SessionSummary};
 use crate::clipboard;
+use crate::i18n::{is_en, localize_builtin_choice_desc, t};
 use crate::theme;
 use crate::transcript::short_id;
 use crate::ui::overlay::{
-    PickerItem, PickerKind, PickerState, ResumeScope, format_relative_time, parse_timestamp_secs,
-    same_directory,
+    PickerItem, PickerKind, PickerState, ResumeScope, format_relative_time_styled,
+    parse_timestamp_secs, same_directory,
 };
 use crate::ui::rows::ToolLabelStyle;
 
@@ -128,7 +129,10 @@ impl App {
             }
             KeyCode::Char('n' | 'N') if picker.kind == PickerKind::YoloConfirm => {
                 self.dismiss_picker();
-                self.toast("已取消切换 YOLO 模式", false);
+                self.toast(
+                    t(self.tool_labels, "已取消切换 YOLO 模式", "Cancelled YOLO mode switch"),
+                    false,
+                );
                 return;
             }
             KeyCode::Backspace
@@ -230,19 +234,34 @@ impl App {
                 if item.active && has_local_followup_opts {
                     // 重新选中当前激活模型时直接弹出后续配置（避免部分外部后端对同模型跳过 ConfigUpdated）
                     self.pending_model_config_followup = None;
-                    self.toast(format!("当前模型：{}", item.label), false);
+                    let msg = if is_en(self.tool_labels) {
+                        format!("Current model: {}", item.label)
+                    } else {
+                        format!("当前模型：{}", item.label)
+                    };
+                    self.toast(msg, false);
                     self.open_post_model_config(&item.label);
                 } else {
                     self.pending_model_config_followup = Some(super::PendingModelFollowup {
                         target_model: item.id.clone(),
                         model_label: item.label.clone(),
                     });
-                    self.toast(format!("已切换模型：{}", item.label), false);
+                    let msg = if is_en(self.tool_labels) {
+                        format!("Model switched to: {}", item.label)
+                    } else {
+                        format!("已切换模型：{}", item.label)
+                    };
+                    self.toast(msg, false);
                 }
             }
             PickerKind::Effort => {
                 self.set_config_option("thought_level", &item.id);
-                self.toast(format!("已切换思考等级：{}", item.label), false);
+                let msg = if is_en(self.tool_labels) {
+                    format!("Reasoning effort set to: {}", item.label)
+                } else {
+                    format!("已切换思考等级：{}", item.label)
+                };
+                self.toast(msg, false);
             }
             PickerKind::Mode => {
                 self.request_mode_switch(&item.id);
@@ -251,7 +270,10 @@ impl App {
                 if item.id == "confirm_yolo" {
                     self.commit_mode_switch("yolo");
                 } else {
-                    self.toast("已取消切换 YOLO 模式", false);
+                    self.toast(
+                        t(self.tool_labels, "已取消切换 YOLO 模式", "Cancelled YOLO mode switch"),
+                        false,
+                    );
                 }
             }
             PickerKind::Resume => {
@@ -268,7 +290,16 @@ impl App {
             PickerKind::Theme => {
                 if let Some(label) = theme::set_by_id(&item.id) {
                     self.save_prefs();
-                    self.toast(format!("已切换主题：{label}"), false);
+                    let lang = self.tool_labels;
+                    let shown = theme::ThemePreset::parse(&item.id)
+                        .map(|p| p.label_styled(lang).to_string())
+                        .unwrap_or(label);
+                    let msg = if is_en(lang) {
+                        format!("Theme switched to: {shown}")
+                    } else {
+                        format!("已切换主题：{shown}")
+                    };
+                    self.toast(msg, false);
                 }
             }
             PickerKind::Status => match item.id.as_str() {
@@ -276,10 +307,18 @@ impl App {
                 "copy_id" => {
                     if let Some(sid) = self.transcript.session_id.clone() {
                         clipboard::copy_text(&sid);
-                        self.toast(format!("已复制会话 ID：{sid}"), false);
+                        let msg = if is_en(self.tool_labels) {
+                            format!("Copied session ID: {sid}")
+                        } else {
+                            format!("已复制会话 ID：{sid}")
+                        };
+                        self.toast(msg, false);
                     }
                 }
-                "model" => self.open_config_picker("model", "选择模型", PickerKind::Model),
+                "model" => {
+                    let title = t(self.tool_labels, "选择模型", "Select Model");
+                    self.open_config_picker("model", title, PickerKind::Model);
+                }
                 "context" => self.open_context_modal(),
                 _ => {}
             },
@@ -288,17 +327,22 @@ impl App {
                 "mode:steer" => self.set_queued_mode(QueuedMode::SendImmediately),
                 "send_next" => {
                     if !self.send_queued_head_immediately() {
-                        self.toast("当前待发队列为空", false);
+                        self.toast(t(self.tool_labels, "当前待发队列为空", "Queue is empty"), false);
                     }
                 }
                 "recall_last" => {
                     if !self.recall_last_queued_to_editor() {
-                        self.toast("当前待发队列为空", false);
+                        self.toast(t(self.tool_labels, "当前待发队列为空", "Queue is empty"), false);
                     }
                 }
                 "clear" => {
                     let cleared = self.clear_queued_messages();
-                    self.toast(format!("已清空 {cleared} 条待发队列消息"), false);
+                    let msg = if is_en(self.tool_labels) {
+                        format!("Cleared {cleared} queued message(s)")
+                    } else {
+                        format!("已清空 {cleared} 条待发队列消息")
+                    };
+                    self.toast(msg, false);
                 }
                 _ => {}
             },
@@ -315,7 +359,10 @@ impl App {
                     self.transcript
                         .apply_thought_display_all(crate::transcript::ThoughtDisplay::Expanded);
                     self.save_prefs();
-                    self.toast("思考展示已切换为展开全部", false);
+                    self.toast(
+                        t(self.tool_labels, "思考展示已切换为展开全部", "Thinking set to expanded"),
+                        false,
+                    );
                 }
                 _ => {}
             },
@@ -340,26 +387,33 @@ impl App {
 
 
     pub(super) fn open_config_picker(&mut self, config_id: &str, title: &str, kind: PickerKind) {
+        let lang = self.tool_labels;
         let Some(opt) = self
             .config_options
             .iter()
             .find(|c| c.id == config_id || c.category == config_id)
         else {
-            self.toast(format!("当前 ACP 后端未提供 {title} 选项"), true);
+            let msg = if is_en(lang) {
+                format!("Current ACP backend does not provide {title} options")
+            } else {
+                format!("当前 ACP 后端未提供 {title} 选项")
+            };
+            self.toast(msg, true);
             return;
         };
         let items: Vec<PickerItem> = opt
             .options
             .iter()
             .map(|o| {
+                let desc = if o.description.is_empty() {
+                    o.value.clone()
+                } else {
+                    localize_builtin_choice_desc(&o.description, lang)
+                };
                 PickerItem::simple(
                     o.value.clone(),
                     o.name.clone(),
-                    if o.description.is_empty() {
-                        o.value.clone()
-                    } else {
-                        o.description.clone()
-                    },
+                    desc,
                     o.value == opt.current_value,
                 )
             })
@@ -369,12 +423,14 @@ impl App {
     }
 
     pub(super) fn open_mode_picker(&mut self) {
+        let lang = self.tool_labels;
+        let title = t(lang, "切换执行模式", "Switch Execution Mode");
         if self
             .config_options
             .iter()
             .any(|c| c.id == "mode" || c.category == "mode")
         {
-            self.open_config_picker("mode", "切换执行模式", PickerKind::Mode);
+            self.open_config_picker("mode", title, PickerKind::Mode);
             return;
         }
         let items: Vec<PickerItem> = self
@@ -384,49 +440,57 @@ impl App {
                 PickerItem::simple(
                     m.id.clone(),
                     m.name.clone(),
-                    m.description.clone(),
+                    localize_builtin_choice_desc(&m.description, lang),
                     m.id == self.current_mode,
                 )
             })
             .collect();
         if items.is_empty() {
-            self.toast("当前 ACP 后端未提供模式列表", true);
+            self.toast(
+                t(lang, "当前 ACP 后端未提供模式列表", "Current backend provides no modes"),
+                true,
+            );
             return;
         }
         let selected = items.iter().position(|i| i.active).unwrap_or(0);
-        self.picker = Some(PickerState::new(
-            PickerKind::Mode,
-            "切换执行模式",
-            items,
-            selected,
-        ));
+        self.picker = Some(PickerState::new(PickerKind::Mode, title, items, selected));
     }
 
     /// 打开切入 YOLO 全自动模式的二次确认弹窗（默认光标落于取消项，防止连按回车误触）。
     pub(super) fn open_yolo_confirm_picker(&mut self) {
+        let lang = self.tool_labels;
         let items = vec![
             PickerItem::simple(
                 "cancel",
-                "取消，保持当前模式",
-                "继续在修改文件与执行命令前进行安全审批 (Esc / N)",
+                t(lang, "取消，保持当前模式", "Cancel, keep current mode"),
+                t(
+                    lang,
+                    "继续在修改文件与执行命令前进行安全审批 (Esc / N)",
+                    "Continue asking approval before edits and commands (Esc / N)",
+                ),
                 false,
             ),
             PickerItem::simple(
                 "confirm_yolo",
-                "确认进入 YOLO 全自动模式",
-                "免审批自动执行全部文件修改与 Shell 命令，并持久化该模式 (Y)",
+                t(lang, "确认进入 YOLO 全自动模式", "Confirm YOLO auto-approve mode"),
+                t(
+                    lang,
+                    "免审批自动执行全部文件修改与 Shell 命令，并持久化该模式 (Y)",
+                    "Auto-approve all file edits and shell commands; persisted (Y)",
+                ),
                 false,
             ),
         ];
         self.picker = Some(PickerState::new(
             PickerKind::YoloConfirm,
-            "二次确认 · 切换为 YOLO 模式",
+            t(lang, "二次确认 · 切换为 YOLO 模式", "Confirm · Switch to YOLO Mode"),
             items,
             0,
         ));
     }
 
     fn build_resume_items(&self) -> Vec<PickerItem> {
+        let lang = self.tool_labels;
         let cur = self.transcript.session_id.as_deref();
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::new();
@@ -435,11 +499,12 @@ impl App {
         for slot in self.parallel_sessions.values() {
             seen.insert(slot.session_id.clone());
             let st = slot.live_status();
-            let rel = format_relative_time(&slot.updated_at);
+            let rel = format_relative_time_styled(&slot.updated_at, lang);
+            let badge = st.badge_label_styled(lang);
             let meta = if rel.is_empty() {
-                format!("[{}]", st.badge_label())
+                format!("[{badge}]")
             } else {
-                format!("[{}] {rel}", st.badge_label())
+                format!("[{badge}] {rel}")
             };
             out.push(PickerItem {
                 id: slot.session_id.clone(),
@@ -451,7 +516,7 @@ impl App {
             });
         }
 
-        // 2. 合入历史会话列表，并为每条标注实时状态（运行中 / 待输入 / 已激活 / 未激活）
+        // 2. 合入历史会话列表，并为每条标注实时状态
         let mut sessions: Vec<&SessionSummary> = self.recent_sessions.iter().collect();
         sessions.sort_by(|a, b| {
             let ta = parse_timestamp_secs(&a.updated_at).unwrap_or(0);
@@ -463,16 +528,17 @@ impl App {
                 continue;
             }
             let title = if s.title.trim().is_empty() {
-                format!("未命名会话 #{}", short_id(&s.session_id))
+                crate::i18n::ui_copy::untitled_session_with_id(lang, &short_id(&s.session_id))
             } else {
                 s.title.clone()
             };
             let st = self.session_live_status_for(&s.session_id);
-            let rel = format_relative_time(&s.updated_at);
+            let rel = format_relative_time_styled(&s.updated_at, lang);
+            let badge = st.badge_label_styled(lang);
             let meta = if rel.is_empty() {
-                format!("[{}]", st.badge_label())
+                format!("[{badge}]")
             } else {
-                format!("[{}] {rel}", st.badge_label())
+                format!("[{badge}] {rel}")
             };
             out.push(PickerItem {
                 id: s.session_id.clone(),
@@ -521,7 +587,12 @@ impl App {
         } else {
             ResumeScope::All
         };
-        let mut picker = PickerState::new(PickerKind::Resume, "恢复历史会话", items, 0);
+        let mut picker = PickerState::new(
+            PickerKind::Resume,
+            t(self.tool_labels, "恢复历史会话", "Resume Session"),
+            items,
+            0,
+        );
         picker.scope = scope;
         picker.current_cwd = self.cwd.clone();
         if let Some(pos) = picker.filtered().iter().position(|(_, item)| item.active) {
@@ -531,11 +602,12 @@ impl App {
     }
 
     pub(super) fn open_theme_picker(&mut self) {
+        let lang = self.tool_labels;
         // 1. 每次打开时自动扫描自定义主题目录，保证新增/编辑的 JSON 即刻可见
         let custom_count = theme::reload_custom_themes();
         let cur_id = theme::current_theme_id();
         self.theme_preview_origin = Some((cur_id.clone(), theme::paint_bg()));
-        let list = theme::list_themes();
+        let list = theme::list_themes_styled(lang);
         let items: Vec<PickerItem> = list
             .into_iter()
             .map(|t| {
@@ -545,164 +617,20 @@ impl App {
             .collect();
         let selected = items.iter().position(|i| i.active).unwrap_or(0);
         let title = if custom_count > 0 {
-            format!("选择配色主题（含 {custom_count} 套自定义 · 上下实时预览）")
+            if is_en(lang) {
+                format!("Select Color Theme ({custom_count} custom · Live Preview)")
+            } else {
+                format!("选择配色主题（含 {custom_count} 套自定义 · 上下实时预览）")
+            }
         } else {
-            "选择配色主题（上下实时预览 · /theme export 导出自定义模板）".to_string()
+            t(
+                lang,
+                "选择配色主题（上下实时预览 · /theme export 导出自定义模板）",
+                "Select Color Theme (Live Preview · /theme export for template)",
+            )
+            .to_string()
         };
         self.picker = Some(PickerState::new(PickerKind::Theme, title, items, selected));
-    }
-
-    pub(super) fn open_status_picker(&mut self) {
-        use crate::transcript::format_short;
-        let used = self.transcript.context_used;
-        let win = self.transcript.context_window;
-        let pct = if win > 0 {
-            (used as f64 / win as f64) * 100.0
-        } else {
-            0.0
-        };
-        let denom = self.transcript.total_input + self.transcript.total_cached_read;
-        let hit = (self.transcript.total_cached_read * 100)
-            .checked_div(denom)
-            .unwrap_or(0);
-        let sid = self
-            .transcript
-            .session_id
-            .as_deref()
-            .unwrap_or("未连接")
-            .to_string();
-
-        let mut items = vec![
-            PickerItem::simple(
-                "compact",
-                "压缩上下文 (/compact)",
-                format!(
-                    "当前 {}/{} ({:.1}%) · 回车立即压缩释放上下文",
-                    format_short(used),
-                    format_short(win),
-                    pct
-                ),
-                true,
-            ),
-            PickerItem::simple(
-                "model",
-                format!("切换模型（当前 {}）", self.model_label()),
-                format!(
-                    "累计 输入 {} · 输出 {} · 缓存命中 {}%",
-                    format_short(self.transcript.total_input),
-                    format_short(self.transcript.total_output),
-                    hit
-                ),
-                false,
-            ),
-        ];
-        if let Some((_, limit, capacity)) = self.current_context_option_info() {
-            let eff = crate::kernel::context_budget::effective_context_tokens(limit, capacity);
-            let eff_s = crate::kernel::context_budget::format_context_tokens(eff);
-            let cap_s = crate::kernel::context_budget::format_context_tokens(capacity);
-            let detail = match limit {
-                Some(_) if eff < capacity => {
-                    format!("当前生效 {eff_s}（甜点覆盖 · 模型最大 {cap_s}）· 回车调整")
-                }
-                _ => format!("当前按模型最大容量 {cap_s} 生效 · 长上下文推荐 300k/400k"),
-            };
-            items.push(PickerItem::simple(
-                "context",
-                "配置上下文窗口 (/context)",
-                detail,
-                false,
-            ));
-        }
-        items.push(PickerItem::simple("copy_id", "复制完整会话 ID", sid, false));
-        self.picker = Some(PickerState::new(
-            PickerKind::Status,
-            "上下文与会话状态",
-            items,
-            0,
-        ));
-    }
-
-
-    /// 打开工具描述风格选择弹窗（中文标签 vs 语义英文动词）。
-    pub(super) fn open_tool_labels_picker(&mut self) {
-        let items = vec![
-            PickerItem::simple(
-                ToolLabelStyle::Zh.id(),
-                ToolLabelStyle::Zh.label(),
-                "执行 · 读取 · 编辑 · 搜索 · 探索",
-                self.tool_labels == ToolLabelStyle::Zh,
-            ),
-            PickerItem::simple(
-                ToolLabelStyle::Semantic.id(),
-                ToolLabelStyle::Semantic.label(),
-                "Ran / Running · Read / Reading · Edited · Explored",
-                self.tool_labels == ToolLabelStyle::Semantic,
-            ),
-        ];
-        let selected = items.iter().position(|i| i.active).unwrap_or(0);
-        self.picker = Some(PickerState::new(
-            PickerKind::ToolLabels,
-            "工具描述风格 (/tools)",
-            items,
-            selected,
-        ));
-    }
-
-    /// 打开思考块展示形态选择弹窗（单行收起 / 末尾 3 行预览 / 展开全部）。
-    pub(super) fn open_thought_picker(&mut self) {
-        let cur = self.transcript.default_thought_display;
-        let items = vec![
-            PickerItem::simple(
-                "compact",
-                "单行收起 (compact)",
-                "思考块默认折叠为单行摘要，点击可展开查看",
-                self.thought_compact || cur == crate::transcript::ThoughtDisplay::Collapsed,
-            ),
-            PickerItem::simple(
-                "preview",
-                "末尾 3 行预览 (preview·默认)",
-                "流式与完成后默认展示末尾 3 行思考，上方可步进展开",
-                !self.thought_compact && cur == crate::transcript::ThoughtDisplay::Preview,
-            ),
-            PickerItem::simple(
-                "expanded",
-                "展开全部 (expanded)",
-                "完整展示全部思考正文",
-                !self.thought_compact && cur == crate::transcript::ThoughtDisplay::Expanded,
-            ),
-        ];
-        let selected = items.iter().position(|i| i.active).unwrap_or(0);
-        self.picker = Some(PickerState::new(
-            PickerKind::ThoughtDisplay,
-            "思考展示形态 (/thought)",
-            items,
-            selected,
-        ));
-    }
-
-    /// 打开待办 Todos 展示形态选择弹窗（默认单行收起 vs 展开清单）。
-    pub(super) fn open_todos_picker(&mut self) {
-        let items = vec![
-            PickerItem::simple(
-                "compact",
-                "单行收起 (compact·默认)",
-                "时间线与底部停靠待办条默认收为单行摘要，右侧边栏始终保持多行清单",
-                self.todos_compact,
-            ),
-            PickerItem::simple(
-                "expand",
-                "展开清单 (expand)",
-                "时间线与底部停靠待办条默认展开步骤列表与实时进度",
-                !self.todos_compact,
-            ),
-        ];
-        let selected = items.iter().position(|i| i.active).unwrap_or(0);
-        self.picker = Some(PickerState::new(
-            PickerKind::TodosDisplay,
-            "待办 Todos 展示形态 (/todos)",
-            items,
-            selected,
-        ));
     }
 
     /// 打开用户消息跳转弹窗（列出当前会话全部用户消息并支持搜索定位）。
@@ -714,7 +642,10 @@ impl App {
             .filter(|(_, text)| !text.is_empty())
             .collect();
         if prompts.is_empty() {
-            self.toast("当前会话暂无用户消息", false);
+            self.toast(
+                t(self.tool_labels, "当前会话暂无用户消息", "No user messages in current session"),
+                false,
+            );
             return;
         }
         // 标记当前视口顶部附近对应的用户消息为活跃项

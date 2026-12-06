@@ -44,6 +44,7 @@ pub(super) struct InputBoxStatus<'a> {
     pub queued_count: usize,
     pub queued_head_preview: Option<&'a str>,
     pub busy: bool,
+    pub lang: crate::i18n::UiLang,
 }
 
 /// 计算输入框顶部图片缩略图条所需额外内部行数（3 行缩略图 + 1 行分隔空行；空间不足时自动折叠为 0）。
@@ -126,15 +127,20 @@ pub(super) fn draw_input_box(
         .border_style(border_style);
 
     // 先确定右标题及其占宽，再按剩余宽度计算左标题预算，杜绝中窄屏左右标题重叠
+    let lang = status.lang;
     let right_title: Option<(String, Style)> = if !status.pending_images.is_empty() {
-        let badge = if strip_h > 0 && area.width >= 52 {
-            format!(" 已附 {} 张图片 · 左键查看/右键移除 ", status.pending_images.len())
-        } else {
-            format!(" 已附 {} 张图片 ", status.pending_images.len())
-        };
+        let badge = crate::i18n::ui_copy::input_images_title(
+            lang,
+            status.pending_images.len(),
+            strip_h > 0 && area.width >= 52,
+        );
         Some((badge, theme::md_image()))
     } else if status.queued_count > 1 && area.width >= 58 {
-        Some((" Ctrl+S 立即插话 · ↑ 撤回 ".to_string(), theme::dim()))
+        Some((
+            crate::i18n::t(lang, " Ctrl+S 立即插话 · ↑ 撤回 ", " Ctrl+S Steer · ↑ Recall ")
+                .to_string(),
+            theme::dim(),
+        ))
     } else {
         None
     };
@@ -144,11 +150,12 @@ pub(super) fn draw_input_box(
 
     let mut left_title_w: u16 = 0;
     if overflowing {
-        let label = if status.queued_count > 0 {
-            format!(" 第 {}/{total_lines} 行 · 队列 {} 条 ", cur_row + 1, status.queued_count)
-        } else {
-            format!(" 第 {}/{total_lines} 行 ", cur_row + 1)
-        };
+        let label = crate::i18n::ui_copy::input_lines_title(
+            lang,
+            cur_row + 1,
+            total_lines,
+            status.queued_count,
+        );
         left_title_w = u16::try_from(label.width()).unwrap_or(0);
         block = block.title_top(Line::styled(label, theme::dim()).left_aligned());
     } else if status.queued_count > 0 {
@@ -165,11 +172,11 @@ pub(super) fn draw_input_box(
         } else {
             String::new()
         };
-        let label = format!(" 待发 {} 条{head} ", status.queued_count);
+        let label = crate::i18n::ui_copy::input_queued_title(lang, status.queued_count, &head);
         left_title_w = u16::try_from(label.width()).unwrap_or(0);
         block = block.title_top(Line::styled(label, theme::accent()).left_aligned());
     } else if is_steer_busy {
-        let label = " ▸ 即时插话 ";
+        let label = crate::i18n::t(lang, " ▸ 即时插话 ", " ▸ Steer ");
         left_title_w = u16::try_from(label.width()).unwrap_or(0);
         block = block.title_top(Line::styled(label, theme::warn()).left_aligned());
     }
@@ -279,22 +286,13 @@ pub(super) fn draw_input_box(
     );
 
     if editor.is_empty() {
-        let placeholder = if is_home {
-            "/ 命令 · # Skill · @ 文件 · Ctrl+V 贴图 · 拖拽图片直传"
-        } else if status.queued_count > 1 {
-            "继续输入加入队尾 · /queue 管理待发队列"
-        } else if status.queued_count == 1 {
-            "队列中有 1 条待发 · ↑ 撤回编辑 · Ctrl+S 立即插话"
-        } else if status.busy {
-            match status.queued_mode {
-                QueuedMode::SendImmediately => {
-                    "即时插话：Enter 直接并发发送 · /queue queue 切回排队"
-                }
-                QueuedMode::Queue => "生成中：Enter 加入待发队列 · Ctrl+S 立即插话",
-            }
-        } else {
-            "/ 命令 · # Skill · @ 文件 · Shift+Enter 换行 · Ctrl+O 展开细节"
-        };
+        let placeholder = crate::i18n::ui_copy::input_placeholder(
+            lang,
+            is_home,
+            status.queued_count,
+            status.busy,
+            status.queued_mode == QueuedMode::SendImmediately,
+        );
         frame.render_widget(
             Paragraph::new(Line::styled(
                 linebreak::clip(placeholder, text_area.width),

@@ -77,6 +77,29 @@ impl ThemePreset {
     }
 
     /// 返回面向界面展示的中文说明标签。
+    /// 按当前界面语言返回内置主题的展示名称。
+    pub fn label_styled(self, lang: crate::i18n::UiLang) -> &'static str {
+        if !crate::i18n::is_en(lang) {
+            return self.label();
+        }
+        match self {
+            Self::MiyuLavender => "Miyu Lavender (Morandi · Default)",
+            Self::MiyuNight => "Miyu Night (Tokyo Night Dark)",
+            Self::CatppuccinMocha => "Catppuccin Mocha (Soft Warm Dark)",
+            Self::RosePine => "Rosé Pine (Moonlit Rose)",
+            Self::KanagawaWave => "Kanagawa Wave (Ukiyo-e Ink)",
+            Self::Nord => "Nord (Arctic Slate)",
+            Self::EverforestDark => "Everforest Dark (Warm Forest)",
+            Self::GruvboxDark => "Gruvbox Dark (Retro Warm)",
+            Self::Dracula => "Dracula (Neon Violet)",
+            Self::MiyuForest => "Miyu Forest (MD3 Sage Dark)",
+            Self::CatppuccinLatte => "Catppuccin Latte (Soft Light)",
+            Self::MiyuDay => "Miyu Day (Crisp Light)",
+            Self::MiyuPaper => "Miyu Paper (Warm Paper Light)",
+            Self::Terminal => "Terminal (Transparent)",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::MiyuLavender => "Miyu Lavender (莫兰迪紫蓝·默认)",
@@ -96,13 +119,22 @@ impl ThemePreset {
         }
     }
 
-    /// 返回该内置主题的简短分类标记。
-    pub fn category_tag(self) -> &'static str {
-        match self {
-            Self::Terminal => "透明",
-            Self::CatppuccinLatte | Self::MiyuDay | Self::MiyuPaper => "浅色",
-            _ => "深色",
+    /// 按当前界面语言返回该内置主题的简短分类标记。
+    pub fn category_tag_styled(self, lang: crate::i18n::UiLang) -> &'static str {
+        match (crate::i18n::is_en(lang), self) {
+            (false, Self::Terminal) => "透明",
+            (false, Self::CatppuccinLatte | Self::MiyuDay | Self::MiyuPaper) => "浅色",
+            (false, _) => "深色",
+            (true, Self::Terminal) => "Transparent",
+            (true, Self::CatppuccinLatte | Self::MiyuDay | Self::MiyuPaper) => "Light",
+            (true, _) => "Dark",
         }
+    }
+
+    /// 返回该内置主题的简短分类标记。
+    #[allow(dead_code)]
+    pub fn category_tag(self) -> &'static str {
+        self.category_tag_styled(crate::i18n::UiLang::Zh)
     }
 
     /// 判断内置主题是否属于深色基底（用于 MD3 自定义种子派生）。

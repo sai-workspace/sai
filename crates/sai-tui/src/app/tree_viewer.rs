@@ -30,11 +30,18 @@ impl TreeFilterMode {
     pub const ALL: [Self; 3] = [Self::Dialogue, Self::UsersOnly, Self::All];
 
     /// 返回面向顶栏芯片展示的简短中文名称。
+    #[allow(dead_code)]
     pub const fn label(self) -> &'static str {
+        self.label_styled(crate::i18n::UiLang::Zh)
+    }
+
+    /// 按当前界面语言返回分支树过滤模式名称。
+    pub const fn label_styled(self, lang: crate::i18n::UiLang) -> &'static str {
+        use crate::i18n::t;
         match self {
-            Self::Dialogue => "对话主干",
-            Self::UsersOnly => "仅用户",
-            Self::All => "全部节点",
+            Self::Dialogue => t(lang, "对话主干", "Dialogue"),
+            Self::UsersOnly => t(lang, "仅用户", "Users"),
+            Self::All => t(lang, "全部节点", "All"),
         }
     }
 
@@ -428,9 +435,13 @@ impl App {
     /// 返回:
     /// - 恒返回 `true`（由前端命令层完成派发）
     pub(super) fn handle_tree_command(&mut self, arg: &str) -> bool {
+        let lang = self.tool_labels;
         let trimmed = arg.trim();
         let Some(sid) = self.transcript.session_id.clone() else {
-            self.toast("当前尚未建立会话，无法打开分支树", true);
+            self.toast(
+                crate::i18n::t(lang, "当前尚未建立会话，无法打开分支树", "No active session; cannot open branch tree"),
+                true,
+            );
             return true;
         };
         let is_builtin = if self.active_backend_id == 0 {
@@ -439,14 +450,28 @@ impl App {
             matches!(self.active_client(), Some(BackendHandle::Builtin(_)))
         };
         if !is_builtin {
-            self.toast("当前后端不支持会话分支树交互跳转，请切换至内置内核", true);
+            self.toast(
+                crate::i18n::t(
+                    lang,
+                    "当前后端不支持会话分支树交互跳转，请切换至内置内核",
+                    "Session branch tree is only supported by the builtin kernel",
+                ),
+                true,
+            );
             return true;
         }
         if let Some(client) = self.active_client() {
             if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("ui") {
                 client.send(AcpCommand::InspectSessionTree { session_id: sid });
             } else if self.busy {
-                self.toast("当前回合正在执行，请先停止或等待结束后再切换分支", true);
+                self.toast(
+                    crate::i18n::t(
+                        lang,
+                        "当前回合正在执行，请先停止或等待结束后再切换分支",
+                        "Turn in progress; stop or wait before switching branches",
+                    ),
+                    true,
+                );
             } else {
                 client.send(AcpCommand::NavigateSessionTree {
                     session_id: sid,
@@ -454,7 +479,10 @@ impl App {
                 });
             }
         } else {
-            self.toast("当前未连接内置内核，无法查看会话分支树", true);
+            self.toast(
+                crate::i18n::t(lang, "当前未连接内置内核，无法查看会话分支树", "Builtin kernel not connected; cannot inspect tree"),
+                true,
+            );
         }
         true
     }
@@ -469,7 +497,10 @@ impl App {
         self.knowledge_manager = None;
         if let Some(existing) = &mut self.tree_viewer {
             existing.refresh_snapshot(snapshot);
-            self.toast("已刷新会话分支树", false);
+            self.toast(
+                crate::i18n::t(self.tool_labels, "已刷新会话分支树", "Refreshed session branch tree"),
+                false,
+            );
         } else {
             self.tree_viewer = Some(TreeViewerState::new(snapshot));
         }
@@ -488,7 +519,14 @@ impl App {
     /// 将当前高亮选中的树节点派发给内核执行原地分支跳转。
     pub(super) fn jump_to_selected_tree_node(&mut self) {
         if self.busy {
-            self.toast("当前回合正在执行，请先停止或等待结束后再切换分支", true);
+            self.toast(
+                crate::i18n::t(
+                    self.tool_labels,
+                    "当前回合正在执行，请先停止或等待结束后再切换分支",
+                    "Turn in progress; stop or wait before switching branches",
+                ),
+                true,
+            );
             return;
         }
         let Some((target_id, is_active)) = self
@@ -501,7 +539,10 @@ impl App {
         };
         if is_active {
             self.tree_viewer = None;
-            self.toast("已处于该分支节点", false);
+            self.toast(
+                crate::i18n::t(self.tool_labels, "已处于该分支节点", "Already on this branch node"),
+                false,
+            );
             return;
         }
         let Some(sid) = self.transcript.session_id.clone() else {

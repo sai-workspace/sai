@@ -152,7 +152,12 @@ impl App {
                     if !text.is_empty() {
                         let count = text.chars().count();
                         clipboard::copy_text(&text);
-                        self.toast(format!("已复制选中内容 ({count} 字符)"), false);
+                        let msg = if crate::i18n::is_en(self.tool_labels) {
+                            format!("Copied selection ({count} chars)")
+                        } else {
+                            format!("已复制选中内容 ({count} 字符)")
+                        };
+                        self.toast(msg, false);
                         return;
                     }
                 }
@@ -161,7 +166,14 @@ impl App {
                 } else if !self.editor.is_empty() || !self.pending_images.is_empty() {
                     self.editor.clear();
                     self.pending_images.clear();
-                    self.toast("已清空输入框（再按一次 Ctrl+C 退出）", false);
+                    self.toast(
+                        crate::i18n::t(
+                            self.tool_labels,
+                            "已清空输入框（再按一次 Ctrl+C 退出）",
+                            "Input cleared (press Ctrl+C again to quit)",
+                        ),
+                        false,
+                    );
                     self.last_ctrl_c = Some(Instant::now());
                 } else if self
                     .last_ctrl_c
@@ -170,7 +182,10 @@ impl App {
                     self.should_quit = true;
                 } else {
                     self.last_ctrl_c = Some(Instant::now());
-                    self.toast("再按一次 Ctrl+C 退出", false);
+                    self.toast(
+                        crate::i18n::t(self.tool_labels, "再按一次 Ctrl+C 退出", "Press Ctrl+C again to quit"),
+                        false,
+                    );
                 }
                 return;
             }
@@ -186,27 +201,19 @@ impl App {
             }
             (KeyCode::Char('b'), KeyModifiers::CONTROL) => {
                 self.windows_paste.reset();
-                self.show_sidebar = !self.show_sidebar;
-                self.save_prefs();
-                self.toast(
-                    if self.show_sidebar {
-                        "已开启右侧边栏"
-                    } else {
-                        "已隐藏右侧边栏"
-                    },
-                    false,
-                );
+                self.toggle_sidebar();
                 return;
             }
             (KeyCode::Char('o'), KeyModifiers::CONTROL) => {
                 self.windows_paste.reset();
                 self.all_expanded = !self.all_expanded;
                 self.transcript.toggle_all_details(self.all_expanded);
+                let lang = self.tool_labels;
                 self.toast(
                     if self.all_expanded {
-                        "已展开全部思考与工具详情"
+                        crate::i18n::t(lang, "已展开全部思考与工具详情", "Expanded all thinking & tool details")
                     } else {
-                        "已折叠全部思考与工具详情"
+                        crate::i18n::t(lang, "已折叠全部思考与工具详情", "Collapsed all thinking & tool details")
                     },
                     false,
                 );
@@ -220,7 +227,10 @@ impl App {
                 if !expanded.trim().is_empty() || !self.pending_images.is_empty() {
                     self.submit_message(expanded, true);
                 } else if !self.send_queued_head_immediately() {
-                    self.toast("输入框与待发队列均为空", false);
+                    self.toast(
+                        crate::i18n::t(self.tool_labels, "输入框与待发队列均为空", "Input and queue are both empty"),
+                        false,
+                    );
                 }
                 return;
             }

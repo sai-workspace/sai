@@ -12,7 +12,7 @@ use crate::kernel::jev::JevConfig;
 use crate::kernel::jev::config::{JEV_DEFAULT_MODEL, JEV_OFFICIAL_ENDPOINT};
 
 use super::App;
-use super::jev_config_fields::mask_api_key_for_preview;
+use super::jev_config_fields::mask_api_key_for_preview_styled;
 pub use super::jev_config_fields::{JevFieldKind, JevSettingField};
 
 /// 单个 Jev 字段的内联编辑表单状态。
@@ -114,43 +114,82 @@ impl JevConfigPanelState {
         ))
     }
 
-    /// 构造右侧详情区 Markdown 预览文档（含当前字段说明、生效策略与脱敏 `models.json -> jev` 片段）。
-    pub fn build_preview_markdown(&self, selected: Option<JevSettingField>) -> String {
+    /// 按当前界面语言构造右侧详情区 Markdown 预览文档（含当前字段说明、生效策略与脱敏 `models.json -> jev` 片段）。
+    pub fn build_preview_markdown_styled(
+        &self,
+        selected: Option<JevSettingField>,
+        lang: crate::i18n::UiLang,
+    ) -> String {
+        let en = crate::i18n::is_en(lang);
         let info = self.config.connection_info();
         let key_status = if info.has_api_key {
-            "已就绪"
+            if en { "Ready" } else { "已就绪" }
+        } else if en {
+            "Unset (set apiKey or TYPESAFE_API_KEY)"
         } else {
             "未配置（请填 apiKey 或设置 TYPESAFE_API_KEY）"
         };
         let mut md = String::new();
         if let Some(field) = selected {
-            md.push_str(&format!(
-                "### {} (`{}`)\n\n{}\n\n- 当前展示值：`{}`\n",
-                field.label(),
-                field.json_path(),
-                field.description(),
-                field.short_value(&self.config)
-            ));
+            if en {
+                md.push_str(&format!(
+                    "### {} (`{}`)\n\n{}\n\n- Current Value: `{}`\n",
+                    field.label_styled(lang),
+                    field.json_path(),
+                    field.description_styled(lang),
+                    field.short_value_styled(&self.config, lang)
+                ));
+            } else {
+                md.push_str(&format!(
+                    "### {} (`{}`)\n\n{}\n\n- 当前展示值：`{}`\n",
+                    field.label(),
+                    field.json_path(),
+                    field.description(),
+                    field.short_value(&self.config)
+                ));
+            }
             if field == JevSettingField::Endpoint {
-                md.push_str(&format!(
-                    "- 规范化生效地址：`{}`（默认 `{}`）\n",
-                    info.endpoint, JEV_OFFICIAL_ENDPOINT
-                ));
+                if en {
+                    md.push_str(&format!(
+                        "- Effective Endpoint: `{}` (default `{}`)\n",
+                        info.endpoint, JEV_OFFICIAL_ENDPOINT
+                    ));
+                } else {
+                    md.push_str(&format!(
+                        "- 规范化生效地址：`{}`（默认 `{}`）\n",
+                        info.endpoint, JEV_OFFICIAL_ENDPOINT
+                    ));
+                }
             } else if field == JevSettingField::Model {
-                md.push_str(&format!(
-                    "- 生效模型：`{}`（默认 `{}`）\n",
-                    info.model, JEV_DEFAULT_MODEL
-                ));
+                if en {
+                    md.push_str(&format!(
+                        "- Effective Model: `{}` (default `{}`)\n",
+                        info.model, JEV_DEFAULT_MODEL
+                    ));
+                } else {
+                    md.push_str(&format!(
+                        "- 生效模型：`{}`（默认 `{}`）\n",
+                        info.model, JEV_DEFAULT_MODEL
+                    ));
+                }
             } else if field == JevSettingField::AuditPolicy {
-                md.push_str(&format!(
-                    "\n#### 当前生效审核策略\n\n> {}\n",
-                    self.config.audit.effective_policy()
-                ));
+                if en {
+                    md.push_str(&format!(
+                        "\n#### Active Audit Policy\n\n> {}\n",
+                        self.config.audit.effective_policy()
+                    ));
+                } else {
+                    md.push_str(&format!(
+                        "\n#### 当前生效审核策略\n\n> {}\n",
+                        self.config.audit.effective_policy()
+                    ));
+                }
             }
             md.push('\n');
         }
 
-        let masked_key = mask_api_key_for_preview(self.config.api_key.as_deref());
+        let masked_key = mask_api_key_for_preview_styled(self.config.api_key.as_deref(), en);
+        let default_policy_tag = if en { "(built-in default policy)" } else { "(内置安全默认策略)" };
         let preview_json = json!({
             "endpoint": self.config.endpoint.as_deref().unwrap_or(JEV_OFFICIAL_ENDPOINT),
             "apiKey": masked_key,
@@ -169,14 +208,22 @@ impl JevConfigPanelState {
                 "minimumProbability": self.config.audit.minimum_probability,
                 "minimumConfidence": self.config.audit.minimum_confidence,
                 "timeoutSeconds": self.config.audit.timeout_seconds,
-                "policy": self.config.audit.policy.as_deref().unwrap_or("(内置安全默认策略)"),
+                "policy": self.config.audit.policy.as_deref().unwrap_or(default_policy_tag),
             }
         });
-        md.push_str(&format!(
-            "### 连接摘要\n\n- 凭据状态：{key_status}\n- 生效端点：`{}`\n\n### 当前 `jev` 配置预览（密钥已脱敏）\n\n```json\n{}\n```",
-            info.endpoint,
-            serde_json::to_string_pretty(&preview_json).unwrap_or_default()
-        ));
+        if en {
+            md.push_str(&format!(
+                "### Connection Summary\n\n- Credentials: {key_status}\n- Active Endpoint: `{}`\n\n### Current `jev` Config Preview (redacted)\n\n```json\n{}\n```",
+                info.endpoint,
+                serde_json::to_string_pretty(&preview_json).unwrap_or_default()
+            ));
+        } else {
+            md.push_str(&format!(
+                "### 连接摘要\n\n- 凭据状态：{key_status}\n- 生效端点：`{}`\n\n### 当前 `jev` 配置预览（密钥已脱敏）\n\n```json\n{}\n```",
+                info.endpoint,
+                serde_json::to_string_pretty(&preview_json).unwrap_or_default()
+            ));
+        }
         md
     }
 

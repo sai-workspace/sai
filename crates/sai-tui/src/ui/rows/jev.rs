@@ -144,7 +144,7 @@ pub(super) fn build_jev_tool(
         for (line_idx, range) in ranges.into_iter().enumerate() {
             let seg: String = cells[range].concat();
             let mut spans = vec![Span::styled("  ", theme::faint())];
-            spans.extend(style_jev_detail_segment(&seg, line_idx == 0));
+            spans.extend(style_jev_detail_segment(&seg, line_idx == 0, tool_labels));
             out.push(RenderRow {
                 entry_id,
                 spans,
@@ -162,10 +162,15 @@ pub(super) fn build_jev_tool(
 }
 
 /// 为展开态明细行按语义前缀赋予克制高亮（不堆叠色块）。
-fn style_jev_detail_segment(text: &str, is_first_line: bool) -> Vec<Span<'static>> {
+fn style_jev_detail_segment(
+    text: &str,
+    is_first_line: bool,
+    lang: ToolLabelStyle,
+) -> Vec<Span<'static>> {
     if !is_first_line {
         return vec![Span::styled(text.to_string(), theme::dim())];
     }
+    let en = crate::i18n::is_en(lang);
     let trimmed = text.trim_start();
     if let Some(rest) = trimmed.strip_prefix("裁决: ") {
         let val_style = if rest.contains("放行") {
@@ -175,15 +180,24 @@ fn style_jev_detail_segment(text: &str, is_first_line: bool) -> Vec<Span<'static
         } else {
             theme::warn()
         };
+        let shown_rest = if en {
+            rest.replace("自动放行", "Auto-allow")
+                .replace("自动拦截", "Auto-block")
+                .replace("放行", "Allow")
+                .replace("拦截", "Block")
+                .replace("转人工审批", "Escalate to human")
+        } else {
+            rest.to_string()
+        };
         return vec![
-            Span::styled("裁决: ", theme::faint()),
-            Span::styled(rest.to_string(), val_style),
+            Span::styled(if en { "Verdict: " } else { "裁决: " }, theme::faint()),
+            Span::styled(shown_rest, val_style),
         ];
     }
-    for (tag, label) in [
-        ("[工具] ", "[工具] "),
-        ("[技能] ", "[技能] "),
-        ("[记忆] ", "[记忆] "),
+    for (tag, en_label) in [
+        ("[工具] ", "[Tool] "),
+        ("[技能] ", "[Skill] "),
+        ("[记忆] ", "[Memory] "),
     ] {
         if let Some(rest) = trimmed.strip_prefix(tag) {
             let indent_len = text.len().saturating_sub(trimmed.len());
@@ -191,7 +205,10 @@ fn style_jev_detail_segment(text: &str, is_first_line: bool) -> Vec<Span<'static
             if indent_len > 0 {
                 spans.push(Span::raw(text[..indent_len].to_string()));
             }
-            spans.push(Span::styled(label.to_string(), theme::accent()));
+            spans.push(Span::styled(
+                if en { en_label } else { tag }.to_string(),
+                theme::accent(),
+            ));
             if let Some((item_name, score)) = rest.rsplit_once("  p=") {
                 spans.push(Span::styled(item_name.to_string(), theme::text()));
                 spans.push(Span::styled(format!("  p={score}"), theme::good()));

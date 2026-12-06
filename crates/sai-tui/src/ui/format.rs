@@ -32,31 +32,46 @@ pub fn parse_timestamp_secs(raw: &str) -> Option<i64> {
     None
 }
 
-/// 将会话更新时间格式化为人类友好的相对/短时间（如 `刚刚`、`5分钟前`、`今天 14:20`、`昨天 09:15`、`11-20`）。
+/// 将会话更新时间格式化为人类友好的相对/短时间（默认中文风格）。
 pub fn format_relative_time(raw: &str) -> String {
+    format_relative_time_styled(raw, crate::ui::rows::ToolLabelStyle::Zh)
+}
+
+/// 按当前界面语言将会话更新时间格式化为人类友好的相对/短时间。
+///
+/// 参数:
+/// - `raw`: 原始时间戳字符串
+/// - `style`: 当前界面语言风格
+///
+/// 返回:
+/// - 对应语言的相对时间字符串（如中文 `刚刚`/`5分钟前`/`今天 14:20`，英文 `just now`/`5m ago`/`Today 14:20`）
+pub fn format_relative_time_styled(raw: &str, style: crate::ui::rows::ToolLabelStyle) -> String {
+    let is_en = style == crate::ui::rows::ToolLabelStyle::Semantic;
     let Some(ts) = parse_timestamp_secs(raw) else {
         let trimmed = raw.trim();
         return if trimmed.is_empty() {
-            "未知时间".to_string()
+            if is_en { "Unknown" } else { "未知时间" }.to_string()
         } else {
             linebreak::clip(trimmed, 16)
         };
     };
     let now = Local::now();
     let Some(dt) = Local.timestamp_opt(ts, 0).single() else {
-        return "未知时间".to_string();
+        return if is_en { "Unknown" } else { "未知时间" }.to_string();
     };
     let diff = now.timestamp().saturating_sub(ts);
     if diff < 60 {
-        "刚刚".to_string()
+        if is_en { "just now" } else { "刚刚" }.to_string()
     } else if diff < 3600 {
-        format!("{}分钟前", diff / 60)
+        let m = diff / 60;
+        if is_en { format!("{m}m ago") } else { format!("{m}分钟前") }
     } else if diff < 6 * 3600 {
-        format!("{}小时前", diff / 3600)
+        let h = diff / 3600;
+        if is_en { format!("{h}h ago") } else { format!("{h}小时前") }
     } else if dt.date_naive() == now.date_naive() {
-        dt.format("今天 %H:%M").to_string()
+        dt.format(if is_en { "Today %H:%M" } else { "今天 %H:%M" }).to_string()
     } else if now.date_naive().signed_duration_since(dt.date_naive()).num_days() == 1 {
-        dt.format("昨天 %H:%M").to_string()
+        dt.format(if is_en { "Yesterday %H:%M" } else { "昨天 %H:%M" }).to_string()
     } else if dt.year() == now.year() {
         dt.format("%m-%d %H:%M").to_string()
     } else {
@@ -65,6 +80,7 @@ pub fn format_relative_time(raw: &str) -> String {
 }
 
 /// 紧凑版相对时间（专供右侧边栏窄列展示，默认中文风格）。
+#[allow(dead_code)]
 pub fn format_compact_time(raw: &str) -> String {
     format_compact_time_styled(raw, crate::ui::rows::ToolLabelStyle::Zh)
 }

@@ -2,6 +2,7 @@
 
 pub mod activity;
 mod connect_modal;
+mod connect_modal_models;
 mod elicitation;
 mod elicitation_layout;
 mod footer;
@@ -25,6 +26,7 @@ mod interaction_tests;
 pub mod overlay;
 mod overlay_drawers;
 pub mod overlay_hits;
+mod overlay_resume;
 mod permission_drawer;
 pub mod prompt_viewer;
 mod prompt_viewer_doc;
@@ -97,7 +99,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     // 0. `/system-prompt` 全屏离屏阅读器：独占整帧画布渲染，完全隔离首页、对话区与侧栏
     if let Some(viewer) = view.prompt_viewer {
         let (pv_hits, cursor_pos, image_placements) =
-            prompt_viewer::draw(frame, full, viewer, view.hover, view.toast);
+            prompt_viewer::draw(frame, full, viewer, view.hover, view.toast, view.tool_labels);
         let clamped_cursor = cursor_pos.filter(|&(cx, cy)| {
             cx >= full.x && cx < full.right() && cy >= full.y && cy < full.bottom()
         });
@@ -121,7 +123,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     // 0.1 `/skills`、`/memory` 与 `/jev` 全屏离屏交互管理视图：独占整帧画布渲染
     if let Some(mgr) = view.knowledge_manager {
         let (km_hits, cursor_pos, image_placements) =
-            knowledge_manager::draw(frame, full, mgr, view.hover, view.toast);
+            knowledge_manager::draw(frame, full, mgr, view.hover, view.toast, view.tool_labels);
         let clamped_cursor = cursor_pos.filter(|&(cx, cy)| {
             cx >= full.x && cx < full.right() && cy >= full.y && cy < full.bottom()
         });
@@ -145,7 +147,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     // 0.2 `/tree` 全屏离屏交互分支树视图：独占整帧画布渲染
     if let Some(tree) = view.tree_viewer {
         let (tv_hits, cursor_pos, image_placements) =
-            tree_viewer::draw(frame, full, tree, view.hover, view.toast);
+            tree_viewer::draw(frame, full, tree, view.hover, view.toast, view.tool_labels);
         let clamped_cursor = cursor_pos.filter(|&(cx, cy)| {
             cx >= full.x && cx < full.right() && cy >= full.y && cy < full.bottom()
         });
@@ -228,7 +230,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
             input_text_width(content_w),
         )
     } else if let Some(el) = view.elicitation {
-        let drawer_h = elicitation::drawer_height(el, content_w, main_area.height)
+        let drawer_h = elicitation::drawer_height(el, content_w, main_area.height, view.tool_labels)
             .min(main_area.height.saturating_sub(1).max(1));
         let y = footer_y.saturating_sub(drawer_h);
         (
@@ -501,11 +503,18 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
             sel,
             view.permission_detail_scroll,
             view.hover,
+            view.tool_labels,
         );
         InputBoxLayout::default()
     } else if let Some(el) = view.elicitation {
-        let (el_hits, el_cursor) =
-            elicitation::draw_elicitation_drawer(frame, box_area, el, view.hover, mask.allow_cursor);
+        let (el_hits, el_cursor) = elicitation::draw_elicitation_drawer(
+            frame,
+            box_area,
+            el,
+            view.hover,
+            mask.allow_cursor,
+            view.tool_labels,
+        );
         overlay_hits.elicitation = el_hits;
         InputBoxLayout {
             cursor_pos: el_cursor,
@@ -525,6 +534,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
                 queued_count: view.queued_count,
                 queued_head_preview: view.queued_head_preview,
                 busy: view.busy,
+                lang: view.tool_labels,
             },
         )
     };
@@ -578,6 +588,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
             menu,
             view.completion_selected,
             view.hover,
+            view.tool_labels,
         );
     }
     modals::draw_blocking_modal(

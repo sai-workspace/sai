@@ -31,14 +31,21 @@ impl SessionLiveStatus {
     ///
     /// 返回:
     /// - 对应状态的简短标签文本
-    pub const fn badge_label(self) -> &'static str {
+    /// 按当前界面语言返回会话实时状态短徽标文案。
+    pub const fn badge_label_styled(self, lang: crate::i18n::UiLang) -> &'static str {
+        use crate::i18n::t;
         match self {
-            Self::WaitingInput => "待输入",
-            Self::Running => "运行中",
-            Self::ActiveIdle { unread_done: true } => "已完成",
-            Self::ActiveIdle { unread_done: false } => "已激活",
-            Self::Inactive => "未激活",
+            Self::WaitingInput => t(lang, "待输入", "Waiting"),
+            Self::Running => t(lang, "运行中", "Running"),
+            Self::ActiveIdle { unread_done: true } => t(lang, "已完成", "Done"),
+            Self::ActiveIdle { unread_done: false } => t(lang, "已激活", "Active"),
+            Self::Inactive => t(lang, "未激活", "Idle"),
         }
+    }
+
+    #[allow(dead_code)]
+    pub const fn badge_label(self) -> &'static str {
+        self.badge_label_styled(crate::i18n::UiLang::Zh)
     }
 
     /// 返回排序优先级（数值越小越靠前，确保待输入与运行中会话始终置顶可见）。

@@ -42,7 +42,11 @@ pub(super) struct BuiltElicitationBody {
 ///
 /// 返回:
 /// - 包含全部折行文本、选项行区间与焦点区间的 `BuiltElicitationBody`
-pub(super) fn build_body(state: &ElicitationState, inner_w: u16) -> BuiltElicitationBody {
+pub(super) fn build_body(
+    state: &ElicitationState,
+    inner_w: u16,
+    lang: crate::i18n::UiLang,
+) -> BuiltElicitationBody {
     let width = inner_w.max(6);
     let max_w = usize::from(width);
     let mut lines: Vec<Line<'static>> = Vec::new();
@@ -132,6 +136,7 @@ pub(super) fn build_body(state: &ElicitationState, inner_w: u16) -> BuiltElicita
                     ans.editing_text,
                     max_w,
                     opts.len(),
+                    lang,
                 );
                 if is_cur {
                     focus_start = span.line_start;
@@ -176,6 +181,7 @@ pub(super) fn build_body(state: &ElicitationState, inner_w: u16) -> BuiltElicita
                     ans.editing_text,
                     max_w,
                     opts.len(),
+                    lang,
                 );
                 if is_cur {
                     focus_start = span.line_start;
@@ -190,7 +196,12 @@ pub(super) fn build_body(state: &ElicitationState, inner_w: u16) -> BuiltElicita
         }
         ElicitationFieldKind::Boolean { .. } => {
             cursor_is_first_opt = ans.cursor_opt == 0;
-            for (idx, label) in ["是 (Yes)", "否 (No)"].iter().enumerate() {
+            let labels = if crate::i18n::is_en(lang) {
+                ["Yes", "No"]
+            } else {
+                ["是 (Yes)", "否 (No)"]
+            };
+            for (idx, label) in labels.iter().enumerate() {
                 let is_cur = ans.cursor_opt == idx;
                 let is_picked = (idx == 0) == ans.bool_val;
                 let mark = if is_picked { "●" } else { "○" };
@@ -464,15 +475,20 @@ fn push_wrapped_write_in(
     editing: bool,
     max_w: usize,
     opt_idx: usize,
+    lang: crate::i18n::UiLang,
 ) -> (OptionSpan, Option<(u16, usize)>) {
     let line_start = lines.len();
-    let prefix = " 自定义: ";
+    let prefix = crate::i18n::t(lang, " 自定义: ", " Custom: ");
     let prefix_w = prefix.width();
     let body_w = max_w.saturating_sub(prefix_w + 1).max(4);
     let indent = " ".repeat(prefix_w);
 
     if text.is_empty() && !editing {
-        let placeholder = "(按 i 或回车输入自定义回复)";
+        let placeholder = crate::i18n::t(
+            lang,
+            "(按 i 或回车输入自定义回复)",
+            "(Press i or Enter for custom reply)",
+        );
         if highlighted {
             let full = format!("{prefix}{placeholder}");
             let clipped = linebreak::clip(&full, max_w as u16);

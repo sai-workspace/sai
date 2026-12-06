@@ -20,19 +20,13 @@ fn format_toast_line(msg: &str, is_err: bool, max_w: u16) -> Line<'static> {
     Line::styled(linebreak::clip(&text, max_w), style)
 }
 
-fn build_bottom_button_span(hovered: bool, include_key: bool) -> (String, Style) {
+fn build_bottom_button_span(
+    lang: crate::i18n::UiLang,
+    hovered: bool,
+    include_key: bool,
+) -> (String, Style) {
     let transparent = theme::palette().surface == Color::Reset;
-    let label = if transparent {
-        if include_key {
-            "[ ↓ 回到底部 (End) ]".to_string()
-        } else {
-            "[ ↓ 回到底部 ]".to_string()
-        }
-    } else if include_key {
-        " ↓ 回到底部 (End) ".to_string()
-    } else {
-        " ↓ 回到底部 ".to_string()
-    };
+    let label = crate::i18n::ui_copy::jump_bottom_label(lang, transparent, include_key).to_string();
     let style = if hovered {
         theme::picked_bar()
     } else if transparent {
@@ -59,7 +53,9 @@ pub(super) fn draw_pulse_line(
     view: &ViewState<'_>,
     scrolled_up: bool,
 ) -> Rect {
+    let lang = view.tool_labels;
     if view.connecting {
+        let conn_label = crate::i18n::t(lang, "正在连接 ACP 服务…", "Connecting to ACP service…");
         let anim_frame = activity::frame_at(view.started_at.elapsed());
         if let Some((msg, true)) = view.toast {
             let max_toast_w = (area.width / 2).max(12).min(area.width);
@@ -69,7 +65,7 @@ pub(super) fn draw_pulse_line(
             if left_w > 0 {
                 frame.render_widget(
                     Paragraph::new(activity::render_status_line_clipped(
-                        "正在连接 ACP 服务…",
+                        conn_label,
                         "",
                         anim_frame,
                         Some(left_w),
@@ -86,7 +82,7 @@ pub(super) fn draw_pulse_line(
         } else {
             frame.render_widget(
                 Paragraph::new(activity::render_status_line_clipped(
-                    "正在连接 ACP 服务…",
+                    conn_label,
                     "",
                     anim_frame,
                     Some(area.width),
@@ -135,7 +131,7 @@ pub(super) fn draw_pulse_line(
 
         let btn_hovered = matches!(view.hover, HoverTarget::BottomButton);
         let (right_line, right_w, btn_hit) = if scrolled_up {
-            let (btn, btn_style) = build_bottom_button_span(btn_hovered, false);
+            let (btn, btn_style) = build_bottom_button_span(lang, btn_hovered, false);
             let btn_w = u16::try_from(btn.width()).unwrap_or(0).min(area.width);
             let hit = Rect::new(area.right().saturating_sub(btn_w), area.y, btn_w, 1);
             // 生成+上滚期间若触发 Toast，优先并排展示在按钮左侧；窄屏下优先保证按钮完整与热区对齐
@@ -160,7 +156,7 @@ pub(super) fn draw_pulse_line(
                     (Line::styled(btn, btn_style).right_aligned(), btn_w, hit)
                 }
             } else {
-                let esc = "Esc 中断 · ";
+                let esc = crate::i18n::t(lang, "Esc 中断 · ", "Esc Stop · ");
                 let combined_w = u16::try_from(esc.width() + btn.width()).unwrap_or(u16::MAX);
                 if combined_w <= area.width {
                     let line = Line::from(vec![
@@ -179,7 +175,7 @@ pub(super) fn draw_pulse_line(
             let rw = u16::try_from(line.width()).unwrap_or(0).min(area.width);
             (line, rw, Rect::default())
         } else {
-            let esc = "Esc 中断";
+            let esc = crate::i18n::t(lang, "Esc 中断", "Esc Stop");
             let rw = u16::try_from(esc.width()).unwrap_or(0).min(area.width);
             (Line::styled(esc, theme::faint()).right_aligned(), rw, Rect::default())
         };
@@ -206,6 +202,7 @@ pub(super) fn draw_pulse_line(
     let mut right_reserved = 0u16;
     if scrolled_up {
         let (label, style) = build_bottom_button_span(
+            lang,
             matches!(view.hover, HoverTarget::BottomButton),
             area.width >= 44,
         );
@@ -271,7 +268,7 @@ fn render_background_badge_line(
     };
     let elapsed = activity::format_elapsed(first.elapsed());
     let suffix = if count > 1 {
-        format!(" 等 · {elapsed}")
+        format!("{}{elapsed}", crate::i18n::t(tool_labels, " 等 · ", " etc. · "))
     } else {
         format!(" · {elapsed}")
     };

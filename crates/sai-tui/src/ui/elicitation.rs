@@ -24,9 +24,14 @@ use super::overlay_hits::{ElicitationHits, OverlayFooterAction, build_right_hint
 ///
 /// 返回:
 /// - 抽屉边框总高度（含上下边框）
-pub fn drawer_height(state: &ElicitationState, drawer_w: u16, max_h: u16) -> u16 {
+pub fn drawer_height(
+    state: &ElicitationState,
+    drawer_w: u16,
+    max_h: u16,
+    lang: crate::i18n::UiLang,
+) -> u16 {
     let inner_w = drawer_w.saturating_sub(2).max(6);
-    let built = build_body(state, inner_w);
+    let built = build_body(state, inner_w, lang);
     let tab_rows = usize::from(state.req.fields.len() > 1);
     let body_rows = built.lines.len().saturating_add(tab_rows).max(3);
     let max_allowed = ((u32::from(max_h) * 3) / 4)
@@ -56,6 +61,7 @@ pub fn draw_elicitation_drawer(
     state: &ElicitationState,
     hover: &HoverTarget,
     show_cursor: bool,
+    lang: crate::i18n::UiLang,
 ) -> (ElicitationHits, Option<(u16, u16)>) {
     let mut hits = ElicitationHits {
         area,
@@ -66,13 +72,17 @@ pub fn draw_elicitation_drawer(
 
     let field_count = state.req.fields.len();
     let title = if field_count > 1 {
-        format!(" ◇ 代理提问 ({}/{}) ", state.active_field + 1, field_count)
+        if crate::i18n::is_en(lang) {
+            format!(" ◇ Agent Question ({}/{}) ", state.active_field + 1, field_count)
+        } else {
+            format!(" ◇ 代理提问 ({}/{}) ", state.active_field + 1, field_count)
+        }
     } else {
-        " ◇ 代理提问 ".to_string()
+        crate::i18n::t(lang, " ◇ 代理提问 ", " ◇ Agent Question ").to_string()
     };
 
     let bottom_y = area.bottom().saturating_sub(1);
-    let (hint_line, footer_actions) = build_footer_hints(area, bottom_y, state, hover);
+    let (hint_line, footer_actions) = build_footer_hints(area, bottom_y, state, hover, lang);
     hits.footer_actions = footer_actions;
 
     let inner = Rect::new(
@@ -91,17 +101,17 @@ pub fn draw_elicitation_drawer(
     let has_tabs_candidate = field_count > 1 && state.req.mode != "url";
     let prelim_body_h = usize::from(inner.height.saturating_sub(u16::from(has_tabs_candidate)));
     let mut text_w = inner.width;
-    let mut built = build_body(state, text_w);
+    let mut built = build_body(state, text_w, lang);
     let has_scrollbar = prelim_body_h > 0 && built.lines.len() > prelim_body_h && inner.width >= 10;
     if has_scrollbar {
         text_w = inner.width.saturating_sub(1);
-        built = build_body(state, text_w);
+        built = build_body(state, text_w, lang);
     }
 
     // 2. 构造固定在顶部的多题切换页签行（按实际 text_w 计算热区，与滚动条严格对齐）
     let tab_area = Rect::new(inner.x, inner.y, text_w, 1);
     let (tab_line, raw_tabs) = if has_tabs_candidate {
-        build_tabs_line(state, tab_area)
+        build_tabs_line(state, tab_area, lang)
     } else {
         (None, Vec::new())
     };
@@ -132,7 +142,7 @@ pub fn draw_elicitation_drawer(
     hits.max_scroll = max_scroll;
 
     // 4. 绘制带溢出滚动提示的抽屉外框（窄屏宽度不足时自动省略右侧滚动提示防止覆盖左标题）
-    let scroll_hint = build_scroll_hint(scroll_off, max_scroll).filter(|h| {
+    let scroll_hint = build_scroll_hint(scroll_off, max_scroll, lang).filter(|h| {
         usize::from(area.width) >= title.width() + h.width() + 4
     });
     let block = make_drawer_block(title, scroll_hint, hint_line);
@@ -228,17 +238,19 @@ fn build_footer_hints(
     bottom_y: u16,
     state: &ElicitationState,
     hover: &HoverTarget,
+    lang: crate::i18n::UiLang,
 ) -> (Line<'static>, Vec<(Rect, OverlayFooterAction)>) {
+    use crate::i18n::t;
     let field_count = state.req.fields.len();
     if state.req.mode == "url" || field_count == 0 {
         let mut segs: Vec<(&str, Option<OverlayFooterAction>)> =
-            vec![("Enter 确认", Some(OverlayFooterAction::Confirm))];
+            vec![(t(lang, "Enter 确认", "Enter Confirm"), Some(OverlayFooterAction::Confirm))];
         if state.req.url.is_some() {
             segs.push((" · ", None));
-            segs.push(("O 打开链接", Some(OverlayFooterAction::OpenUrl)));
+            segs.push((t(lang, "O 打开链接", "O Open URL"), Some(OverlayFooterAction::OpenUrl)));
         }
         segs.push((" · ", None));
-        segs.push(("Esc 取消", Some(OverlayFooterAction::Close)));
+        segs.push((t(lang, "Esc 取消", "Esc Cancel"), Some(OverlayFooterAction::Close)));
         return build_right_hint_line(area, bottom_y, &segs, hover);
     }
     let active = state.active_field.min(field_count - 1);
@@ -246,24 +258,26 @@ fn build_footer_hints(
     let is_editing = state.answers[active].editing_text;
     let prefix = match (&field.kind, is_editing, field_count > 1) {
         (ElicitationFieldKind::Text { .. } | ElicitationFieldKind::Number { .. }, _, true) => {
-            "输入回答 · Tab 切题 · "
+            t(lang, "输入回答 · Tab 切题 · ", "Type answer · Tab Next · ")
         }
         (ElicitationFieldKind::Text { .. } | ElicitationFieldKind::Number { .. }, _, false) => {
-            "输入回答 · "
+            t(lang, "输入回答 · ", "Type answer · ")
         }
-        (_, true, _) => "输入自定义内容 · ",
-        (ElicitationFieldKind::MultiSelect { .. }, false, _) => "点击/Space 勾选 · ",
-        (_, false, true) => "点击/↑↓ 选择 · ←→ 切题 · ",
-        (_, false, false) => "点击/↑↓ 选择 · ",
+        (_, true, _) => t(lang, "输入自定义内容 · ", "Type custom answer · "),
+        (ElicitationFieldKind::MultiSelect { .. }, false, _) => {
+            t(lang, "点击/Space 勾选 · ", "Click/Space Toggle · ")
+        }
+        (_, false, true) => t(lang, "点击/↑↓ 选择 · ←→ 切题 · ", "Click/↑↓ Select · ←→ Switch · "),
+        (_, false, false) => t(lang, "点击/↑↓ 选择 · ", "Click/↑↓ Select · "),
     };
     build_right_hint_line(
         area,
         bottom_y,
         &[
             (prefix, None),
-            ("Enter 提交", Some(OverlayFooterAction::Confirm)),
+            (t(lang, "Enter 提交", "Enter Submit"), Some(OverlayFooterAction::Confirm)),
             (" · ", None),
-            ("Esc 取消", Some(OverlayFooterAction::Close)),
+            (t(lang, "Esc 取消", "Esc Cancel"), Some(OverlayFooterAction::Close)),
         ],
         hover,
     )
@@ -273,6 +287,7 @@ fn build_footer_hints(
 fn build_tabs_line(
     state: &ElicitationState,
     inner: Rect,
+    lang: crate::i18n::UiLang,
 ) -> (Option<Line<'static>>, Vec<(u16, u16, usize)>) {
     let p = theme::palette();
     let field_count = state.req.fields.len();
@@ -283,7 +298,11 @@ fn build_tabs_line(
     for i in 0..field_count {
         let done = state.is_field_answered(i);
         let mark = if done { "✓" } else { "·" };
-        let label = format!(" {mark} 问题{} ", i + 1);
+        let label = if crate::i18n::is_en(lang) {
+            format!(" {mark} Q{} ", i + 1)
+        } else {
+            format!(" {mark} 问题{} ", i + 1)
+        };
         let label_w = u16::try_from(label.width()).unwrap_or(0);
         if tab_x < inner.right() && label_w > 0 {
             let w = label_w.min(inner.right().saturating_sub(tab_x));
@@ -310,16 +329,23 @@ fn build_tabs_line(
 }
 
 /// 生成抽屉内容溢出时的顶部右侧滚动状态提示（无溢出返回 `None`）。
-fn build_scroll_hint(scroll_off: usize, max_scroll: usize) -> Option<String> {
+fn build_scroll_hint(
+    scroll_off: usize,
+    max_scroll: usize,
+    lang: crate::i18n::UiLang,
+) -> Option<String> {
     if max_scroll == 0 {
         return None;
     }
     let below = max_scroll.saturating_sub(scroll_off);
-    match (scroll_off > 0, below > 0) {
-        (true, true) => Some(format!(" ↑{scroll_off} · ↓{below} · 滚轮/PgUp/PgDn ")),
-        (false, true) => Some(format!(" ↓还有 {below} 行 · 滚轮/PgDn ")),
-        (true, false) => Some(format!(" ↑上方 {scroll_off} 行 · 滚轮/PgUp ")),
-        (false, false) => None,
+    match (crate::i18n::is_en(lang), scroll_off > 0, below > 0) {
+        (false, true, true) => Some(format!(" ↑{scroll_off} · ↓{below} · 滚轮/PgUp/PgDn ")),
+        (false, false, true) => Some(format!(" ↓还有 {below} 行 · 滚轮/PgDn ")),
+        (false, true, false) => Some(format!(" ↑上方 {scroll_off} 行 · 滚轮/PgUp ")),
+        (true, true, true) => Some(format!(" ↑{scroll_off} · ↓{below} · Wheel/PgUp/PgDn ")),
+        (true, false, true) => Some(format!(" ↓{below} more · Wheel/PgDn ")),
+        (true, true, false) => Some(format!(" ↑{scroll_off} above · Wheel/PgUp ")),
+        (_, false, false) => None,
     }
 }
 

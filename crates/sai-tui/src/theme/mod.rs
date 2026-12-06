@@ -235,22 +235,24 @@ pub fn export_current_theme(raw_name: &str) -> Result<PathBuf, String> {
     Ok(saved)
 }
 
-/// 返回全部可选主题列表（全部内置预设 + 已加载的用户自定义主题）。
-pub fn list_themes() -> Vec<ThemeDescriptor> {
+/// 按当前界面语言返回全部可选主题列表（内置预设 + 已加载用户自定义主题）。
+pub fn list_themes_styled(lang: crate::i18n::UiLang) -> Vec<ThemeDescriptor> {
+    let is_en = crate::i18n::is_en(lang);
     with_theme_read(|state| {
         let mut list = Vec::with_capacity(ThemePreset::ALL.len() + state.custom_themes.len());
         for &preset in ThemePreset::ALL {
             list.push(ThemeDescriptor {
                 id: preset.id().to_string(),
-                label: preset.label().to_string(),
-                detail: format!("{} · {}", preset.category_tag(), preset.id()),
+                label: preset.label_styled(lang).to_string(),
+                detail: format!("{} · {}", preset.category_tag_styled(lang), preset.id()),
             });
         }
         for custom in &state.custom_themes {
-            let mode_tag = if custom.transparent {
-                "自定义·透明"
-            } else {
-                "自定义"
+            let mode_tag = match (is_en, custom.transparent) {
+                (false, true) => "自定义·透明",
+                (false, false) => "自定义",
+                (true, true) => "Custom · Transparent",
+                (true, false) => "Custom",
             };
             list.push(ThemeDescriptor {
                 id: custom.id.clone(),
@@ -260,6 +262,12 @@ pub fn list_themes() -> Vec<ThemeDescriptor> {
         }
         list
     })
+}
+
+/// 返回全部可选主题列表（全部内置预设 + 已加载的用户自定义主题）。
+#[allow(dead_code)]
+pub fn list_themes() -> Vec<ThemeDescriptor> {
+    list_themes_styled(crate::i18n::UiLang::Zh)
 }
 
 /// 按主题 ID 查询用于选择器展示的 5 色代表色板。

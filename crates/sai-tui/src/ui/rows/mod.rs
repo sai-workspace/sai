@@ -297,6 +297,7 @@ pub fn build_body(
                     entry,
                     done_line.as_deref(),
                     width,
+                    tool_labels,
                     cache,
                     &mut rows,
                     &mut inline_images,
@@ -634,6 +635,7 @@ fn build_assistant(
     entry: &Entry,
     done_line: Option<&str>,
     width: u16,
+    tool_labels: ToolLabelStyle,
     cache: &mut MdCache,
     out: &mut Vec<RenderRow>,
     inline_images: &mut Vec<BodyImageBlock>,
@@ -683,10 +685,11 @@ fn build_assistant(
         if !entry.text.trim().is_empty() {
             out.push(blank_row(entry.id));
         }
+        let localized = crate::i18n::localize_done_line(meta, tool_labels);
         out.push(RenderRow {
             entry_id: entry.id,
             spans: vec![Span::styled(
-                linebreak::clip(meta, width),
+                linebreak::clip(&localized, width),
                 theme::faint(),
             )],
             links: Vec::new(),

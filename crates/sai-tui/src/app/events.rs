@@ -76,7 +76,12 @@ impl App {
                 if is_load {
                     self.transcript.collapse_completed_turns();
                     self.subagents.on_session_loaded(Some(&session_id));
-                    self.toast(format!("已恢复会话 #{}", short_id(&session_id)), false);
+                    let msg = if crate::i18n::is_en(self.tool_labels) {
+                        format!("Resumed session #{}", short_id(&session_id))
+                    } else {
+                        format!("已恢复会话 #{}", short_id(&session_id))
+                    };
+                    self.toast(msg, false);
                     self.auto_follow = true;
                     self.maybe_prompt_resume_paused_goal();
                 } else {
@@ -416,10 +421,12 @@ impl App {
                     )
                     && !self.busy
                 {
-                    let msg = if done.failed {
-                        format!("后台任务失败：{}", done.label)
-                    } else {
-                        format!("后台任务已完成：{}", done.label)
+                    let en = crate::i18n::is_en(self.tool_labels);
+                    let msg = match (done.failed, en) {
+                        (true, true) => format!("Background task failed: {}", done.label),
+                        (true, false) => format!("后台任务失败：{}", done.label),
+                        (false, true) => format!("Background task completed: {}", done.label),
+                        (false, false) => format!("后台任务已完成：{}", done.label),
                     };
                     self.toast(msg, done.failed);
                 }
@@ -496,10 +503,12 @@ impl App {
                     )
                     && !self.busy
                 {
-                    let msg = if done.failed {
-                        format!("后台任务失败：{}", done.label)
-                    } else {
-                        format!("后台任务已完成：{}", done.label)
+                    let en = crate::i18n::is_en(self.tool_labels);
+                    let msg = match (done.failed, en) {
+                        (true, true) => format!("Background task failed: {}", done.label),
+                        (true, false) => format!("后台任务失败：{}", done.label),
+                        (false, true) => format!("Background task completed: {}", done.label),
+                        (false, false) => format!("后台任务已完成：{}", done.label),
                     };
                     self.toast(msg, done.failed);
                 }
@@ -557,7 +566,14 @@ impl App {
         } else {
             self.completion_cache.invalidate();
         }
-        self.toast("已重载配置（models / prefs / themes）", false);
+        self.toast(
+            crate::i18n::t(
+                self.tool_labels,
+                "已重载配置（models / prefs / themes）",
+                "Reloaded config (models / prefs / themes)",
+            ),
+            false,
+        );
     }
 
     /// 将重新加载的 `UserPrefs` 应用到当前 TUI 宿主状态（不写回磁盘，便于单测独立验证）。

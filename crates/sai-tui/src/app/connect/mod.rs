@@ -124,14 +124,26 @@ impl ConnectModalState {
 
 /// 构造内置快捷预设与 `models.json` 已保存供应商合并列表。
 ///
+/// 参数:
+/// - `lang`: 当前界面语言
+///
 /// 返回:
 /// - 用于第 1 步列表展示的预设与已有配置集合
-pub fn build_connect_presets() -> Vec<ConnectPreset> {
+pub fn build_connect_presets(lang: crate::i18n::UiLang) -> Vec<ConnectPreset> {
+    let en = crate::i18n::is_en(lang);
     let mut list = vec![
         ConnectPreset {
-            label: "自定义 OpenAI 兼容 / 中转站".into(),
-            detail: "填入任意 Base URL 与 API Key，自动拉取并补全模型元信息".into(),
-            badge: "推荐".into(),
+            label: if en {
+                "Custom OpenAI-Compatible / Proxy".into()
+            } else {
+                "自定义 OpenAI 兼容 / 中转站".into()
+            },
+            detail: if en {
+                "Enter any Base URL & API Key to auto-fetch and enrich model metadata".into()
+            } else {
+                "填入任意 Base URL 与 API Key，自动拉取并补全模型元信息".into()
+            },
+            badge: if en { "Recommended".into() } else { "推荐".into() },
             provider_id: String::new(),
             base_url: String::new(),
             protocol: ProtocolChoice::Auto,
@@ -139,9 +151,13 @@ pub fn build_connect_presets() -> Vec<ConnectPreset> {
             is_existing: false,
         },
         ConnectPreset {
-            label: "OpenAI 官方".into(),
-            detail: "https://api.openai.com/v1 · Responses 协议".into(),
-            badge: "官方".into(),
+            label: if en { "OpenAI Official".into() } else { "OpenAI 官方".into() },
+            detail: if en {
+                "https://api.openai.com/v1 · Responses API".into()
+            } else {
+                "https://api.openai.com/v1 · Responses 协议".into()
+            },
+            badge: if en { "Official".into() } else { "官方".into() },
             provider_id: "openai".into(),
             base_url: "https://api.openai.com/v1".into(),
             protocol: ProtocolChoice::OpenAiResponses,
@@ -150,8 +166,12 @@ pub fn build_connect_presets() -> Vec<ConnectPreset> {
         },
         ConnectPreset {
             label: "Anthropic Claude".into(),
-            detail: "https://api.anthropic.com · Messages 协议（含思考与缓存）".into(),
-            badge: "官方".into(),
+            detail: if en {
+                "https://api.anthropic.com · Messages API (thinking & caching)".into()
+            } else {
+                "https://api.anthropic.com · Messages 协议（含思考与缓存）".into()
+            },
+            badge: if en { "Official".into() } else { "官方".into() },
             provider_id: "anthropic".into(),
             base_url: "https://api.anthropic.com".into(),
             protocol: ProtocolChoice::AnthropicMessages,
@@ -160,8 +180,12 @@ pub fn build_connect_presets() -> Vec<ConnectPreset> {
         },
         ConnectPreset {
             label: "Google Gemini".into(),
-            detail: "https://generativelanguage.googleapis.com · Gemini 原生协议".into(),
-            badge: "官方".into(),
+            detail: if en {
+                "https://generativelanguage.googleapis.com · Gemini Native API".into()
+            } else {
+                "https://generativelanguage.googleapis.com · Gemini 原生协议".into()
+            },
+            badge: if en { "Official".into() } else { "官方".into() },
             provider_id: "google".into(),
             base_url: "https://generativelanguage.googleapis.com".into(),
             protocol: ProtocolChoice::GoogleGenerativeAi,
@@ -171,7 +195,7 @@ pub fn build_connect_presets() -> Vec<ConnectPreset> {
         ConnectPreset {
             label: "DeepSeek".into(),
             detail: "https://api.deepseek.com/v1 · Chat Completions".into(),
-            badge: "官方".into(),
+            badge: if en { "Official".into() } else { "官方".into() },
             provider_id: "deepseek".into(),
             base_url: "https://api.deepseek.com/v1".into(),
             protocol: ProtocolChoice::OpenAiCompletions,
@@ -180,8 +204,12 @@ pub fn build_connect_presets() -> Vec<ConnectPreset> {
         },
         ConnectPreset {
             label: "OpenRouter".into(),
-            detail: "https://openrouter.ai/api/v1 · 聚合多模型与思考档位".into(),
-            badge: "聚合".into(),
+            detail: if en {
+                "https://openrouter.ai/api/v1 · Multi-model router & reasoning tiers".into()
+            } else {
+                "https://openrouter.ai/api/v1 · 聚合多模型与思考档位".into()
+            },
+            badge: if en { "Router".into() } else { "聚合".into() },
             provider_id: "openrouter".into(),
             base_url: "https://openrouter.ai/api/v1".into(),
             protocol: ProtocolChoice::OpenAiCompletions,
@@ -190,8 +218,12 @@ pub fn build_connect_presets() -> Vec<ConnectPreset> {
         },
         ConnectPreset {
             label: "OpenCode Go".into(),
-            detail: "https://opencode.ai/zen/go/v1 · 多协议自动路由（每会话自动带 x-opencode-session）".into(),
-            badge: "订阅".into(),
+            detail: if en {
+                "https://opencode.ai/zen/go/v1 · Multi-protocol auto routing".into()
+            } else {
+                "https://opencode.ai/zen/go/v1 · 多协议自动路由（每会话自动带 x-opencode-session）".into()
+            },
+            badge: if en { "Plan".into() } else { "订阅".into() },
             provider_id: "opencode-go".into(),
             base_url: "https://opencode.ai/zen/go/v1".into(),
             protocol: ProtocolChoice::Auto,
@@ -199,9 +231,17 @@ pub fn build_connect_presets() -> Vec<ConnectPreset> {
             is_existing: false,
         },
         ConnectPreset {
-            label: "本地推理 (Ollama / vLLM / llama.cpp)".into(),
-            detail: "http://127.0.0.1:11434/v1 · 无需 API Key".into(),
-            badge: "本地".into(),
+            label: if en {
+                "Local Inference (Ollama / vLLM / llama.cpp)".into()
+            } else {
+                "本地推理 (Ollama / vLLM / llama.cpp)".into()
+            },
+            detail: if en {
+                "http://127.0.0.1:11434/v1 · No API Key required".into()
+            } else {
+                "http://127.0.0.1:11434/v1 · 无需 API Key".into()
+            },
+            badge: if en { "Local".into() } else { "本地".into() },
             provider_id: "local".into(),
             base_url: "http://127.0.0.1:11434/v1".into(),
             protocol: ProtocolChoice::OpenAiCompletions,
@@ -216,9 +256,17 @@ pub fn build_connect_presets() -> Vec<ConnectPreset> {
             .map(ProtocolChoice::from_wire_api)
             .unwrap_or(ProtocolChoice::Auto);
         list.push(ConnectPreset {
-            label: format!("编辑已接入：{}", saved.id),
-            detail: format!("{} · {} 个模型", saved.base_url, saved.model_count),
-            badge: "已配置".into(),
+            label: if en {
+                format!("Edit configured: {}", saved.id)
+            } else {
+                format!("编辑已接入：{}", saved.id)
+            },
+            detail: if en {
+                format!("{} · {} models", saved.base_url, saved.model_count)
+            } else {
+                format!("{} · {} 个模型", saved.base_url, saved.model_count)
+            },
+            badge: if en { "Saved".into() } else { "已配置".into() },
             provider_id: saved.id,
             base_url: saved.base_url,
             protocol: proto,
@@ -287,7 +335,7 @@ impl App {
             return;
         }
 
-        let presets = build_connect_presets();
+        let presets = build_connect_presets(self.tool_labels);
         self.connect_modal = Some(ConnectModalState {
             step: ConnectStep::ChoosePreset {
                 presets,
@@ -336,6 +384,11 @@ impl App {
                         };
                     }
                     Err(err) => {
+                        let suffix = crate::i18n::t(
+                            self.tool_labels,
+                            "（可修改后重试，或按 Ctrl+M 手工指定模型 ID）",
+                            " (edit & retry, or press Ctrl+M to enter a model ID manually)",
+                        );
                         modal.step = ConnectStep::EditForm {
                             focused: 2,
                             provider_id,
@@ -343,9 +396,7 @@ impl App {
                             base_url,
                             api_key,
                             show_key: false,
-                            error: Some(format!(
-                                "{err}（可修改后重试，或按 Ctrl+M 手工指定模型 ID）"
-                            )),
+                            error: Some(format!("{err}{suffix}")),
                             manual_mode: false,
                             manual_model_id: String::new(),
                         };

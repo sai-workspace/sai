@@ -41,7 +41,9 @@ pub(super) fn draw_preview_pane(
     mgr: &KnowledgeManagerState,
     hover: &HoverTarget,
     hits: &mut KnowledgeManagerHits,
+    lang: crate::i18n::UiLang,
 ) -> Vec<ImagePlacement> {
+    use crate::i18n::t;
     if area.width < 10 || area.height < 4 {
         return Vec::new();
     }
@@ -74,10 +76,10 @@ pub(super) fn draw_preview_pane(
                     ])),
                     meta_row_1,
                 );
-                draw_skill_exposure_bar(frame, meta_row_2, item, hover, &mut hits.actions);
+                draw_skill_exposure_bar(frame, meta_row_2, item, hover, &mut hits.actions, lang);
             } else {
                 frame.render_widget(
-                    Paragraph::new(Line::styled("未选中技能", theme::dim())),
+                    Paragraph::new(Line::styled(t(lang, "未选中技能", "No skill selected"), theme::dim())),
                     meta_row_1,
                 );
             }
@@ -107,7 +109,10 @@ pub(super) fn draw_preview_pane(
                 );
             } else {
                 frame.render_widget(
-                    Paragraph::new(Line::styled("未选中跨会话记忆", theme::dim())),
+                    Paragraph::new(Line::styled(
+                        t(lang, "未选中跨会话记忆", "No memory selected"),
+                        theme::dim(),
+                    )),
                     meta_row_1,
                 );
             }
@@ -117,11 +122,11 @@ pub(super) fn draw_preview_pane(
                 frame.render_widget(
                     Paragraph::new(Line::from(vec![
                         Span::styled(
-                            field.label().to_string(),
+                            field.label_styled(lang).to_string(),
                             theme::text().add_modifier(Modifier::BOLD),
                         ),
                         Span::styled(format!("  [{}]  ", field.json_path()), theme::dim()),
-                        Span::styled(field.short_value(&mgr.jev.config), theme::accent()),
+                        Span::styled(field.short_value_styled(&mgr.jev.config, lang), theme::accent()),
                     ])),
                     meta_row_1,
                 );
@@ -132,10 +137,14 @@ pub(super) fn draw_preview_pane(
                     &mgr.jev.config,
                     hover,
                     &mut hits.actions,
+                    lang,
                 );
             } else {
                 frame.render_widget(
-                    Paragraph::new(Line::styled("未选中 Jev 配置项", theme::dim())),
+                    Paragraph::new(Line::styled(
+                        t(lang, "未选中 Jev 配置项", "No Jev setting selected"),
+                        theme::dim(),
+                    )),
                     meta_row_1,
                 );
             }
@@ -222,18 +231,20 @@ fn draw_skill_exposure_bar(
     item: &SkillRowItem,
     hover: &HoverTarget,
     actions: &mut Vec<(Rect, KnowledgeManagerAction)>,
+    lang: crate::i18n::UiLang,
 ) {
+    use crate::i18n::t;
     let mut spans: Vec<Span<'static>> = Vec::new();
     let mut cur_x = area.x;
-    let label = "暴露档: ";
+    let label = t(lang, "暴露档: ", "Exposure: ");
     spans.push(Span::styled(label, theme::dim()));
     cur_x = cur_x.saturating_add(UnicodeWidthStr::width(label) as u16);
 
     let choices = [
-        ("1 索引", SkillExposure::Index),
-        ("2 仅名", SkillExposure::NameOnly),
-        ("3 Jev路由", SkillExposure::JevRoute),
-        ("4 隐藏", SkillExposure::Hidden),
+        (t(lang, "1 索引", "1 Index"), SkillExposure::Index),
+        (t(lang, "2 仅名", "2 Name"), SkillExposure::NameOnly),
+        (t(lang, "3 Jev路由", "3 Jev"), SkillExposure::JevRoute),
+        (t(lang, "4 隐藏", "4 Hidden"), SkillExposure::Hidden),
     ];
     for (text, exp) in choices {
         let pill = format!("[{text}]");
@@ -250,7 +261,7 @@ fn draw_skill_exposure_bar(
     }
 
     if item.has_override {
-        let reset_pill = "[0 重置默认]";
+        let reset_pill = t(lang, "[0 重置默认]", "[0 Reset]");
         let w = UnicodeWidthStr::width(reset_pill) as u16;
         if cur_x.saturating_add(w) <= area.right() {
             let act = KnowledgeManagerAction::ResetSkillExposure;
@@ -279,7 +290,9 @@ pub(super) fn draw_memory_editor_pane(
     ed: &MemoryEditorState,
     hover: &HoverTarget,
     actions: &mut Vec<(Rect, KnowledgeManagerAction)>,
+    lang: crate::i18n::UiLang,
 ) -> Option<(u16, u16)> {
+    use crate::i18n::t;
     if area.width < 16 || area.height < 8 {
         return None;
     }
@@ -294,14 +307,14 @@ pub(super) fn draw_memory_editor_pane(
 
     // 1. 表单标题与保存/取消按钮
     let title_text = if ed.creating {
-        "新建跨会话记忆"
+        t(lang, "新建跨会话记忆", "New Memory")
     } else {
-        "编辑跨会话记忆"
+        t(lang, "编辑跨会话记忆", "Edit Memory")
     };
     let mut header_spans = vec![Span::styled(title_text, theme::accent_bold())];
     let btns = [
-        ("[保存 Ctrl+S]", KnowledgeManagerAction::SaveMemory),
-        ("[取消 Esc]", KnowledgeManagerAction::CancelEditor),
+        (t(lang, "[保存 Ctrl+S]", "[Save Ctrl+S]"), KnowledgeManagerAction::SaveMemory),
+        (t(lang, "[取消 Esc]", "[Cancel Esc]"), KnowledgeManagerAction::CancelEditor),
     ];
     let btns_w: u16 = btns
         .iter()
@@ -336,7 +349,7 @@ pub(super) fn draw_memory_editor_pane(
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(name_border)
-        .title(Span::styled(" 名称 (slug) ", name_border));
+        .title(Span::styled(t(lang, " 名称 (slug) ", " Name (slug) "), name_border));
     let name_inner = name_block.inner(name_box);
     frame.render_widget(name_block, name_box);
     frame.render_widget(
@@ -359,7 +372,11 @@ pub(super) fn draw_memory_editor_pane(
         .border_type(BorderType::Rounded)
         .border_style(body_border)
         .title(Span::styled(
-            " 正文 (Markdown · Tab 切字段 · Ctrl+S 保存) ",
+            t(
+                lang,
+                " 正文 (Markdown · Tab 切字段 · Ctrl+S 保存) ",
+                " Content (Markdown · Tab Field · Ctrl+S Save) ",
+            ),
             body_border,
         ));
     let body_inner = body_block.inner(body_box);

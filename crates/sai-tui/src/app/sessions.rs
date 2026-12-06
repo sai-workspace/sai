@@ -185,8 +185,14 @@ impl App {
         self.elicitation = slot.elicitation;
         self.current_goal = slot.current_goal;
         self.reset_transient_view_state();
-        let kind_label = if is_worker { "Worker" } else { "会话" };
-        self.toast(format!("已切换至{kind_label}：{title}"), false);
+        let en = crate::i18n::is_en(self.tool_labels);
+        let msg = match (is_worker, en) {
+            (true, true) => format!("Switched to Worker: {title}"),
+            (true, false) => format!("已切换至Worker：{title}"),
+            (false, true) => format!("Switched to session: {title}"),
+            (false, false) => format!("已切换至会话：{title}"),
+        };
+        self.toast(msg, false);
     }
 
     /// 重置前台视图临时交互状态（Markdown 缓存按 entry_id 索引，切换会话必须清空防冲突）。
@@ -333,10 +339,12 @@ impl App {
             let req_for_wechat = req.clone();
             slot.permission = Some((req, 0));
             slot.last_activity_at = Instant::now();
-            self.toast(
-                format!("后台会话「{title}」等待权限确认（点击右侧切换）"),
-                false,
-            );
+            let msg = if crate::i18n::is_en(self.tool_labels) {
+                format!("Background session \"{title}\" needs permission (click sidebar)")
+            } else {
+                format!("后台会话「{title}」等待权限确认（点击右侧切换）")
+            };
+            self.toast(msg, false);
             self.notify_wechat_permission_for_slot(
                 Some(&slot_key),
                 Some(&format!("后台会话「{title}」")),
@@ -367,16 +375,24 @@ impl App {
             slot.transcript.attach_pending_question(pending_record);
             slot.elicitation = Some(ElicitationState::new(req));
             slot.last_activity_at = Instant::now();
+            let en = crate::i18n::is_en(self.tool_labels);
             if let Some(w) = &mut slot.worker {
                 w.waiting_approval_since = Some(Instant::now());
                 w.approval_alerted = false;
-                w.current_action = Some("等待提问回复".into());
-                self.toast(format!("Worker [{title}] 等待提问回复，点击右侧栏处理"), false);
+                w.current_action = Some(if en { "Waiting for answer".into() } else { "等待提问回复".into() });
+                let msg = if en {
+                    format!("Worker [{title}] is waiting for input (click sidebar)")
+                } else {
+                    format!("Worker [{title}] 等待提问回复，点击右侧栏处理")
+                };
+                self.toast(msg, false);
             } else {
-                self.toast(
-                    format!("后台会话「{title}」等待提问回复（点击右侧切换）"),
-                    false,
-                );
+                let msg = if en {
+                    format!("Background session \"{title}\" is waiting for input (click sidebar)")
+                } else {
+                    format!("后台会话「{title}」等待提问回复（点击右侧切换）")
+                };
+                self.toast(msg, false);
             }
             return None;
         }
@@ -418,7 +434,12 @@ impl App {
                 self.dispatch_background_prompt(&sid, msg);
             }
         } else if !is_worker && !still_busy && stop_reason != "cancelled" {
-            self.toast(format!("后台会话「{title}」已完成回复"), false);
+            let msg = if crate::i18n::is_en(self.tool_labels) {
+                format!("Background session \"{title}\" finished replying")
+            } else {
+                format!("后台会话「{title}」已完成回复")
+            };
+            self.toast(msg, false);
         }
         self.dispatch_background_queued_prompts();
         true

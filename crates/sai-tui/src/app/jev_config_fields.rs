@@ -53,6 +53,26 @@ impl JevSettingField {
         Self::AuditPolicy,
     ];
 
+    /// 按当前界面语言返回所属分组标签（连接 / 路由 / 审计）。
+    pub fn group_label_styled(self, lang: crate::i18n::UiLang) -> &'static str {
+        use crate::i18n::t;
+        match self {
+            Self::Endpoint | Self::ApiKey | Self::Model => t(lang, "连接", "Conn"),
+            Self::RoutingEnabled
+            | Self::RoutingThreshold
+            | Self::RoutingMaxTools
+            | Self::RoutingMaxSkills
+            | Self::RoutingMaxMemories
+            | Self::RoutingTimeoutSeconds
+            | Self::RoutingContextChars => t(lang, "路由", "Route"),
+            Self::AuditEnabled
+            | Self::AuditMinProbability
+            | Self::AuditMinConfidence
+            | Self::AuditTimeoutSeconds
+            | Self::AuditPolicy => t(lang, "审计", "Audit"),
+        }
+    }
+
     /// 返回所属分组标签（连接 / 路由 / 审计）。
     pub const fn group_label(self) -> &'static str {
         match self {
@@ -69,6 +89,28 @@ impl JevSettingField {
             | Self::AuditMinConfidence
             | Self::AuditTimeoutSeconds
             | Self::AuditPolicy => "审计",
+        }
+    }
+
+    /// 按当前界面语言返回字段展示名。
+    pub fn label_styled(self, lang: crate::i18n::UiLang) -> &'static str {
+        use crate::i18n::t;
+        match self {
+            Self::Endpoint => t(lang, "端点地址", "Endpoint URL"),
+            Self::ApiKey => t(lang, "API 密钥", "API Key"),
+            Self::Model => t(lang, "Jev 模型", "Jev Model"),
+            Self::RoutingEnabled => t(lang, "语义路由开关", "Semantic Routing"),
+            Self::RoutingThreshold => t(lang, "路由命中阈值", "Routing Threshold"),
+            Self::RoutingMaxTools => t(lang, "单次最大工具数", "Max Tools / Turn"),
+            Self::RoutingMaxSkills => t(lang, "单次最大技能数", "Max Skills / Turn"),
+            Self::RoutingMaxMemories => t(lang, "单次最大记忆数", "Max Memories / Turn"),
+            Self::RoutingTimeoutSeconds => t(lang, "路由超时(秒)", "Routing Timeout (s)"),
+            Self::RoutingContextChars => t(lang, "参考对话字符数", "Context Chars"),
+            Self::AuditEnabled => t(lang, "权限审计开关", "Permission Audit"),
+            Self::AuditMinProbability => t(lang, "审计最低概率", "Audit Min Prob"),
+            Self::AuditMinConfidence => t(lang, "审计最低置信度", "Audit Min Conf"),
+            Self::AuditTimeoutSeconds => t(lang, "审计超时(秒)", "Audit Timeout (s)"),
+            Self::AuditPolicy => t(lang, "自定义审核策略", "Custom Audit Policy"),
         }
     }
 
@@ -133,6 +175,52 @@ impl JevSettingField {
         }
     }
 
+    /// 按当前界面语言返回字段说明与合法取值范围提示。
+    pub fn description_styled(self, lang: crate::i18n::UiLang) -> &'static str {
+        if !crate::i18n::is_en(lang) {
+            return self.description();
+        }
+        match self {
+            Self::Endpoint => {
+                "TypeSafe System One API endpoint (leave empty for official default; trailing /v1 auto-appends /systemone)"
+            }
+            Self::ApiKey => {
+                "Plain API key or $TYPESAFE_API_KEY env reference (empty falls back to TYPESAFE_API_KEY / TYPESAFE_KEY)"
+            }
+            Self::Model => "System One model name for semantic routing & permission audit (empty defaults to jev-latest)",
+            Self::RoutingEnabled => {
+                "Run Jev pre-selection before each user turn (tail <jev-preselect> keeps KV prefix intact) and lazily expose tools/memories"
+            }
+            Self::RoutingThreshold => {
+                "Minimum Noul probability to select a candidate tool/skill/memory, range [0.00, 1.00] (default 0.50)"
+            }
+            Self::RoutingMaxTools => "Max deferred tools unlocked per turn, range [0, 32] (default 6)",
+            Self::RoutingMaxSkills => "Max skills suggested per turn, range [0, 16] (default 3)",
+            Self::RoutingMaxMemories => "Max cross-session memories injected per turn, range [0, 16] (default 3)",
+            Self::RoutingTimeoutSeconds => {
+                "Hard timeout in seconds per routing check, range [1, 60] (silently degrades on timeout, default 15)"
+            }
+            Self::RoutingContextChars => {
+                "Max recent conversation chars sent to Jev, range [200, 16000] (default 2000)"
+            }
+            Self::AuditEnabled => {
+                "Run 3-state Choice audit on sensitive tool calls outside YOLO mode (uncertain/timeout fails closed to human)"
+            }
+            Self::AuditMinProbability => {
+                "Minimum choice probability for auto-allow/block, range [0.50, 1.00] (default 0.90)"
+            }
+            Self::AuditMinConfidence => {
+                "Minimum confidence for auto-allow/block, range [0.50, 1.00] (default 0.80)"
+            }
+            Self::AuditTimeoutSeconds => {
+                "Hard timeout in seconds per audit call, range [1, 30] (escalates to human on timeout, default 10)"
+            }
+            Self::AuditPolicy => {
+                "Custom host permission audit policy body (empty uses built-in safe default policy)"
+            }
+        }
+    }
+
     /// 返回字段说明与合法取值范围提示。
     pub const fn description(self) -> &'static str {
         match self {
@@ -176,26 +264,27 @@ impl JevSettingField {
         }
     }
 
-    /// 返回左侧列表右侧展示的紧凑脱敏值徽标。
-    pub fn short_value(self, cfg: &JevConfig) -> String {
+    /// 按当前界面语言返回左侧列表右侧展示的紧凑脱敏值徽标。
+    pub fn short_value_styled(self, cfg: &JevConfig, lang: crate::i18n::UiLang) -> String {
+        let en = crate::i18n::is_en(lang);
         match self {
             Self::Endpoint => cfg
                 .endpoint
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .map(|_| "自定义".to_string())
-                .unwrap_or_else(|| "官方默认".to_string()),
-            Self::ApiKey => format_api_key_badge(cfg),
+                .map(|_| if en { "Custom" } else { "自定义" }.to_string())
+                .unwrap_or_else(|| if en { "Default" } else { "官方默认" }.to_string()),
+            Self::ApiKey => format_api_key_badge_styled(cfg, en),
             Self::Model => cfg.resolved_model(),
-            Self::RoutingEnabled => on_off(cfg.routing.enabled).to_string(),
+            Self::RoutingEnabled => on_off_styled(cfg.routing.enabled, en).to_string(),
             Self::RoutingThreshold => format!("{:.2}", cfg.routing.threshold),
             Self::RoutingMaxTools => cfg.routing.max_tools.to_string(),
             Self::RoutingMaxSkills => cfg.routing.max_skills.to_string(),
             Self::RoutingMaxMemories => cfg.routing.max_memories.to_string(),
             Self::RoutingTimeoutSeconds => format!("{}s", cfg.routing.timeout_seconds),
             Self::RoutingContextChars => cfg.routing.context_chars.to_string(),
-            Self::AuditEnabled => on_off(cfg.audit.enabled).to_string(),
+            Self::AuditEnabled => on_off_styled(cfg.audit.enabled, en).to_string(),
             Self::AuditMinProbability => format!("{:.2}", cfg.audit.minimum_probability),
             Self::AuditMinConfidence => format!("{:.2}", cfg.audit.minimum_confidence),
             Self::AuditTimeoutSeconds => format!("{}s", cfg.audit.timeout_seconds),
@@ -205,9 +294,14 @@ impl JevSettingField {
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .map(|_| "已自定义".to_string())
-                .unwrap_or_else(|| "内置默认".to_string()),
+                .map(|_| if en { "Custom" } else { "已自定义" }.to_string())
+                .unwrap_or_else(|| if en { "Default" } else { "内置默认" }.to_string()),
         }
+    }
+
+    /// 返回左侧列表右侧展示的紧凑脱敏值徽标。
+    pub fn short_value(self, cfg: &JevConfig) -> String {
+        self.short_value_styled(cfg, crate::i18n::UiLang::Zh)
     }
 
     /// 返回进入内联编辑框时的初始编辑文本。
@@ -411,19 +505,25 @@ impl JevSettingField {
 }
 
 /// 生成供右侧 JSON 配置预览使用的脱敏密钥文案（绝不输出明文）。
-pub(super) fn mask_api_key_for_preview(raw: Option<&str>) -> String {
+pub(super) fn mask_api_key_for_preview_styled(raw: Option<&str>, en: bool) -> String {
     match raw.map(str::trim).filter(|s| !s.is_empty()) {
         Some(s) if s.starts_with('$') => s.to_string(),
         Some(s) => mask_secret(s),
+        None if en => "(from TYPESAFE_API_KEY / TYPESAFE_KEY)".to_string(),
         None => "(读取 TYPESAFE_API_KEY / TYPESAFE_KEY)".to_string(),
     }
 }
 
-fn on_off(v: bool) -> &'static str {
-    if v { "开启" } else { "关闭" }
+fn on_off_styled(v: bool, en: bool) -> &'static str {
+    match (v, en) {
+        (true, true) => "On",
+        (false, true) => "Off",
+        (true, false) => "开启",
+        (false, false) => "关闭",
+    }
 }
 
-fn format_api_key_badge(cfg: &JevConfig) -> String {
+fn format_api_key_badge_styled(cfg: &JevConfig, en: bool) -> String {
     if let Some(raw) = cfg
         .api_key
         .as_deref()
@@ -436,7 +536,9 @@ fn format_api_key_badge(cfg: &JevConfig) -> String {
         return mask_secret(raw);
     }
     if cfg.connection_info().has_api_key {
-        "环境变量✓".to_string()
+        if en { "Env✓" } else { "环境变量✓" }.to_string()
+    } else if en {
+        "Unset".to_string()
     } else {
         "未配置".to_string()
     }

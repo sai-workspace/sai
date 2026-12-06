@@ -418,7 +418,8 @@ impl App {
                                 .and_then(|s| s.req.url.clone())
                             {
                                 clipboard::open_target(&url);
-                                self.toast("已在浏览器打开确认链接", false);
+                                let msg = crate::i18n::t(self.tool_labels, "已在浏览器打开确认链接", "Opened verification URL in browser");
+                                self.toast(msg, false);
                             }
                         }
                         OverlayFooterAction::Close => {
@@ -454,7 +455,8 @@ impl App {
                         .and_then(|s| s.req.url.clone())
                 {
                     clipboard::open_target(&url);
-                    self.toast("已在浏览器打开确认链接", false);
+                    let msg = crate::i18n::t(self.tool_labels, "已在浏览器打开确认链接", "Opened verification URL in browser");
+                    self.toast(msg, false);
                     return Some(true);
                 }
                 cleared_drag

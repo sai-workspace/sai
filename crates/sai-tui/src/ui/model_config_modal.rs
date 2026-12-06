@@ -22,7 +22,9 @@ pub fn draw(
     area: Rect,
     modal: &ModelConfigModalState,
     hover: &HoverTarget,
+    lang: crate::i18n::UiLang,
 ) -> (ModelConfigHits, Option<(u16, u16)>) {
+    use crate::i18n::t;
     let two_col = modal.has_thinking();
     let max_w = area.width.max(1);
     let max_h = area.height.max(1);
@@ -58,7 +60,10 @@ pub fn draw(
     frame.render_widget(Clear, popup);
 
     let title_line = Line::from(vec![Span::styled(
-        format!(" {} ", linebreak::clip(&modal.title(), w.saturating_sub(6))),
+        format!(
+            " {} ",
+            linebreak::clip(&modal.title_styled(lang), w.saturating_sub(6))
+        ),
         theme::accent_bold(),
     )]);
     let bottom_y = popup.bottom().saturating_sub(1);
@@ -67,10 +72,10 @@ pub fn draw(
             popup,
             bottom_y,
             &[
-                ("←→/Tab 切列 · ↑↓ 选择 · ", None),
-                ("Enter 确认", Some(OverlayFooterAction::Confirm)),
+                (t(lang, "←→/Tab 切列 · ↑↓ 选择 · ", "←→/Tab Col · ↑↓ Select · "), None),
+                (t(lang, "Enter 确认", "Enter Confirm"), Some(OverlayFooterAction::Confirm)),
                 (" · ", None),
-                ("Esc 跳过", Some(OverlayFooterAction::Close)),
+                (t(lang, "Esc 跳过", "Esc Skip"), Some(OverlayFooterAction::Close)),
             ],
             hover,
         )
@@ -79,10 +84,10 @@ pub fn draw(
             popup,
             bottom_y,
             &[
-                ("↑↓ 选择 · 键入数值自定义 · ", None),
-                ("Enter 确认", Some(OverlayFooterAction::Confirm)),
+                (t(lang, "↑↓ 选择 · 键入数值自定义 · ", "↑↓ Select · Type custom · "), None),
+                (t(lang, "Enter 确认", "Enter Confirm"), Some(OverlayFooterAction::Confirm)),
                 (" · ", None),
-                ("Esc 关闭", Some(OverlayFooterAction::Close)),
+                (t(lang, "Esc 关闭", "Esc Close"), Some(OverlayFooterAction::Close)),
             ],
             hover,
         )
@@ -137,14 +142,14 @@ pub fn draw(
         let th_focused = modal.focused == ModelConfigColumn::Thinking;
         let ctx_focused = modal.focused == ModelConfigColumn::Context;
         let left_hdr = if th_focused {
-            Line::styled(" ▸ 思考等级", theme::accent_bold())
+            Line::styled(t(lang, " ▸ 思考等级", " ▸ Reasoning Effort"), theme::accent_bold())
         } else {
-            Line::styled("   思考等级", theme::dim())
+            Line::styled(t(lang, "   思考等级", "   Reasoning Effort"), theme::dim())
         };
         let right_hdr = if ctx_focused {
-            Line::styled(" ▸ 上下文窗口", theme::accent_bold())
+            Line::styled(t(lang, " ▸ 上下文窗口", " ▸ Context Window"), theme::accent_bold())
         } else {
-            Line::styled("   上下文窗口", theme::dim())
+            Line::styled(t(lang, "   上下文窗口", "   Context Window"), theme::dim())
         };
         frame.render_widget(
             Paragraph::new(left_hdr),
@@ -202,13 +207,18 @@ pub fn draw(
             Rect::new(right_x, body_y, right_w, body_h),
             modal,
             ctx_focused,
+            lang,
             &mut hits.context_items,
         )
     } else {
         hits.context_col = Rect::new(inner.x, body_y, inner.width, body_h);
         frame.render_widget(
             Paragraph::new(Line::styled(
-                " ▸ 上下文窗口甜点上限（长上下文推荐 300k / 400k）",
+                t(
+                    lang,
+                    " ▸ 上下文窗口甜点上限（长上下文推荐 300k / 400k）",
+                    " ▸ Context Window Cap (300k / 400k recommended)",
+                ),
                 theme::accent_bold(),
             )),
             Rect::new(inner.x, header_y, inner.width, 1),
@@ -218,12 +228,13 @@ pub fn draw(
             Rect::new(inner.x, body_y, inner.width, body_h),
             modal,
             true,
+            lang,
             &mut hits.context_items,
         )
     };
 
     // 底部实时预览 / 校验错误栏
-    let (status_text, is_err) = modal.status_line();
+    let (status_text, is_err) = modal.status_line_styled(lang);
     let status_style = if is_err { theme::error() } else { theme::dim() };
     let clipped = linebreak::clip(&status_text, inner.width.saturating_sub(2));
     frame.render_widget(
@@ -239,6 +250,7 @@ fn draw_context_column(
     area: Rect,
     modal: &ModelConfigModalState,
     focused: bool,
+    lang: crate::i18n::UiLang,
     out_hits: &mut Vec<(Rect, usize)>,
 ) -> Option<(u16, u16)> {
     let visible = usize::from(area.height);
@@ -261,13 +273,13 @@ fn draw_context_column(
         } else {
             "   "
         };
-        let raw_label = modal.context.option_label(idx);
+        let raw_label = modal.context.option_label_styled(idx, lang);
         let label = linebreak::clip(&raw_label, area.width.saturating_sub(4));
         let line = style_option_line(marker, &label, area.width, selected, focused);
         frame.render_widget(Paragraph::new(line), row_rect);
 
         if focused && selected && modal.context.is_custom_selected() && idx == CONTEXT_CUSTOM_INDEX {
-            let prefix_w = " ❯ 输入: ".width();
+            let prefix_w = crate::i18n::t(lang, " ❯ 输入: ", " ❯ Input: ").width();
             let input_w = modal.context.input.width();
             let cx = area
                 .x

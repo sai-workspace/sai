@@ -236,7 +236,7 @@ impl App {
 
                 match key.code {
                     KeyCode::Esc => {
-                        let presets = build_connect_presets();
+                        let presets = build_connect_presets(self.tool_labels);
                         modal.step = ConnectStep::ChoosePreset {
                             presets,
                             selected: 0,
@@ -313,7 +313,14 @@ impl App {
                         base_url: prev_url,
                         api_key: prev_key,
                         show_key: false,
-                        error: Some("已取消拉取，可修改参数后重新发起".into()),
+                        error: Some(
+                            crate::i18n::t(
+                                self.tool_labels,
+                                "已取消拉取，可修改参数后重新发起",
+                                "Fetch cancelled; edit parameters and retry",
+                            )
+                            .into(),
+                        ),
                         manual_mode: false,
                         manual_model_id: String::new(),
                     };

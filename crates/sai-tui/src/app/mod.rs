@@ -11,6 +11,7 @@ mod elicitation;
 mod events;
 pub mod goal;
 pub mod goal_files;
+mod goal_modal_state;
 mod jev_config_fields;
 pub mod jev_config_ui;
 #[cfg(test)]
@@ -25,10 +26,12 @@ mod local_commands;
 mod mode_commands;
 pub mod model_config;
 mod mouse;
+mod mouse_media;
 mod mouse_overlay;
 mod picker;
 mod picker_info;
 mod prefs;
+mod prefs_commands;
 pub mod prompt_viewer;
 #[cfg(test)]
 mod prompt_viewer_tests;
@@ -103,8 +106,6 @@ use crate::ui::overlay::PickerState;
 use crate::ui::rows::{MdCache, ToolLabelStyle};
 use crate::ui::{FrameHits, HoverTarget, TextSelection, ViewState};
 use crate::worker::worktree::WorktreeHandle;
-
-use local_commands::LOCAL_COMMANDS;
 
 #[derive(Debug, Clone)]
 pub struct PendingImage {
@@ -556,11 +557,12 @@ impl App {
             self.completion_dismissed_text = None;
         }
         let before = self.editor.text_before_cursor().to_string();
+        let cmds = crate::i18n::commands::local_commands(self.tool_labels);
         self.completion_cache.build_menu(
             &self.cwd,
             &full,
             &before,
-            LOCAL_COMMANDS,
+            cmds,
             &self.available_commands,
         )
     }
@@ -582,11 +584,11 @@ impl App {
     pub fn render(&mut self, frame: &mut ratatui::Frame) {
         if let Some(viewer) = &mut self.prompt_viewer {
             let text_w = crate::ui::prompt_viewer::compute_text_width(frame.area());
-            viewer.ensure_rendered(text_w);
+            viewer.ensure_rendered_styled(text_w, self.tool_labels);
         }
         if let Some(mgr) = &mut self.knowledge_manager {
             let text_w = crate::ui::knowledge_manager::compute_preview_text_width(frame.area());
-            mgr.ensure_preview_rendered(text_w);
+            mgr.ensure_preview_rendered_styled(text_w, self.tool_labels);
         }
         if let Some(tree) = &mut self.tree_viewer {
             let text_w = crate::ui::tree_viewer::compute_preview_text_width(frame.area());

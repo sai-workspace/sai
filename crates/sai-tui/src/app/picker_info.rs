@@ -1,95 +1,304 @@
-//! 信息类模态弹窗（微信控制面板、快捷键与命令帮助）构造逻辑。
+//! 信息与偏好类模态弹窗（微信控制面板、快捷键与命令帮助、会话状态、语言/工具风格、思考与待办展示形态）构造逻辑。
 
+use crate::i18n::{is_en, t};
 use crate::ui::overlay::{PickerItem, PickerKind, PickerState};
+use crate::ui::rows::ToolLabelStyle;
 
 use super::App;
 
 impl App {
     /// 打开微信接入控制弹窗（当前会话按需接入、启动默认策略、扫码登录二维码、注销凭证）。
     pub(super) fn open_wechat_picker(&mut self) {
+        let lang = self.tool_labels;
+        let en = is_en(lang);
         let state_label = self.wechat.state.label();
         let session_toggle_label = if self.wechat.enabled {
-            "当前会话断开微信守护"
+            t(lang, "当前会话断开微信守护", "Disconnect WeChat daemon for this session")
         } else {
-            "当前会话接入微信守护（异步连接或拉起）"
+            t(lang, "当前会话接入微信守护（异步连接或拉起）", "Connect WeChat daemon for this session")
         };
         let default_toggle_label = if self.wechat.persisted_enabled {
-            "启动默认自动接入：已开启（点击改为按需手动）"
+            t(
+                lang,
+                "启动默认自动接入：已开启（点击改为按需手动）",
+                "Auto-connect on startup: On (click to disable)",
+            )
         } else {
-            "启动默认自动接入：已关闭（点击改为启动自动接入）"
+            t(
+                lang,
+                "启动默认自动接入：已关闭（点击改为启动自动接入）",
+                "Auto-connect on startup: Off (click to enable)",
+            )
         };
         let items = vec![
             PickerItem::simple(
                 "session_toggle",
                 session_toggle_label,
-                format!("当前状态：{state_label}（未接入的会话不参与微信路由）"),
+                if en {
+                    format!("Status: {state_label} (disconnected sessions skip WeChat routing)")
+                } else {
+                    format!("当前状态：{state_label}（未接入的会话不参与微信路由）")
+                },
                 self.wechat.enabled,
             ),
             PickerItem::simple(
                 "default_toggle",
                 default_toggle_label,
-                "配置新启动 sai 是否自动接入；也可通过 --wechat / --no-wechat 按次覆盖",
+                t(
+                    lang,
+                    "配置新启动 sai 是否自动接入；也可通过 --wechat / --no-wechat 按次覆盖",
+                    "Auto-connect new sai launches; override with --wechat / --no-wechat",
+                ),
                 self.wechat.persisted_enabled,
             ),
             PickerItem::simple(
                 "login",
-                "扫码登录 / 刷新微信二维码",
-                "在终端弹窗渲染二维码接入微信；微信端支持 /help、/model、/new、/ws、/resume、/ls、/use",
+                t(lang, "扫码登录 / 刷新微信二维码", "QR Login / Refresh WeChat QR"),
+                t(
+                    lang,
+                    "在终端弹窗渲染二维码接入微信；微信端支持 /help、/model、/new、/ws、/resume、/ls、/use",
+                    "Show QR code in terminal; WeChat supports /help, /model, /new, /ws, /resume, /ls, /use",
+                ),
                 false,
             ),
             PickerItem::simple(
                 "logout",
-                "退出登录并清除微信凭证",
-                "断开当前会话并删除本地 account.json / context.json",
+                t(lang, "退出登录并清除微信凭证", "Log out and clear WeChat credentials"),
+                t(
+                    lang,
+                    "断开当前会话并删除本地 account.json / context.json",
+                    "Disconnect session and delete local account.json / context.json",
+                ),
                 false,
             ),
         ];
-        self.picker = Some(PickerState::new(
-            PickerKind::Wechat,
-            format!("微信接入 (/wechat) · {state_label}"),
-            items,
-            0,
-        ));
+        let title = if en {
+            format!("WeChat Bridge (/wechat) · {state_label}")
+        } else {
+            format!("微信接入 (/wechat) · {state_label}")
+        };
+        self.picker = Some(PickerState::new(PickerKind::Wechat, title, items, 0));
     }
 
     /// 打开快捷键与斜杠命令帮助弹窗。
     pub(super) fn open_help_picker(&mut self) {
-        let rows = [
-            ("/connect [URL] [Key]", "接入模型供应商：自动拉取模型、上下文、思考变体并热重载"),
-            ("/acp [后端|命令]", "实时切换主后端（默认 builtin 内置内核 / agy / codex / claude 等）"),
-            ("/goal [目标|--budget]", "长程自主目标模式：空闲自动续跑、预算熔断、edit/pause/resume/clear"),
-            ("Enter / Shift+Enter", "发送消息 / 输入换行（亦支持 Ctrl+J、Alt+Enter）"),
-            ("Ctrl+S / ↑(空输入框)", "运行中立即并发插话发送（或发出队首） / 撤回排队消息到输入框"),
-            ("/queue [queue|steer]", "切换生成期消息策略（排队等待 / 即时插话）或管理待发队列"),
-            ("Ctrl+A / Ctrl+E", "光标移至输入框最开头 / 最末尾（Home/End 移至当前行首尾）"),
-            ("Ctrl+G (Alt+G)", "用 $EDITOR / notepad.exe 打开输入框正文，保存退出后替换"),
-            ("Ctrl+V / Alt+V / 拖拽", "粘贴截图/图片或大段文本（自动折叠为原子块，退格一键删除）"),
-            ("/image [路径]", "手动粘贴剪贴板图片或附加指定本地图片"),
-            ("Shift + Tab / /yolo", "循环切换执行模式 (default / accept-edits / yolo / plan) 或一键开关 YOLO"),
-            ("Ctrl + B", "显示 / 隐藏右侧边栏"),
-            ("Ctrl + T / /todos", "展开 / 收起待办 Todos（/todos [compact|expand] 默认单行）"),
-            ("/thought [compact|preview]", "配置思考展示形态：单行收起 / 末尾 3 行预览 / 展开全部"),
-            ("Ctrl + O", "展开 / 折叠全部思考过程与长 Diff / 工具详情"),
-            ("PgUp / PgDn / 滚轮", "滚动对话内容；End 回到底部恢复跟随"),
-            ("Esc", "中断当前生成 / 关闭浮层 / 清空输入框"),
-            ("/model · /effort · /mode", "切换模型（自动联动思考等级；内置内核同步配置上下文窗口）"),
-            ("/context [300k|400k|max]", "配置当前模型上下文窗口甜点上限（内置内核，支持自定义与最大）"),
-            ("/resume · /new", "按当前目录/全部与最近时间搜索恢复会话（Tab 切换范围）"),
-            ("/theme · /bg", "14 套内置配色 + 自定义 JSON (/theme export|reload|dir) / 透明背景"),
-            ("/tools [zh|en|toggle]", "切换工具描述风格：中文标签 / 语义英文 (Ran · Read · Edited · Explored)"),
-            ("/wechat [on|off|login]", "微信扫码接入、开关异步守护与状态查询（发图暂存，/end 提交）"),
-            ("/copy [n|all] · /mouse", "复制回答原文 / 开关鼠标捕获；直接左键拖选松手自动复制"),
-            ("鼠标拖拽 / 点击", "左键拖选正文或侧边栏松手即复制（不串栏）；点击展开或开链接"),
-        ];
-        let items = rows
+        let lang = self.tool_labels;
+        let items = crate::i18n::commands::help_rows(lang)
             .iter()
             .map(|(k, v)| PickerItem::simple(*k, format!("{k:<24}"), *v, false))
             .collect();
         self.picker = Some(PickerState::new(
             PickerKind::Help,
-            "sai 快捷键与命令帮助",
+            t(lang, "sai 快捷键与命令帮助", "sai Keybindings & Slash Commands"),
             items,
             0,
+        ));
+    }
+
+    /// 打开上下文与会话状态弹窗。
+    pub(super) fn open_status_picker(&mut self) {
+        use crate::transcript::format_short;
+        let lang = self.tool_labels;
+        let en = is_en(lang);
+        let used = self.transcript.context_used;
+        let win = self.transcript.context_window;
+        let pct = if win > 0 {
+            (used as f64 / win as f64) * 100.0
+        } else {
+            0.0
+        };
+        let denom = self.transcript.total_input + self.transcript.total_cached_read;
+        let hit = (self.transcript.total_cached_read * 100)
+            .checked_div(denom)
+            .unwrap_or(0);
+        let sid = self
+            .transcript
+            .session_id
+            .as_deref()
+            .unwrap_or(t(lang, "未连接", "Disconnected"))
+            .to_string();
+
+        let mut items = vec![
+            PickerItem::simple(
+                "compact",
+                t(lang, "压缩上下文 (/compact)", "Compact Context (/compact)"),
+                if en {
+                    format!(
+                        "Current {}/{} ({pct:.1}%) · Press Enter to compact context now",
+                        format_short(used),
+                        format_short(win),
+                    )
+                } else {
+                    format!(
+                        "当前 {}/{} ({pct:.1}%) · 回车立即压缩释放上下文",
+                        format_short(used),
+                        format_short(win),
+                    )
+                },
+                true,
+            ),
+            PickerItem::simple(
+                "model",
+                if en {
+                    format!("Switch Model (current: {})", self.model_label())
+                } else {
+                    format!("切换模型（当前 {}）", self.model_label())
+                },
+                if en {
+                    format!(
+                        "Total In {} · Out {} · Cache hit {}%",
+                        format_short(self.transcript.total_input),
+                        format_short(self.transcript.total_output),
+                        hit
+                    )
+                } else {
+                    format!(
+                        "累计 输入 {} · 输出 {} · 缓存命中 {}%",
+                        format_short(self.transcript.total_input),
+                        format_short(self.transcript.total_output),
+                        hit
+                    )
+                },
+                false,
+            ),
+        ];
+        if let Some((_, limit, capacity)) = self.current_context_option_info() {
+            let eff = crate::kernel::context_budget::effective_context_tokens(limit, capacity);
+            let eff_s = crate::kernel::context_budget::format_context_tokens(eff);
+            let cap_s = crate::kernel::context_budget::format_context_tokens(capacity);
+            let detail = match (en, limit) {
+                (true, Some(_)) if eff < capacity => {
+                    format!("Effective {eff_s} (custom cap · model max {cap_s}) · Enter to edit")
+                }
+                (true, _) => format!("Using model max {cap_s} · 300k/400k recommended for long sessions"),
+                (false, Some(_)) if eff < capacity => {
+                    format!("当前生效 {eff_s}（甜点覆盖 · 模型最大 {cap_s}）· 回车调整")
+                }
+                (false, _) => format!("当前按模型最大容量 {cap_s} 生效 · 长上下文推荐 300k/400k"),
+            };
+            items.push(PickerItem::simple(
+                "context",
+                t(lang, "配置上下文窗口 (/context)", "Configure Context Window (/context)"),
+                detail,
+                false,
+            ));
+        }
+        items.push(PickerItem::simple(
+            "copy_id",
+            t(lang, "复制完整会话 ID", "Copy Full Session ID"),
+            sid,
+            false,
+        ));
+        self.picker = Some(PickerState::new(
+            PickerKind::Status,
+            t(lang, "上下文与会话状态", "Context & Session Status"),
+            items,
+            0,
+        ));
+    }
+
+    /// 打开界面语言与工具描述风格选择弹窗（中文 vs English）。
+    pub(super) fn open_tool_labels_picker(&mut self) {
+        let lang = self.tool_labels;
+        let items = vec![
+            PickerItem::simple(
+                ToolLabelStyle::Zh.id(),
+                ToolLabelStyle::Zh.label_styled(lang),
+                t(
+                    lang,
+                    "中文界面与工具标签（执行 · 读取 · 编辑 · 搜索 · 探索）",
+                    "Chinese UI & tool labels (执行 · 读取 · 编辑 · 搜索 · 探索)",
+                ),
+                self.tool_labels == ToolLabelStyle::Zh,
+            ),
+            PickerItem::simple(
+                ToolLabelStyle::Semantic.id(),
+                ToolLabelStyle::Semantic.label_styled(lang),
+                "English UI & semantic verbs (Ran · Read · Edited · Explored)",
+                self.tool_labels == ToolLabelStyle::Semantic,
+            ),
+        ];
+        let selected = items.iter().position(|i| i.active).unwrap_or(0);
+        self.picker = Some(PickerState::new(
+            PickerKind::ToolLabels,
+            t(lang, "界面语言与工具风格 (/lang · /tools)", "UI Language & Tool Style (/lang · /tools)"),
+            items,
+            selected,
+        ));
+    }
+
+    /// 打开思考块展示形态选择弹窗（单行收起 / 末尾 3 行预览 / 展开全部）。
+    pub(super) fn open_thought_picker(&mut self) {
+        let lang = self.tool_labels;
+        let cur = self.transcript.default_thought_display;
+        let items = vec![
+            PickerItem::simple(
+                "compact",
+                t(lang, "单行收起 (compact)", "Compact single line (compact)"),
+                t(
+                    lang,
+                    "思考块默认折叠为单行摘要，点击可展开查看",
+                    "Collapse thinking blocks to one line by default; click to expand",
+                ),
+                self.thought_compact || cur == crate::transcript::ThoughtDisplay::Collapsed,
+            ),
+            PickerItem::simple(
+                "preview",
+                t(lang, "末尾 3 行预览 (preview·默认)", "Last 3 lines preview (default)"),
+                t(
+                    lang,
+                    "流式与完成后默认展示末尾 3 行思考，上方可步进展开",
+                    "Show last 3 lines while streaming and done; expand upward on demand",
+                ),
+                !self.thought_compact && cur == crate::transcript::ThoughtDisplay::Preview,
+            ),
+            PickerItem::simple(
+                "expanded",
+                t(lang, "展开全部 (expanded)", "Always expanded (expanded)"),
+                t(lang, "完整展示全部思考正文", "Show full thinking text without folding"),
+                !self.thought_compact && cur == crate::transcript::ThoughtDisplay::Expanded,
+            ),
+        ];
+        let selected = items.iter().position(|i| i.active).unwrap_or(0);
+        self.picker = Some(PickerState::new(
+            PickerKind::ThoughtDisplay,
+            t(lang, "思考展示形态 (/thought)", "Thinking Display (/thought)"),
+            items,
+            selected,
+        ));
+    }
+
+    /// 打开待办 Todos 展示形态选择弹窗（默认单行收起 vs 展开清单）。
+    pub(super) fn open_todos_picker(&mut self) {
+        let lang = self.tool_labels;
+        let items = vec![
+            PickerItem::simple(
+                "compact",
+                t(lang, "单行收起 (compact·默认)", "Compact single line (default)"),
+                t(
+                    lang,
+                    "时间线与底部停靠待办条默认收为单行摘要，右侧边栏始终保持多行清单",
+                    "Collapse timeline and dock Todos bar to one line; sidebar keeps full list",
+                ),
+                self.todos_compact,
+            ),
+            PickerItem::simple(
+                "expand",
+                t(lang, "展开清单 (expand)", "Expanded checklist (expand)"),
+                t(
+                    lang,
+                    "时间线与底部停靠待办条默认展开步骤列表与实时进度",
+                    "Expand timeline and dock Todos checklist with live progress by default",
+                ),
+                !self.todos_compact,
+            ),
+        ];
+        let selected = items.iter().position(|i| i.active).unwrap_or(0);
+        self.picker = Some(PickerState::new(
+            PickerKind::TodosDisplay,
+            t(lang, "待办 Todos 展示形态 (/todos)", "Todos Display (/todos)"),
+            items,
+            selected,
         ));
     }
 }

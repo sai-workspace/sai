@@ -80,6 +80,7 @@ pub fn draw(
     mgr: &KnowledgeManagerState,
     hover: &HoverTarget,
     toast: Option<(&str, bool)>,
+    lang: crate::i18n::UiLang,
 ) -> (KnowledgeManagerHits, Option<(u16, u16)>, Vec<ImagePlacement>) {
     let p = theme::palette();
     if full.width < 16 || full.height < 6 {
@@ -101,10 +102,10 @@ pub fn draw(
     let footer_row = Rect::new(full.x, full.bottom() - 1, full.width, 1);
 
     // 2. 顶栏第 1 行：主标题、Skills/Memory 标签页与右侧实时统计
-    draw_header_row(frame, header_bar, mgr, hover, &mut hits.actions);
+    draw_header_row(frame, header_bar, mgr, hover, &mut hits.actions, lang);
 
     // 3. 顶栏第 2 行：搜索输入条 / 筛选芯片 / 操作按钮
-    let mut cursor_pos = draw_controls_row(frame, ctrl_bar, mgr, hover, &mut hits.actions);
+    let mut cursor_pos = draw_controls_row(frame, ctrl_bar, mgr, hover, &mut hits.actions, lang);
 
     // 4. 顶部分割细线
     frame.render_widget(
@@ -123,7 +124,7 @@ pub fn draw(
     let mut image_placements = Vec::new();
 
     if is_wide {
-        draw_list_pane(frame, left_area, mgr, hover, &mut hits);
+        draw_list_pane(frame, left_area, mgr, hover, &mut hits, lang);
         let div_x = left_area.right();
         if div_x < right_area.x {
             let vline: Vec<Line<'static>> = (0..left_area.height)
@@ -136,37 +137,39 @@ pub fn draw(
         }
         if let Some(ed) = &mgr.editor {
             if let Some(c) =
-                draw_memory_editor_pane(frame, right_area, ed, hover, &mut hits.actions)
+                draw_memory_editor_pane(frame, right_area, ed, hover, &mut hits.actions, lang)
             {
                 cursor_pos = Some(c);
             }
         } else if let Some(jed) = &mgr.jev.editor {
             if let Some(c) =
-                draw_jev_field_editor_pane(frame, right_area, jed, hover, &mut hits.actions)
+                draw_jev_field_editor_pane(frame, right_area, jed, hover, &mut hits.actions, lang)
             {
                 cursor_pos = Some(c);
             }
         } else {
-            image_placements = draw_preview_pane(frame, right_area, mgr, hover, &mut hits);
+            image_placements = draw_preview_pane(frame, right_area, mgr, hover, &mut hits, lang);
         }
     } else if let Some(ed) = &mgr.editor {
-        if let Some(c) = draw_memory_editor_pane(frame, right_area, ed, hover, &mut hits.actions) {
+        if let Some(c) =
+            draw_memory_editor_pane(frame, right_area, ed, hover, &mut hits.actions, lang)
+        {
             cursor_pos = Some(c);
         }
     } else if let Some(jed) = &mgr.jev.editor {
         if let Some(c) =
-            draw_jev_field_editor_pane(frame, right_area, jed, hover, &mut hits.actions)
+            draw_jev_field_editor_pane(frame, right_area, jed, hover, &mut hits.actions, lang)
         {
             cursor_pos = Some(c);
         }
     } else if mgr.narrow_preview_open {
-        image_placements = draw_preview_pane(frame, right_area, mgr, hover, &mut hits);
+        image_placements = draw_preview_pane(frame, right_area, mgr, hover, &mut hits, lang);
     } else {
-        draw_list_pane(frame, left_area, mgr, hover, &mut hits);
+        draw_list_pane(frame, left_area, mgr, hover, &mut hits, lang);
     }
 
     // 6. 底栏提示或内联删除确认条 / Toast 反馈
-    draw_footer_row(frame, footer_row, mgr, hover, toast, &mut hits.actions);
+    draw_footer_row(frame, footer_row, mgr, hover, toast, &mut hits.actions, lang);
 
     (hits, cursor_pos, image_placements)
 }
@@ -177,12 +180,14 @@ fn draw_header_row(
     mgr: &KnowledgeManagerState,
     hover: &HoverTarget,
     actions: &mut Vec<(Rect, KnowledgeManagerAction)>,
+    lang: crate::i18n::UiLang,
 ) {
+    use crate::i18n::{is_en, t};
     let p = theme::palette();
     let mut spans: Vec<Span<'static>> = Vec::new();
     let mut cur_x = area.x;
 
-    let title = " SAI · 管理 ";
+    let title = t(lang, " SAI · 管理 ", " SAI · Manager ");
     spans.push(Span::styled(title, theme::accent_bold()));
     cur_x = cur_x.saturating_add(UnicodeWidthStr::width(title) as u16);
 
@@ -192,10 +197,10 @@ fn draw_header_row(
             KnowledgeTab::Memory => format!(" {} ({}) ", tab.label(), mgr.memories.len()),
             KnowledgeTab::Jev => {
                 let badge = match (mgr.jev.config.routing.enabled, mgr.jev.config.audit.enabled) {
-                    (true, true) => "路由+审计",
-                    (true, false) => "路由",
-                    (false, true) => "审计",
-                    (false, false) => "关闭",
+                    (true, true) => t(lang, "路由+审计", "Route+Audit"),
+                    (true, false) => t(lang, "路由", "Route"),
+                    (false, true) => t(lang, "审计", "Audit"),
+                    (false, false) => t(lang, "关闭", "Off"),
                 };
                 format!(" {} ({badge}) ", tab.label())
             }
@@ -231,25 +236,33 @@ fn draw_header_row(
     let stats = match mgr.tab {
         KnowledgeTab::Skills => {
             let c = mgr.skill_counts();
-            format!(
-                "索引 {} · 仅名 {} · Jev {} · 隐藏 {}",
-                c.index, c.name_only, c.jev_route, c.hidden
-            )
+            if is_en(lang) {
+                format!("Index {} · Name {} · Jev {} · Hidden {}", c.index, c.name_only, c.jev_route, c.hidden)
+            } else {
+                format!("索引 {} · 仅名 {} · Jev {} · 隐藏 {}", c.index, c.name_only, c.jev_route, c.hidden)
+            }
         }
         KnowledgeTab::Memory => {
             let dir_s = mgr.memories_dir.display().to_string();
             let short = clip_tail(&dir_s, 38);
-            format!("共 {} 条 · {short}", mgr.memories.len())
+            if is_en(lang) {
+                format!("{} items · {short}", mgr.memories.len())
+            } else {
+                format!("共 {} 条 · {short}", mgr.memories.len())
+            }
         }
         KnowledgeTab::Jev => {
             let info = mgr.jev.config.connection_info();
-            format!(
-                "路由:{} · 审计:{} · 密钥:{} · {}",
-                if mgr.jev.config.routing.enabled { "开" } else { "关" },
-                if mgr.jev.config.audit.enabled { "开" } else { "关" },
-                if info.has_api_key { "就绪" } else { "未配" },
-                info.model
-            )
+            let on = t(lang, "开", "On");
+            let off = t(lang, "关", "Off");
+            let r_s = if mgr.jev.config.routing.enabled { on } else { off };
+            let a_s = if mgr.jev.config.audit.enabled { on } else { off };
+            let k_s = if info.has_api_key { t(lang, "就绪", "Ready") } else { t(lang, "未配", "Unset") };
+            if is_en(lang) {
+                format!("Route:{r_s} · Audit:{a_s} · Key:{k_s} · {}", info.model)
+            } else {
+                format!("路由:{r_s} · 审计:{a_s} · 密钥:{k_s} · {}", info.model)
+            }
         }
     };
     let stats_w = UnicodeWidthStr::width(stats.as_str()) as u16 + 1;
@@ -269,7 +282,9 @@ fn draw_controls_row(
     mgr: &KnowledgeManagerState,
     hover: &HoverTarget,
     actions: &mut Vec<(Rect, KnowledgeManagerAction)>,
+    lang: crate::i18n::UiLang,
 ) -> Option<(u16, u16)> {
+    use crate::i18n::{is_en, t};
     let mut spans: Vec<Span<'static>> = Vec::new();
     let mut cur_x = area.x;
 
@@ -278,7 +293,7 @@ fn draw_controls_row(
 
     // 1. 搜索输入态优先显示实时筛选栏
     if mgr.search_mode {
-        let prefix = "筛选 / ";
+        let prefix = t(lang, "筛选 / ", "Filter / ");
         spans.push(Span::styled(prefix, theme::accent_bold()));
         cur_x = cur_x.saturating_add(UnicodeWidthStr::width(prefix) as u16);
         let q_w = UnicodeWidthStr::width(mgr.search_query.as_str()) as u16;
@@ -287,7 +302,10 @@ fn draw_controls_row(
             cur_x.saturating_add(q_w).min(area.right().saturating_sub(1)),
             area.y,
         );
-        spans.push(Span::styled("  (Enter 确认 · Esc 清空)", theme::dim()));
+        spans.push(Span::styled(
+            t(lang, "  (Enter 确认 · Esc 清空)", "  (Enter Confirm · Esc Clear)"),
+            theme::dim(),
+        ));
         frame.render_widget(Paragraph::new(Line::from(spans)), area);
         return Some(cursor_pos);
     }
@@ -296,7 +314,7 @@ fn draw_controls_row(
     match mgr.tab {
         KnowledgeTab::Skills => {
             for flt in SkillFilter::ALL {
-                let label = format!("[{}]", flt.label());
+                let label = format!("[{}]", flt.label_styled(lang));
                 let w = UnicodeWidthStr::width(label.as_str()) as u16;
                 if cur_x.saturating_add(w + 16) > area.right() {
                     break;
@@ -308,20 +326,13 @@ fn draw_controls_row(
                 spans.push(Span::raw(" "));
                 cur_x = cur_x.saturating_add(w + 1);
             }
-            let b_def = mgr
-                .skill_policy
-                .builtin_default
-                .unwrap_or(SkillExposure::Index)
-                .label_zh();
-            let e_def = mgr
-                .skill_policy
-                .external_default
-                .unwrap_or(SkillExposure::Index)
-                .label_zh();
-            for (label, builtin) in [
-                (format!("[内置默认:{b_def}]"), true),
-                (format!("[外部默认:{e_def}]"), false),
-            ] {
+            let b_exp = mgr.skill_policy.builtin_default.unwrap_or(SkillExposure::Index);
+            let e_exp = mgr.skill_policy.external_default.unwrap_or(SkillExposure::Index);
+            let b_def = if is_en(lang) { b_exp.as_str() } else { b_exp.label_zh() };
+            let e_def = if is_en(lang) { e_exp.as_str() } else { e_exp.label_zh() };
+            let b_lbl = if is_en(lang) { format!("[Built-in:{b_def}]") } else { format!("[内置默认:{b_def}]") };
+            let e_lbl = if is_en(lang) { format!("[External:{e_def}]") } else { format!("[外部默认:{e_def}]") };
+            for (label, builtin) in [(b_lbl, true), (e_lbl, false)] {
                 let w = UnicodeWidthStr::width(label.as_str()) as u16;
                 if cur_x.saturating_add(w + 18) <= area.right() {
                     let act = KnowledgeManagerAction::CycleSourceDefault { builtin };
@@ -334,10 +345,10 @@ fn draw_controls_row(
         }
         KnowledgeTab::Memory => {
             for (label, act) in [
-                ("[+新建 n]", KnowledgeManagerAction::NewMemory),
-                ("[编辑 e]", KnowledgeManagerAction::EditMemory),
-                ("[删除 d]", KnowledgeManagerAction::RequestDeleteMemory),
-                ("[复制路径 y]", KnowledgeManagerAction::CopyPath),
+                (t(lang, "[+新建 n]", "[+New n]"), KnowledgeManagerAction::NewMemory),
+                (t(lang, "[编辑 e]", "[Edit e]"), KnowledgeManagerAction::EditMemory),
+                (t(lang, "[删除 d]", "[Delete d]"), KnowledgeManagerAction::RequestDeleteMemory),
+                (t(lang, "[复制路径 y]", "[Copy Path y]"), KnowledgeManagerAction::CopyPath),
             ] {
                 let w = UnicodeWidthStr::width(label) as u16;
                 if cur_x.saturating_add(w + 16) > area.right() {
@@ -351,10 +362,10 @@ fn draw_controls_row(
         }
         KnowledgeTab::Jev => {
             for (label, act) in [
-                ("[切换/编辑 Space]", KnowledgeManagerAction::JevToggleOrEdit),
-                ("[← 减小]", KnowledgeManagerAction::JevStep { delta: -1 }),
-                ("[→ 增大]", KnowledgeManagerAction::JevStep { delta: 1 }),
-                ("[重置项 0]", KnowledgeManagerAction::JevResetField),
+                (t(lang, "[切换/编辑 Space]", "[Toggle/Edit Space]"), KnowledgeManagerAction::JevToggleOrEdit),
+                (t(lang, "[← 减小]", "[← Dec]"), KnowledgeManagerAction::JevStep { delta: -1 }),
+                (t(lang, "[→ 增大]", "[→ Inc]"), KnowledgeManagerAction::JevStep { delta: 1 }),
+                (t(lang, "[重置项 0]", "[Reset 0]"), KnowledgeManagerAction::JevResetField),
             ] {
                 let w = UnicodeWidthStr::width(label) as u16;
                 if cur_x.saturating_add(w + 16) > area.right() {
@@ -369,7 +380,11 @@ fn draw_controls_row(
     }
 
     if !mgr.search_query.is_empty() {
-        let q_chip = format!(" 筛选:\"{}\" ", clip_head(&mgr.search_query, 16));
+        let q_chip = format!(
+            "{}\"{}\" ",
+            t(lang, " 筛选:", " Filter:"),
+            clip_head(&mgr.search_query, 16)
+        );
         let w = UnicodeWidthStr::width(q_chip.as_str()) as u16;
         if cur_x.saturating_add(w + 14) <= area.right() {
             spans.push(Span::styled(q_chip, theme::warn()));
@@ -379,8 +394,8 @@ fn draw_controls_row(
 
     // 3. 右侧固定按钮：刷新、关闭
     let right_btns = [
-        ("[刷新 r]", KnowledgeManagerAction::Refresh),
-        ("[关闭 Esc]", KnowledgeManagerAction::Close),
+        (t(lang, "[刷新 r]", "[Refresh r]"), KnowledgeManagerAction::Refresh),
+        (t(lang, "[关闭 Esc]", "[Close Esc]"), KnowledgeManagerAction::Close),
     ];
     let right_w: u16 = right_btns
         .iter()
@@ -409,7 +424,9 @@ fn draw_list_pane(
     mgr: &KnowledgeManagerState,
     hover: &HoverTarget,
     hits: &mut KnowledgeManagerHits,
+    lang: crate::i18n::UiLang,
 ) {
+    use crate::i18n::t;
     hits.list_area = area;
     let visible = usize::from(area.height);
     hits.list_visible_rows = visible.max(1);
@@ -420,9 +437,9 @@ fn draw_list_pane(
 
     if total == 0 {
         let empty_msg = match mgr.tab {
-            KnowledgeTab::Skills => "  （无匹配的 Skill 条目）",
-            KnowledgeTab::Memory => "  （暂无跨会话记忆，按 n 新建）",
-            KnowledgeTab::Jev => "  （无匹配的 Jev 配置项）",
+            KnowledgeTab::Skills => t(lang, "  （无匹配的 Skill 条目）", "  (No matching skills)"),
+            KnowledgeTab::Memory => t(lang, "  （暂无跨会话记忆，按 n 新建）", "  (No memories yet; press n to create)"),
+            KnowledgeTab::Jev => t(lang, "  （无匹配的 Jev 配置项）", "  (No matching Jev settings)"),
         };
         frame.render_widget(Paragraph::new(Line::styled(empty_msg, theme::dim())), area);
         return;
@@ -440,7 +457,7 @@ fn draw_list_pane(
                 let row_y = area.y.saturating_add((vis_idx - scroll) as u16);
                 hits.list_items
                     .push((Rect::new(area.x, row_y, area.width, 1), vis_idx));
-                rows.push(render_skill_list_row(item, selected, text_w));
+                rows.push(render_skill_list_row(item, selected, text_w, lang));
             }
         }
         KnowledgeTab::Memory => {
@@ -483,7 +500,7 @@ fn draw_list_pane(
                 let row_y = area.y.saturating_add((vis_idx - scroll) as u16);
                 hits.list_items
                     .push((Rect::new(area.x, row_y, area.width, 1), vis_idx));
-                rows.push(render_jev_list_row(field, &mgr.jev.config, selected, text_w));
+                rows.push(render_jev_list_row(field, &mgr.jev.config, selected, text_w, lang));
             }
         }
     }
@@ -504,17 +521,24 @@ fn draw_list_pane(
     }
 }
 
-fn render_skill_list_row(item: &SkillRowItem, selected: bool, text_w: u16) -> Line<'static> {
+fn render_skill_list_row(
+    item: &SkillRowItem,
+    selected: bool,
+    text_w: u16,
+    lang: crate::i18n::UiLang,
+) -> Line<'static> {
+    use crate::i18n::{is_en, t};
     let marker = if selected { "› " } else { "  " };
     let src_tag = if item.entry.is_sai_builtin() {
-        "内置"
+        t(lang, "内置", "built-in")
     } else if item.entry.source_tag() == "workspace" {
-        "项目"
+        t(lang, "项目", "project")
     } else {
-        "用户"
+        t(lang, "用户", "user")
     };
     let mark = if item.has_override { "*" } else { "" };
-    let exp_badge = format!("{}{mark}", item.exposure.label_zh());
+    let exp_name = if is_en(lang) { item.exposure.as_str() } else { item.exposure.label_zh() };
+    let exp_badge = format!("{exp_name}{mark}");
     let suffix_w = UnicodeWidthStr::width(src_tag) as u16
         + UnicodeWidthStr::width(exp_badge.as_str()) as u16
         + 3;
@@ -548,10 +572,16 @@ fn draw_footer_row(
     hover: &HoverTarget,
     toast: Option<(&str, bool)>,
     actions: &mut Vec<(Rect, KnowledgeManagerAction)>,
+    lang: crate::i18n::UiLang,
 ) {
+    use crate::i18n::{is_en, t};
     // 1. 内联删除二次确认条具有最高优先级
     if let Some(target) = &mgr.confirm_delete {
-        let prefix = format!(" 确认删除记忆 `{target}` ？ ");
+        let prefix = if is_en(lang) {
+            format!(" Delete memory `{target}`? ")
+        } else {
+            format!(" 确认删除记忆 `{target}` ？ ")
+        };
         let mut cur_x = area.x;
         let mut spans = vec![Span::styled(
             prefix.clone(),
@@ -559,11 +589,8 @@ fn draw_footer_row(
         )];
         cur_x = cur_x.saturating_add(UnicodeWidthStr::width(prefix.as_str()) as u16);
         for (lbl, act) in [
-            (
-                "[Enter/Y 确认删除]",
-                KnowledgeManagerAction::ConfirmDeleteMemory,
-            ),
-            ("[Esc/N 取消]", KnowledgeManagerAction::CancelDeleteMemory),
+            (t(lang, "[Enter/Y 确认删除]", "[Enter/Y Delete]"), KnowledgeManagerAction::ConfirmDeleteMemory),
+            (t(lang, "[Esc/N 取消]", "[Esc/N Cancel]"), KnowledgeManagerAction::CancelDeleteMemory),
         ] {
             let w = UnicodeWidthStr::width(lbl) as u16;
             if cur_x.saturating_add(w) <= area.right() {
@@ -579,11 +606,7 @@ fn draw_footer_row(
 
     // 2. 短暂 Toast 反馈
     if let Some((msg, is_err)) = toast {
-        let style = if is_err {
-            theme::error()
-        } else {
-            theme::good()
-        };
+        let style = if is_err { theme::error() } else { theme::good() };
         let clipped = linebreak::clip(msg, area.width.saturating_sub(2));
         frame.render_widget(
             Paragraph::new(Line::styled(format!(" {clipped}"), style)),
@@ -594,20 +617,26 @@ fn draw_footer_row(
 
     // 3. 常规快捷键提示
     let hint = if mgr.editor.is_some() {
-        " Tab 切字段 · Ctrl+S 保存记忆 · Esc 取消返回 "
+        t(lang, " Tab 切字段 · Ctrl+S 保存记忆 · Esc 取消返回 ", " Tab Field · Ctrl+S Save · Esc Cancel ")
     } else if mgr.jev.editor.is_some() {
-        " Enter/Ctrl+S 校验并保存 · Esc 取消返回 "
+        t(lang, " Enter/Ctrl+S 校验并保存 · Esc 取消返回 ", " Enter/Ctrl+S Save · Esc Cancel ")
     } else {
         match mgr.tab {
-            KnowledgeTab::Skills => {
-                " ↑↓ 选择 · Space/1-4 切暴露档 · 0 重置 · b/x 切内置/外部默认 · / 筛选 · j/k 滚预览 · Tab 切标签 · q/Esc 返回 "
-            }
-            KnowledgeTab::Memory => {
-                " ↑↓ 选择 · n 新建 · e 编辑 · d 删除 · / 检索 · y 复制路径 · j/k 滚预览 · Tab 切标签 · q/Esc 返回 "
-            }
-            KnowledgeTab::Jev => {
-                " ↑↓ 选择 · Space/Enter 切换或编辑 · ←→ 步进微调 · 0 恢复默认 · / 筛选 · j/k 滚预览 · Tab 切标签 · q/Esc 返回 "
-            }
+            KnowledgeTab::Skills => t(
+                lang,
+                " ↑↓ 选择 · Space/1-4 切暴露档 · 0 重置 · b/x 切内置/外部默认 · / 筛选 · j/k 滚预览 · Tab 切标签 · q/Esc 返回 ",
+                " ↑↓ Select · Space/1-4 Exposure · 0 Reset · b/x Defaults · / Filter · j/k Scroll · Tab Tabs · q/Esc Back ",
+            ),
+            KnowledgeTab::Memory => t(
+                lang,
+                " ↑↓ 选择 · n 新建 · e 编辑 · d 删除 · / 检索 · y 复制路径 · j/k 滚预览 · Tab 切标签 · q/Esc 返回 ",
+                " ↑↓ Select · n New · e Edit · d Delete · / Search · y Copy Path · j/k Scroll · Tab Tabs · q/Esc Back ",
+            ),
+            KnowledgeTab::Jev => t(
+                lang,
+                " ↑↓ 选择 · Space/Enter 切换或编辑 · ←→ 步进微调 · 0 恢复默认 · / 筛选 · j/k 滚预览 · Tab 切标签 · q/Esc 返回 ",
+                " ↑↓ Select · Space/Enter Edit · ←→ Step · 0 Reset · / Filter · j/k Scroll · Tab Tabs · q/Esc Back ",
+            ),
         }
     };
     let clipped = linebreak::clip(hint, area.width);

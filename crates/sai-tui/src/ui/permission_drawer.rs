@@ -99,6 +99,7 @@ pub fn draw_permission_drawer(
     selected: usize,
     detail_scroll: usize,
     hover: &HoverTarget,
+    lang: crate::i18n::UiLang,
 ) -> PermissionHits {
     let mut hits = PermissionHits {
         area,
@@ -140,28 +141,30 @@ pub fn draw_permission_drawer(
     hits.detail_max_scroll = max_detail_scroll;
 
     // 3. 构造顶栏标题（融合去重后的工具徽标、可选 Jev 审计降级标签与长命令滚动进度）及底栏交互提示
+    use crate::i18n::{is_en, t};
     let audit_badge = req
         .audit_escalation
         .as_ref()
         .map(|esc| esc.kind.drawer_badge());
+    let head = t(lang, "△ 权限确认", "△ Permission Required");
     let title_text = match (
         resolved.badge.as_deref().filter(|s| !s.is_empty()),
         audit_badge,
     ) {
-        (Some(tag), Some(ab)) => format!(" △ 权限确认 · {tag} · {ab} "),
-        (Some(tag), None) => format!(" △ 权限确认 · {tag} "),
-        (None, Some(ab)) => format!(" △ 权限确认 · {ab} "),
-        (None, None) => " △ 权限确认 ".to_string(),
+        (Some(tag), Some(ab)) => format!(" {head} · {tag} · {ab} "),
+        (Some(tag), None) => format!(" {head} · {tag} "),
+        (None, Some(ab)) => format!(" {head} · {ab} "),
+        (None, None) => format!(" {head} "),
     };
     let bottom_y = area.bottom().saturating_sub(1);
     let mut footer_segs: Vec<(&str, Option<OverlayFooterAction>)> = Vec::with_capacity(5);
     if max_detail_scroll > 0 && area.width >= 68 {
-        footer_segs.push(("PgUp/PgDn 滚览 · ", None));
+        footer_segs.push((t(lang, "PgUp/PgDn 滚览 · ", "PgUp/PgDn Scroll · "), None));
     }
-    footer_segs.push(("↑↓/点击 选择 · ", None));
-    footer_segs.push(("Enter 确认", Some(OverlayFooterAction::Confirm)));
+    footer_segs.push((t(lang, "↑↓/点击 选择 · ", "↑↓/Click Select · "), None));
+    footer_segs.push((t(lang, "Enter 确认", "Enter Confirm"), Some(OverlayFooterAction::Confirm)));
     footer_segs.push((" · ", None));
-    footer_segs.push(("Esc 拒绝", Some(OverlayFooterAction::Close)));
+    footer_segs.push((t(lang, "Esc 拒绝", "Esc Deny"), Some(OverlayFooterAction::Close)));
     let (hint_line, footer_actions) = build_right_hint_line(area, bottom_y, &footer_segs, hover);
     hits.footer_actions = footer_actions;
 
@@ -179,13 +182,12 @@ pub fn draw_permission_drawer(
     if max_detail_scroll > 0 {
         let first_row = eff_scroll + 1;
         let last_row = (eff_scroll + visible_detail_rows).min(detail_total);
-        block = block.title_top(
-            Line::styled(
-                format!(" 命令 {first_row}-{last_row}/{detail_total} 行 "),
-                theme::dim(),
-            )
-            .right_aligned(),
-        );
+        let range_lbl = if is_en(lang) {
+            format!(" Command {first_row}-{last_row}/{detail_total} ")
+        } else {
+            format!(" 命令 {first_row}-{last_row}/{detail_total} 行 ")
+        };
+        block = block.title_top(Line::styled(range_lbl, theme::dim()).right_aligned());
     } else if opt_total > 3 {
         block = block.title_top(
             Line::styled(

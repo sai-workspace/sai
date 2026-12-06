@@ -59,6 +59,7 @@ struct RenderCacheKey {
     expand_schemas: bool,
     wrap_lines: bool,
     text_width: u16,
+    lang: crate::i18n::UiLang,
 }
 
 /// `/system-prompt` 全屏离屏 TUI 阅读器运行时状态。
@@ -79,6 +80,7 @@ pub struct PromptViewerState {
     pub match_lines: Vec<usize>,
     pub current_match: usize,
     pub cached_doc: RenderedPromptDoc,
+    pub lang: crate::i18n::UiLang,
     cache_key: Option<RenderCacheKey>,
 }
 
@@ -107,8 +109,15 @@ impl PromptViewerState {
             match_lines: Vec::new(),
             current_match: 0,
             cached_doc: RenderedPromptDoc::default(),
+            lang: crate::i18n::UiLang::Zh,
             cache_key: None,
         }
+    }
+
+    /// 同步界面语言并确保已完成 Markdown + Schema 语法着色渲染缓存。
+    pub fn ensure_rendered_styled(&mut self, text_width: u16, lang: crate::i18n::UiLang) {
+        self.lang = lang;
+        self.ensure_rendered(text_width);
     }
 
     /// 确保已按指定正文列宽与当前主题完成 Markdown + Schema 语法着色渲染缓存。
@@ -125,6 +134,7 @@ impl PromptViewerState {
             expand_schemas: self.expand_schemas,
             wrap_lines: self.wrap_lines,
             text_width: width,
+            lang: self.lang,
         };
         if self.cache_key == Some(key) {
             return;
@@ -135,6 +145,7 @@ impl PromptViewerState {
             self.expand_schemas,
             self.wrap_lines,
             width,
+            self.lang,
         );
         self.cache_key = Some(key);
         if !self.search_query.trim().is_empty() {
@@ -256,7 +267,7 @@ impl PromptViewerState {
     /// 返回:
     /// - 完整格式化 Markdown 文本
     pub fn export_current_tab_text(&self) -> String {
-        build_tab_markdown(&self.snapshot, self.active_tab, self.expand_schemas)
+        build_tab_markdown(&self.snapshot, self.active_tab, self.expand_schemas, self.lang)
     }
 }
 
@@ -287,14 +298,27 @@ impl App {
                     .map(|w| w.acp_label.clone())
                     .unwrap_or_else(|| "external-acp".into())
             };
-            self.toast(
-                format!("当前后端（{label}）为外部 ACP 协议，未暴露内部系统提示词；仅内置内核支持 /system-prompt"),
-                true,
-            );
+            let msg = if crate::i18n::is_en(self.tool_labels) {
+                format!(
+                    "Current backend ({label}) uses external ACP without internal prompt inspection; /system-prompt is builtin-only"
+                )
+            } else {
+                format!(
+                    "当前后端（{label}）为外部 ACP 协议，未暴露内部系统提示词；仅内置内核支持 /system-prompt"
+                )
+            };
+            self.toast(msg, true);
             return;
         }
         let Some(sid) = self.transcript.session_id.clone() else {
-            self.toast("当前会话尚未就绪，请稍后再试 /system-prompt", true);
+            self.toast(
+                crate::i18n::t(
+                    self.tool_labels,
+                    "当前会话尚未就绪，请稍后再试 /system-prompt",
+                    "Session not ready yet; try /system-prompt again shortly",
+                ),
+                true,
+            );
             return;
         };
         if let Some(client) = self.active_client() {
@@ -311,11 +335,22 @@ impl App {
         self.dragging = false;
         self.dragging_scrollbar = false;
         self.hover = HoverTarget::None;
+        let lang = self.tool_labels;
         if let Some(existing) = &mut self.prompt_viewer {
+            existing.lang = lang;
             existing.refresh_snapshot(snapshot);
-            self.toast("已刷新系统提示词与工具定义快照", false);
+            self.toast(
+                crate::i18n::t(
+                    lang,
+                    "已刷新系统提示词与工具定义快照",
+                    "Refreshed system prompt & tool snapshot",
+                ),
+                false,
+            );
         } else {
-            self.prompt_viewer = Some(PromptViewerState::new(snapshot));
+            let mut state = PromptViewerState::new(snapshot);
+            state.lang = lang;
+            self.prompt_viewer = Some(state);
         }
     }
 
@@ -625,7 +660,12 @@ impl App {
                     let text = v.export_current_tab_text();
                     let chars = text.chars().count();
                     clipboard::copy_text(&text);
-                    self.toast(format!("已复制当前视图内容 ({chars} 字符)"), false);
+                    let msg = if crate::i18n::is_en(self.tool_labels) {
+                        format!("Copied current view ({chars} chars)")
+                    } else {
+                        format!("已复制当前视图内容 ({chars} 字符)")
+                    };
+                    self.toast(msg, false);
                 }
             }
             PromptViewerAction::Close => {

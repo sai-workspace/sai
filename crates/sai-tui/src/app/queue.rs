@@ -91,12 +91,26 @@ impl App {
     /// - `msg`: 待发送的消息载荷（含文本与附加图片）
     pub(super) fn dispatch_prompt(&mut self, msg: QueuedMessage) {
         if self.active_worker.as_ref().is_some_and(|w| w.closed) {
-            self.toast("该 Worker 已关闭，无法继续发送消息", true);
+            self.toast(
+                crate::i18n::t(
+                    self.tool_labels,
+                    "该 Worker 已关闭，无法继续发送消息",
+                    "This Worker is closed and cannot accept messages",
+                ),
+                true,
+            );
             return;
         }
         let Some(sid) = self.transcript.session_id.clone() else {
             self.queued_messages.push_front(msg);
-            self.toast("ACP 会话尚未就绪，消息已暂存队列", true);
+            self.toast(
+                crate::i18n::t(
+                    self.tool_labels,
+                    "ACP 会话尚未就绪，消息已暂存队列",
+                    "Session not ready yet; message queued",
+                ),
+                true,
+            );
             return;
         };
 
@@ -159,12 +173,25 @@ impl App {
                 });
             }
             if was_concurrent {
-                self.toast("已并发插话发送，等待 Agent 融合处理", false);
+                self.toast(
+                    crate::i18n::t(
+                        self.tool_labels,
+                        "已并发插话发送，等待 Agent 融合处理",
+                        "Steer message sent concurrently",
+                    ),
+                    false,
+                );
             }
         } else {
             self.busy = false;
-            self.transcript
-                .push_notice("当前为 --demo 离线预览模式，去掉 --demo 即可连接 agy acp", false);
+            self.transcript.push_notice(
+                crate::i18n::t(
+                    self.tool_labels,
+                    "当前为 --demo 离线预览模式，去掉 --demo 即可连接后端",
+                    "Offline --demo preview mode; remove --demo to connect a backend",
+                ),
+                false,
+            );
         }
     }
 
@@ -175,10 +202,12 @@ impl App {
     pub(super) fn enqueue_message(&mut self, msg: QueuedMessage) {
         self.queued_messages.push_back(msg);
         let count = self.queued_messages.len();
-        self.toast(
-            format!("已加入待发队列（第 {count} 条 · Ctrl+S 立即插话 · ↑ 撤回）"),
-            false,
-        );
+        let msg = if crate::i18n::is_en(self.tool_labels) {
+            format!("Queued (#{count} · Ctrl+S steer now · ↑ recall)")
+        } else {
+            format!("已加入待发队列（第 {count} 条 · Ctrl+S 立即插话 · ↑ 撤回）")
+        };
+        self.toast(msg, false);
     }
 
     /// 当处于纯空闲且无异步续答时，自动出队发送下一条排队消息。
@@ -220,7 +249,10 @@ impl App {
         };
         self.editor.replace_from_external(restored, &markers);
         self.pending_images = last.images;
-        self.toast("已将排队消息撤回至输入框", false);
+        self.toast(
+            crate::i18n::t(self.tool_labels, "已将排队消息撤回至输入框", "Recalled queued message to input"),
+            false,
+        );
         true
     }
 
@@ -241,10 +273,13 @@ impl App {
     pub(super) fn set_queued_mode(&mut self, mode: QueuedMode) {
         self.queued_mode = mode;
         self.save_prefs();
-        self.toast(
-            format!("运行中发送模式已切换为：{}", mode.label()),
-            false,
-        );
+        let lang = self.tool_labels;
+        let msg = if crate::i18n::is_en(lang) {
+            format!("Send mode while busy: {}", mode.label_styled(lang))
+        } else {
+            format!("运行中发送模式已切换为：{}", mode.label_styled(lang))
+        };
+        self.toast(msg, false);
     }
 
     /// 处理某个 `session/prompt` 正常结束响应，仅在全部在途请求收尾后闭合回合与自动出队。
@@ -342,17 +377,27 @@ impl App {
 
     /// 打开 `/queue` 交互选择器，便于切换排队/插话模式及管理当前队列。
     pub(super) fn open_queue_picker(&mut self) {
+        use crate::i18n::{is_en, t};
+        let lang = self.tool_labels;
         let mut items = vec![
             PickerItem::simple(
                 "mode:queue",
-                "排队等待 (queue)",
-                "Agent 运行期间按 Enter 将消息加入待发队列，回合完成后自动发出",
+                QueuedMode::Queue.label_styled(lang),
+                t(
+                    lang,
+                    "Agent 运行期间按 Enter 将消息加入待发队列，回合完成后自动发出",
+                    "Queue messages while busy and send automatically when turn finishes",
+                ),
                 self.queued_mode == QueuedMode::Queue,
             ),
             PickerItem::simple(
                 "mode:steer",
-                "即时插话 (steer)",
-                "Agent 运行期间按 Enter 直接并发发出消息（需后端支持并发 Prompt）",
+                QueuedMode::SendImmediately.label_styled(lang),
+                t(
+                    lang,
+                    "Agent 运行期间按 Enter 直接并发发出消息（需后端支持并发 Prompt）",
+                    "Send immediately while busy to steer the active turn",
+                ),
                 self.queued_mode == QueuedMode::SendImmediately,
             ),
         ];
@@ -361,13 +406,13 @@ impl App {
             let count = self.queued_messages.len();
             items.push(PickerItem::simple(
                 "send_next",
-                "立即插话发送队首消息 (Ctrl+S)",
+                t(lang, "立即插话发送队首消息 (Ctrl+S)", "Steer next queued message now (Ctrl+S)"),
                 head.preview(),
                 false,
             ));
             items.push(PickerItem::simple(
                 "recall_last",
-                "撤回最近排队消息到输入框 (↑)",
+                t(lang, "撤回最近排队消息到输入框 (↑)", "Recall last queued message to input (↑)"),
                 self.queued_messages
                     .back()
                     .map(QueuedMessage::preview)
@@ -376,15 +421,19 @@ impl App {
             ));
             items.push(PickerItem::simple(
                 "clear",
-                format!("清空待发队列（共 {count} 条）"),
-                "丢弃当前所有尚未发出的排队消息",
+                if is_en(lang) {
+                    format!("Clear queue ({count} message{})", if count == 1 { "" } else { "s" })
+                } else {
+                    format!("清空待发队列（共 {count} 条）")
+                },
+                t(lang, "丢弃当前所有尚未发出的排队消息", "Discard all pending queued messages"),
                 false,
             ));
         }
 
         self.picker = Some(PickerState::new(
             PickerKind::Queue,
-            "运行中消息发送与队列管理 (/queue)",
+            t(lang, "运行中消息发送与队列管理 (/queue)", "Send Strategy & Queue (/queue)"),
             items,
             usize::from(self.queued_mode == QueuedMode::SendImmediately),
         ));

@@ -56,6 +56,7 @@ pub fn draw(
     state: &TreeViewerState,
     hover: &HoverTarget,
     toast: Option<(&str, bool)>,
+    lang: crate::i18n::UiLang,
 ) -> (TreeViewerHits, Option<(u16, u16)>, Vec<ImagePlacement>) {
     let p = theme::palette();
     if full.width < 18 || full.height < 7 {
@@ -86,10 +87,10 @@ pub fn draw(
     let mut hits = TreeViewerHits::default();
 
     // 2. 顶部会话分支树标题行与统计信息
-    draw_header_row(frame, rows[0], state, hover, &mut hits);
+    draw_header_row(frame, rows[0], state, hover, &mut hits, lang);
 
     // 3. 过滤模式芯片与搜索控制条
-    let cursor_pos = draw_control_bar(frame, rows[1], state, hover, &mut hits);
+    let cursor_pos = draw_control_bar(frame, rows[1], state, hover, &mut hits, lang);
 
     // 4. 分隔细线
     let sep = "─".repeat(usize::from(rows[2].width));
@@ -102,14 +103,14 @@ pub fn draw(
             .direction(Direction::Horizontal)
             .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
             .split(rows[3]);
-        draw_tree_list_pane(frame, cols[0], state, &mut hits);
-        image_placements = draw_preview_pane(frame, cols[1], state, hover, &mut hits);
+        draw_tree_list_pane(frame, cols[0], state, &mut hits, lang);
+        image_placements = draw_preview_pane(frame, cols[1], state, hover, &mut hits, lang);
     } else {
-        draw_narrow_body(frame, rows[3], state, hover, &mut hits);
+        draw_narrow_body(frame, rows[3], state, hover, &mut hits, lang);
     }
 
     // 6. 底栏快捷键提示与 Toast 反馈
-    draw_footer_bar(frame, rows[4], state, toast);
+    draw_footer_bar(frame, rows[4], state, toast, lang);
 
     (hits, cursor_pos, image_placements)
 }
@@ -120,7 +121,9 @@ fn draw_header_row(
     state: &TreeViewerState,
     hover: &HoverTarget,
     hits: &mut TreeViewerHits,
+    lang: crate::i18n::UiLang,
 ) {
+    use crate::i18n::{is_en, t};
     let p = theme::palette();
     let snap = &state.snapshot;
     let active_label = snap
@@ -137,11 +140,8 @@ fn draw_header_row(
 
     let mut spans = vec![
         Span::styled(
-            " 会话分支树 ",
-            Style::new()
-                .fg(p.on_accent)
-                .bg(p.accent)
-                .add_modifier(Modifier::BOLD),
+            t(lang, " 会话分支树 ", " Session Tree "),
+            Style::new().fg(p.on_accent).bg(p.accent).add_modifier(Modifier::BOLD),
         ),
         Span::raw(" "),
         Span::styled(
@@ -149,17 +149,21 @@ fn draw_header_row(
             theme::text().add_modifier(Modifier::BOLD),
         ),
         Span::styled(title_snippet, theme::dim()),
-        Span::styled("  当前: ", theme::faint()),
+        Span::styled(t(lang, "  当前: ", "  Head: "), theme::faint()),
         Span::styled(active_label, theme::good()),
         Span::styled(
-            format!(" · {} 节点 · {} 分支", visible_total, snap.branch_count),
+            if is_en(lang) {
+                format!(" · {visible_total} nodes · {} branches", snap.branch_count)
+            } else {
+                format!(" · {visible_total} 节点 · {} 分支", snap.branch_count)
+            },
             theme::dim(),
         ),
     ];
 
     // 右侧动作按钮：[r 刷新] [× 关闭]
-    let close_text = "[× 关闭]";
-    let refresh_text = "[r 刷新]";
+    let close_text = t(lang, "[× 关闭]", "[× Close]");
+    let refresh_text = t(lang, "[r 刷新]", "[r Refresh]");
     let right_w = refresh_text.width() + 1 + close_text.width();
     let left_w: usize = spans.iter().map(|s| s.content.width()).sum();
     let avail = usize::from(area.width);
@@ -199,14 +203,16 @@ fn draw_control_bar(
     state: &TreeViewerState,
     hover: &HoverTarget,
     hits: &mut TreeViewerHits,
+    lang: crate::i18n::UiLang,
 ) -> Option<(u16, u16)> {
+    use crate::i18n::{is_en, t};
     let p = theme::palette();
     let mut spans: Vec<Span<'static>> = Vec::new();
     let mut cursor_x = area.x;
 
     for (idx, mode) in TreeFilterMode::ALL.iter().enumerate() {
         let active = state.filter == *mode;
-        let label = format!(" {} {} ", idx + 1, mode.label());
+        let label = format!(" {} {} ", idx + 1, mode.label_styled(lang));
         let w = label.width() as u16;
         let is_hover = matches!(
             hover,
@@ -237,7 +243,7 @@ fn draw_control_bar(
     }
 
     // 定位当前激活叶快捷芯片
-    let focus_label = "[a 定位当前]";
+    let focus_label = t(lang, "[a 定位当前]", "[a Focus Active]");
     let focus_w = focus_label.width() as u16;
     if cursor_x + focus_w + 1 <= area.right() {
         spans.push(action_span(
@@ -258,11 +264,11 @@ fn draw_control_bar(
     // 搜索框芯片与实时硬件光标定位
     let mut hardware_cursor = None;
     let search_prefix = if state.search_mode {
-        "搜索: "
+        t(lang, "搜索: ", "Search: ")
     } else if !state.search_query.is_empty() {
-        "筛选: "
+        t(lang, "筛选: ", "Filter: ")
     } else {
-        "[/ 搜索]"
+        t(lang, "[/ 搜索]", "[/ Search]")
     };
     let search_start_x = cursor_x;
     if state.search_mode || !state.search_query.is_empty() {
@@ -281,7 +287,11 @@ fn draw_control_bar(
         if state.search_mode && end_x < area.right() {
             hardware_cursor = Some((end_x, area.y));
         }
-        let match_info = format!(" ({} 项)", state.visible_rows.len());
+        let match_info = if is_en(lang) {
+            format!(" ({})", state.visible_rows.len())
+        } else {
+            format!(" ({} 项)", state.visible_rows.len())
+        };
         spans.push(Span::styled(match_info, theme::faint()));
         let hit_w = area.right().saturating_sub(search_start_x);
         if hit_w > 0 {
@@ -313,14 +323,20 @@ fn draw_tree_list_pane(
     area: Rect,
     state: &TreeViewerState,
     hits: &mut TreeViewerHits,
+    lang: crate::i18n::UiLang,
 ) {
+    use crate::i18n::{is_en, t};
     let p = theme::palette();
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(theme::faint())
         .title(Span::styled(
-            format!(" 分支树 ({}) ", state.visible_rows.len()),
+            if is_en(lang) {
+                format!(" Branches ({}) ", state.visible_rows.len())
+            } else {
+                format!(" 分支树 ({}) ", state.visible_rows.len())
+            },
             theme::dim(),
         ));
     let inner = block.inner(area);
@@ -347,7 +363,10 @@ fn draw_tree_list_pane(
 
     if state.visible_rows.is_empty() {
         frame.render_widget(
-            Paragraph::new(Line::from(Span::styled("  未匹配任何分支节点", theme::dim()))),
+            Paragraph::new(Line::from(Span::styled(
+                t(lang, "  未匹配任何分支节点", "  No matching tree nodes"),
+                theme::dim(),
+            ))),
             list_area,
         );
         return;
@@ -360,7 +379,7 @@ fn draw_tree_list_pane(
         let selected = vis_idx == state.selected_idx;
         let row_rect = Rect::new(list_area.x, list_area.y + offset as u16, list_area.width, 1);
         hits.items.push((row_rect, vis_idx));
-        lines.push(render_tree_row(node, row_meta, selected, content_w, p.row_focus_bg));
+        lines.push(render_tree_row(node, row_meta, selected, content_w, p.row_focus_bg, lang));
     }
     frame.render_widget(Paragraph::new(lines), list_area);
 
@@ -385,6 +404,7 @@ fn render_tree_row(
     selected: bool,
     width: u16,
     focus_bg: ratatui::style::Color,
+    lang: crate::i18n::UiLang,
 ) -> Line<'static> {
     let row_bg = if selected {
         Style::new().bg(focus_bg)
@@ -447,12 +467,16 @@ fn render_tree_row(
     let mut tail_spans: Vec<Span<'static>> = Vec::new();
     let mut tail_w = 0usize;
     if node.is_active_leaf {
-        let tag = " [当前]";
+        let tag = crate::i18n::t(lang, " [当前]", " [Head]");
         tail_w += tag.width();
         tail_spans.push(Span::styled(tag, theme::good().patch(row_bg)));
     }
     if node.child_count > 1 {
-        let fork_tag = format!(" +{}支", node.child_count);
+        let fork_tag = if crate::i18n::is_en(lang) {
+            format!(" +{}br", node.child_count)
+        } else {
+            format!(" +{}支", node.child_count)
+        };
         tail_w += fork_tag.width();
         tail_spans.push(Span::styled(fork_tag, theme::warn().patch(row_bg)));
     }
@@ -487,11 +511,18 @@ fn draw_preview_pane(
     state: &TreeViewerState,
     hover: &HoverTarget,
     hits: &mut TreeViewerHits,
+    lang: crate::i18n::UiLang,
 ) -> Vec<ImagePlacement> {
     let title = state
         .selected_node()
-        .map(|n| format!(" 节点详情 · {} ", n.short_id))
-        .unwrap_or_else(|| " 节点详情 ".into());
+        .map(|n| {
+            if crate::i18n::is_en(lang) {
+                format!(" Node Details · {} ", n.short_id)
+            } else {
+                format!(" 节点详情 · {} ", n.short_id)
+            }
+        })
+        .unwrap_or_else(|| crate::i18n::t(lang, " 节点详情 ", " Node Details ").into());
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
@@ -505,7 +536,7 @@ fn draw_preview_pane(
 
     // 1. 顶部操作栏（跳转分支 + 从此分叉）
     let action_rect = Rect::new(inner.x, inner.y, inner.width, 1);
-    draw_node_action_bar(frame, action_rect, state.selected_node(), hover, hits);
+    draw_node_action_bar(frame, action_rect, state.selected_node(), hover, hits, lang);
 
     if inner.height < 3 {
         return Vec::new();
@@ -590,17 +621,18 @@ fn draw_narrow_body(
     state: &TreeViewerState,
     hover: &HoverTarget,
     hits: &mut TreeViewerHits,
+    lang: crate::i18n::UiLang,
 ) {
     if area.height < 3 {
-        draw_tree_list_pane(frame, area, state, hits);
+        draw_tree_list_pane(frame, area, state, hits, lang);
         return;
     }
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(1), Constraint::Min(2)])
         .split(area);
-    draw_node_action_bar(frame, chunks[0], state.selected_node(), hover, hits);
-    draw_tree_list_pane(frame, chunks[1], state, hits);
+    draw_node_action_bar(frame, chunks[0], state.selected_node(), hover, hits, lang);
+    draw_tree_list_pane(frame, chunks[1], state, hits, lang);
 }
 
 fn draw_node_action_bar(
@@ -609,7 +641,9 @@ fn draw_node_action_bar(
     selected: Option<&SessionTreeNode>,
     hover: &HoverTarget,
     hits: &mut TreeViewerHits,
+    lang: crate::i18n::UiLang,
 ) {
+    use crate::i18n::t;
     let Some(node) = selected else {
         return;
     };
@@ -617,9 +651,9 @@ fn draw_node_action_bar(
     let mut x = area.x;
 
     let jump_text = if node.is_active_leaf {
-        "[当前所在分支]"
+        t(lang, "[当前所在分支]", "[Current Branch]")
     } else {
-        "[Enter 跳转至此分支]"
+        t(lang, "[Enter 跳转至此分支]", "[Enter Switch Branch]")
     };
     let jump_style = if node.is_active_leaf {
         theme::good()
@@ -639,7 +673,7 @@ fn draw_node_action_bar(
         x = x.saturating_add(jw);
     }
 
-    let fork_text = "[f 从此处分叉]";
+    let fork_text = t(lang, "[f 从此处分叉]", "[f Fork Here]");
     let fw = fork_text.width() as u16;
     if x + 2 + fw <= area.right() {
         spans.push(Span::raw("  "));
@@ -662,6 +696,7 @@ fn draw_footer_bar(
     area: Rect,
     state: &TreeViewerState,
     toast: Option<(&str, bool)>,
+    lang: crate::i18n::UiLang,
 ) {
     if let Some((msg, is_err)) = toast {
         let style = if is_err { theme::error() } else { theme::good() };
@@ -675,9 +710,17 @@ fn draw_footer_bar(
         return;
     }
     let hint = if state.search_mode {
-        "输入关键词筛选节点 · ↑↓ 移动 · Enter 锁定结果 · Esc 清除搜索"
+        crate::i18n::t(
+            lang,
+            "输入关键词筛选节点 · ↑↓ 移动 · Enter 锁定结果 · Esc 清除搜索",
+            "Type to filter nodes · ↑↓ Move · Enter Lock · Esc Clear",
+        )
     } else {
-        "↑↓/jk 选节点 · Enter/双击 跳转分支 · f 从此分叉 · 1/2/3/Tab 过滤 · a 定位当前 · / 搜索 · J/K 滚详情 · Esc 关闭"
+        crate::i18n::t(
+            lang,
+            "↑↓/jk 选节点 · Enter/双击 跳转分支 · f 从此分叉 · 1/2/3/Tab 过滤 · a 定位当前 · / 搜索 · J/K 滚详情 · Esc 关闭",
+            "↑↓/jk Select · Enter Switch · f Fork · 1/2/3/Tab Filter · a Head · / Search · J/K Scroll · Esc Close",
+        )
     };
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(

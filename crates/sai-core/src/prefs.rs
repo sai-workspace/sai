@@ -21,20 +21,46 @@ pub enum QueuedMode {
 }
 
 impl QueuedMode {
+    /// 按当前界面语言返回用于选择器展示的完整标签。
+    ///
+    /// 参数:
+    /// - `style`: 当前界面语言风格
+    ///
+    /// 返回:
+    /// - 对应语言的完整模式标签
+    pub const fn label_styled(self, style: ToolLabelStyle) -> &'static str {
+        match (style, self) {
+            (ToolLabelStyle::Zh, Self::Queue) => "排队等待 (queue)",
+            (ToolLabelStyle::Zh, Self::SendImmediately) => "即时插话 (steer)",
+            (ToolLabelStyle::Semantic, Self::Queue) => "Queue (wait for turn)",
+            (ToolLabelStyle::Semantic, Self::SendImmediately) => "Steer (send immediately)",
+        }
+    }
+
     /// 返回用于选择器展示的完整中文标签。
     pub fn label(self) -> &'static str {
-        match self {
-            Self::Queue => "排队等待 (queue)",
-            Self::SendImmediately => "即时插话 (steer)",
+        self.label_styled(ToolLabelStyle::Zh)
+    }
+
+    /// 按当前界面语言返回用于底栏紧凑徽标的简短标签。
+    ///
+    /// 参数:
+    /// - `style`: 当前界面语言风格
+    ///
+    /// 返回:
+    /// - 对应语言的简短徽标文案
+    pub const fn short_label_styled(self, style: ToolLabelStyle) -> &'static str {
+        match (style, self) {
+            (ToolLabelStyle::Zh, Self::Queue) => "排队",
+            (ToolLabelStyle::Zh, Self::SendImmediately) => "即时插话",
+            (ToolLabelStyle::Semantic, Self::Queue) => "Queue",
+            (ToolLabelStyle::Semantic, Self::SendImmediately) => "Steer",
         }
     }
 
     /// 返回用于底栏紧凑徽标的简短中文标签。
     pub fn short_label(self) -> &'static str {
-        match self {
-            Self::Queue => "排队",
-            Self::SendImmediately => "即时插话",
-        }
+        self.short_label_styled(ToolLabelStyle::Zh)
     }
 
     /// 解析 `/queue` 命令参数。
@@ -66,7 +92,7 @@ pub struct AgentPrefs {
     pub show_sidebar: bool,
     #[serde(default)]
     pub queued_mode: QueuedMode,
-    #[serde(default)]
+    #[serde(default, alias = "lang", alias = "language")]
     pub tool_labels: ToolLabelStyle,
     /// 是否将思考块默认收起为单行（默认 `false`，即展示末尾 3 行预览）
     #[serde(default)]

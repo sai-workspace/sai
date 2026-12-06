@@ -214,11 +214,12 @@ pub(super) fn build_question_tool(
         if item.answer == QuestionAnswer::Pending && !item.options.is_empty() {
             for (opt_i, opt) in item.options.iter().enumerate() {
                 let opt_prefix = format!("{sub_indent}[{}] ", opt_i + 1);
+                let opt_text = localize_question_token(opt, is_en);
                 push_rail_wrapped(
                     entry_id,
                     &opt_prefix,
                     theme::faint(),
-                    opt,
+                    &opt_text,
                     theme::dim(),
                     inner_w,
                     out,
@@ -298,11 +299,15 @@ fn render_answer_rows(
     let good_bold = theme::good().add_modifier(Modifier::BOLD);
     match answer {
         QuestionAnswer::Selected(picks) => {
-            if picks.len() <= 1 {
-                let text = picks.first().map(String::as_str).unwrap_or("");
+            let localized: Vec<String> = picks
+                .iter()
+                .map(|p| localize_question_token(p, is_en))
+                .collect();
+            if localized.len() <= 1 {
+                let text = localized.first().map(String::as_str).unwrap_or("");
                 push_rail_wrapped(entry_id, a_prefix, good_bold, text, theme::text(), inner_w, out);
             } else {
-                let joined = picks.join(" · ");
+                let joined = localized.join(" · ");
                 let avail = inner_w.saturating_sub(a_prefix.width());
                 if !joined.contains('\n') && joined.width() <= avail {
                     push_rail_wrapped(
@@ -315,7 +320,7 @@ fn render_answer_rows(
                         out,
                     );
                 } else {
-                    for (p_idx, pick) in picks.iter().enumerate() {
+                    for (p_idx, pick) in localized.iter().enumerate() {
                         let lead = if p_idx == 0 {
                             a_prefix.to_string()
                         } else {
@@ -377,6 +382,22 @@ fn render_answer_rows(
 }
 
 /// 生成提问卡片标题行的紧凑摘要文案。
+fn localize_question_token(raw: &str, is_en: bool) -> String {
+    if !is_en {
+        return raw.to_string();
+    }
+    if raw == "是 (Yes)" {
+        return "Yes".to_string();
+    }
+    if raw == "否 (No)" {
+        return "No".to_string();
+    }
+    if let Some(rest) = raw.strip_prefix("自定义: ") {
+        return format!("Custom: {rest}");
+    }
+    raw.to_string()
+}
+
 fn build_header_summary(
     record: Option<&QuestionRecord>,
     fallback_title: &str,

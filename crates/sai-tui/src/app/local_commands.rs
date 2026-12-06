@@ -1,37 +1,4 @@
-//! TUI 本地斜杠命令注册表（供输入补全菜单与 `/help` 统一读取）。
+//! TUI 本地斜杠命令注册表（由 `crate::i18n::commands` 统一维护中英文双语清单）。
 
-/// 前端原生拦截或双模处理的斜杠命令名称与简明说明列表。
-pub(super) const LOCAL_COMMANDS: &[(&str, &str)] = &[
-    ("connect", "接入模型供应商并自动拉取模型与上下文/思考变体"),
-    ("acp", "切换主后端 (builtin / agy / codex / claude / 自定义命令)"),
-    ("worker", "会话与 Worker 双向转换 (/worker attach ... | /worker detach [target])"),
-    ("goal", "长程自主目标管理 (/goal [目标 [--budget 500k]|edit|pause|resume|clear])"),
-    ("model", "切换模型（自动联动配置思考等级；内置内核同步配置上下文窗口）"),
-    ("effort", "切换思考等级 (low/medium/high/xhigh)"),
-    ("context", "配置当前模型的上下文窗口甜点上限 (200k/300k/400k/500k/自定义/最大)"),
-    ("system-prompt", "在全屏离屏阅读器中查看当前系统提示词与工具定义"),
-    ("tree", "打开交互式会话分支树视图或直接跳转分支 (/tree [节点ID前缀|root])"),
-    ("skills", "打开 Skills 交互管理视图或执行子命令 (/skills [list|show|set|reset|default|reload])"),
-    ("memory", "打开跨会话 Memory 交互管理视图或执行子命令 (/memory [list|show|search|add|append|delete|dir])"),
-    ("jev", "打开 Jev System One 交互配置视图或执行子命令 (/jev [status|routing on/off|audit on/off])"),
-    ("mode", "切换执行模式 (default/accept-edits/yolo/plan)"),
-    ("yolo", "开启 / 关闭 YOLO 全自动免审批执行模式"),
-    ("plan", "开启 / 关闭 Plan 只读规划模式"),
-    ("queue", "切换排队等待 / 即时插话模式或管理待发队列"),
-    ("resume", "浏览并恢复历史会话"),
-    ("new", "开启新会话"),
-    ("clear", "清空并开启新会话"),
-    ("image", "粘贴剪贴板图片或附加本地图片路径 (/image [路径])"),
-    ("theme", "切换配色主题（支持 /theme reload | export [名] | dir）"),
-    ("tools", "切换工具描述风格 (zh 中文 / en 语义英文如 Ran·Read·Edited)"),
-    ("thought", "配置思考展示形态 (compact 单行收起 / preview 3行预览 / expanded 展开)"),
-    ("todos", "切换待办 Todos 默认单行收起或展开 (compact / expand / toggle)"),
-    ("wechat", "配置微信接入（扫码登录 / 开关守护 / 查看状态）"),
-    ("bg", "切换铺底色 / 透明继承终端背景"),
-    ("sidebar", "显示 / 隐藏右侧边栏 (Ctrl+B)"),
-    ("todo", "展开 / 收起待办清单 (Ctrl+T，同 /todos)"),
-    ("copy", "复制回答原文（/copy [n|all]）；或鼠标直接拖拽划词自动复制"),
-    ("mouse", "开关鼠标捕获（关闭后可直接终端划词）"),
-    ("help", "查看快捷键与命令帮助"),
-    ("quit", "退出 sai"),
-];
+#[allow(unused_imports)]
+pub(super) use crate::i18n::commands::LOCAL_COMMANDS_ZH as LOCAL_COMMANDS;

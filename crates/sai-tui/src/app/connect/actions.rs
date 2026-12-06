@@ -31,9 +31,14 @@ impl App {
         };
 
         // 1. 校验 Base URL 并自动推导供应商 ID
+        let en = crate::i18n::is_en(self.tool_labels);
         let norm_url = normalize_base_url(base_url);
         if !norm_url.starts_with("http://") && !norm_url.starts_with("https://") {
-            *error = Some("请输入以 http:// 或 https:// 开头的有效 Base URL".into());
+            *error = Some(if en {
+                "Please enter a valid Base URL starting with http:// or https://".into()
+            } else {
+                "请输入以 http:// 或 https:// 开头的有效 Base URL".into()
+            });
             return;
         }
         if provider_id.trim().is_empty() {
@@ -45,7 +50,11 @@ impl App {
 
         // 2. 切换为拉取进度态并派发异步探测任务
         let Some(tx) = self.connect_tx.clone() else {
-            *error = Some("当前运行环境未挂载异步接入通道".into());
+            *error = Some(if en {
+                "Async provider discovery channel is unavailable".into()
+            } else {
+                "当前运行环境未挂载异步接入通道".into()
+            });
             return;
         };
         let req_id = modal.next_request_id;
@@ -57,7 +66,11 @@ impl App {
             base_url: norm_url.clone(),
             api_key: key.clone(),
             started_at: Instant::now(),
-            status_text: format!("正在连接 {norm_url} 拉取模型并自动补全上下文与思考变体…"),
+            status_text: if en {
+                format!("Connecting to {norm_url} to fetch models and enrich metadata…")
+            } else {
+                format!("正在连接 {norm_url} 拉取模型并自动补全上下文与思考变体…")
+            },
         };
 
         tokio::spawn(async move {
@@ -88,14 +101,23 @@ impl App {
         else {
             return;
         };
+        let en = crate::i18n::is_en(self.tool_labels);
         let model_id = manual_model_id.trim().to_string();
         if model_id.is_empty() {
-            *error = Some("请输入要接入的模型 ID".into());
+            *error = Some(if en {
+                "Please enter a model ID to connect".into()
+            } else {
+                "请输入要接入的模型 ID".into()
+            });
             return;
         }
         let norm_url = normalize_base_url(base_url);
         if !norm_url.starts_with("http://") && !norm_url.starts_with("https://") {
-            *error = Some("Base URL 必须以 http:// 或 https:// 开头".into());
+            *error = Some(if en {
+                "Base URL must start with http:// or https://".into()
+            } else {
+                "Base URL 必须以 http:// 或 https:// 开头".into()
+            });
             return;
         }
         let prov = if provider_id.trim().is_empty() {
@@ -108,7 +130,11 @@ impl App {
         let proto = *protocol;
 
         let Some(tx) = self.connect_tx.clone() else {
-            *error = Some("当前运行环境未挂载异步接入通道".into());
+            *error = Some(if en {
+                "Async provider discovery channel is unavailable".into()
+            } else {
+                "当前运行环境未挂载异步接入通道".into()
+            });
             return;
         };
         let req_id = modal.next_request_id;
@@ -120,7 +146,11 @@ impl App {
             base_url: norm_url.clone(),
             api_key: key,
             started_at: Instant::now(),
-            status_text: format!("正在为 {model_id} 自动补全上下文与思考变体…"),
+            status_text: if en {
+                format!("Enriching context & reasoning metadata for {model_id}…")
+            } else {
+                format!("正在为 {model_id} 自动补全上下文与思考变体…")
+            },
         };
 
         tokio::spawn(async move {
@@ -171,7 +201,10 @@ impl App {
             chosen.push(h);
         }
         if chosen.is_empty() {
-            self.toast("未勾选任何模型，已取消保存", true);
+            self.toast(
+                crate::i18n::t(self.tool_labels, "未勾选任何模型，已取消保存", "No models selected; save cancelled"),
+                true,
+            );
             return;
         }
         let default_model_id = highlighted
@@ -188,7 +221,14 @@ impl App {
             .clone()
             .or_else(crate::paths::kernel_models_path)
         else {
-            self.toast("无法解析 models.json 配置目录", true);
+            self.toast(
+                crate::i18n::t(
+                    self.tool_labels,
+                    "无法解析 models.json 配置目录",
+                    "Failed to resolve models.json config path",
+                ),
+                true,
+            );
             return;
         };
 
@@ -205,7 +245,12 @@ impl App {
                 self.apply_connected_models(&provider_id, &default_model_id, chosen.len());
             }
             Err(err) => {
-                self.toast(format!("保存供应商配置失败：{err:#}"), true);
+                let msg = if crate::i18n::is_en(self.tool_labels) {
+                    format!("Failed to save provider config: {err:#}")
+                } else {
+                    format!("保存供应商配置失败：{err:#}")
+                };
+                self.toast(msg, true);
             }
         }
     }

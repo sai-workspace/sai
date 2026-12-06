@@ -307,7 +307,10 @@ fn build_worker_subline(item: &SidebarWorkerItem) -> String {
     if let Some(r) = &item.role {
         parts.push(r.clone());
     }
-    if !item.model_label.trim().is_empty() && item.model_label != "连接中…" {
+    if !item.model_label.trim().is_empty()
+        && item.model_label != "连接中…"
+        && item.model_label != "Connecting…"
+    {
         parts.push(item.model_label.clone());
     }
     if let Some(g) = &item.group {

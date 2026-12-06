@@ -12,6 +12,8 @@ use crate::app::{ConnectModalState, ConnectStep};
 use crate::linebreak;
 use crate::theme;
 
+use super::connect_modal_models::draw_select_models;
+
 /// 绘制居中的 `/connect` 供应商接入向导弹窗。
 ///
 /// 参数:
@@ -21,10 +23,15 @@ use crate::theme;
 ///
 /// 返回:
 /// - 处于文本输入焦点时返回硬件光标坐标 `(col, row)`，否则返回 `None`
-pub fn draw(frame: &mut Frame, full: Rect, modal: &ConnectModalState) -> Option<(u16, u16)> {
+pub fn draw(
+    frame: &mut Frame,
+    full: Rect,
+    modal: &ConnectModalState,
+    lang: crate::i18n::UiLang,
+) -> Option<(u16, u16)> {
     match &modal.step {
         ConnectStep::ChoosePreset { presets, selected } => {
-            draw_choose_preset(frame, full, presets, *selected);
+            draw_choose_preset(frame, full, presets, *selected, lang);
             None
         }
         ConnectStep::EditForm {
@@ -49,6 +56,7 @@ pub fn draw(frame: &mut Frame, full: Rect, modal: &ConnectModalState) -> Option<
             error.as_deref(),
             *manual_mode,
             manual_model_id,
+            lang,
         ),
         ConnectStep::Fetching {
             provider_id,
@@ -57,7 +65,7 @@ pub fn draw(frame: &mut Frame, full: Rect, modal: &ConnectModalState) -> Option<
             status_text,
             ..
         } => {
-            draw_fetching(frame, full, provider_id, base_url, *started_at, status_text);
+            draw_fetching(frame, full, provider_id, base_url, *started_at, status_text, lang);
             None
         }
         ConnectStep::SelectModels {
@@ -82,11 +90,12 @@ pub fn draw(frame: &mut Frame, full: Rect, modal: &ConnectModalState) -> Option<
             filter,
             *filtering,
             *catalog_enriched_count,
+            lang,
         ),
     }
 }
 
-fn centered_popup(full: Rect, want_w: u16, want_h: u16) -> Rect {
+pub(super) fn centered_popup(full: Rect, want_w: u16, want_h: u16) -> Rect {
     let max_w = full.width.max(1);
     let max_h = full.height.max(1);
     let w = want_w
@@ -107,18 +116,23 @@ fn draw_choose_preset(
     full: Rect,
     presets: &[crate::app::ConnectPreset],
     selected: usize,
+    lang: crate::i18n::UiLang,
 ) {
+    use crate::i18n::t;
     let p = theme::palette();
     let visible_rows = presets.len().clamp(4, 12) as u16;
     let popup = centered_popup(full, 80, visible_rows + 6);
     frame.render_widget(Clear, popup);
 
     let title = Line::from(vec![
-        Span::styled(" 接入模型供应商 ", theme::accent_bold()),
-        Span::styled("· 1/3 选择预设或已配置供应商 ", theme::dim()),
+        Span::styled(t(lang, " 接入模型供应商 ", " Connect Provider "), theme::accent_bold()),
+        Span::styled(
+            t(lang, "· 1/3 选择预设或已配置供应商 ", "· 1/3 Choose Preset or Configured "),
+            theme::dim(),
+        ),
     ]);
     let footer = Line::from(Span::styled(
-        " ↑↓ 选择 · Enter 下一步 · Esc 关闭 ",
+        t(lang, " ↑↓ 选择 · Enter 下一步 · Esc 关闭 ", " ↑↓ Select · Enter Next · Esc Close "),
         theme::faint(),
     ))
     .alignment(Alignment::Right);
@@ -138,7 +152,11 @@ fn draw_choose_preset(
 
     let mut lines: Vec<Line<'static>> = Vec::with_capacity(usize::from(inner.height));
     lines.push(Line::styled(
-        "  选择常用供应商模板或直接自定义 Base URL，接入后将自动拉取并补全模型元信息：",
+        t(
+            lang,
+            "  选择常用供应商模板或直接自定义 Base URL，接入后将自动拉取并补全模型元信息：",
+            "  Pick a provider preset or custom Base URL; models and metadata auto-fetch on connect:",
+        ),
         theme::dim(),
     ));
     lines.push(Line::raw(""));
@@ -173,7 +191,7 @@ fn draw_choose_preset(
 
         let badge_style = if item.is_existing {
             Style::new().fg(p.good).bg(row_bg)
-        } else if item.badge == "推荐" {
+        } else if item.badge == "推荐" || item.badge == "Recommended" {
             Style::new().fg(p.accent).bg(row_bg)
         } else {
             Style::new().fg(p.faint).bg(row_bg)
@@ -215,7 +233,9 @@ fn draw_edit_form(
     error: Option<&str>,
     manual_mode: bool,
     manual_model_id: &str,
+    lang: crate::i18n::UiLang,
 ) -> Option<(u16, u16)> {
+    use crate::i18n::t;
     let p = theme::palette();
     let extra_err = if error.is_some() { 2 } else { 0 };
     let extra_manual = if manual_mode { 3 } else { 0 };
@@ -223,13 +243,21 @@ fn draw_edit_form(
     frame.render_widget(Clear, popup);
 
     let title = Line::from(vec![
-        Span::styled(" 接入模型供应商 ", theme::accent_bold()),
-        Span::styled("· 2/3 填写连接参数 ", theme::dim()),
+        Span::styled(t(lang, " 接入模型供应商 ", " Connect Provider "), theme::accent_bold()),
+        Span::styled(t(lang, "· 2/3 填写连接参数 ", "· 2/3 Connection Settings "), theme::dim()),
     ]);
     let hint = if manual_mode {
-        " 输入模型 ID 后 Enter 自动补全并继续 · Esc 取消手工模式 "
+        t(
+            lang,
+            " 输入模型 ID 后 Enter 自动补全并继续 · Esc 取消手工模式 ",
+            " Enter model ID to auto-enrich & continue · Esc Exit manual ",
+        )
     } else {
-        " Tab/↑↓ 切项 · ←→ 换协议 · Ctrl+V 粘贴 · Ctrl+R 显隐密钥 · Enter 自动拉取 "
+        t(
+            lang,
+            " Tab/↑↓ 切项 · ←→ 换协议 · Ctrl+V 粘贴 · Ctrl+R 显隐密钥 · Enter 自动拉取 ",
+            " Tab/↑↓ Field · ←→ Protocol · Ctrl+V Paste · Ctrl+R Toggle Key · Enter Fetch ",
+        )
     };
     let block = Block::default()
         .borders(Borders::ALL)
@@ -251,13 +279,38 @@ fn draw_edit_form(
         mask_secret(api_key)
     };
     let field_defs: [(&str, String, &str); 4] = [
-        ("供应商 ID", provider_id.to_string(), "留空则按 Base URL 自动推导"),
-        ("协议类型", format!("◂ {} ▸", protocol.label()), "左右键切换"),
-        ("Base URL", base_url.to_string(), "如 https://api.openai.com/v1"),
+        (
+            t(lang, "供应商 ID", "Provider ID"),
+            provider_id.to_string(),
+            t(lang, "留空则按 Base URL 自动推导", "Leave empty to infer from Base URL"),
+        ),
+        (
+            t(lang, "协议类型", "Protocol"),
+            format!(
+                "◂ {} ▸",
+                if matches!(protocol, crate::kernel::discovery::ProtocolChoice::Auto)
+                    && crate::i18n::is_en(lang)
+                {
+                    "auto (detect)"
+                } else {
+                    protocol.label()
+                }
+            ),
+            t(lang, "左右键切换", "Use ←→ to switch"),
+        ),
+        (
+            "Base URL",
+            base_url.to_string(),
+            t(lang, "如 https://api.openai.com/v1", "e.g. https://api.openai.com/v1"),
+        ),
         (
             "API Key",
             masked_key,
-            "直接粘贴密钥或填 $ENV_VAR（本地可留空）",
+            t(
+                lang,
+                "直接粘贴密钥或填 $ENV_VAR（本地可留空）",
+                "Paste key or $ENV_VAR (optional for local)",
+            ),
         ),
     ];
 
@@ -274,7 +327,11 @@ fn draw_edit_form(
     if show_intro {
         lines.push(Line::styled(
             linebreak::clip(
-                "  填入 Base URL 与 API Key 后按 Enter，自动拉取 /models 并补全上下文、思考变体与能力：",
+                t(
+                    lang,
+                    "  填入 Base URL 与 API Key 后按 Enter，自动拉取 /models 并补全上下文、思考变体与能力：",
+                    "  Fill Base URL and API Key then press Enter to fetch /models and enrich metadata:",
+                ),
                 inner.width.saturating_sub(1),
             ),
             theme::dim(),
@@ -341,8 +398,16 @@ fn draw_edit_form(
 
     if manual_mode {
         let bg = p.row_focus_bg;
+        let manual_label = t(lang, "手工模型 ID : ", "Manual Model: ");
         let display_val = if manual_model_id.is_empty() {
-            linebreak::clip("输入模型 ID（如 claude-sonnet-4-6 或 gpt-5）", val_room as u16)
+            linebreak::clip(
+                t(
+                    lang,
+                    "输入模型 ID（如 claude-sonnet-4-6 或 gpt-5）",
+                    "Enter model ID (e.g. claude-sonnet-4-6 or gpt-5)",
+                ),
+                val_room as u16,
+            )
         } else {
             tail_clip(manual_model_id, val_room)
         };
@@ -350,8 +415,7 @@ fn draw_edit_form(
         if row_y < inner.bottom() {
             let cur_x = inner.x
                 + 3
-                + label_col as u16
-                + 2
+                + manual_label.width() as u16
                 + (if manual_model_id.is_empty() {
                     0
                 } else {
@@ -359,7 +423,7 @@ fn draw_edit_form(
                 });
             cursor_pos = Some((cur_x.min(inner.right().saturating_sub(1)), row_y));
         }
-        let used_w = 3 + "手工模型 ID : ".width() + display_val.width();
+        let used_w = 3 + manual_label.width() + display_val.width();
         let trail = " ".repeat(usize::from(inner.width).saturating_sub(used_w));
         let mut m_style = Style::new()
             .fg(if manual_model_id.is_empty() {
@@ -373,7 +437,7 @@ fn draw_edit_form(
         }
         lines.push(Line::from(vec![
             Span::styled(" ▸ ", Style::new().fg(p.warn).bg(bg)),
-            Span::styled("手工模型 ID : ", Style::new().fg(p.warn).bg(bg)),
+            Span::styled(manual_label, Style::new().fg(p.warn).bg(bg)),
             Span::styled(display_val, m_style),
             Span::styled(trail, Style::new().bg(bg)),
         ]));
@@ -393,7 +457,11 @@ fn draw_edit_form(
     } else if lines.len() < usize::from(inner.height) {
         lines.push(Line::styled(
             linebreak::clip(
-                "  提示：若目标中转站关闭了 /models，可随时按 Ctrl+M 手工填写单个模型 ID 并自动补全元信息",
+                t(
+                    lang,
+                    "  提示：若目标中转站关闭了 /models，可随时按 Ctrl+M 手工填写单个模型 ID 并自动补全元信息",
+                    "  Tip: if /models is disabled on the relay, press Ctrl+M to enter a single model ID",
+                ),
                 inner.width.saturating_sub(1),
             ),
             theme::faint(),
@@ -411,14 +479,16 @@ fn draw_fetching(
     base_url: &str,
     started_at: std::time::Instant,
     status_text: &str,
+    lang: crate::i18n::UiLang,
 ) {
+    use crate::i18n::{is_en, t};
     let p = theme::palette();
     let popup = centered_popup(full, 74, 10);
     frame.render_widget(Clear, popup);
 
     let title = Line::from(vec![
-        Span::styled(" 接入模型供应商 ", theme::accent_bold()),
-        Span::styled("· 正在自动探测 ", theme::warn()),
+        Span::styled(t(lang, " 接入模型供应商 ", " Connect Provider "), theme::accent_bold()),
+        Span::styled(t(lang, "· 正在自动探测 ", "· Probing… "), theme::warn()),
     ]);
     let block = Block::default()
         .borders(Borders::ALL)
@@ -426,8 +496,11 @@ fn draw_fetching(
         .border_style(theme::accent())
         .title_top(title)
         .title_bottom(
-            Line::from(Span::styled(" Esc 取消并返回修改 ", theme::faint()))
-                .alignment(Alignment::Right),
+            Line::from(Span::styled(
+                t(lang, " Esc 取消并返回修改 ", " Esc Cancel & Back "),
+                theme::faint(),
+            ))
+            .alignment(Alignment::Right),
         )
         .style(Style::new().bg(p.panel_bg).fg(p.text));
     let inner = block.inner(popup);
@@ -445,186 +518,31 @@ fn draw_fetching(
         linebreak::clip(status_text, text_budget),
         Style::new().fg(p.text),
     ));
+    let summary_line = if is_en(lang) {
+        format!("Provider: {provider_id} · {base_url} · {secs}s")
+    } else {
+        format!("供应商：{provider_id} · {base_url} · 已耗时 {secs}s")
+    };
     let lines = vec![
         Line::raw(""),
         Line::from(status_spans).alignment(Alignment::Center),
         Line::raw(""),
         Line::styled(
-            linebreak::clip(
-                &format!("供应商：{provider_id} · {base_url} · 已耗时 {secs}s"),
-                inner.width.saturating_sub(4),
-            ),
+            linebreak::clip(&summary_line, inner.width.saturating_sub(4)),
             theme::dim(),
         )
         .alignment(Alignment::Center),
         Line::styled(
-            "正并发匹配 models.dev / OpenRouter / LiteLLM 目录补全上下文、最大输出与思考变体",
+            t(
+                lang,
+                "正并发匹配 models.dev / OpenRouter / LiteLLM 目录补全上下文、最大输出与思考变体",
+                "Enriching context window, max output, and reasoning variants via models.dev / OpenRouter / LiteLLM",
+            ),
             theme::faint(),
         )
         .alignment(Alignment::Center),
     ];
     frame.render_widget(Paragraph::new(lines), inner);
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_select_models(
-    frame: &mut Frame,
-    full: Rect,
-    modal: &ConnectModalState,
-    provider_id: &str,
-    base_url: &str,
-    api_label: &str,
-    models: &[crate::kernel::discovery::DiscoveredModel],
-    selected_row: usize,
-    filter: &str,
-    filtering: bool,
-    catalog_enriched_count: usize,
-) -> Option<(u16, u16)> {
-    let p = theme::palette();
-    let filtered = modal.filtered_model_indices();
-    let want_h = (filtered.len().clamp(6, 16) as u16) + 8;
-    let popup = centered_popup(full, 96, want_h);
-    frame.render_widget(Clear, popup);
-
-    let checked_count = models.iter().filter(|m| m.selected).count();
-    let title = Line::from(vec![
-        Span::styled(format!(" 接入 {provider_id} "), theme::accent_bold()),
-        Span::styled(
-            format!("· 3/3 确认模型（已选 {checked_count}/{}） ", models.len()),
-            theme::good(),
-        ),
-    ]);
-    let footer = if filtering {
-        " 输入关键词实时筛选 · Enter/Esc 结束筛选 "
-    } else {
-        " Space 勾选 · A 全选对话 · C 调上下文 · T 调思考 · / 筛选 · Enter 保存启用 "
-    };
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(theme::accent())
-        .title_top(title)
-        .title_bottom(Line::from(Span::styled(footer, theme::faint())).alignment(Alignment::Right))
-        .style(Style::new().bg(p.panel_bg).fg(p.text));
-    let inner = block.inner(popup);
-    frame.render_widget(block, popup);
-
-    if inner.height < 5 || inner.width < 28 {
-        return None;
-    }
-
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    // 1. 头部摘要：连接地址、协议与自动补全统计
-    lines.push(Line::styled(
-        linebreak::clip(
-            &format!(
-                "  {base_url}  [{api_label}]  ·  公开目录自动补全 {catalog_enriched_count} 个模型"
-            ),
-            inner.width.saturating_sub(2),
-        ),
-        theme::dim(),
-    ));
-
-    // 2. 筛选栏
-    let transparent = p.row_focus_bg == ratatui::style::Color::Reset;
-    let filter_bg = if filtering { p.row_focus_bg } else { p.panel_bg };
-    let filter_y = inner.y + 1;
-    let filter_room = usize::from(inner.width.saturating_sub(10)).max(6);
-    let filter_display = if filter.is_empty() && !filtering {
-        linebreak::clip("按 / 键输入关键词筛选模型…", filter_room as u16)
-    } else {
-        tail_clip(filter, filter_room)
-    };
-    let cursor_pos = filtering.then(|| {
-        (
-            (inner.x + 8 + filter_display.width() as u16).min(inner.right().saturating_sub(1)),
-            filter_y,
-        )
-    });
-    let mut filter_text_style = Style::new()
-        .fg(if filter.is_empty() && !filtering {
-            p.faint
-        } else {
-            p.text
-        })
-        .bg(filter_bg);
-    if filtering && transparent {
-        filter_text_style = filter_text_style.add_modifier(Modifier::UNDERLINED);
-    }
-    let filter_trail = " ".repeat(
-        usize::from(inner.width).saturating_sub(8 + filter_display.width()),
-    );
-    lines.push(Line::from(vec![
-        Span::styled("  筛选: ", Style::new().fg(p.accent).bg(filter_bg)),
-        Span::styled(filter_display, filter_text_style),
-        Span::styled(filter_trail, Style::new().bg(filter_bg)),
-    ]));
-    lines.push(Line::styled(
-        "─".repeat(usize::from(inner.width)),
-        theme::faint(),
-    ));
-
-    // 3. 模型勾选清单与自动补全元信息列（头部占 3 行，剩余行全用于列表）
-    let list_rows = usize::from(inner.height.saturating_sub(3)).max(1);
-    if filtered.is_empty() {
-        lines.push(Line::styled("  未找到匹配模型，请清空筛选关键词", theme::faint()));
-    } else {
-        let clamped_sel = selected_row.min(filtered.len().saturating_sub(1));
-        let scroll = if clamped_sel >= list_rows {
-            clamped_sel + 1 - list_rows
-        } else {
-            0
-        };
-        let end = (scroll + list_rows).min(filtered.len());
-        let id_col_w = (usize::from(inner.width) * 42 / 100).clamp(18, 38);
-
-        for (offset, &model_idx) in filtered[scroll..end].iter().enumerate() {
-            let row_idx = scroll + offset;
-            let Some(m) = models.get(model_idx) else {
-                continue;
-            };
-            let is_sel = row_idx == clamped_sel;
-            let bg = if is_sel { p.row_focus_bg } else { p.panel_bg };
-            let marker = if is_sel { "▸" } else { " " };
-            let check = if m.selected { "[x]" } else { "[ ]" };
-            let id_clipped = linebreak::clip(&m.id, id_col_w as u16);
-            let id_pad = " ".repeat(id_col_w.saturating_sub(id_clipped.width()));
-            let badge_room = usize::from(inner.width).saturating_sub(id_col_w + 9);
-            let badge = linebreak::clip(&m.metadata_badge(), badge_room as u16);
-            let used = 7 + id_clipped.width() + id_pad.width() + badge.width();
-            let trail = " ".repeat(usize::from(inner.width).saturating_sub(used));
-
-            let check_style = Style::new()
-                .fg(if m.selected { p.good } else { p.faint })
-                .bg(bg);
-            let mut id_style = Style::new()
-                .fg(if m.is_non_chat { p.faint } else { p.text })
-                .bg(bg)
-                .add_modifier(if is_sel {
-                    Modifier::BOLD
-                } else {
-                    Modifier::empty()
-                });
-            if is_sel && transparent {
-                id_style = id_style.add_modifier(Modifier::UNDERLINED);
-            }
-            let badge_style = Style::new()
-                .fg(if m.reasoning { p.accent } else { p.dim })
-                .bg(bg);
-
-            lines.push(Line::from(vec![
-                Span::styled(format!(" {marker} "), Style::new().fg(p.accent).bg(bg)),
-                Span::styled(format!("{check} "), check_style),
-                Span::styled(id_clipped, id_style),
-                Span::styled(id_pad, Style::new().bg(bg)),
-                Span::styled(badge, badge_style),
-                Span::styled(trail, Style::new().bg(bg)),
-            ]));
-        }
-    }
-
-    frame.render_widget(Paragraph::new(lines), inner);
-    cursor_pos
 }
 
 fn mask_secret(raw: &str) -> String {
@@ -637,7 +555,7 @@ fn mask_secret(raw: &str) -> String {
     format!("{head}{}{tail}", "•".repeat((chars.len() - 8).min(16)))
 }
 
-fn tail_clip(raw: &str, max_width: usize) -> String {
+pub(super) fn tail_clip(raw: &str, max_width: usize) -> String {
     if raw.width() <= max_width {
         return raw.to_string();
     }

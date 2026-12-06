@@ -34,7 +34,10 @@ impl App {
             "on" | "enable" | "true" | "1" => true,
             "off" | "disable" | "false" | "0" => false,
             _ => {
-                self.toast("用法: /yolo [on|off|toggle]", true);
+                self.toast(
+                    crate::i18n::t(self.tool_labels, "用法: /yolo [on|off|toggle]", "Usage: /yolo [on|off|toggle]"),
+                    true,
+                );
                 return;
             }
         };
@@ -56,7 +59,10 @@ impl App {
             "on" | "enable" | "true" | "1" => true,
             "off" | "disable" | "false" | "0" => false,
             _ => {
-                self.toast("用法: /plan [on|off|toggle]", true);
+                self.toast(
+                    crate::i18n::t(self.tool_labels, "用法: /plan [on|off|toggle]", "Usage: /plan [on|off|toggle]"),
+                    true,
+                );
                 return;
             }
         };
@@ -90,14 +96,39 @@ impl App {
     /// - `mode_id`: 规范化后的模式标识
     pub(super) fn commit_mode_switch(&mut self, mode_id: &str) {
         self.set_mode(mode_id);
+        let lang = self.tool_labels;
         let msg = match mode_id {
-            "yolo" => "已切换为 YOLO 模式（所有文件修改与命令将免审批直接执行，已持久化）".to_string(),
-            "plan" => "已切换为 Plan 只读规划模式（禁止写入与变更命令，已持久化）".to_string(),
-            "accept-edits" => {
-                "已切换为 Accept Edits 模式（自动放行文件编辑，命令仍需确认，已持久化）".to_string()
+            "yolo" => crate::i18n::t(
+                lang,
+                "已切换为 YOLO 模式（所有文件修改与命令将免审批直接执行，已持久化）",
+                "Switched to YOLO mode (all edits and commands auto-approved; saved)",
+            )
+            .to_string(),
+            "plan" => crate::i18n::t(
+                lang,
+                "已切换为 Plan 只读规划模式（禁止写入与变更命令，已持久化）",
+                "Switched to Plan read-only mode (edits and mutating commands blocked; saved)",
+            )
+            .to_string(),
+            "accept-edits" => crate::i18n::t(
+                lang,
+                "已切换为 Accept Edits 模式（自动放行文件编辑，命令仍需确认，已持久化）",
+                "Switched to Accept Edits mode (file edits auto-approved; commands ask; saved)",
+            )
+            .to_string(),
+            "default" => crate::i18n::t(
+                lang,
+                "已切换为 Default 模式（修改文件与执行命令前请求确认，已持久化）",
+                "Switched to Default mode (asks before edits and commands; saved)",
+            )
+            .to_string(),
+            other => {
+                if crate::i18n::is_en(lang) {
+                    format!("Mode switched to: {other}")
+                } else {
+                    format!("模式切换为：{other}")
+                }
             }
-            "default" => "已切换为 Default 模式（修改文件与执行命令前请求确认，已持久化）".to_string(),
-            other => format!("模式切换为：{other}"),
         };
         self.toast(msg, false);
     }

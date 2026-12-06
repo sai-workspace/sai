@@ -87,15 +87,22 @@ impl SkillFilter {
     ];
 
     /// 返回紧凑中文标签。
+    #[allow(dead_code)]
     pub const fn label(self) -> &'static str {
+        self.label_styled(crate::i18n::UiLang::Zh)
+    }
+
+    /// 按当前界面语言返回技能过滤标签。
+    pub const fn label_styled(self, lang: crate::i18n::UiLang) -> &'static str {
+        use crate::i18n::t;
         match self {
-            Self::All => "全部",
-            Self::Builtin => "内置",
-            Self::External => "外部",
-            Self::Index => "索引",
-            Self::NameOnly => "仅名",
+            Self::All => t(lang, "全部", "All"),
+            Self::Builtin => t(lang, "内置", "Built-in"),
+            Self::External => t(lang, "外部", "External"),
+            Self::Index => t(lang, "索引", "Index"),
+            Self::NameOnly => t(lang, "仅名", "Name"),
             Self::JevRoute => "Jev",
-            Self::Hidden => "隐藏",
+            Self::Hidden => t(lang, "隐藏", "Hidden"),
         }
     }
 
@@ -171,9 +178,10 @@ pub struct KnowledgeManagerState {
     pub jev: JevConfigPanelState,
     /// 待二次确认删除的记忆名（内联横条，禁止原生对话框）
     pub confirm_delete: Option<String>,
-    /// 右侧预览区渲染缓存（仅在选中项、列宽、主题、图形协议或内容修订号变化时重算）
+    /// 右侧预览区渲染缓存（仅在选中项、列宽、主题、图形协议、语言或内容修订号变化时重算）
     pub cached_doc: RenderedPromptDoc,
-    cached_key: Option<(KnowledgeTab, String, u16, u64, u64, bool)>,
+    pub lang: crate::i18n::UiLang,
+    cached_key: Option<(KnowledgeTab, String, u16, u64, u64, bool, crate::i18n::UiLang)>,
     doc_revision: u64,
 }
 
@@ -220,6 +228,7 @@ impl KnowledgeManagerState {
             jev: JevConfigPanelState::default(),
             confirm_delete: None,
             cached_doc: RenderedPromptDoc::default(),
+            lang: crate::i18n::UiLang::Zh,
             cached_key: None,
             doc_revision: 0,
         };
@@ -471,6 +480,12 @@ impl KnowledgeManagerState {
         }
     }
 
+    /// 同步界面语言并预热当前选中项的 Markdown 语法着色预览文档。
+    pub fn ensure_preview_rendered_styled(&mut self, text_width: u16, lang: crate::i18n::UiLang) {
+        self.lang = lang;
+        self.ensure_preview_rendered(text_width);
+    }
+
     /// 预热并缓存当前选中项的 Markdown 语法着色预览文档，避免绘制阶段重复分词。
     ///
     /// 参数:
@@ -487,6 +502,7 @@ impl KnowledgeManagerState {
             self.doc_revision,
             theme_rev,
             native_gfx,
+            self.lang,
         );
         if self.cached_key.as_ref() == Some(&key) {
             return;
@@ -497,23 +513,31 @@ impl KnowledgeManagerState {
     }
 
     fn build_selected_preview_markdown(&self) -> String {
+        let en = crate::i18n::is_en(self.lang);
         match self.tab {
             KnowledgeTab::Skills => match self.selected_skill() {
                 Some(item) => match item.entry.read_content() {
                     Ok(content) => content,
+                    Err(err) if en => format!("Failed to read skill content: {err}"),
                     Err(err) => format!("读取技能正文失败：{err}"),
                 },
+                None if en => "No matching skills under the current filter.".into(),
                 None => "当前筛选条件下暂无匹配的 Skill。".into(),
             },
             KnowledgeTab::Memory => match self.selected_memory() {
                 Some(item) => match read_memory_by_name(&self.memories_dir, &item.summary.name) {
                     Ok(body) if !body.trim().is_empty() => body,
+                    Ok(_) if en => "(This memory file is empty; press `e` to edit)".into(),
                     Ok(_) => "（该记忆文件正文为空，按 `e` 编辑内容）".into(),
+                    Err(err) if en => format!("Failed to read memory: {err}"),
                     Err(err) => format!("读取记忆失败：{err}"),
                 },
+                None if en => "No cross-session memories yet.\n\nPress `n` to create your first persistent memory (preferences, project conventions, release checklists).".into(),
                 None => "当前尚无跨会话记忆条目。\n\n按 `n` 新建第一条持久记忆（如偏好、项目约定、发布清单）。".into(),
             },
-            KnowledgeTab::Jev => self.jev.build_preview_markdown(self.selected_jev_field()),
+            KnowledgeTab::Jev => self
+                .jev
+                .build_preview_markdown_styled(self.selected_jev_field(), self.lang),
         }
     }
 

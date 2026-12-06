@@ -38,8 +38,9 @@ pub fn render_prompt_document(
     expand_schemas: bool,
     wrap_lines: bool,
     text_width: u16,
+    lang: crate::i18n::UiLang,
 ) -> RenderedPromptDoc {
-    let md = build_tab_markdown(snap, tab, expand_schemas);
+    let md = build_tab_markdown(snap, tab, expand_schemas, lang);
     render_markdown_document(&md, wrap_lines, text_width)
 }
 
@@ -232,60 +233,123 @@ pub fn build_tab_markdown(
     snap: &SystemPromptSnapshot,
     tab: PromptViewerTab,
     expand_schemas: bool,
+    lang: crate::i18n::UiLang,
 ) -> String {
+    let en = crate::i18n::is_en(lang);
     let mut sections: Vec<String> = Vec::new();
 
     // 1. 概览表格（在「全部」页签置顶展示，复用 markdown/table.rs 原生表格渲染）
     if tab == PromptViewerTab::All {
         let frozen_status = if snap.frozen {
-            "已冻结（保 KV 前缀）"
+            if en {
+                "Frozen (KV prefix locked)"
+            } else {
+                "已冻结（保 KV 前缀）"
+            }
+        } else if en {
+            "Live preview before turn 1 (prefix unlocked)"
         } else {
             "首轮前实时预览（未锁定前缀）"
         };
-        let instr = snap.instruction_file.as_deref().unwrap_or("未配置");
-        sections.push(format!(
-            "## 概览 · 会话前缀与策略配置\n\n\
-             | 项目 | 当前值 |\n\
-             | --- | --- |\n\
-             | 会话与状态 | `{}` · {} |\n\
-             | 模型与协议 | `{}` (`{}`) |\n\
-             | 执行 / 工具模式 | `{}` / `{}` |\n\
-             | 固定前缀估算 | **~{} tokens**（系统提示词 ~{} tok / {} 字符 + 顶层工具 {} 个 ~{} tok） |\n\
-             | 工作目录 | `{}` |\n\
-             | 指令文件 | `{}` |\n\
-             | Skills 策略 | {} |",
-            snap.session_id,
-            frozen_status,
-            snap.model_label,
-            snap.api_protocol,
-            snap.execution_mode,
-            snap.tool_mode,
-            snap.total_prefix_tokens(),
-            snap.system_prompt_tokens,
-            snap.system_prompt.chars().count(),
-            snap.direct_tools.len(),
-            snap.direct_tools_tokens,
-            snap.cwd,
-            instr,
-            snap.skills_summary,
-        ));
+        let instr = snap
+            .instruction_file
+            .as_deref()
+            .map(|s| crate::i18n::localize_prompt_meta(s, lang))
+            .unwrap_or_else(|| if en { "Not configured" } else { "未配置" }.to_string());
+        let skills_summary = crate::i18n::localize_prompt_meta(&snap.skills_summary, lang);
+        let overview = if en {
+            format!(
+                "## Overview · Session Prefix & Policy\n\n\
+                 | Field | Current Value |\n\
+                 | --- | --- |\n\
+                 | Session & Status | `{}` · {} |\n\
+                 | Model & Protocol | `{}` (`{}`) |\n\
+                 | Execution / Tool Mode | `{}` / `{}` |\n\
+                 | Static Prefix Estimate | **~{} tokens** (system prompt ~{} tok / {} chars + {} direct tools ~{} tok) |\n\
+                 | Working Directory | `{}` |\n\
+                 | Instruction File | `{}` |\n\
+                 | Skills Policy | {} |",
+                snap.session_id,
+                frozen_status,
+                snap.model_label,
+                snap.api_protocol,
+                snap.execution_mode,
+                snap.tool_mode,
+                snap.total_prefix_tokens(),
+                snap.system_prompt_tokens,
+                snap.system_prompt.chars().count(),
+                snap.direct_tools.len(),
+                snap.direct_tools_tokens,
+                snap.cwd,
+                instr,
+                skills_summary,
+            )
+        } else {
+            format!(
+                "## 概览 · 会话前缀与策略配置\n\n\
+                 | 项目 | 当前值 |\n\
+                 | --- | --- |\n\
+                 | 会话与状态 | `{}` · {} |\n\
+                 | 模型与协议 | `{}` (`{}`) |\n\
+                 | 执行 / 工具模式 | `{}` / `{}` |\n\
+                 | 固定前缀估算 | **~{} tokens**（系统提示词 ~{} tok / {} 字符 + 顶层工具 {} 个 ~{} tok） |\n\
+                 | 工作目录 | `{}` |\n\
+                 | 指令文件 | `{}` |\n\
+                 | Skills 策略 | {} |",
+                snap.session_id,
+                frozen_status,
+                snap.model_label,
+                snap.api_protocol,
+                snap.execution_mode,
+                snap.tool_mode,
+                snap.total_prefix_tokens(),
+                snap.system_prompt_tokens,
+                snap.system_prompt.chars().count(),
+                snap.direct_tools.len(),
+                snap.direct_tools_tokens,
+                snap.cwd,
+                instr,
+                skills_summary,
+            )
+        };
+        sections.push(overview);
     }
 
     // 2. 静态系统提示词 + 运行期上下文增量消息
     if matches!(tab, PromptViewerTab::All | PromptViewerTab::SystemPrompt) {
-        let formatted_prompt = format_prompt_body_as_markdown(&snap.system_prompt);
-        sections.push(format!(
-            "## 静态系统提示词（{} 字符 · ~{} tok）\n\n{formatted_prompt}",
-            snap.system_prompt.chars().count(),
-            snap.system_prompt_tokens
-        ));
+        let formatted_prompt = format_prompt_body_as_markdown(&snap.system_prompt, en);
+        let heading = if en {
+            format!(
+                "## Static System Prompt ({} chars · ~{} tok)\n\n{formatted_prompt}",
+                snap.system_prompt.chars().count(),
+                snap.system_prompt_tokens
+            )
+        } else {
+            format!(
+                "## 静态系统提示词（{} 字符 · ~{} tok）\n\n{formatted_prompt}",
+                snap.system_prompt.chars().count(),
+                snap.system_prompt_tokens
+            )
+        };
+        sections.push(heading);
         if !snap.runtime_contexts.is_empty() {
-            let mut rt_md = format!(
-                "## 运行期上下文增量消息（{} 条 · 尾部追加保前缀）\n",
-                snap.runtime_contexts.len()
-            );
+            let mut rt_md = if en {
+                format!(
+                    "## Runtime Context Deltas ({} · appended at tail to preserve KV prefix)\n",
+                    snap.runtime_contexts.len()
+                )
+            } else {
+                format!(
+                    "## 运行期上下文增量消息（{} 条 · 尾部追加保前缀）\n",
+                    snap.runtime_contexts.len()
+                )
+            };
             for (idx, ctx) in snap.runtime_contexts.iter().enumerate() {
-                rt_md.push_str(&format!("\n### 增量 #{}\n\n", idx + 1));
+                if en {
+                    rt_md.push_str(&format!("\n### Delta #{}\n\n", idx + 1));
+                } else {
+                    rt_md.push_str(&format!("\n### 增量 #{}\n\n", idx + 1));
+                }
                 rt_md.push_str(&fence_code_block("xml", ctx));
                 rt_md.push('\n');
             }
@@ -295,16 +359,28 @@ pub fn build_tab_markdown(
 
     // 3. 顶层直连工具定义（完整 Markdown 说明 + JSON 围栏语法着色 Schema）
     if matches!(tab, PromptViewerTab::All | PromptViewerTab::DirectTools) {
-        let mut tools_md = format!(
-            "## 顶层直连工具定义（{} 个 · 随每轮请求发送 · 合计 ~{} tok）\n",
-            snap.direct_tools.len(),
-            snap.direct_tools_tokens
-        );
+        let mut tools_md = if en {
+            format!(
+                "## Direct Tool Definitions ({} · sent every turn · ~{} tok total)\n",
+                snap.direct_tools.len(),
+                snap.direct_tools_tokens
+            )
+        } else {
+            format!(
+                "## 顶层直连工具定义（{} 个 · 随每轮请求发送 · 合计 ~{} tok）\n",
+                snap.direct_tools.len(),
+                snap.direct_tools_tokens
+            )
+        };
         if snap.direct_tools.is_empty() {
-            tools_md.push_str("\n> 当前无顶层直连工具。\n");
+            tools_md.push_str(if en {
+                "\n> No direct tools.\n"
+            } else {
+                "\n> 当前无顶层直连工具。\n"
+            });
         } else {
             for (idx, tool) in snap.direct_tools.iter().enumerate() {
-                append_tool_markdown_section(&mut tools_md, idx + 1, tool, expand_schemas);
+                append_tool_markdown_section(&mut tools_md, idx + 1, tool, expand_schemas, en);
             }
         }
         sections.push(tools_md.trim_end().to_string());
@@ -313,16 +389,28 @@ pub fn build_tab_markdown(
     // 4. 延迟按需工具定义
     if matches!(tab, PromptViewerTab::All | PromptViewerTab::DeferredTools) {
         let unlocked_cnt = snap.deferred_tools.iter().filter(|t| t.unlocked).count();
-        let mut def_md = format!(
-            "## 延迟按需工具定义（{} 个 · 本会话已解锁 {} 个 · 不占初始前缀）\n",
-            snap.deferred_tools.len(),
-            unlocked_cnt
-        );
+        let mut def_md = if en {
+            format!(
+                "## Deferred On-Demand Tools ({} · {} unlocked · excluded from initial prefix)\n",
+                snap.deferred_tools.len(),
+                unlocked_cnt
+            )
+        } else {
+            format!(
+                "## 延迟按需工具定义（{} 个 · 本会话已解锁 {} 个 · 不占初始前缀）\n",
+                snap.deferred_tools.len(),
+                unlocked_cnt
+            )
+        };
         if snap.deferred_tools.is_empty() {
-            def_md.push_str("\n> 当前无延迟按需工具。\n");
+            def_md.push_str(if en {
+                "\n> No deferred tools.\n"
+            } else {
+                "\n> 当前无延迟按需工具。\n"
+            });
         } else {
             for (idx, tool) in snap.deferred_tools.iter().enumerate() {
-                append_tool_markdown_section(&mut def_md, idx + 1, tool, expand_schemas);
+                append_tool_markdown_section(&mut def_md, idx + 1, tool, expand_schemas, en);
             }
         }
         sections.push(def_md.trim_end().to_string());
@@ -336,11 +424,18 @@ fn append_tool_markdown_section(
     ordinal: usize,
     tool: &ToolDefinitionSnapshot,
     expand_schemas: bool,
+    en: bool,
 ) {
     let state_tag = if tool.direct {
         "direct"
     } else if tool.unlocked {
-        "deferred · 已解锁"
+        if en {
+            "deferred · unlocked"
+        } else {
+            "deferred · 已解锁"
+        }
+    } else if en {
+        "deferred · locked"
     } else {
         "deferred · 未解锁"
     };
@@ -348,16 +443,22 @@ fn append_tool_markdown_section(
         "\n### {ordinal}. `{}`  ·  `{}` · {state_tag} · ~{} tok\n\n",
         tool.name, tool.namespace, tool.estimated_tokens
     ));
-    out.push_str(&format_prompt_body_as_markdown(&tool.description));
+    out.push_str(&format_prompt_body_as_markdown(&tool.description, en));
     out.push_str("\n\n");
     if expand_schemas {
         out.push_str(&fence_code_block("json", &tool.parameters_json));
         out.push('\n');
     } else {
         let param_lines = tool.parameters_json.lines().count();
-        out.push_str(&format!(
-            "> Parameters JSON Schema 已折叠（{param_lines} 行，按 `s` 展开）\n"
-        ));
+        if en {
+            out.push_str(&format!(
+                "> Parameters JSON Schema collapsed ({param_lines} lines, press `s` to expand)\n"
+            ));
+        } else {
+            out.push_str(&format!(
+                "> Parameters JSON Schema 已折叠（{param_lines} 行，按 `s` 展开）\n"
+            ));
+        }
     }
 }
 
@@ -365,7 +466,7 @@ fn append_tool_markdown_section(
 /// `<instruction-file>` / `<runtime-context>` 等）的文本转为零丢字 Markdown：
 /// - 普通正文与 `<instruction-file>` 内容按原生 Markdown 渲染；
 /// - XML 容器区块自动以 `` ```xml `` 围栏包裹，避免被 `pulldown-cmark` 吞掉并获得完整 XML 语法着色。
-fn format_prompt_body_as_markdown(raw: &str) -> String {
+fn format_prompt_body_as_markdown(raw: &str, en: bool) -> String {
     let lines: Vec<&str> = raw.lines().collect();
     let mut out: Vec<String> = Vec::with_capacity(lines.len() + 16);
     let mut idx = 0usize;
@@ -391,7 +492,11 @@ fn format_prompt_body_as_markdown(raw: &str) -> String {
         // 2. `<instruction-file path="...">...</instruction-file>` 解包为小标题 + 原生 Markdown 正文
         if trimmed.starts_with("<instruction-file") && trimmed.ends_with('>') {
             let path_label = extract_xml_attr(trimmed, "path").unwrap_or("instruction-file");
-            out.push(format!("### 指令文件 `{path_label}`"));
+            if en {
+                out.push(format!("### Instruction File `{path_label}`"));
+            } else {
+                out.push(format!("### 指令文件 `{path_label}`"));
+            }
             out.push(String::new());
             idx += 1;
             while idx < lines.len() && lines[idx].trim() != "</instruction-file>" {

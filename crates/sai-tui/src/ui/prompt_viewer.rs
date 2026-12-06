@@ -56,6 +56,7 @@ pub fn draw(
     viewer: &PromptViewerState,
     hover: &HoverTarget,
     toast: Option<(&str, bool)>,
+    lang: crate::i18n::UiLang,
 ) -> (PromptViewerHits, Option<(u16, u16)>, Vec<ImagePlacement>) {
     let p = theme::palette();
     if full.width < 12 || full.height < 5 {
@@ -83,10 +84,10 @@ pub fn draw(
     );
 
     // 2. 顶栏第 1 行：标题、冻结态标签与固定前缀 Token 分项估算
-    draw_header_row(frame, header_bar, &viewer.snapshot);
+    draw_header_row(frame, header_bar, &viewer.snapshot, lang);
 
     // 3. 顶栏第 2 行：交互式页签条 + 右侧快捷开关按钮
-    draw_tab_and_controls_row(frame, tab_bar, viewer, hover, &mut actions);
+    draw_tab_and_controls_row(frame, tab_bar, viewer, hover, &mut actions, lang);
 
     // 4. 顶栏底部分割细线
     let rule = "─".repeat(usize::from(divider_row.width));
@@ -178,6 +179,7 @@ pub fn draw(
         toast,
         hover,
         &mut actions,
+        lang,
     );
 
     let hits = PromptViewerHits {
@@ -190,7 +192,13 @@ pub fn draw(
     (hits, cursor_pos, image_placements)
 }
 
-fn draw_header_row(frame: &mut Frame, area: Rect, snap: &SystemPromptSnapshot) {
+fn draw_header_row(
+    frame: &mut Frame,
+    area: Rect,
+    snap: &SystemPromptSnapshot,
+    lang: crate::i18n::UiLang,
+) {
+    use crate::i18n::t;
     let p = theme::palette();
     let bg_style = if p.panel_bg != ratatui::style::Color::Reset {
         Style::new().bg(p.panel_bg).fg(p.text)
@@ -200,11 +208,15 @@ fn draw_header_row(frame: &mut Frame, area: Rect, snap: &SystemPromptSnapshot) {
     frame.render_widget(Block::default().style(bg_style), area);
 
     let status_badge = if snap.frozen {
-        (" [已冻结]", theme::good())
+        (t(lang, " [已冻结]", " [Frozen]"), theme::good())
     } else {
-        (" [首轮前预览]", theme::warn())
+        (t(lang, " [首轮前预览]", " [Pre-turn Preview]"), theme::warn())
     };
-    let left_title = " 系统提示词与工具定义 (/system-prompt)";
+    let left_title = t(
+        lang,
+        " 系统提示词与工具定义 (/system-prompt)",
+        " System Prompt & Tools (/system-prompt)",
+    );
     let right_meta = format!(
         "{} · {} · ~{} tok (SP ~{} + Tools ~{}) ",
         snap.model_label,
@@ -236,7 +248,9 @@ fn draw_tab_and_controls_row(
     viewer: &PromptViewerState,
     hover: &HoverTarget,
     actions: &mut Vec<(Rect, PromptViewerAction)>,
+    lang: crate::i18n::UiLang,
 ) {
+    use crate::i18n::{is_en, t};
     let p = theme::palette();
     let bg_style = if p.panel_bg != ratatui::style::Color::Reset {
         Style::new().bg(p.panel_bg).fg(p.text)
@@ -247,15 +261,26 @@ fn draw_tab_and_controls_row(
 
     let snap = &viewer.snapshot;
     let tab_specs = [
-        (PromptViewerTab::All, "[1] 全部".to_string()),
-        (PromptViewerTab::SystemPrompt, "[2] 系统提示词".to_string()),
+        (PromptViewerTab::All, t(lang, "[1] 全部", "[1] All").to_string()),
+        (
+            PromptViewerTab::SystemPrompt,
+            t(lang, "[2] 系统提示词", "[2] System Prompt").to_string(),
+        ),
         (
             PromptViewerTab::DirectTools,
-            format!("[3] 工具定义({})", snap.direct_tools.len()),
+            if is_en(lang) {
+                format!("[3] Direct Tools({})", snap.direct_tools.len())
+            } else {
+                format!("[3] 工具定义({})", snap.direct_tools.len())
+            },
         ),
         (
             PromptViewerTab::DeferredTools,
-            format!("[4] 延迟工具({})", snap.deferred_tools.len()),
+            if is_en(lang) {
+                format!("[4] Deferred({})", snap.deferred_tools.len())
+            } else {
+                format!("[4] 延迟工具({})", snap.deferred_tools.len())
+            },
         ),
     ];
 
@@ -289,21 +314,21 @@ fn draw_tab_and_controls_row(
     }
 
     let schema_label = if viewer.expand_schemas {
-        "[s] Schema:展开"
+        t(lang, "[s] Schema:展开", "[s] Schema:Full")
     } else {
-        "[s] Schema:折叠"
+        t(lang, "[s] Schema:折叠", "[s] Schema:Fold")
     };
     let wrap_label = if viewer.wrap_lines {
-        "[w] 换行:开"
+        t(lang, "[w] 换行:开", "[w] Wrap:On")
     } else {
-        "[w] 换行:关"
+        t(lang, "[w] 换行:关", "[w] Wrap:Off")
     };
     let right_buttons = [
         (schema_label, PromptViewerAction::ToggleSchemas),
         (wrap_label, PromptViewerAction::ToggleWrap),
-        ("[r] 刷新", PromptViewerAction::Refresh),
-        ("[y] 复制", PromptViewerAction::Copy),
-        ("[q] 返回", PromptViewerAction::Close),
+        (t(lang, "[r] 刷新", "[r] Refresh"), PromptViewerAction::Refresh),
+        (t(lang, "[y] 复制", "[y] Copy"), PromptViewerAction::Copy),
+        (t(lang, "[q] 返回", "[q] Back"), PromptViewerAction::Close),
     ];
     let right_total: u16 = right_buttons
         .iter()
@@ -350,7 +375,9 @@ fn draw_footer_row(
     toast: Option<(&str, bool)>,
     hover: &HoverTarget,
     actions: &mut Vec<(Rect, PromptViewerAction)>,
+    lang: crate::i18n::UiLang,
 ) -> Option<(u16, u16)> {
+    use crate::i18n::{is_en, t};
     let p = theme::palette();
     let bg_style = if p.panel_bg != ratatui::style::Color::Reset {
         Style::new().bg(p.panel_bg).fg(p.text)
@@ -360,11 +387,11 @@ fn draw_footer_row(
     frame.render_widget(Block::default().style(bg_style), area);
 
     if viewer.search_mode {
-        let prefix = " 搜索 /";
+        let prefix = t(lang, " 搜索 /", " Search /");
         let match_info = if viewer.search_query.trim().is_empty() {
-            "  (输入关键词，Enter 确认，Esc 取消)".to_string()
+            t(lang, "  (输入关键词，Enter 确认，Esc 取消)", "  (Type keyword, Enter confirm, Esc cancel)").to_string()
         } else if viewer.match_lines.is_empty() {
-            "  [无匹配]".to_string()
+            t(lang, "  [无匹配]", "  [No match]").to_string()
         } else {
             format!(
                 "  [{}/{}]",
@@ -405,10 +432,11 @@ fn draw_footer_row(
             format!("{}/{}", viewer.current_match + 1, viewer.match_lines.len())
         };
         Span::styled(
-            format!(
-                " 搜索 \"{}\" [{counter}] · n/N 跳转 · Esc 清除",
-                viewer.search_query.trim()
-            ),
+            if is_en(lang) {
+                format!(" Search \"{}\" [{counter}] · n/N Next/Prev · Esc Clear", viewer.search_query.trim())
+            } else {
+                format!(" 搜索 \"{}\" [{counter}] · n/N 跳转 · Esc 清除", viewer.search_query.trim())
+            },
             theme::accent(),
         )
     } else {
@@ -418,26 +446,30 @@ fn draw_footer_row(
             let max_s = total_lines.saturating_sub(viewer.visible_rows).max(1);
             ((scroll.min(max_s) * 100) / max_s).min(100)
         };
+        let line_no = (scroll + 1).min(total_lines.max(1));
+        let skills_meta = crate::i18n::localize_prompt_meta(&viewer.snapshot.skills_summary, lang);
         Span::styled(
-            format!(
-                " 行 {}/{} ({pct}%) · 工具模式:{} · {}",
-                (scroll + 1).min(total_lines.max(1)),
-                total_lines,
-                viewer.snapshot.tool_mode,
-                viewer.snapshot.skills_summary
-            ),
+            if is_en(lang) {
+                format!(" Line {line_no}/{total_lines} ({pct}%) · Tools:{} · {skills_meta}", viewer.snapshot.tool_mode)
+            } else {
+                format!(" 行 {line_no}/{total_lines} ({pct}%) · 工具模式:{} · {skills_meta}", viewer.snapshot.tool_mode)
+            },
             theme::dim(),
         )
     };
 
-    let right_hint = "↑↓/jk/滚轮/拖滚动条 · PgUp/Dn · / 搜索 · Tab 切页 · q/Esc 返回 ";
+    let right_hint = t(
+        lang,
+        "↑↓/jk/滚轮/拖滚动条 · PgUp/Dn · / 搜索 · Tab 切页 · q/Esc 返回 ",
+        "↑↓/jk/Wheel/Bar · PgUp/Dn · / Search · Tab Tabs · q/Esc Back ",
+    );
     let left_w = left_span.content.width();
     let right_w = right_hint.width();
     let mut spans = vec![left_span];
     if left_w + right_w + 2 <= usize::from(area.width) {
         let gap = usize::from(area.width) - left_w - right_w;
         spans.push(Span::raw(" ".repeat(gap)));
-        let close_txt = "q/Esc 返回 ";
+        let close_txt = t(lang, "q/Esc 返回 ", "q/Esc Back ");
         let prefix_hint = &right_hint[..right_hint.len() - close_txt.len()];
         spans.push(Span::styled(prefix_hint.to_string(), theme::faint()));
         let close_x = area

@@ -35,10 +35,11 @@ pub(super) fn draw_blocking_modal(
     cursor_pos: &mut Option<(u16, u16)>,
 ) -> bool {
     // 1. 严格互斥选取最高优先级的阻断弹窗，避免下层弹窗残留光标或热区穿透
+    let lang = view.tool_labels;
     let modal_cursor = if let Some(wx) = view.wechat_login {
-        wechat_qr::draw(frame, full, wx)
+        wechat_qr::draw(frame, full, wx, lang)
     } else if let Some(cm) = view.connect_modal {
-        connect_modal::draw(frame, full, cm)
+        connect_modal::draw(frame, full, cm, lang)
     } else if let Some(gm) = view.goal_modal {
         let (gm_hits, cur) = goal_modal::draw(
             frame,
@@ -47,15 +48,16 @@ pub(super) fn draw_blocking_modal(
             view.current_goal,
             view.busy,
             view.hover,
+            lang,
         );
         overlay_hits.goal_modal = gm_hits;
         cur
     } else if let Some(mc) = view.model_config_modal {
-        let (mc_hits, cur) = model_config_modal::draw(frame, full, mc, view.hover);
+        let (mc_hits, cur) = model_config_modal::draw(frame, full, mc, view.hover, lang);
         overlay_hits.model_config = mc_hits;
         cur
     } else if let Some(picker) = view.picker {
-        let (pk_hits, cur) = overlay::draw_picker(frame, full, picker, view.hover);
+        let (pk_hits, cur) = overlay::draw_picker(frame, full, picker, view.hover, lang);
         overlay_hits.picker = pk_hits;
         cur
     } else {

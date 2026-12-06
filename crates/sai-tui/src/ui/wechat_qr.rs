@@ -20,7 +20,13 @@ use crate::wechat::login::WechatLoginPhase;
 /// - `overlay`: 当前微信扫码登录浮层状态
 /// 返回:
 /// - 处于验证码输入态且光标落在可见区内时返回硬件光标坐标 `(col, row)`
-pub fn draw(frame: &mut Frame, full: Rect, overlay: &WechatLoginOverlay) -> Option<(u16, u16)> {
+pub fn draw(
+    frame: &mut Frame,
+    full: Rect,
+    overlay: &WechatLoginOverlay,
+    lang: crate::i18n::UiLang,
+) -> Option<(u16, u16)> {
+    use crate::i18n::t;
     let p = theme::palette();
     let qr_w = overlay
         .qr_lines
@@ -60,13 +66,13 @@ pub fn draw(frame: &mut Frame, full: Rect, overlay: &WechatLoginOverlay) -> Opti
         WechatLoginPhase::Loading | WechatLoginPhase::Waiting => theme::accent(),
     };
     let title = Line::from(vec![
-        Span::styled(" 微信扫码接入 ", theme::accent_bold()),
-        Span::styled(format!("· {} ", phase_badge(overlay.phase)), phase_style),
+        Span::styled(t(lang, " 微信扫码接入 ", " WeChat QR Login "), theme::accent_bold()),
+        Span::styled(format!("· {} ", phase_badge(overlay.phase, lang)), phase_style),
     ]);
     let footer_hint = if overlay.phase == WechatLoginPhase::NeedVerifyCode {
-        " 输入验证码后 Enter 提交 · Esc 关闭 "
+        t(lang, " 输入验证码后 Enter 提交 · Esc 关闭 ", " Enter code then Submit · Esc Close ")
     } else {
-        " R 刷新二维码 · C 复制链接 · Esc 关闭 "
+        t(lang, " R 刷新二维码 · C 复制链接 · Esc 关闭 ", " R Refresh QR · C Copy URL · Esc Close ")
     };
     let block = Block::default()
         .borders(Borders::ALL)
@@ -108,7 +114,11 @@ pub fn draw(frame: &mut Frame, full: Rect, overlay: &WechatLoginOverlay) -> Opti
     } else {
         let too_small = overlay.qr_lines.len() > max_qr_rows || qr_w > inner.width;
         if too_small {
-            let warn_msg = "终端窗口尺寸不足以完整展示二维码，请放大窗口或按 C 复制链接 / 运行 sai wechat login";
+            let warn_msg = t(
+                lang,
+                "终端窗口尺寸不足以完整展示二维码，请放大窗口或按 C 复制链接 / 运行 sai wechat login",
+                "Terminal too small for QR code. Enlarge window, press C to copy URL, or run `sai wechat login`",
+            );
             let wrapped_rows = warn_msg
                 .width()
                 .div_ceil(usize::from(inner.width.max(1)))
@@ -152,7 +162,7 @@ pub fn draw(frame: &mut Frame, full: Rect, overlay: &WechatLoginOverlay) -> Opti
         let input_row = (visual_rows + 1) as u16;
         let cy = inner.y.saturating_add(input_row);
         let input_text = if overlay.verify_input.is_empty() {
-            "请直接输入手机收到的验证码…".to_string()
+            t(lang, "请直接输入手机收到的验证码…", "Enter the SMS verification code…").to_string()
         } else {
             overlay.verify_input.clone()
         };
@@ -161,7 +171,7 @@ pub fn draw(frame: &mut Frame, full: Rect, overlay: &WechatLoginOverlay) -> Opti
         } else {
             Style::new().fg(p.text).add_modifier(Modifier::BOLD)
         };
-        let prefix = "验证码: ";
+        let prefix = t(lang, "验证码: ", "Code: ");
         let total_w = prefix.width() + input_text.width();
         let line_x = inner.x + inner.width.saturating_sub(total_w as u16) / 2;
         let cur_offset = if overlay.verify_input.is_empty() {
@@ -191,13 +201,14 @@ pub fn draw(frame: &mut Frame, full: Rect, overlay: &WechatLoginOverlay) -> Opti
     verify_cursor
 }
 
-fn phase_badge(phase: WechatLoginPhase) -> &'static str {
+fn phase_badge(phase: WechatLoginPhase, lang: crate::i18n::UiLang) -> &'static str {
+    use crate::i18n::t;
     match phase {
-        WechatLoginPhase::Loading => "加载中",
-        WechatLoginPhase::Waiting => "等待扫码",
-        WechatLoginPhase::Scanned => "已扫码",
-        WechatLoginPhase::NeedVerifyCode => "需验证码",
-        WechatLoginPhase::Expired => "已过期",
-        WechatLoginPhase::Failed => "失败",
+        WechatLoginPhase::Loading => t(lang, "加载中", "Loading"),
+        WechatLoginPhase::Waiting => t(lang, "等待扫码", "Waiting"),
+        WechatLoginPhase::Scanned => t(lang, "已扫码", "Scanned"),
+        WechatLoginPhase::NeedVerifyCode => t(lang, "需验证码", "Verify Code"),
+        WechatLoginPhase::Expired => t(lang, "已过期", "Expired"),
+        WechatLoginPhase::Failed => t(lang, "失败", "Failed"),
     }
 }
