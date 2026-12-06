@@ -196,6 +196,16 @@ impl App {
                     self.open_system_prompt_viewer(snapshot);
                 }
             }
+            AcpEvent::SessionTreeSnapshot(snapshot) => {
+                if is_fg {
+                    self.open_session_tree_viewer(snapshot);
+                }
+            }
+            AcpEvent::SessionTreeNavigated(nav) => {
+                if is_fg {
+                    self.apply_session_tree_navigated(nav);
+                }
+            }
             AcpEvent::Error(msg) => {
                 self.on_worker_error(&slot_key, is_fg, msg);
             }

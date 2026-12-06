@@ -9,7 +9,7 @@ use crate::acp::{PermissionRequest, SessionSummary};
 use crate::app::{
     ConnectModalState, ElicitationState, GoalModalState, GoalViewState, KnowledgeManagerState,
     ModelConfigModalState, PendingImage, PromptViewerState, QueuedMode, SidebarSessionItem,
-    SidebarWorkerItem, WechatLoginOverlay,
+    SidebarWorkerItem, TreeViewerState, WechatLoginOverlay,
 };
 use crate::background::BackgroundTask;
 use crate::completion::CompletionMenu;
@@ -22,7 +22,7 @@ use super::home::HomeHits;
 use super::input_box::ComposerImageHit;
 use super::overlay::PickerState;
 use super::overlay_hits::{
-    KnowledgeManagerAction, OverlayFooterAction, OverlayHits, PromptViewerAction,
+    KnowledgeManagerAction, OverlayFooterAction, OverlayHits, PromptViewerAction, TreeViewerAction,
 };
 use super::rows::{InlineAction, InlineButton, RowCopyMeta, ToolLabelStyle};
 use super::selection::{self, ScreenSnapshot, TextSelection};
@@ -60,6 +60,7 @@ pub enum HoverTarget {
     OverlayAction(OverlayFooterAction),
     PromptAction(PromptViewerAction),
     KnowledgeAction(KnowledgeManagerAction),
+    TreeAction(TreeViewerAction),
     BottomButton,
     FooterChip(FooterChip),
     UsageCell,
@@ -192,4 +193,5 @@ pub struct ViewState<'a> {
     pub connect_modal: Option<&'a ConnectModalState>,
     pub prompt_viewer: Option<&'a PromptViewerState>,
     pub knowledge_manager: Option<&'a KnowledgeManagerState>,
+    pub tree_viewer: Option<&'a TreeViewerState>,
 }

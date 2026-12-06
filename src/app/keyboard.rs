@@ -32,10 +32,17 @@ impl App {
             return;
         }
 
-        // -0.9 `/skills` 与 `/memory` 全屏离屏交互管理视图独占捕获全部按键
+        // -0.9 `/skills`、`/memory` 与 `/jev` 全屏离屏交互管理视图独占捕获全部按键
         if self.knowledge_manager.is_some() {
             self.windows_paste.reset();
             self.handle_knowledge_manager_key(key);
+            return;
+        }
+
+        // -0.8 `/tree` 全屏离屏交互分支树视图独占捕获全部按键
+        if self.tree_viewer.is_some() {
+            self.windows_paste.reset();
+            self.handle_tree_viewer_key(key);
             return;
         }
 

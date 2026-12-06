@@ -6,6 +6,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::app::knowledge_manager::{KnowledgeTab, SkillFilter};
 use crate::app::prompt_viewer::PromptViewerTab;
+use crate::app::tree_viewer::TreeFilterMode;
 use crate::kernel::tools::skill_policy::SkillExposure;
 use crate::theme;
 
@@ -214,6 +215,44 @@ pub struct KnowledgeManagerHits {
     pub preview_text_width: u16,
 }
 
+/// `/tree` 全屏离屏交互分支树视图可点击动作按钮标识。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TreeViewerAction {
+    /// 关闭分支树视图
+    Close,
+    /// 切换节点过滤模式（对话主干 / 仅用户 / 全部节点）
+    SelectFilter(TreeFilterMode),
+    /// 切换关键词搜索输入
+    ToggleSearch,
+    /// 重新拉取最新分支树快照
+    Refresh,
+    /// 将光标定位至当前激活叶节点
+    FocusActive,
+    /// 切换激活分支至当前高亮选中的节点
+    JumpBranch,
+    /// 从当前高亮选中的节点分叉出独立新会话
+    ForkBranch,
+}
+
+/// `/tree` 全屏离屏交互分支树视图鼠标热区与双栏滚动元数据。
+#[derive(Default, Debug, Clone)]
+pub struct TreeViewerHits {
+    /// 顶栏、过滤栏与详情动作条按钮热区
+    pub actions: Vec<(Rect, TreeViewerAction)>,
+    /// 左侧树状列表区域与竖向滚动条热区
+    pub list_area: Rect,
+    pub list_scrollbar: Rect,
+    pub list_visible_rows: usize,
+    pub list_max_scroll: usize,
+    /// 左侧可点击树节点行热区：`(行矩形, visible_rows 下标)`
+    pub items: Vec<(Rect, usize)>,
+    /// 右侧节点详情预览区与竖向滚动条热区
+    pub preview_area: Rect,
+    pub preview_scrollbar: Rect,
+    pub preview_visible_rows: usize,
+    pub preview_max_scroll: usize,
+}
+
 /// 单帧内所有活跃浮层与抽屉的鼠标命中热区汇总。
 #[derive(Default, Debug, Clone)]
 pub struct OverlayHits {
@@ -222,6 +261,7 @@ pub struct OverlayHits {
     pub goal_modal: GoalModalHits,
     pub prompt_viewer: PromptViewerHits,
     pub knowledge_manager: KnowledgeManagerHits,
+    pub tree_viewer: TreeViewerHits,
     pub permission: PermissionHits,
     pub elicitation: ElicitationHits,
     pub completion: CompletionHits,

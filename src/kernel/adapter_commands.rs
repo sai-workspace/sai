@@ -11,10 +11,9 @@ use super::agent::BuiltinSession;
 use super::agent::compaction_driver::{
     current_fixed_prefix_tokens, ensure_frozen_system_prompt,
 };
-use super::agent::jev_bridge::{persist_tool_visibility, restore_tool_visibility};
+use super::agent::jev_bridge::persist_tool_visibility;
 use super::agent::loop_runner::{LoopRuntime, persist_entry_best_effort};
 use super::agent::prompt::load_configured_instruction_file;
-use super::agent::runtime_context::restore_frozen_system_prompt;
 use super::context_budget::format_context_tokens;
 use super::goal::split_goal_objective_and_budget;
 use super::session::compaction::{CompactionRunContext, run_compaction_with_context};
@@ -192,37 +191,25 @@ pub(super) async fn handle_kernel_slash_command(
             if arg.is_empty() {
                 guard.tree.render_tree_outline()
             } else {
-                match guard.tree.navigate_to(arg) {
-                    Ok(leaf_entry) => {
-                        persist_entry_best_effort(&store, guard.file_path.as_deref(), &leaf_entry);
-                        let (restored_sp, restored_vis) = {
-                            let path = guard.tree.path_to_leaf();
-                            (
-                                restore_frozen_system_prompt(&path),
-                                restore_tool_visibility(&path),
-                            )
-                        };
-                        if let Some(restored) = restored_sp {
-                            guard.frozen_system_prompt = Some(restored);
-                        }
-                        guard.tool_visibility = restored_vis;
-                        guard.sync_compaction_state(&runtime.tools);
-                        guard.sync_goal_state(&runtime.tools);
-                        guard.runtime_context.initialized = false;
-                        let fixed_prefix = current_fixed_prefix_tokens(&guard, &runtime);
-                        let est = guard
-                            .tree
-                            .estimate_context_tokens_with_overhead(fixed_prefix);
+                match super::adapter_tree_cmds::navigate_session_tree_in_place(
+                    &mut guard,
+                    &runtime,
+                    &store,
+                    &session_id,
+                    arg,
+                ) {
+                    Ok(nav) => {
+                        let target_label = nav.target_leaf_id.as_deref().unwrap_or("root");
                         let _ = runtime.event_tx.send(AcpEvent::Update {
                             session_id: session_id.clone(),
                             update: SessionUpdate::Usage {
-                                used: est,
-                                size: guard.model.effective_context_window(),
+                                used: nav.used_tokens,
+                                size: nav.context_window,
                             },
                         });
+                        let _ = runtime.event_tx.send(AcpEvent::SessionTreeNavigated(nav.clone()));
                         format!(
-                            "已切换当前激活分支至节点 `{}`。\n\n{}",
-                            guard.tree.leaf_id.as_deref().unwrap_or("root"),
+                            "已切换当前激活分支至节点 `{target_label}`。\n\n{}",
                             guard.tree.render_tree_outline()
                         )
                     }

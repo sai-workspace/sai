@@ -259,6 +259,20 @@ impl App {
                     self.open_system_prompt_viewer(snapshot);
                 }
             }
+            AcpEvent::SessionTreeSnapshot(snapshot) => {
+                if self.active_backend_id == 0
+                    && self.transcript.session_id.as_deref() == Some(snapshot.session_id.as_str())
+                {
+                    self.open_session_tree_viewer(snapshot);
+                }
+            }
+            AcpEvent::SessionTreeNavigated(nav) => {
+                if self.active_backend_id == 0
+                    && self.transcript.session_id.as_deref() == Some(nav.session_id.as_str())
+                {
+                    self.apply_session_tree_navigated(nav);
+                }
+            }
             AcpEvent::Error(msg) => {
                 if self.active_backend_id == 0 {
                     self.connecting = false;

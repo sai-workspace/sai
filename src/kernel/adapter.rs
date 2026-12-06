@@ -439,6 +439,86 @@ pub async fn run_builtin_kernel_with_clients(
                     )));
                 }
             }
+            AcpCommand::InspectSessionTree { session_id } => {
+                if let Some(sess) = sessions.get(&session_id).cloned() {
+                    let tx = event_tx.clone();
+                    tokio::spawn(async move {
+                        let guard = sess.lock().await;
+                        let snap = super::adapter_tree_cmds::build_session_tree_snapshot(&guard);
+                        let _ = tx.send(AcpEvent::SessionTreeSnapshot(snap));
+                    });
+                } else {
+                    let _ = event_tx.send(AcpEvent::Error(format!(
+                        "未找到内置会话 `{session_id}`，无法导出会话分支树"
+                    )));
+                }
+            }
+            AcpCommand::NavigateSessionTree {
+                session_id,
+                target_id,
+            } => {
+                if let Some(sess) = sessions.get(&session_id).cloned() {
+                    let rt = runtime.clone();
+                    let st = store.clone();
+                    let tx = event_tx.clone();
+                    tokio::spawn(async move {
+                        let mut guard = sess.lock().await;
+                        match super::adapter_tree_cmds::navigate_session_tree_in_place(
+                            &mut guard,
+                            &rt,
+                            &st,
+                            &session_id,
+                            &target_id,
+                        ) {
+                            Ok(nav) => {
+                                let _ = tx.send(AcpEvent::SessionTreeNavigated(nav));
+                            }
+                            Err(err) => {
+                                let _ = tx.send(AcpEvent::Error(format!("分支切换失败：{err}")));
+                            }
+                        }
+                    });
+                } else {
+                    let _ = event_tx.send(AcpEvent::Error(format!(
+                        "未找到内置会话 `{session_id}`，无法切换分支"
+                    )));
+                }
+            }
+            AcpCommand::ForkSessionFromNode {
+                session_id,
+                target_id,
+            } => {
+                if let Some(sess) = sessions.get(&session_id).cloned() {
+                    let st = store.clone();
+                    let tx = event_tx.clone();
+                    tokio::spawn(async move {
+                        let guard = sess.lock().await;
+                        match super::adapter_tree_cmds::fork_session_from_node(
+                            &guard,
+                            &st,
+                            target_id.as_deref(),
+                        ) {
+                            Ok((forked_id, path, list)) => {
+                                let _ = tx.send(AcpEvent::SessionsListed(list));
+                                let _ = tx.send(AcpEvent::Update {
+                                    session_id,
+                                    update: SessionUpdate::AgentMessageChunk(format!(
+                                        "已从指定节点分叉生成新会话 `{forked_id}`（已落盘至 {}），可执行 `/resume` 切换进入。",
+                                        path.display()
+                                    )),
+                                });
+                            }
+                            Err(err) => {
+                                let _ = tx.send(AcpEvent::Error(format!("分叉失败：{err}")));
+                            }
+                        }
+                    });
+                } else {
+                    let _ = event_tx.send(AcpEvent::Error(format!(
+                        "未找到内置会话 `{session_id}`，无法分叉会话"
+                    )));
+                }
+            }
             AcpCommand::SetConfigOption {
                 session_id,
                 config_id,

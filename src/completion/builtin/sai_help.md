@@ -82,7 +82,7 @@ description: "Built-in sai Agent guide: explains sai's architecture, config file
 
 ## 6. 常用斜杠命令速查
 
-- **TUI 本地命令**：`/connect`（接入供应商）、`/acp`（切换后端）、`/worker`（会话与 Worker 双向转换 `/worker attach|detach|list`）、`/system-prompt`（全屏离屏阅读器查看当前载入的系统提示词与工具定义）、`/skills`（无参打开离屏 Skills 交互管理视图，带参支持 `list|show|set|reset|default|reload`）、`/memory`（无参打开离屏 Memory 交互管理视图，带参支持 `list|show|search|add|append|delete|dir`）、`/model`、`/effort`、`/context`、`/mode`、`/yolo`、`/plan`、`/queue`、`/resume`、`/new`、`/clear`、`/image`、`/theme`、`/tools`、`/thought`、`/todos`、`/wechat`、`/sidebar`、`/copy`、`/mouse`、`/help`、`/quit`。
+- **TUI 本地命令**：`/connect`（接入供应商）、`/acp`（切换后端）、`/worker`（会话与 Worker 双向转换 `/worker attach|detach|list`）、`/system-prompt`（全屏离屏阅读器查看当前载入的系统提示词与工具定义）、`/tree`（无参打开全屏交互式会话分支树视图支持浏览/筛选/搜索/回车跳转分支/分叉，带节点 ID 或 `root` 直达跳转并回放新分支）、`/skills`（无参打开离屏 Skills 交互管理视图，带参支持 `list|show|set|reset|default|reload`）、`/memory`（无参打开离屏 Memory 交互管理视图，带参支持 `list|show|search|add|append|delete|dir`）、`/model`、`/effort`、`/context`、`/mode`、`/yolo`、`/plan`、`/queue`、`/resume`、`/new`、`/clear`、`/image`、`/theme`、`/tools`、`/thought`、`/todos`、`/wechat`、`/sidebar`、`/copy`、`/mouse`、`/help`、`/quit`。
 - **内置内核命令**：`/goal [目标 [--budget 500k]|edit|pause|resume|clear]`、`/compact`、`/tree`、`/fork`、`/session`、`/tools`、`/jev`、`/codemode`、`/skills`、`/memory`。
 - **微信端移动端只读与控制命令**：`/now`（一屏概览）、`/status`、`/todo`、`/tail [n]`（末尾动态）、`/diff [序号|文件名]`、`/bg`（后台与 Worker）、`/pending`（重发待审批/提问卡）、`/last [n]`、`/goal`（无参看状态，带参透传控制）、`/new`、`/ws`、`/resume`、`/model`、`/effort`、`/mode`、`/queue`、`/stop`、`/cancel`。
 

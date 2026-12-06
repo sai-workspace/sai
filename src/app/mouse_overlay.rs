@@ -27,6 +27,9 @@ impl App {
         if self.knowledge_manager.is_some() {
             return Some(self.handle_knowledge_manager_mouse(mouse));
         }
+        if self.tree_viewer.is_some() {
+            return Some(self.handle_tree_viewer_mouse(mouse));
+        }
         if self.wechat.login_overlay.is_some() {
             // 微信扫码模态层全量拦截鼠标事件，防止点击/拖拽/滚轮穿透到底层对话与侧栏
             let changed = self.selection.take().is_some() || self.hover != HoverTarget::None;

@@ -2,6 +2,7 @@
 
 mod elicitation_parse;
 mod parse;
+pub mod session_tree;
 pub mod system_prompt;
 mod tool_images;
 pub mod tool_norm;
@@ -23,6 +24,9 @@ use elicitation_parse::parse_elicitation_request;
 pub use parse::decode_acp_cwd;
 use parse::{extract_timestamp_field, parse_config_options, parse_session_update};
 use tool_norm::{extract_locations, extract_raw_tool_name, normalize_tool_call};
+pub use session_tree::{
+    SessionTreeNavigated, SessionTreeNode, SessionTreeNodeKind, SessionTreeSnapshot,
+};
 pub use system_prompt::{SystemPromptSnapshot, ToolDefinitionSnapshot};
 pub use types::*;
 
@@ -301,6 +305,13 @@ impl AcpClient {
                             AcpCommand::InspectSystemPrompt { .. } => {
                                 let _ = event_tx.send(AcpEvent::Error(
                                     "当前外部 ACP 后端未暴露内部系统提示词，仅内置内核支持 /system-prompt".into(),
+                                ));
+                            }
+                            AcpCommand::InspectSessionTree { .. }
+                            | AcpCommand::NavigateSessionTree { .. }
+                            | AcpCommand::ForkSessionFromNode { .. } => {
+                                let _ = event_tx.send(AcpEvent::Error(
+                                    "当前外部 ACP 后端不支持会话分支树交互跳转，请切换至内置内核".into(),
                                 ));
                             }
                             AcpCommand::AnswerPermission { rpc_id, option_id } => {

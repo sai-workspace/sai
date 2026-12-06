@@ -21,6 +21,7 @@ pub mod knowledge_manager;
 mod knowledge_manager_input;
 #[cfg(test)]
 mod knowledge_manager_tests;
+mod local_commands;
 mod mode_commands;
 pub mod model_config;
 mod mouse;
@@ -36,6 +37,10 @@ mod session_slot;
 mod sessions;
 #[cfg(test)]
 mod sessions_tests;
+pub mod tree_viewer;
+mod tree_viewer_input;
+#[cfg(test)]
+mod tree_viewer_tests;
 mod wechat;
 mod wechat_audit;
 #[cfg(test)]
@@ -75,6 +80,7 @@ pub use queue::{InFlightPrompt, QueuedMessage, QueuedMode};
 pub use session_slot::{
     SessionLiveStatus, SessionSlot, SidebarSessionItem, SidebarWorkerItem, WorkerMeta,
 };
+pub use tree_viewer::TreeViewerState;
 pub use wechat::{WechatLoginOverlay, WechatRuntime};
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -98,39 +104,7 @@ use crate::ui::rows::{MdCache, ToolLabelStyle};
 use crate::ui::{FrameHits, HoverTarget, TextSelection, ViewState};
 use crate::worker::worktree::WorktreeHandle;
 
-const LOCAL_COMMANDS: &[(&str, &str)] = &[
-    ("connect", "接入模型供应商并自动拉取模型与上下文/思考变体"),
-    ("acp", "切换主后端 (builtin / agy / codex / claude / 自定义命令)"),
-    ("worker", "会话与 Worker 双向转换 (/worker attach ... | /worker detach [target])"),
-    ("goal", "长程自主目标管理 (/goal [目标 [--budget 500k]|edit|pause|resume|clear])"),
-    ("model", "切换模型（自动联动配置思考等级；内置内核同步配置上下文窗口）"),
-    ("effort", "切换思考等级 (low/medium/high/xhigh)"),
-    ("context", "配置当前模型的上下文窗口甜点上限 (200k/300k/400k/500k/自定义/最大)"),
-    ("system-prompt", "在全屏离屏阅读器中查看当前系统提示词与工具定义"),
-    ("skills", "打开 Skills 交互管理视图或执行子命令 (/skills [list|show|set|reset|default|reload])"),
-    ("memory", "打开跨会话 Memory 交互管理视图或执行子命令 (/memory [list|show|search|add|append|delete|dir])"),
-    ("jev", "打开 Jev System One 交互配置视图或执行子命令 (/jev [status|routing on/off|audit on/off])"),
-    ("mode", "切换执行模式 (default/accept-edits/yolo/plan)"),
-    ("yolo", "开启 / 关闭 YOLO 全自动免审批执行模式"),
-    ("plan", "开启 / 关闭 Plan 只读规划模式"),
-    ("queue", "切换排队等待 / 即时插话模式或管理待发队列"),
-    ("resume", "浏览并恢复历史会话"),
-    ("new", "开启新会话"),
-    ("clear", "清空并开启新会话"),
-    ("image", "粘贴剪贴板图片或附加本地图片路径 (/image [路径])"),
-    ("theme", "切换配色主题（支持 /theme reload | export [名] | dir）"),
-    ("tools", "切换工具描述风格 (zh 中文 / en 语义英文如 Ran·Read·Edited)"),
-    ("thought", "配置思考展示形态 (compact 单行收起 / preview 3行预览 / expanded 展开)"),
-    ("todos", "切换待办 Todos 默认单行收起或展开 (compact / expand / toggle)"),
-    ("wechat", "配置微信接入（扫码登录 / 开关守护 / 查看状态）"),
-    ("bg", "切换铺底色 / 透明继承终端背景"),
-    ("sidebar", "显示 / 隐藏右侧边栏 (Ctrl+B)"),
-    ("todo", "展开 / 收起待办清单 (Ctrl+T，同 /todos)"),
-    ("copy", "复制回答原文（/copy [n|all]）；或鼠标直接拖拽划词自动复制"),
-    ("mouse", "开关鼠标捕获（关闭后可直接终端划词）"),
-    ("help", "查看快捷键与命令帮助"),
-    ("quit", "退出 sai"),
-];
+use local_commands::LOCAL_COMMANDS;
 
 #[derive(Debug, Clone)]
 pub struct PendingImage {
@@ -221,8 +195,10 @@ pub struct App {
     pub connect_tx: Option<mpsc::UnboundedSender<ConnectEvent>>,
     /// `/system-prompt` 全屏离屏系统提示词与工具定义阅读器状态
     pub prompt_viewer: Option<PromptViewerState>,
-    /// `/skills` 与 `/memory` 全屏离屏交互管理视图状态
+    /// `/skills`、`/memory` 与 `/jev` 全屏离屏交互管理视图状态
     pub knowledge_manager: Option<KnowledgeManagerState>,
+    /// `/tree` 全屏离屏交互会话分支树视图状态
+    pub tree_viewer: Option<TreeViewerState>,
     pub theme_preview_origin: Option<(String, bool)>,
     pub permission: Option<(PermissionRequest, usize)>,
     pub permission_detail_scroll: usize,
@@ -324,6 +300,7 @@ impl App {
             connect_tx: None,
             prompt_viewer: None,
             knowledge_manager: None,
+            tree_viewer: None,
             theme_preview_origin: None,
             permission: None,
             permission_detail_scroll: 0,
@@ -607,6 +584,10 @@ impl App {
             let text_w = crate::ui::knowledge_manager::compute_preview_text_width(frame.area());
             mgr.ensure_preview_rendered(text_w);
         }
+        if let Some(tree) = &mut self.tree_viewer {
+            let text_w = crate::ui::tree_viewer::compute_preview_text_width(frame.area());
+            tree.ensure_preview_rendered(text_w);
+        }
         let completion_menu = self.active_completion_menu();
         if let Some(menu) = &completion_menu {
             self.completion_selected = self
@@ -690,6 +671,7 @@ impl App {
             connect_modal: self.connect_modal.as_ref(),
             prompt_viewer: self.prompt_viewer.as_ref(),
             knowledge_manager: self.knowledge_manager.as_ref(),
+            tree_viewer: self.tree_viewer.as_ref(),
             permission,
             permission_detail_scroll: self.permission_detail_scroll,
             elicitation: self.elicitation.as_ref(),
@@ -725,6 +707,14 @@ impl App {
             mgr.preview_visible_rows = hits.overlay.knowledge_manager.preview_visible_rows.max(1);
             mgr.preview_max_scroll = hits.overlay.knowledge_manager.preview_max_scroll;
             mgr.preview_scroll = mgr.preview_scroll.min(mgr.preview_max_scroll);
+        }
+        if let Some(tree) = &mut self.tree_viewer {
+            tree.list_visible_rows = hits.overlay.tree_viewer.list_visible_rows.max(1);
+            tree.list_max_scroll = hits.overlay.tree_viewer.list_max_scroll;
+            tree.list_scroll = tree.list_scroll.min(tree.list_max_scroll);
+            tree.preview_visible_rows = hits.overlay.tree_viewer.preview_visible_rows.max(1);
+            tree.preview_max_scroll = hits.overlay.tree_viewer.preview_max_scroll;
+            tree.preview_scroll = tree.preview_scroll.min(tree.preview_max_scroll);
         }
         self.last_hits = hits;
     }

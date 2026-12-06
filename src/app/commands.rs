@@ -104,6 +104,7 @@ impl App {
                 self.handle_system_prompt_command();
                 true
             }
+            "tree" => self.handle_tree_command(arg),
             "skills" => self.handle_skills_command(arg),
             "memory" | "memories" => self.handle_memory_command(arg),
             "jev" => self.handle_jev_command(arg),

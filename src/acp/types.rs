@@ -405,6 +405,20 @@ pub enum AcpCommand {
     InspectSystemPrompt {
         session_id: String,
     },
+    /// 请求内置内核导出当前会话的分支树快照（供 TUI `/tree` 交互分支跳转视图展示）
+    InspectSessionTree {
+        session_id: String,
+    },
+    /// 请求内置内核原地切换激活分支至指定节点（或 `"root"`）并回传新分支时间线回放
+    NavigateSessionTree {
+        session_id: String,
+        target_id: String,
+    },
+    /// 请求内置内核从指定历史节点（缺省为当前叶节点）分叉出独立新会话
+    ForkSessionFromNode {
+        session_id: String,
+        target_id: Option<String>,
+    },
     AnswerPermission {
         rpc_id: Value,
         option_id: Option<String>,
@@ -453,6 +467,10 @@ pub enum AcpEvent {
     HostConfigReloaded,
     /// 内置内核导出当前会话的系统提示词与工具定义完整快照，触发全屏离屏阅读器
     SystemPromptSnapshot(super::SystemPromptSnapshot),
+    /// 内置内核导出当前会话的树状分支快照，触发 `/tree` 全屏交互跳转视图
+    SessionTreeSnapshot(super::SessionTreeSnapshot),
+    /// 内置内核原地切换分支完成，携带新分支完整回放事件供前端重建对话时间线
+    SessionTreeNavigated(super::SessionTreeNavigated),
     Error(String),
     Disconnected(String),
 }

@@ -44,6 +44,7 @@ impl OverlayMask {
     pub(super) fn from_view(view: &ViewState<'_>) -> Self {
         let has_blocking_modal = view.prompt_viewer.is_some()
             || view.knowledge_manager.is_some()
+            || view.tree_viewer.is_some()
             || view.picker.is_some()
             || view.model_config_modal.is_some()
             || view.goal_modal.is_some()
@@ -82,6 +83,7 @@ impl OverlayMask {
 pub(super) fn predict_completion_rect(input_frame: Rect, view: &ViewState<'_>) -> Option<Rect> {
     if view.prompt_viewer.is_some()
         || view.knowledge_manager.is_some()
+        || view.tree_viewer.is_some()
         || view.permission.is_some()
         || view.elicitation.is_some()
         || view.picker.is_some()
