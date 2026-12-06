@@ -8,11 +8,13 @@ use serde_json::Value;
 
 use crate::acp::{PlanItem, ToolDiff, ToolImage, TurnUsage};
 
+mod changes;
 mod fold;
 mod format;
 mod question;
 mod tool_merge;
 mod turn_fold;
+pub use changes::{FileChangeKind, FileChangeSummary};
 pub use fold::{FoldReveal, FoldSection, ThoughtDisplay};
 pub use format::{format_duration, format_short, short_id};
 pub use question::{
@@ -107,6 +109,8 @@ pub struct Transcript {
     expanded_read_groups: HashSet<u64>,
     /// 已完成回合的“最后一条非空助手正文之前”折叠状态（键为最终助手条目 ID，值为是否折叠）
     turn_process_folds: HashMap<u64, bool>,
+    /// 当前会话已缓存的文件改动汇总（仅在工具写入 diffs 或变更状态时更新，渲染期零开销）
+    file_changes: Vec<FileChangeSummary>,
     pub(crate) question_records: HashMap<u64, QuestionRecord>,
     next_id: u64,
 }
@@ -133,6 +137,7 @@ impl Transcript {
             full_file_reads: HashSet::new(),
             expanded_read_groups: HashSet::new(),
             turn_process_folds: HashMap::new(),
+            file_changes: Vec::new(),
             question_records: HashMap::new(),
             next_id: 1,
         }
@@ -155,6 +160,7 @@ impl Transcript {
         self.full_file_reads.clear();
         self.expanded_read_groups.clear();
         self.turn_process_folds.clear();
+        self.file_changes.clear();
         self.question_records.clear();
     }
 
