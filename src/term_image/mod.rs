@@ -1,5 +1,6 @@
 //! 终端图片统一预览引擎：整合协议探测、有界解码、多协议编码、半块兜底与进程内有界缓存。
 
+pub(crate) mod cache;
 pub mod decode;
 pub mod encode;
 pub mod presenter;
@@ -7,7 +8,6 @@ pub mod probe;
 #[cfg(any(not(windows), test))]
 mod probe_response;
 
-use std::collections::VecDeque;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -16,16 +16,23 @@ use ratatui::layout::Rect;
 use ratatui::style::Color;
 use ratatui::text::Span;
 
+pub use cache::cached_is_file;
+use cache::SplitPreviewCache;
 pub use decode::{
     COMPOSER_TILE_COLS, COMPOSER_TILE_GAP, COMPOSER_TILE_ROWS, ImageSource,
-    is_supported_image_path, probe_dimensions,
+    is_supported_image_path, probe_dimensions, probe_dimensions_with_key,
 };
 pub use encode::EncodedGraphic;
 pub use presenter::TerminalImagePresenter;
 pub use probe::{ImageProtocol, detect_protocol};
 
-const PREVIEW_CACHE_MAX: usize = 48;
-const GRAPHIC_CACHE_MAX: usize = 48;
+/// 正缓存容量：单条缩略图仅占约 2~4 KB 终端 Span，512 条约 1.5 MB，足以覆盖超长多图会话。
+const TOOL_PREVIEW_POS_MAX: usize = 512;
+const COMPOSER_TILE_POS_MAX: usize = 128;
+const GRAPHIC_POS_MAX: usize = 128;
+/// 负缓存容量：超限（>16MiB）或损坏图片仅存 16B 哈希，与正缓存物理隔离，绝不驱逐合法缩略图。
+const PREVIEW_NEG_MAX: usize = 2048;
+const GRAPHIC_NEG_MAX: usize = 512;
 
 /// 图片放置种类（区分输入框 `6x3` 带边框缩略图、正文/工具块级图与行内/表格居中透明图）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -101,13 +108,18 @@ pub fn composer_tile_halfblocks(source: &ImageSource) -> Option<Arc<Vec<Vec<Span
     border.hash(&mut h);
     let key = h.finish();
 
-    static CACHE: OnceLock<Mutex<VecDeque<(u64, Option<Arc<Vec<Vec<Span<'static>>>>>)>>> =
+    static CACHE: OnceLock<Mutex<SplitPreviewCache<Arc<Vec<Vec<Span<'static>>>>>>> =
         OnceLock::new();
-    let lock = CACHE.get_or_init(|| Mutex::new(VecDeque::new()));
-    if let Ok(guard) = lock.lock()
-        && let Some((_, cached)) = guard.iter().find(|(k, _)| *k == key)
+    let lock = CACHE.get_or_init(|| {
+        Mutex::new(SplitPreviewCache::new(
+            COMPOSER_TILE_POS_MAX,
+            GRAPHIC_NEG_MAX,
+        ))
+    });
+    if let Ok(mut guard) = lock.lock()
+        && let Some(cached) = guard.get(key)
     {
-        return cached.clone();
+        return cached;
     }
 
     let cell_px = probe::cell_pixel_size();
@@ -123,10 +135,7 @@ pub fn composer_tile_halfblocks(source: &ImageSource) -> Option<Arc<Vec<Vec<Span
     });
 
     if let Ok(mut guard) = lock.lock() {
-        while guard.len() >= PREVIEW_CACHE_MAX {
-            guard.pop_front();
-        }
-        guard.push_back((key, built.clone()));
+        guard.insert(key, built.clone());
     }
     built
 }
@@ -145,23 +154,47 @@ pub fn tool_image_preview(
     max_cols: usize,
     max_rows: usize,
 ) -> Option<Arc<ToolImagePreview>> {
+    tool_image_preview_with_key(source, source.cache_key(), max_cols, max_rows)
+}
+
+/// 复用已计算 `source_key` 的工具条内联图片预览（正/负分离 LRU 缓存，消除超限图冲刷与重复 stat）。
+///
+/// 参数:
+/// - `source`: 图片来源
+/// - `source_key`: 预先计算的 `source.cache_key()`
+/// - `max_cols`: 允许最大列宽
+/// - `max_rows`: 允许最大行高
+///
+/// 返回:
+/// - 缓存后的 `Arc<ToolImagePreview>`；图片不可读或超限时返回 `None`
+pub fn tool_image_preview_with_key(
+    source: &ImageSource,
+    source_key: u64,
+    max_cols: usize,
+    max_rows: usize,
+) -> Option<Arc<ToolImagePreview>> {
     let cell_px = probe::cell_pixel_size();
     let (bg, _) = theme_tile_colors();
     let mut h = DefaultHasher::new();
     0x70u8.hash(&mut h);
-    source.cache_key().hash(&mut h);
+    source_key.hash(&mut h);
     max_cols.hash(&mut h);
     max_rows.hash(&mut h);
     cell_px.hash(&mut h);
     bg.hash(&mut h);
     let key = h.finish();
 
-    static CACHE: OnceLock<Mutex<VecDeque<(u64, Option<Arc<ToolImagePreview>>)>>> = OnceLock::new();
-    let lock = CACHE.get_or_init(|| Mutex::new(VecDeque::new()));
-    if let Ok(guard) = lock.lock()
-        && let Some((_, cached)) = guard.iter().find(|(k, _)| *k == key)
+    static CACHE: OnceLock<Mutex<SplitPreviewCache<Arc<ToolImagePreview>>>> = OnceLock::new();
+    let lock = CACHE.get_or_init(|| {
+        Mutex::new(SplitPreviewCache::new(
+            TOOL_PREVIEW_POS_MAX,
+            PREVIEW_NEG_MAX,
+        ))
+    });
+    if let Ok(mut guard) = lock.lock()
+        && let Some(cached) = guard.get(key)
     {
-        return cached.clone();
+        return cached;
     }
 
     let built = decode::decode_image(source).ok().map(|img| {
@@ -179,15 +212,12 @@ pub fn tool_image_preview(
     });
 
     if let Ok(mut guard) = lock.lock() {
-        while guard.len() >= PREVIEW_CACHE_MAX {
-            guard.pop_front();
-        }
-        guard.push_back((key, built.clone()));
+        guard.insert(key, built.clone());
     }
     built
 }
 
-/// 为原生图形放置生成并缓存编码结果（按槽位、尺寸、协议与内容哈希缓存）。
+/// 为原生图形放置生成并缓存编码结果（按槽位、尺寸、协议与内容哈希使用正/负分离 LRU 缓存）。
 pub fn encode_placement_cached(
     placement: &ImagePlacement,
     protocol: ImageProtocol,
@@ -209,12 +239,14 @@ pub fn encode_placement_cached(
     crate::theme::revision().hash(&mut h);
     let key = h.finish();
 
-    static CACHE: OnceLock<Mutex<VecDeque<(u64, Option<Arc<EncodedGraphic>>)>>> = OnceLock::new();
-    let lock = CACHE.get_or_init(|| Mutex::new(VecDeque::new()));
-    if let Ok(guard) = lock.lock()
-        && let Some((_, cached)) = guard.iter().find(|(k, _)| *k == key)
+    static CACHE: OnceLock<Mutex<SplitPreviewCache<Arc<EncodedGraphic>>>> = OnceLock::new();
+    let lock = CACHE.get_or_init(|| {
+        Mutex::new(SplitPreviewCache::new(GRAPHIC_POS_MAX, GRAPHIC_NEG_MAX))
+    });
+    if let Ok(mut guard) = lock.lock()
+        && let Some(cached) = guard.get(key)
     {
-        return cached.clone();
+        return cached;
     }
 
     let built = decode::decode_image(&placement.source).ok().and_then(|img| {
@@ -278,10 +310,7 @@ pub fn encode_placement_cached(
     });
 
     if let Ok(mut guard) = lock.lock() {
-        while guard.len() >= GRAPHIC_CACHE_MAX {
-            guard.pop_front();
-        }
-        guard.push_back((key, built.clone()));
+        guard.insert(key, built.clone());
     }
     built
 }
@@ -558,5 +587,85 @@ mod tests {
         assert!(text.contains('▀'), "missing halfblock pixels in tool card:\n{text}");
 
         probe::test_override::set(None);
+    }
+
+    #[test]
+    fn oversized_or_invalid_images_do_not_evict_valid_tool_image_previews() {
+        let dir = std::env::temp_dir().join(format!(
+            "sai-term-image-thrash-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // 1. 准备 4 张合法 PNG 与 60 张不可解码图片（复现 #ea2f54e9 中 55 张 >16MiB 截图冲刷 48 槽 FIFO 缓存）
+        let png_bytes = base64::Engine::decode(
+            &base64::engine::general_purpose::STANDARD,
+            generate_demo_png_base64(),
+        )
+        .unwrap();
+        let mut valid_sources = Vec::new();
+        let mut first_arcs = Vec::new();
+        for i in 0..4 {
+            let p = dir.join(format!("valid_{i}.png"));
+            std::fs::write(&p, &png_bytes).unwrap();
+            let src = ImageSource::LocalPath(p);
+            let arc = tool_image_preview(&src, 16, 4).expect("valid png should decode");
+            valid_sources.push(src);
+            first_arcs.push(arc);
+        }
+
+        // 2. 连续访问 60 张失败/超限图片，验证负结果绝不能将前面 4 张合法预览挤出缓存
+        for i in 0..60 {
+            let p = dir.join(format!("invalid_{i}.png"));
+            std::fs::write(&p, b"not-a-valid-png").unwrap();
+            let src = ImageSource::LocalPath(p);
+            assert!(tool_image_preview(&src, 16, 4).is_none());
+        }
+
+        // 3. 再次读取前 4 张合法 PNG 必须 100% 命中同一份 Arc 缓存（零重复解码）
+        for (idx, (src, orig_arc)) in valid_sources.iter().zip(first_arcs.iter()).enumerate() {
+            let again = tool_image_preview(src, 16, 4).expect("valid png must stay cached");
+            assert!(
+                Arc::ptr_eq(orig_arc, &again),
+                "valid preview #{idx} was evicted by negative cache entries"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sixty_four_valid_tool_images_stay_cached_across_frames() {
+        let dir = std::env::temp_dir().join(format!(
+            "sai-term-image-64-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let png_bytes = base64::Engine::decode(
+            &base64::engine::general_purpose::STANDARD,
+            generate_demo_png_base64(),
+        )
+        .unwrap();
+        let mut items = Vec::with_capacity(64);
+        for i in 0..64 {
+            let p = dir.join(format!("shot_{i}.png"));
+            std::fs::write(&p, &png_bytes).unwrap();
+            let src = ImageSource::LocalPath(p);
+            let arc = tool_image_preview(&src, 16, 4).expect("valid png should decode");
+            items.push((src, arc));
+        }
+
+        // 第二帧顺序扫描全部 64 张图片，绝不能像原 48 槽 FIFO 那样发生全量颠簸
+        for (idx, (src, first)) in items.iter().enumerate() {
+            let second = tool_image_preview(src, 16, 4).expect("valid png must remain cached");
+            assert!(
+                Arc::ptr_eq(first, &second),
+                "valid preview #{idx} thrashed out of cache across sequential frame scan"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

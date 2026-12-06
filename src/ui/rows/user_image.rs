@@ -42,7 +42,9 @@ pub(super) fn chip_to_source(chip: &ImageChip) -> Option<ImageSource> {
         });
     }
     let path = chip.path.as_deref()?;
-    if term_image::is_supported_image_path(path) && std::path::Path::new(path).is_file() {
+    if term_image::is_supported_image_path(path)
+        && term_image::cached_is_file(std::path::Path::new(path))
+    {
         return Some(ImageSource::LocalPath(PathBuf::from(path)));
     }
     None
@@ -134,16 +136,20 @@ pub(super) fn push_user_image_controls_and_previews(
     out: &mut Vec<RenderRow>,
     inline_images: &mut Vec<BodyImageBlock>,
 ) {
-    let previewable: Vec<(usize, &ImageChip, ImageSource)> = images
+    let previewable: Vec<(usize, &ImageChip, ImageSource, u64)> = images
         .iter()
         .enumerate()
-        .filter_map(|(idx, chip)| Some((idx, chip, chip_to_source(chip)?)))
+        .filter_map(|(idx, chip)| {
+            let src = chip_to_source(chip)?;
+            let key = src.cache_key();
+            Some((idx, chip, src, key))
+        })
         .collect();
     if previewable.is_empty() {
         return;
     }
 
-    let any_expanded = previewable.iter().any(|(_, chip, _)| chip.expanded);
+    let any_expanded = previewable.iter().any(|(_, chip, _, _)| chip.expanded);
     let inner_w = usize::from(width.saturating_sub(2)).max(4);
 
     // 1. 紧凑单行收起/展开控制条（统一使用 ▴ 表示收起动作，与折叠条语义一致）
@@ -175,8 +181,9 @@ pub(super) fn push_user_image_controls_and_previews(
     // 单图时在控制条右侧补充轻量格式与原图分辨率信息
     if previewable.len() == 1 {
         let source = &previewable[0].2;
+        let source_key = previewable[0].3;
         let fmt = source.format_badge();
-        let meta = if let Some((w, h)) = term_image::probe_dimensions(source) {
+        let meta = if let Some((w, h)) = term_image::probe_dimensions_with_key(source, source_key) {
             format!(" · {fmt} {w}×{h}")
         } else {
             format!(" · {fmt}")
@@ -205,11 +212,14 @@ pub(super) fn push_user_image_controls_and_previews(
 
     // 2. 单图：按原图宽高比绘制紧凑小图（点击小图同样由 xdg-open 打开原图）
     if previewable.len() == 1 {
-        let (img_idx, chip, ref source) = previewable[0];
+        let (img_idx, chip, ref source, source_key) = previewable[0];
         let max_cols = inner_w.min(USER_SINGLE_THUMB_MAX_COLS);
-        let Some(preview) =
-            term_image::tool_image_preview(source, max_cols, USER_SINGLE_THUMB_MAX_ROWS)
-        else {
+        let Some(preview) = term_image::tool_image_preview_with_key(
+            source,
+            source_key,
+            max_cols,
+            USER_SINGLE_THUMB_MAX_ROWS,
+        ) else {
             return;
         };
         let start_row = out.len();
@@ -242,7 +252,7 @@ pub(super) fn push_user_image_controls_and_previews(
             col_offset,
             cols,
             rows,
-            content_hash: source.cache_key(),
+            content_hash: source_key,
             source: source.clone(),
             clear_halfblocks: true,
             placement_kind: crate::term_image::PlacementKind::ToolInline,
@@ -254,9 +264,9 @@ pub(super) fn push_user_image_controls_and_previews(
     let tile_cols = USER_MULTI_THUMB_COLS.min(inner_w).max(4);
     let step = tile_cols + USER_MULTI_THUMB_GAP;
     let per_row = ((inner_w + USER_MULTI_THUMB_GAP) / step).max(1);
-    let expanded_items: Vec<&(usize, &ImageChip, ImageSource)> = previewable
+    let expanded_items: Vec<&(usize, &ImageChip, ImageSource, u64)> = previewable
         .iter()
-        .filter(|(_, chip, _)| chip.expanded)
+        .filter(|(_, chip, _, _)| chip.expanded)
         .collect();
 
     for (chunk_idx, chunk) in expanded_items.chunks(per_row).enumerate() {
@@ -276,15 +286,24 @@ pub(super) fn push_user_image_controls_and_previews(
         }
         let previews: Vec<_> = chunk
             .iter()
-            .filter_map(|&&(img_idx, chip, ref source)| {
-                let p = term_image::tool_image_preview(source, tile_cols, USER_MULTI_THUMB_ROWS)?;
-                Some((img_idx, chip, source, p))
+            .filter_map(|&&(img_idx, chip, ref source, source_key)| {
+                let p = term_image::tool_image_preview_with_key(
+                    source,
+                    source_key,
+                    tile_cols,
+                    USER_MULTI_THUMB_ROWS,
+                )?;
+                Some((img_idx, chip, source, source_key, p))
             })
             .collect();
         if previews.is_empty() {
             continue;
         }
-        let strip_rows = previews.iter().map(|(_, _, _, p)| p.rows).max().unwrap_or(1);
+        let strip_rows = previews
+            .iter()
+            .map(|(_, _, _, _, p)| p.rows)
+            .max()
+            .unwrap_or(1);
         let start_row = out.len();
 
         for r in 0..strip_rows {
@@ -293,7 +312,7 @@ pub(super) fn push_user_image_controls_and_previews(
             let mut buttons = Vec::new();
             let mut cur_col = 2u16;
 
-            for (pos, &(img_idx, chip, _, ref preview)) in previews.iter().enumerate() {
+            for (pos, &(img_idx, chip, _, _, ref preview)) in previews.iter().enumerate() {
                 if pos > 0 {
                     spans.push(Span::raw(" ".repeat(USER_MULTI_THUMB_GAP)));
                     cur_col = cur_col.saturating_add(USER_MULTI_THUMB_GAP as u16);
@@ -325,7 +344,7 @@ pub(super) fn push_user_image_controls_and_previews(
         }
 
         let mut cur_col = 2u16;
-        for (pos, &(img_idx, _, source, ref preview)) in previews.iter().enumerate() {
+        for (pos, &(img_idx, _, source, source_key, ref preview)) in previews.iter().enumerate() {
             if pos > 0 {
                 cur_col = cur_col.saturating_add(USER_MULTI_THUMB_GAP as u16);
             }
@@ -337,7 +356,7 @@ pub(super) fn push_user_image_controls_and_previews(
                 col_offset: cur_col,
                 cols: w,
                 rows: h,
-                content_hash: source.cache_key(),
+                content_hash: source_key,
                 source: source.clone(),
                 clear_halfblocks: true,
                 placement_kind: crate::term_image::PlacementKind::ToolInline,

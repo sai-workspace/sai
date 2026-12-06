@@ -25,10 +25,11 @@ const TOOL_COMPACT_MAX_ROWS: usize = 4;
 const TOOL_IMAGE_MAX_COLS: usize = 30;
 const TOOL_IMAGE_MAX_ROWS: usize = 9;
 
-/// 解析后的可展示工具图片项。
+/// 解析后的可展示工具图片项（预存单帧内复用的 `cache_key`，消除每图每帧多次 `fs::metadata`）。
 #[derive(Debug, Clone)]
 pub(super) struct ResolvedToolImage {
     pub source: ImageSource,
+    pub cache_key: u64,
     pub display_path: Option<String>,
     /// 对应 `EntryKind::Tool.images` 中的原始下标（仅当来源为 ACP 显式图片时有效）
     pub explicit_index: Option<usize>,
@@ -67,6 +68,7 @@ fn push_unique_image(
         seen_keys.push(key);
         out.push(ResolvedToolImage {
             source,
+            cache_key: key,
             display_path,
             explicit_index,
         });
@@ -112,7 +114,7 @@ pub(super) fn resolve_tool_images(
             );
         } else if let Some(path) = &img.path
             && term_image::is_supported_image_path(path)
-            && std::path::Path::new(path).is_file()
+            && term_image::cached_is_file(std::path::Path::new(path))
         {
             push_unique_image(
                 &mut out,
@@ -127,7 +129,7 @@ pub(super) fn resolve_tool_images(
     // 2. 读图工具指向本地图片文件时补齐来源（若 ACP 已返回单张无路径 Base64 则合并路径避免双份重复）
     if let Some(p) = read_path
         && term_image::is_supported_image_path(p)
-        && std::path::Path::new(p).is_file()
+        && term_image::cached_is_file(std::path::Path::new(p))
     {
         if out.len() == 1
             && out[0].display_path.is_none()
@@ -136,6 +138,7 @@ pub(super) fn resolve_tool_images(
         {
             *path = Some(PathBuf::from(p));
             out[0].display_path = Some(p.to_string());
+            out[0].cache_key = out[0].source.cache_key();
         } else {
             push_unique_image(
                 &mut out,
@@ -157,7 +160,10 @@ pub(super) fn resolve_tool_images(
                 if let Some(p) = item["local_path"]
                     .as_str()
                     .or_else(|| item["path"].as_str())
-                    .filter(|p| term_image::is_supported_image_path(p) && std::path::Path::new(p).is_file())
+                    .filter(|p| {
+                        term_image::is_supported_image_path(p)
+                            && term_image::cached_is_file(std::path::Path::new(p))
+                    })
                 {
                     push_unique_image(
                         &mut out,
@@ -170,10 +176,10 @@ pub(super) fn resolve_tool_images(
             }
         }
         for key in ["local_path", "image_path", "saved_path", "path"] {
-            if let Some(p) = val[key]
-                .as_str()
-                .filter(|p| term_image::is_supported_image_path(p) && std::path::Path::new(p).is_file())
-            {
+            if let Some(p) = val[key].as_str().filter(|p| {
+                term_image::is_supported_image_path(p)
+                    && term_image::cached_is_file(std::path::Path::new(p))
+            }) {
                 push_unique_image(
                     &mut out,
                     &mut seen_keys,
@@ -185,7 +191,7 @@ pub(super) fn resolve_tool_images(
         }
     } else if let Some(rest) = trimmed_out.strip_prefix("[Image: source: ")
         && let Some((p, _)) = rest.rsplit_once(", image/")
-        && std::path::Path::new(p.trim()).is_file()
+        && term_image::cached_is_file(std::path::Path::new(p.trim()))
     {
         let clean = p.trim().to_string();
         push_unique_image(
@@ -215,7 +221,7 @@ pub(super) fn resolve_tool_images(
             if let Some(raw) = inp[key].as_str() {
                 let decoded = crate::acp::decode_acp_cwd(raw.trim());
                 if term_image::is_supported_image_path(&decoded)
-                    && std::path::Path::new(&decoded).is_file()
+                    && term_image::cached_is_file(std::path::Path::new(&decoded))
                 {
                     push_unique_image(
                         &mut out,
@@ -242,7 +248,7 @@ pub(super) fn header_image_badge(
         return Some(tool_labels.image_count_label(images.len()));
     }
     let fmt = first.source.format_badge();
-    if let Some((w, h)) = term_image::probe_dimensions(&first.source) {
+    if let Some((w, h)) = term_image::probe_dimensions_with_key(&first.source, first.cache_key) {
         Some(format!("{fmt} {w}×{h}"))
     } else {
         Some(fmt.to_string())
@@ -323,7 +329,9 @@ pub(super) fn push_tool_image_rows(
         }
 
         // 2. 渲染有界缩略图（底层写入真彩半块行作为通用兜底/部分滚出过渡，同时注册高清锚点）
-        if let Some(preview) = term_image::tool_image_preview(&item.source, max_cols, max_rows) {
+        if let Some(preview) =
+            term_image::tool_image_preview_with_key(&item.source, item.cache_key, max_cols, max_rows)
+        {
             let start_row = out.len();
             let col_offset = 2u16;
             let cols = u16::try_from(preview.cols).unwrap_or(1);
@@ -360,7 +368,7 @@ pub(super) fn push_tool_image_rows(
                 col_offset,
                 cols,
                 rows,
-                content_hash: item.source.cache_key(),
+                content_hash: item.cache_key,
                 source: item.source.clone(),
                 clear_halfblocks: true,
                 placement_kind: crate::term_image::PlacementKind::ToolInline,

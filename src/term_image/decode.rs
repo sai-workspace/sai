@@ -1,7 +1,6 @@
 //! 有界图片解码（防解压炸弹与 EXIF 方向校正）、缩略图画布合成与单元格比例尺寸计算。
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
@@ -10,6 +9,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use anyhow::{Context, Result, ensure};
 use base64::Engine;
 use image::{DynamicImage, ImageDecoder, ImageReader, Rgb, RgbImage};
+
+use super::cache::{SplitPreviewCache, cached_local_file_stat};
 
 /// 输入框缩略图卡片占用的固定列数与行数（与 SAI `composer_tile` 一致）。
 pub const COMPOSER_TILE_COLS: usize = 6;
@@ -21,7 +22,8 @@ const MAX_IMAGE_SIDE: u32 = 16384;
 const MAX_IMAGE_PIXELS: u64 = 16 * 1024 * 1024;
 const MAX_DECODE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_TILE_SIDE: usize = 512;
-const DIM_CACHE_MAX: usize = 256;
+const DIM_POS_CACHE_MAX: usize = 1024;
+const DIM_NEG_CACHE_MAX: usize = 2048;
 
 /// 可预览图片来源：支持本地文件路径或内存 Base64 图像数据（`Arc<str>` 零拷贝共享）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,9 +44,9 @@ impl ImageSource {
             Self::LocalPath(p) => {
                 0u8.hash(&mut h);
                 p.hash(&mut h);
-                if let Ok(meta) = std::fs::metadata(p) {
-                    meta.len().hash(&mut h);
-                    meta.modified().ok().hash(&mut h);
+                if let Some(meta) = cached_local_file_stat(p) {
+                    meta.len.hash(&mut h);
+                    meta.modified.hash(&mut h);
                 }
             }
             Self::Base64 {
@@ -182,7 +184,7 @@ fn read_source_bytes(source: &ImageSource) -> Result<Vec<u8>> {
     }
 }
 
-/// 仅读取图片头部像素尺寸（带全局有界缓存，避免 30 FPS 帧循环重复解码多 MB Base64 或重读磁盘）。
+/// 仅读取图片头部像素尺寸（正/负分离有界 LRU 缓存，避免 30 FPS 帧循环重复解码或被超限图冲刷）。
 ///
 /// 参数:
 /// - `source`: 图片来源
@@ -190,28 +192,32 @@ fn read_source_bytes(source: &ImageSource) -> Result<Vec<u8>> {
 /// 返回:
 /// - 成功返回 `Some((width, height))`
 pub fn probe_dimensions(source: &ImageSource) -> Option<(u32, u32)> {
-    static DIM_CACHE: OnceLock<Mutex<(HashMap<u64, Option<(u32, u32)>>, VecDeque<u64>)>> =
-        OnceLock::new();
-    let cache = DIM_CACHE.get_or_init(|| Mutex::new((HashMap::new(), VecDeque::new())));
-    let key = source.cache_key();
+    probe_dimensions_with_key(source, source.cache_key())
+}
 
-    if let Ok(guard) = cache.lock()
-        && let Some(hit) = guard.0.get(&key)
+/// 复用已计算 `source_key` 的图片尺寸探测接口（避免单帧内重复调用 `cache_key`）。
+///
+/// 参数:
+/// - `source`: 图片来源
+/// - `source_key`: 预先计算的 `source.cache_key()`
+///
+/// 返回:
+/// - 成功返回 `Some((width, height))`
+pub fn probe_dimensions_with_key(source: &ImageSource, source_key: u64) -> Option<(u32, u32)> {
+    static DIM_CACHE: OnceLock<Mutex<SplitPreviewCache<(u32, u32)>>> = OnceLock::new();
+    let cache = DIM_CACHE.get_or_init(|| {
+        Mutex::new(SplitPreviewCache::new(DIM_POS_CACHE_MAX, DIM_NEG_CACHE_MAX))
+    });
+
+    if let Ok(mut guard) = cache.lock()
+        && let Some(hit) = guard.get(source_key)
     {
-        return *hit;
+        return hit;
     }
 
     let computed = probe_dimensions_uncached(source);
     if let Ok(mut guard) = cache.lock() {
-        if !guard.0.contains_key(&key) {
-            if guard.1.len() >= DIM_CACHE_MAX
-                && let Some(old) = guard.1.pop_front()
-            {
-                guard.0.remove(&old);
-            }
-            guard.1.push_back(key);
-        }
-        guard.0.insert(key, computed);
+        guard.insert(source_key, computed);
     }
     computed
 }
