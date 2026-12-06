@@ -224,6 +224,15 @@ impl App {
             if rect_contains(side.context_area, col, row) {
                 return HoverTarget::SidebarContext;
             }
+            if side.changes.header_row == Some(row) {
+                return HoverTarget::SidebarChangesHeader;
+            }
+            if let Some((_, eid)) = side.changes.file_rows.iter().find(|(y, _)| *y == row) {
+                return HoverTarget::SidebarChangeFile(*eid);
+            }
+            if side.changes.more_row == Some(row) {
+                return HoverTarget::SidebarChangesMore;
+            }
             if let Some((_, sid)) = side.session_rows.iter().find(|(y, _)| *y == row) {
                 return HoverTarget::SidebarSession(sid.clone());
             }
@@ -480,11 +489,34 @@ impl App {
             return;
         }
 
-        // 1. 点击侧边栏后台任务 / 切换最近会话
+        // 1. 点击侧边栏后台任务 / 改动面板 / 切换最近会话
         if self.last_hits.sidebar.area.width > 0
             && col >= self.last_hits.sidebar.area.x
             && col < self.last_hits.sidebar.area.right()
         {
+            if self.last_hits.sidebar.changes.header_row == Some(row) {
+                let next_collapsed = !self.last_hits.sidebar.changes.effectively_collapsed;
+                self.sidebar_changes.collapsed = Some(next_collapsed);
+                return;
+            }
+            if self.last_hits.sidebar.changes.more_row == Some(row) {
+                self.sidebar_changes.show_all = !self.sidebar_changes.show_all;
+                return;
+            }
+            if let Some((_, eid)) = self
+                .last_hits
+                .sidebar
+                .changes
+                .file_rows
+                .iter()
+                .find(|(y, _)| *y == row)
+            {
+                let eid = *eid;
+                self.transcript.set_entry_expanded(eid, true);
+                self.auto_follow = false;
+                self.pending_scroll_to_entry = Some(eid);
+                return;
+            }
             if let Some((_, eid)) = self
                 .last_hits
                 .sidebar

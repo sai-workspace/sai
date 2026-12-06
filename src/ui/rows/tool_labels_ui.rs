@@ -239,6 +239,36 @@ impl ToolLabelStyle {
         }
     }
 
+    /// 返回侧边栏「改动」区块标题。
+    pub const fn sidebar_changes_title(self) -> &'static str {
+        match self {
+            Self::Zh => "改动",
+            Self::Semantic => "Changes",
+        }
+    }
+
+    /// 返回侧边栏「改动」列表超出默认条数上限时的展开提示文案。
+    ///
+    /// 参数:
+    /// - `more`: 隐藏的剩余改动文件数量
+    ///
+    /// 返回:
+    /// - 对应语言的展开控制行文案
+    pub fn sidebar_more_files(self, more: usize) -> String {
+        match self {
+            Self::Zh => format!("  +{more} 更多文件"),
+            Self::Semantic => format!("  +{more} more files"),
+        }
+    }
+
+    /// 返回侧边栏「改动」列表展开全部后的收起提示文案。
+    pub const fn sidebar_changes_less(self) -> &'static str {
+        match self {
+            Self::Zh => "  ▴ 收起列表",
+            Self::Semantic => "  ▴ Show less",
+        }
+    }
+
     /// 返回侧边栏「子代理」区块标题（英文采用复数 `Subagents`）。
     pub const fn sidebar_subagents_title(self) -> &'static str {
         match self {

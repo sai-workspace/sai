@@ -20,6 +20,7 @@ use crate::ui::activity;
 use crate::ui::format::format_compact_time_styled;
 use crate::ui::motion;
 use crate::ui::rows::ToolLabelStyle;
+use crate::ui::sidebar_changes::{SidebarChangesHits, SidebarChangesState};
 
 /// 最近会话默认展示条数上限（活跃/运行中会话不受此上限限制，超出时底部显示 `+N more`）。
 const MAX_DEFAULT_SESSIONS: usize = 6;
@@ -33,6 +34,7 @@ pub struct SidebarHits {
     pub todo_entry_id: Option<u64>,
     pub bg_rows: Vec<(u16, u64)>,         // (screen_y, entry_id)
     pub subagent_rows: Vec<(u16, u64)>,
+    pub changes: SidebarChangesHits,
     pub session_rows: Vec<(u16, String)>, // (screen_y, session_id)
     /// 侧边栏最大可滚动行数（`total_lines - visible_height`）
     pub max_scroll: usize,
@@ -53,6 +55,7 @@ pub struct SidebarData<'a> {
     pub tool_labels: ToolLabelStyle,
     pub hover: &'a HoverTarget,
     pub sidebar_scroll: usize,
+    pub changes_state: SidebarChangesState,
     pub current_goal: Option<&'a GoalViewState>,
 }
 
@@ -321,16 +324,26 @@ pub fn draw(frame: &mut Frame, area: Rect, data: &SidebarData<'_>) -> SidebarHit
     // 2.7 当前长程目标 Goal 状态卡（可点击打开管理面板）
     let goal_rows = super::sidebar_telemetry::append_goal_section(&mut lines, data, w, hover_bg);
 
-    // 3. 当前会话遥测成组（Context 默认样式 + 紧邻 Usage）
+    // 3. 当前会话遥测与改动成组（Context + Usage + Changes）
     let context_rows =
         super::sidebar_telemetry::append_context_section(&mut lines, data, w, hover_bg);
     super::sidebar_telemetry::append_usage_section(&mut lines, data, w);
+    let changes_marks = super::sidebar_changes::append_changes_section(
+        &mut lines,
+        data,
+        w,
+        inner.height,
+        hover_bg,
+    );
 
     // 4. 跨会话切换区（发丝线隔开当前会话与切换面板：Workers + Sessions）
     let has_switch_sections =
         !data.sidebar_workers.is_empty() || !data.sidebar_sessions.is_empty();
     if has_switch_sections && lines.len() > 4 {
-        lines.push(Line::default());
+        // 矮视口且展示了改动单行摘要时紧贴分隔线，确保首屏可直达最近会话
+        if inner.height >= 26 || changes_marks.header_row.is_none() {
+            lines.push(Line::default());
+        }
         lines.push(divider_line);
     }
 
@@ -602,6 +615,7 @@ pub fn draw(frame: &mut Frame, area: Rect, data: &SidebarData<'_>) -> SidebarHit
             hits.bg_rows.push((inner.y + (row_idx - scroll) as u16, eid));
         }
     }
+    hits.changes = changes_marks.project_to_hits(scroll, visible_end, inner.y);
     for (row_idx, sid) in session_marks {
         if row_idx >= scroll && row_idx < visible_end {
             hits.session_rows

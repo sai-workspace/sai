@@ -166,7 +166,9 @@ pub struct App {
     pub async_turn_saw_usage: bool,
     pub connecting: bool,
     pub scroll: usize,
+    pub pending_scroll_to_entry: Option<u64>,
     pub sidebar_scroll: usize,
+    pub sidebar_changes: crate::ui::sidebar_changes::SidebarChangesState,
     pub auto_follow: bool,
     pub show_sidebar: bool,
     pub tool_labels: ToolLabelStyle,
@@ -271,7 +273,9 @@ impl App {
             async_turn_saw_usage: false,
             connecting: !demo,
             scroll: 0,
+            pending_scroll_to_entry: None,
             sidebar_scroll: 0,
+            sidebar_changes: Default::default(),
             auto_follow: true,
             show_sidebar,
             tool_labels: ToolLabelStyle::default(),
@@ -628,6 +632,7 @@ impl App {
         };
         let parallel_count = self.parallel_session_count();
         let queued_head_preview = self.queued_messages.front().map(QueuedMessage::preview);
+        let scroll_target_entry = self.pending_scroll_to_entry.take();
         let view = ViewState {
             transcript: &self.transcript,
             editor: &self.editor,
@@ -641,7 +646,9 @@ impl App {
             busy: self.is_generating(),
             connecting: self.connecting,
             scroll: self.scroll,
+            scroll_target_entry,
             sidebar_scroll: self.sidebar_scroll,
+            sidebar_changes: self.sidebar_changes,
             auto_follow: self.auto_follow,
             show_sidebar: self.show_sidebar,
             todo_bar_expanded: self.todo_bar_expanded,
@@ -678,14 +685,17 @@ impl App {
             wechat_login: self.wechat.login_overlay.as_ref(),
         };
         let hits = crate::ui::draw(frame, &view, &mut self.md_cache);
-        if self.auto_follow {
-            self.scroll = hits
-                .total_body_rows
-                .saturating_sub(hits.visible_body_rows);
+        let max_s = hits
+            .total_body_rows
+            .saturating_sub(hits.visible_body_rows);
+        if let Some(target_row) = scroll_target_entry
+            .and_then(|eid| hits.entry_starts.get(&eid).copied())
+        {
+            self.scroll = target_row.min(max_s);
+            self.auto_follow = false;
+        } else if self.auto_follow {
+            self.scroll = max_s;
         } else {
-            let max_s = hits
-                .total_body_rows
-                .saturating_sub(hits.visible_body_rows);
             self.scroll = self.scroll.min(max_s);
         }
         self.sidebar_scroll = self.sidebar_scroll.min(hits.sidebar.max_scroll);

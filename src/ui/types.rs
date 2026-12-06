@@ -27,6 +27,7 @@ use super::overlay_hits::{
 use super::rows::{InlineAction, InlineButton, RowCopyMeta, ToolLabelStyle};
 use super::selection::{self, ScreenSnapshot, TextSelection};
 use super::sidebar::SidebarHits;
+use super::sidebar_changes::SidebarChangesState;
 use super::sticky_prompt::StickyPromptHit;
 
 /// 正文单行命中热区元信息（屏幕行、条目 ID、是否可折叠、行内链接列表）。
@@ -48,6 +49,9 @@ pub enum HoverTarget {
         action: InlineAction,
     },
     SidebarSession(String),
+    SidebarChangesHeader,
+    SidebarChangeFile(u64),
+    SidebarChangesMore,
     SidebarGoal,
     SidebarContext,
     TodoBarToggle,
@@ -160,7 +164,9 @@ pub struct ViewState<'a> {
     pub busy: bool,
     pub connecting: bool,
     pub scroll: usize,
+    pub scroll_target_entry: Option<u64>,
     pub sidebar_scroll: usize,
+    pub sidebar_changes: SidebarChangesState,
     pub auto_follow: bool,
     pub show_sidebar: bool,
     pub todo_bar_expanded: bool,

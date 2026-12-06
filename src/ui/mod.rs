@@ -34,6 +34,7 @@ mod render_audit_tests;
 pub mod rows;
 pub mod selection;
 pub mod sidebar;
+pub mod sidebar_changes;
 mod sidebar_telemetry;
 mod sidebar_workers;
 mod sticky_prompt;
@@ -358,7 +359,12 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     );
     let visible_rows = usize::from(body_area.height);
     let max_scroll = total_rows.saturating_sub(visible_rows);
-    let scroll = if view.auto_follow {
+    let scroll = if let Some(target_row) = view
+        .scroll_target_entry
+        .and_then(|eid| built.entry_starts.get(&eid).copied())
+    {
+        target_row.min(max_scroll)
+    } else if view.auto_follow {
         max_scroll
     } else {
         view.scroll.min(max_scroll)
@@ -550,6 +556,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
                 tool_labels: view.tool_labels,
                 hover: view.hover,
                 sidebar_scroll: view.sidebar_scroll,
+                changes_state: view.sidebar_changes,
                 current_goal: view.current_goal,
             },
         )
