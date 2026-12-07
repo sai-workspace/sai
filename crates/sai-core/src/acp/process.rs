@@ -1,4 +1,4 @@
-//! ACP 子进程启动、独立进程组隔离（`setsid`）与优雅终止控制。
+//! ACP 子进程启动、平台进程隔离（Unix `setsid` / Windows `CREATE_NO_WINDOW`）与进程树优雅终止控制。
 
 use std::process::Stdio;
 
@@ -6,6 +6,10 @@ use anyhow::{Context, Result};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
+
+/// Windows 进程创建标志：不创建可见控制台窗口（子进程与普通孙进程共享隐藏控制台）。
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// 已启动的 ACP 子进程句柄与 stdio 通道拆分。
 pub(super) struct SpawnedChild {
@@ -42,7 +46,7 @@ pub(super) fn spawn_child(
         .stderr(Stdio::piped())
         .kill_on_drop(true);
 
-    // 1. Unix 下通过 setsid 让 ACP 子进程脱离控制终端，避免争抢终端状态
+    // 1. Unix 下通过 setsid 脱离控制终端；Windows 下设置 CREATE_NO_WINDOW 抑制图形宿主弹出外部控制台窗口
     #[cfg(unix)]
     #[allow(unsafe_code)]
     // SAFETY: pre_exec 仅在 fork 后的子进程上下文调用异步信号安全的 libc::setsid。
@@ -53,6 +57,11 @@ pub(super) fn spawn_child(
             }
             Ok(())
         });
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.as_std_mut().creation_flags(CREATE_NO_WINDOW);
     }
 
     let mut child = command
@@ -96,19 +105,65 @@ pub(super) async fn send_json(writer: &mut ChildStdin, value: &serde_json::Value
     Ok(())
 }
 
-/// 终止独立会话进程组（Unix 下 `setsid()` 后的 PID 即 PGID）。
+/// 同步终止 ACP 子进程树（Unix 发送 `SIGTERM` 至独立进程组；Windows 拉起隐藏 `taskkill /T /F` 清理整棵进程树）。
+///
+/// 参数:
+/// - `pid`: 子进程 PID（为空或 `0` 时直接忽略）
 pub(super) fn terminate_process_group(pid: Option<u32>) {
+    let Some(p) = pid.filter(|&id| id > 0) else {
+        return;
+    };
     #[cfg(unix)]
-    if let Some(p) = pid {
-        send_signal_to_group(p, libc::SIGTERM);
+    send_signal_to_group(p, libc::SIGTERM);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut killer = std::process::Command::new("taskkill");
+        killer
+            .args(["/PID", &p.to_string(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW);
+        let _ = killer.spawn();
     }
-    #[cfg(not(unix))]
-    let _ = pid;
+    #[cfg(not(any(unix, windows)))]
+    let _ = p;
+}
+
+/// 异步终止 ACP 子进程树（Unix 先发 `SIGTERM` 等待后补发 `SIGKILL`；Windows 等待隐藏 `taskkill /T /F` 执行完毕）。
+///
+/// 参数:
+/// - `pid`: 子进程 PID（为空或 `0` 时直接忽略）
+pub(super) async fn terminate_process_tree_async(pid: Option<u32>) {
+    let Some(p) = pid.filter(|&id| id > 0) else {
+        return;
+    };
+    #[cfg(unix)]
+    {
+        send_signal_to_group(p, libc::SIGTERM);
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        send_signal_to_group(p, libc::SIGKILL);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut killer = Command::new("taskkill");
+        killer
+            .args(["/PID", &p.to_string(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        killer.as_std_mut().creation_flags(CREATE_NO_WINDOW);
+        let _ = killer.status().await;
+    }
+    #[cfg(not(any(unix, windows)))]
+    let _ = p;
 }
 
 /// 向子进程所在进程组发送指定信号。
 #[cfg(unix)]
-pub(super) fn send_signal_to_group(pid: u32, sig: libc::c_int) {
+fn send_signal_to_group(pid: u32, sig: libc::c_int) {
     if let Ok(pgid) = i32::try_from(pid)
         && pgid > 1
     {
@@ -117,5 +172,16 @@ pub(super) fn send_signal_to_group(pid: u32, sig: libc::c_int) {
         unsafe {
             let _ = libc::kill(-pgid, sig);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminate_helpers_ignore_empty_and_zero_pid() {
+        terminate_process_group(None);
+        terminate_process_group(Some(0));
     }
 }

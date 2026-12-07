@@ -1,6 +1,8 @@
 //! ACP v1 JSON-RPC 2.0 异步客户端事件循环与指令下发。
 
 use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -9,14 +11,16 @@ use tokio::sync::mpsc;
 
 use super::PendingKind;
 use super::incoming::handle_incoming;
-use super::process::{send_json, spawn_child, terminate_process_group};
+use super::process::{
+    send_json, spawn_child, terminate_process_group, terminate_process_tree_async,
+};
 use super::types::*;
 
 /// 基于 stdio JSON-RPC 2.0 传输的外部 ACP v1 客户端。
 pub struct AcpClient {
     cmd_tx: mpsc::UnboundedSender<AcpCommand>,
-    #[cfg_attr(not(unix), allow(dead_code))]
-    child_pid: Option<u32>,
+    /// 原子持有的子进程 PID（`0` 表示无子进程或已清理，避免重复终止或误杀复用 PID）
+    child_pid: Arc<AtomicU32>,
 }
 
 impl AcpClient {
@@ -48,7 +52,8 @@ impl AcpClient {
         event_tx: mpsc::UnboundedSender<AcpEvent>,
     ) -> Result<Self> {
         let mut spawned = spawn_child(&program, &args, &cwd, extra_env)?;
-        let child_pid = spawned.child_pid;
+        let child_pid = Arc::new(AtomicU32::new(spawned.child_pid.unwrap_or(0)));
+        let loop_pid = Arc::clone(&child_pid);
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<AcpCommand>();
 
         tokio::spawn(async move {
@@ -95,7 +100,7 @@ impl AcpClient {
                     maybe_cmd = cmd_rx.recv() => {
                         let Some(cmd) = maybe_cmd else { break; };
                         if matches!(cmd, AcpCommand::Shutdown) {
-                            terminate_process_group(child_pid);
+                            terminate_process_tree_async(take_pid(&loop_pid)).await;
                             let _ = spawned.child.kill().await;
                             break;
                         }
@@ -129,6 +134,7 @@ impl AcpClient {
                                 .await;
                             }
                             Ok(None) => {
+                                loop_pid.store(0, Ordering::Release);
                                 let tail = spawned.stderr_buf.lock().await.join(" | ");
                                 let reason = if tail.is_empty() {
                                     "ACP 后端进程已退出".to_string()
@@ -139,6 +145,7 @@ impl AcpClient {
                                 break;
                             }
                             Err(err) => {
+                                loop_pid.store(0, Ordering::Release);
                                 let _ = event_tx.send(AcpEvent::Disconnected(format!(
                                     "读取 ACP 输出失败: {err}"
                                 )));
@@ -163,27 +170,28 @@ impl AcpClient {
     pub fn dummy_for_test(cmd_tx: mpsc::UnboundedSender<AcpCommand>) -> Self {
         Self {
             cmd_tx,
-            child_pid: None,
+            child_pid: Arc::new(AtomicU32::new(0)),
         }
     }
 
-    /// 优雅终止 ACP 后端及其独立进程组。
+    /// 优雅终止 ACP 后端及其整棵进程树。
     pub async fn shutdown(&self) {
         let _ = self.cmd_tx.send(AcpCommand::Shutdown);
-        #[cfg(unix)]
-        if let Some(pid) = self.child_pid {
-            super::process::send_signal_to_group(pid, libc::SIGTERM);
-            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
-            super::process::send_signal_to_group(pid, libc::SIGKILL);
-        }
+        terminate_process_tree_async(take_pid(&self.child_pid)).await;
     }
 }
 
 impl Drop for AcpClient {
     fn drop(&mut self) {
         let _ = self.cmd_tx.send(AcpCommand::Shutdown);
-        terminate_process_group(self.child_pid);
+        terminate_process_group(take_pid(&self.child_pid));
     }
+}
+
+/// 原子取出并清零子进程 PID，确保同一进程树只会被终止一次。
+fn take_pid(slot: &AtomicU32) -> Option<u32> {
+    let pid = slot.swap(0, Ordering::AcqRel);
+    (pid > 0).then_some(pid)
 }
 
 async fn dispatch_command(
