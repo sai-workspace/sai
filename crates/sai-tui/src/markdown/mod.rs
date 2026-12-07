@@ -2,6 +2,7 @@
 //! 支持标题、段落、完整框线表格（超宽自动变卡片）、多语言语法高亮代码块、列表/任务列表、引用、
 //! 粗体/斜体/删除线/行内代码、数学公式、裸链接与优雅短链接展示。
 
+pub mod cjk_emphasis;
 pub mod code;
 mod code_card;
 pub mod diff_block;
@@ -77,7 +78,9 @@ pub fn render(text: &str, width: u16) -> Vec<MdLine> {
 /// - 包含所有文本行与 `MdImageBlock` 的 `MdRenderResult`
 pub fn render_rich(text: &str, width: u16) -> MdRenderResult {
     let expanded = crate::sanitize::sanitize_multiline(text, 4);
-    let processed = dollars::dollars(&expanded);
+    let math_ready = dollars::dollars(&expanded);
+    let prepared = cjk_emphasis::prepare(&math_ready);
+    let processed = prepared.text;
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
@@ -97,6 +100,7 @@ pub fn render_rich(text: &str, width: u16) -> MdRenderResult {
         html_svg_buf: rich_block::SvgHtmlBuffer::default(),
         table: None,
         fresh_item: false,
+        cjk_sentinel: prepared.sentinel,
     };
 
     for (event, range) in Parser::new_ext(&processed, options).into_offset_iter() {
@@ -132,6 +136,7 @@ struct Renderer {
     html_svg_buf: rich_block::SvgHtmlBuffer,
     table: Option<TableState>,
     fresh_item: bool,
+    cjk_sentinel: Option<char>,
 }
 
 impl Renderer {
@@ -160,7 +165,18 @@ impl Renderer {
             Event::End(tag) => self.end(tag, raw),
             Event::Text(text) => match &mut self.code {
                 Some((_, body)) => body.push_str(&text),
-                None => self.text(&text),
+                None => {
+                    if let Some(sentinel) = self.cjk_sentinel
+                        && text.contains(sentinel)
+                    {
+                        let cleaned = text.replace(sentinel, "");
+                        if !cleaned.is_empty() {
+                            self.text(&cleaned);
+                        }
+                    } else {
+                        self.text(&text);
+                    }
+                }
             },
             Event::Code(text) => {
                 // 若反引号内为明确的文件路径，执行分层路径着色并保留点击打开能力

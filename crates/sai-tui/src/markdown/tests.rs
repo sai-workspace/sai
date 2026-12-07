@@ -393,3 +393,106 @@ fn path_style_rejects_slash_separated_acronyms() {
     assert!(super::path_style::looks_like_file_path("src/ui/mod.rs"));
     assert!(super::path_style::looks_like_file_path("./scripts/build.sh"));
 }
+
+#[test]
+fn cjk_bold_with_adjacent_punctuation_renders_bold_instead_of_literal_asterisks() {
+    use ratatui::style::Modifier;
+
+    theme::init(ThemePreset::MiyuNight, true);
+
+    // 1. 复现截图原句：闭合 `**` 前为全角右括号 `）`、后紧接汉字 `就`
+    let sample = "- **具体场景**：在平板模式下**手指刚按住状态栏（还没往下滑超过滑动阈值，或在 400ms 长按判定窗口内）**就插入键盘进入经典工作台。";
+    let lines = render(sample, 160);
+    let plain_all: String = lines
+        .iter()
+        .map(|l| super::inline::plain(&l.folded))
+        .collect::<Vec<_>>()
+        .join("");
+    assert!(
+        !plain_all.contains("**"),
+        "中文括号紧邻闭合 ** 时不得退化为原文星号:\n{plain_all}"
+    );
+    assert_eq!(
+        plain_all,
+        "具体场景：在平板模式下手指刚按住状态栏（还没往下滑超过滑动阈值，或在 400ms 长按判定窗口内）就插入键盘进入经典工作台。"
+    );
+    let has_bold_phrase = lines.iter().any(|l| {
+        l.folded.spans.iter().any(|s| {
+            s.style.add_modifier.contains(Modifier::BOLD)
+                && s.content.contains("手指刚按住状态栏")
+                && s.content.contains("400ms 长按判定窗口内）")
+        })
+    });
+    assert!(has_bold_phrase, "目标中文加粗段应携带 BOLD 样式: {lines:?}");
+
+    // 2. 覆盖对称开闭中文标点、行内代码、链接、表格单元格、删除线与不应误伤的常规组合
+    let cases = [
+        ("在**（核心场景）**下", "在（核心场景）下", "（核心场景）"),
+        ("在**「核心模块」**里", "在「核心模块」里", "「核心模块」"),
+        ("按**“默认”**走", "按“默认”走", "“默认”"),
+        ("达到**50%**的概率", "达到50%的概率", "50%"),
+        ("当**`ACTION_CANCEL`**被吞掉时", "当ACTION_CANCEL被吞掉时", "ACTION_CANCEL"),
+        ("看**[设计文档](https://example.com)**后", "看设计文档后", "设计文档"),
+        ("**重点**（补充说明）", "重点（补充说明）", "重点"),
+        ("（说明）**重点**", "（说明）重点", "重点"),
+    ];
+    for (md, expected_plain, expected_bold) in cases {
+        let rendered = render(md, 120);
+        let text: String = rendered
+            .iter()
+            .map(|l| super::inline::plain(&l.folded))
+            .collect::<Vec<_>>()
+            .join("");
+        assert_eq!(text, expected_plain, "输入 `{md}` 渲染纯文本不符");
+        let bold_ok = rendered.iter().any(|l| {
+            l.folded.spans.iter().any(|s| {
+                s.style.add_modifier.contains(Modifier::BOLD) && s.content.contains(expected_bold)
+            })
+        });
+        assert!(bold_ok, "输入 `{md}` 未正确套用 BOLD 样式: {rendered:?}");
+    }
+
+    // 3. 删除线在全角标点后紧接汉字时也应正常闭合
+    let strike_lines = render("把~~（旧方案）~~新方案替换掉", 120);
+    let strike_plain: String = strike_lines
+        .iter()
+        .map(|l| super::inline::plain(&l.folded))
+        .collect::<Vec<_>>()
+        .join("");
+    assert_eq!(strike_plain, "把（旧方案）新方案替换掉");
+    assert!(strike_lines.iter().any(|l| {
+        l.folded.spans.iter().any(|s| {
+            s.style.add_modifier.contains(Modifier::CROSSED_OUT)
+                && s.content.contains("（旧方案）")
+        })
+    }));
+
+    // 4. 表格单元格内的 CJK 标点加粗应正确渲染
+    let table_md = "| 列一 | 列二 |\n| --- | --- |\n| **（方案一）**推荐 | **50%**概率 |\n";
+    let table_lines = render(table_md, 100);
+    let table_text: String = table_lines
+        .iter()
+        .map(|l| super::inline::plain(&l.folded))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!table_text.contains("**"), "表格单元格内不得残留原文 **:\n{table_text}");
+    assert!(table_text.contains("（方案一）推荐"));
+    assert!(table_text.contains("50%概率"));
+
+    // 5. 围栏代码块、行内代码、空格乘法与未闭合流式加粗不得被误改写
+    assert!(
+        super::cjk_emphasis::prepare("2*3*4").sentinel.is_none(),
+        "普通 ASCII 乘号不应注入任何哨兵"
+    );
+    let code_md = "```\n在**（代码块内保持原文）**里\n```\n\n行内代码 `在**（保持原文）**里` 与 2 * 3 * 4 及 下**流式未闭合";
+    let code_lines = render(code_md, 120);
+    let code_text: String = code_lines
+        .iter()
+        .map(|l| super::inline::plain(&l.folded))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(code_text.contains("在**（代码块内保持原文）**里"));
+    assert!(code_text.contains("在**（保持原文）**里"));
+    assert!(code_text.contains("2 * 3 * 4"));
+    assert!(code_text.contains("下**流式未闭合"));
+}
