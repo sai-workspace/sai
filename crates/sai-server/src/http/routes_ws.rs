@@ -1,0 +1,311 @@
+//! 【远程网关】【可续传 WebSocket 会话流路由】处理 `/ws/v1/sessions/{id}` 升级、
+//! `stream / ack / epoch` 握手、漏帧补发、`cseq` 幂等命令执行与设备撤销实时强断。
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
+use futures_util::{SinkExt, StreamExt};
+use serde::Deserialize;
+
+use crate::auth::now_ms;
+use crate::protocol::stream::{
+    ClientSessionCommand, ClientWireEnvelope, CommandAckFrame, ServerSessionEvent,
+};
+use crate::stream::resumable::CommandDedup;
+use crate::stream::{
+    AttachDecision, ResumeParams, STREAM_NOT_RESUMABLE_CLOSE_CODE, STREAM_SUPERSEDED_CLOSE_CODE,
+};
+
+use super::{ServerAppState, authenticate_business_request, json_error};
+
+#[derive(Deserialize)]
+pub struct WsQuery {
+    stream: Option<String>,
+    ack: Option<u64>,
+    epoch: Option<String>,
+}
+
+/// 处理 WebSocket 会话流升级请求（`GET /ws/v1/sessions/{id}`）。
+/// 原生客户端必须通过 `Authorization: Bearer ...` 鉴权，不接受 URL query 传 Token。
+pub async fn ws_upgrade(
+    ws: WebSocketUpgrade,
+    State(state): State<Arc<ServerAppState>>,
+    headers: HeaderMap,
+    Path(session_id): Path<String>,
+    Query(query): Query<WsQuery>,
+) -> Response {
+    let caller = match authenticate_business_request(&state, &headers) {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    if !sai_core::paths::is_safe_session_id(&session_id) {
+        return json_error(StatusCode::BAD_REQUEST, "会话标识格式无效");
+    }
+
+    // 确保目标会话已在内存中（若为历史会话先触发懒加载）
+    if state.hub.session_snapshot(&session_id).is_none()
+        && let Err(err) = state.hub.get_or_load_snapshot(&session_id).await
+    {
+        return json_error(StatusCode::NOT_FOUND, &err.to_string());
+    }
+
+    let resume = ResumeParams::parse(query.stream.as_deref(), query.ack, query.epoch.as_deref());
+    let device_id = caller.device_id;
+
+    ws.max_message_size(1024 * 1024)
+        .on_upgrade(move |socket| {
+            handle_session_socket(socket, state, device_id, session_id, resume)
+        })
+}
+
+async fn handle_session_socket(
+    mut socket: WebSocket,
+    state: Arc<ServerAppState>,
+    device_id: String,
+    session_id: String,
+    resume: Option<ResumeParams>,
+) {
+    // 1. 订阅会话实时广播并同步快照
+    let Some((snapshot, mut event_rx)) = state.hub.subscribe_session(&session_id) else {
+        let _ = socket.close().await;
+        return;
+    };
+
+    // 2. 若客户端启用可续传流，执行附着/续传握手并发送 stream_attached
+    let stream_binding: Option<(String, u64)> = if let Some(params) = &resume {
+        match state.streams.attach(&device_id, &session_id, params) {
+            AttachDecision::Rejected { attached_frame } => {
+                if let Ok(text) = serde_json::to_string(&attached_frame) {
+                    let _ = socket.send(Message::Text(text.into())).await;
+                }
+                let _ = socket
+                    .send(Message::Close(Some(CloseFrame {
+                        code: STREAM_NOT_RESUMABLE_CLOSE_CODE,
+                        reason: "Stream not resumable".into(),
+                    })))
+                    .await;
+                return;
+            }
+            AttachDecision::Attached {
+                stream_key,
+                conn_id,
+                attached_frame,
+                replay_frames,
+                is_resumed,
+            } => {
+                if let Ok(text) = serde_json::to_string(&attached_frame)
+                    && socket.send(Message::Text(text.into())).await.is_err()
+                {
+                    state.streams.detach(&stream_key, conn_id);
+                    return;
+                }
+                if is_resumed {
+                    for frame in replay_frames {
+                        if socket.send(Message::Text(frame.into())).await.is_err() {
+                            state.streams.detach(&stream_key, conn_id);
+                            return;
+                        }
+                    }
+                } else {
+                    // 全新逻辑流建立后发送首帧 Snapshot
+                    if let Ok(raw) = serde_json::to_string(&ServerSessionEvent::Snapshot { snapshot })
+                        && let Some(numbered) =
+                            state.streams.record_outbound(&stream_key, conn_id, &raw)
+                        && socket.send(Message::Text(numbered.into())).await.is_err()
+                    {
+                        state.streams.detach(&stream_key, conn_id);
+                        return;
+                    }
+                }
+                Some((stream_key, conn_id))
+            }
+        }
+    } else {
+        // 非续传直连客户端：直接发送初始快照
+        if let Ok(raw) = serde_json::to_string(&ServerSessionEvent::Snapshot { snapshot })
+            && socket.send(Message::Text(raw.into())).await.is_err()
+        {
+            return;
+        }
+        None
+    };
+
+    let (mut ws_tx, mut ws_rx) = socket.split();
+    let mut revoke_tick = tokio::time::interval(Duration::from_secs(5));
+    revoke_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    // 3. 双向事件泵：向下转发广播事件（带 seq），向上接收客户端指令（带 cseq 幂等去重）
+    loop {
+        tokio::select! {
+            _ = revoke_tick.tick() => {
+                if !state.auth.is_device_active(&device_id) {
+                    if let Some((key, _)) = &stream_binding {
+                        state.streams.terminate_device(&device_id);
+                        let _ = key;
+                    }
+                    let _ = ws_tx
+                        .send(Message::Close(Some(CloseFrame {
+                            code: 1008,
+                            reason: "Remote access revoked".into(),
+                        })))
+                        .await;
+                    return;
+                }
+                if let Some((key, cid)) = &stream_binding
+                    && !state.streams.is_current_connection(key, *cid)
+                {
+                    let _ = ws_tx
+                        .send(Message::Close(Some(CloseFrame {
+                            code: STREAM_SUPERSEDED_CLOSE_CODE,
+                            reason: "Stream superseded".into(),
+                        })))
+                        .await;
+                    return;
+                }
+            }
+            ev_res = event_rx.recv() => {
+                match ev_res {
+                    Ok(event) => {
+                        let Ok(raw) = serde_json::to_string(&event) else { continue; };
+                        let outbound = match &stream_binding {
+                            Some((key, cid)) => match state.streams.record_outbound(key, *cid, &raw) {
+                                Some(numbered) => numbered,
+                                None => break,
+                            },
+                            None => raw,
+                        };
+                        if ws_tx.send(Message::Text(outbound.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        // 广播过载时主动补发一次完整快照，保证前端视图不缺状态
+                        if let Some(snap) = state.hub.session_snapshot(&session_id)
+                            && let Ok(raw) = serde_json::to_string(&ServerSessionEvent::Snapshot { snapshot: snap })
+                        {
+                            let outbound = match &stream_binding {
+                                Some((key, cid)) => match state.streams.record_outbound(key, *cid, &raw) {
+                                    Some(numbered) => numbered,
+                                    None => break,
+                                },
+                                None => raw,
+                            };
+                            if ws_tx.send(Message::Text(outbound.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+            inbound = ws_rx.next() => {
+                match inbound {
+                    Some(Ok(Message::Text(text))) => {
+                        if !state.auth.is_device_active(&device_id) {
+                            break;
+                        }
+                        if !state.auth.allow_rate(&format!("ws:{device_id}"), 600) {
+                            let _ = ws_tx.send(Message::Close(Some(CloseFrame {
+                                code: 1008,
+                                reason: "Remote rate limit".into(),
+                            }))).await;
+                            break;
+                        }
+                        if !handle_client_text(
+                            &text,
+                            &state,
+                            &session_id,
+                            stream_binding.as_ref(),
+                            &mut ws_tx,
+                        ).await {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Ping(payload))) => {
+                        let _ = ws_tx.send(Message::Pong(payload)).await;
+                    }
+                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Ok(_)) => {}
+                    Some(Err(_)) => break,
+                }
+            }
+        }
+    }
+
+    // 4. 物理连接断开时将逻辑流切入 3 分钟分离缓冲态，等待手机切网后无缝续传
+    if let Some((key, cid)) = stream_binding {
+        state.streams.detach(&key, cid);
+    }
+}
+
+async fn handle_client_text(
+    text: &str,
+    state: &ServerAppState,
+    session_id: &str,
+    stream_binding: Option<&(String, u64)>,
+    ws_tx: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+) -> bool {
+    let Ok(envelope) = serde_json::from_str::<ClientWireEnvelope>(text) else {
+        return true;
+    };
+
+    // 1. 心跳与帧确认帧直接处理，不计入业务命令序列
+    match &envelope.command {
+        ClientSessionCommand::Ping { ack } => {
+            if let (Some(ack_seq), Some((key, _))) = (*ack, stream_binding) {
+                state.streams.acknowledge_frames(key, ack_seq);
+            }
+            if let Ok(pong) = serde_json::to_string(&ServerSessionEvent::Pong {
+                server_time: now_ms(),
+            }) {
+                return ws_tx.send(Message::Text(pong.into())).await.is_ok();
+            }
+            return true;
+        }
+        ClientSessionCommand::Ack { ack } => {
+            if let Some((key, _)) = stream_binding {
+                state.streams.acknowledge_frames(key, *ack);
+            }
+            return true;
+        }
+        _ => {}
+    }
+
+    // 2. 业务命令按 (stream, cseq) 幂等去重
+    if let (Some(cseq), Some((key, _))) = (envelope.cseq, stream_binding) {
+        match state.streams.check_and_mark_command(key, cseq) {
+            CommandDedup::Duplicate => {
+                let ack = CommandAckFrame {
+                    frame_type: "command_ack".to_owned(),
+                    cseq,
+                    ok: true,
+                    error: None,
+                };
+                if let Ok(s) = serde_json::to_string(&ack) {
+                    return ws_tx.send(Message::Text(s.into())).await.is_ok();
+                }
+                return true;
+            }
+            CommandDedup::MissingStream => return false,
+            CommandDedup::Execute => {}
+        }
+    }
+
+    let exec_res = state.hub.dispatch_command(session_id, envelope.command);
+    if let Some(cseq) = envelope.cseq {
+        let ack = CommandAckFrame {
+            frame_type: "command_ack".to_owned(),
+            cseq,
+            ok: exec_res.is_ok(),
+            error: exec_res.err().map(|e| e.to_string()),
+        };
+        if let Ok(s) = serde_json::to_string(&ack) {
+            return ws_tx.send(Message::Text(s.into())).await.is_ok();
+        }
+    }
+    true
+}

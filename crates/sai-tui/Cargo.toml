@@ -8,6 +8,7 @@ license = "AGPL-3.0-or-later"
 
 [dependencies]
 sai-core = { path = "../sai-core", features = ["cli", "image-decode"] }
+sai-server = { path = "../sai-server", features = ["cli"] }
 aes = "0.8"
 anyhow = "1"
 base64 = "0.22"
