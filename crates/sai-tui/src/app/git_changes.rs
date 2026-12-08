@@ -525,23 +525,89 @@ impl App {
     }
 }
 
+/// 将路径归一化为跨平台比较键（去除 `\\?\` / `//?/` 前缀、统一 `/`、Windows/盘符路径转小写）。
+///
+/// 参数:
+/// - `raw`: 原始路径字符串
+///
+/// 返回:
+/// - 归一化后的比较键
+fn compare_path_key(raw: &str) -> String {
+    let mut s = raw.trim();
+    if let Some(rest) = s.strip_prefix(r"\\?\").or_else(|| s.strip_prefix("//?/")) {
+        s = rest;
+    }
+    let norm = normalize_slash(s);
+    let is_win_drive = norm.len() >= 2
+        && norm.as_bytes()[0].is_ascii_alphabetic()
+        && norm.as_bytes()[1] == b':';
+    if cfg!(windows) || is_win_drive {
+        norm.to_ascii_lowercase()
+    } else {
+        norm
+    }
+}
+
+/// 判断两个路径键是否指向同一目标（兼容 Windows 盘符大小写、分隔符与长路径前缀）。
+fn path_key_eq(a: &str, b: &str) -> bool {
+    let ka = compare_path_key(a);
+    let kb = compare_path_key(b);
+    !ka.is_empty() && ka == kb
+}
+
 /// 将 Git 相对路径与对话内 `ToolDiff` 汇总记录做路径交联，以便点击改动文件时可精准跳回 Diff。
+///
+/// 参数:
+/// - `transcript_changes`: 对话时间线汇总的受改动文件列表
+/// - `repo_root`: `git rev-parse --show-toplevel` 返回的仓库根目录
+/// - `cwd`: 当前会话工作目录
+/// - `rel_path`: 相对仓库根目录的归一化路径
+///
+/// 返回:
+/// - 命中的会话改动记录引用
 fn find_matching_transcript_change<'a>(
     transcript_changes: &'a [FileChangeSummary],
     repo_root: &str,
     cwd: &str,
     rel_path: &str,
 ) -> Option<&'a FileChangeSummary> {
+    // 1. 先按快速路径键匹配（覆盖相对路径、仓库根拼接、cwd 拼接及大小写/前缀差异）
     let full_from_root = format!("{repo_root}/{rel_path}");
     let norm_cwd = normalize_slash(cwd);
-    let cwd_rel = full_from_root
-        .strip_prefix(&norm_cwd)
-        .and_then(|s| s.strip_prefix('/'));
+    let full_from_cwd = if norm_cwd.is_empty() {
+        String::new()
+    } else {
+        format!("{norm_cwd}/{rel_path}")
+    };
+    let root_key = compare_path_key(&full_from_root);
+    let cwd_key = compare_path_key(&norm_cwd);
+    let cwd_rel = if !cwd_key.is_empty() {
+        root_key
+            .strip_prefix(&cwd_key)
+            .and_then(|s| s.strip_prefix('/'))
+    } else {
+        None
+    };
 
+    if let Some(hit) = transcript_changes.iter().find(|tc| {
+        path_key_eq(&tc.norm_key, rel_path)
+            || path_key_eq(&tc.norm_key, &full_from_root)
+            || (!full_from_cwd.is_empty() && path_key_eq(&tc.norm_key, &full_from_cwd))
+            || cwd_rel.is_some_and(|cr| path_key_eq(&tc.norm_key, cr))
+    }) {
+        return Some(hit);
+    }
+
+    // 2. 兜底按真实磁盘规范路径比对（覆盖 Windows 8.3 短路径如 RUNNER~1 与符号链接别名）
+    let target_canon = fs::canonicalize(Path::new(repo_root).join(rel_path)).ok()?;
     transcript_changes.iter().find(|tc| {
-        tc.norm_key == rel_path
-            || tc.norm_key == full_from_root
-            || cwd_rel.is_some_and(|cr| tc.norm_key == cr)
+        let p = Path::new(&tc.path);
+        let candidate = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            Path::new(cwd).join(p)
+        };
+        fs::canonicalize(candidate).is_ok_and(|c| c == target_canon)
     })
 }
 
@@ -565,5 +631,25 @@ mod tests {
         assert_eq!(stats.get("src/new_name.rs"), Some(&(5, 2)));
         assert_eq!(stats.get("logo.png"), Some(&(0, 0)));
         assert_eq!(stats.get("obsolete.rs"), Some(&(0, 7)));
+    }
+
+    #[test]
+    fn matches_windows_short_path_drive_case_and_extended_prefix_variants() {
+        let summaries = vec![FileChangeSummary {
+            path: r"C:\Users\RUNNER~1\AppData\Local\Temp\repo\src\lib.rs".into(),
+            norm_key: "C:/Users/RUNNER~1/AppData/Local/Temp/repo/src/lib.rs".into(),
+            added: 2,
+            removed: 1,
+            kind: FileChangeKind::Modified,
+            latest_entry_id: 42,
+            edit_count: 1,
+        }];
+        let matched = find_matching_transcript_change(
+            &summaries,
+            "C:/Users/runneradmin/AppData/Local/Temp/repo",
+            r"\\?\c:\Users\RUNNER~1\AppData\Local\Temp\repo",
+            "src/lib.rs",
+        );
+        assert_eq!(matched.map(|m| m.latest_entry_id), Some(42));
     }
 }
