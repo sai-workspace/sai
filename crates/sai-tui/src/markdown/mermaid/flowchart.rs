@@ -503,6 +503,7 @@ fn append_extra_edges(
             links: Vec::new(),
             graphics: Vec::new(),
             joined: false,
+            ..Folded::default()
         });
     }
 }

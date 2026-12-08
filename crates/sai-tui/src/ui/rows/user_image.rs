@@ -199,11 +199,7 @@ pub(super) fn push_user_image_controls_and_previews(
         links: Vec::new(),
         buttons: bar_buttons,
         action: RowAction::None,
-        copy_meta: RowCopyMeta {
-            content_left: 2,
-            decorative: true,
-            join_previous: false,
-        },
+        copy_meta: RowCopyMeta::decorative_line(2),
     });
 
     if !any_expanded {
@@ -238,11 +234,7 @@ pub(super) fn push_user_image_controls_and_previews(
                 links,
                 buttons,
                 action: RowAction::None,
-                copy_meta: RowCopyMeta {
-                    content_left: col_offset,
-                    decorative: true,
-                    join_previous: false,
-                },
+                copy_meta: RowCopyMeta::decorative_line(col_offset),
             });
         }
 
@@ -277,11 +269,7 @@ pub(super) fn push_user_image_controls_and_previews(
                 links: Vec::new(),
                 buttons: Vec::new(),
                 action: RowAction::None,
-                copy_meta: RowCopyMeta {
-                    content_left: 2,
-                    decorative: true,
-                    join_previous: false,
-                },
+                copy_meta: RowCopyMeta::decorative_line(2),
             });
         }
         let previews: Vec<_> = chunk
@@ -335,11 +323,7 @@ pub(super) fn push_user_image_controls_and_previews(
                 links,
                 buttons,
                 action: RowAction::None,
-                copy_meta: RowCopyMeta {
-                    content_left: 2,
-                    decorative: true,
-                    join_previous: false,
-                },
+                copy_meta: RowCopyMeta::decorative_line(2),
             });
         }
 

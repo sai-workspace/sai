@@ -6,6 +6,8 @@ mod acp_config_state;
 mod acp_config_tests;
 mod acp_pool;
 mod backend_switch;
+mod codemode_commands;
+pub mod codemode_config_ui;
 mod commands;
 pub mod completion_async;
 mod connect;
@@ -14,6 +16,7 @@ mod connect_tests;
 mod demo;
 mod elicitation;
 mod events;
+pub mod git_changes;
 pub mod goal;
 pub mod goal_files;
 mod goal_modal_state;
@@ -113,6 +116,7 @@ use crate::background::BackgroundTracker;
 use crate::clipboard::LoadedImage;
 use crate::completion::CompletionCache;
 use completion_async::CompletionAsyncState;
+use git_changes::GitChangesAsyncState;
 use crate::input::InputEditor;
 use crate::paste::WindowsPasteState;
 use crate::transcript::Transcript;
@@ -142,7 +146,8 @@ pub struct App {
     pub transcript: Transcript,
     pub editor: InputEditor,
     pub cwd: String,
-    git_branch_cache: Option<(String, Instant, Option<String>)>,
+    pub(super) git_branch_cache: Option<(String, Instant, Option<String>)>,
+    pub git_changes: GitChangesAsyncState,
     pub agent_banner: String,
     pub config_options: Vec<ConfigOption>,
     pub modes: Vec<ModeInfo>,
@@ -255,6 +260,7 @@ impl App {
             editor: InputEditor::new(),
             cwd,
             git_branch_cache: None,
+            git_changes: GitChangesAsyncState::default(),
             agent_banner: if demo {
                 "Demo 预览模式（内置样例）".into()
             } else {
@@ -410,11 +416,10 @@ impl App {
             && self.elicitation.is_none()
             && self.permission.is_none()
         {
-            let limit = if self.async_turn_saw_usage {
-                Duration::from_millis(500)
-            } else {
-                Duration::from_millis(1500)
-            };
+            let limit = session_slot::async_turn_idle_limit(
+                self.async_turn_saw_usage,
+                &self.transcript.entries,
+            );
             consider(limit.saturating_sub(last_ev.elapsed()));
         }
         if let Some(gv) = &self.current_goal
@@ -433,6 +438,9 @@ impl App {
         if let Some(u_delay) = self.next_usage_timer_delay() {
             consider(u_delay);
         }
+        if let Some(g_delay) = self.next_git_changes_timer_delay() {
+            consider(g_delay);
+        }
         min_delay
     }
 
@@ -445,6 +453,7 @@ impl App {
         changed |= self.tick_parallel_session_timers();
         changed |= self.tick_worker_timers();
         changed |= self.poll_usage_events();
+        self.tick_git_changes_timer();
         // 1. 清理超时 3 秒的 Toast，确保清除后空闲循环零空转
         if self
             .toast
@@ -461,11 +470,10 @@ impl App {
             && self.elicitation.is_none()
             && self.permission.is_none()
         {
-            let idle_limit = if self.async_turn_saw_usage {
-                Duration::from_millis(500)
-            } else {
-                Duration::from_millis(1500)
-            };
+            let idle_limit = session_slot::async_turn_idle_limit(
+                self.async_turn_saw_usage,
+                &self.transcript.entries,
+            );
             if last_ev.elapsed() >= idle_limit {
                 self.finish_async_turn();
                 changed = true;
@@ -568,20 +576,6 @@ impl App {
             .unwrap_or_else(|| self.current_mode.clone())
     }
 
-    /// 返回当前工作目录的 Git 分支名（按目录缓存 2 秒，零子进程开销）。
-    fn current_git_branch(&mut self) -> Option<String> {
-        let now = Instant::now();
-        if let Some((cached_cwd, at, branch)) = &self.git_branch_cache
-            && cached_cwd == &self.cwd
-            && now.duration_since(*at) < Duration::from_secs(2)
-        {
-            return branch.clone();
-        }
-        let detected = crate::paths::git_branch_in(std::path::Path::new(&self.cwd));
-        self.git_branch_cache = Some((self.cwd.clone(), now, detected.clone()));
-        detected
-    }
-
     pub fn render(&mut self, frame: &mut ratatui::Frame) {
         if let Some(viewer) = &mut self.prompt_viewer {
             let text_w = crate::ui::prompt_viewer::compute_text_width(frame.area());
@@ -604,9 +598,16 @@ impl App {
             self.completion_selected = 0;
         }
         let git_branch = self.current_git_branch();
+        let need_sidebar = self.show_sidebar && frame.area().width >= 115;
+        let sidebar_changes_items = if need_sidebar {
+            self.resolve_sidebar_changes()
+        } else {
+            Vec::new()
+        };
         let model = self.model_label();
         let effort = self.effort_label();
         let mode = self.mode_label();
+        let code_mode_badge = codemode_config_ui::sidebar_badge_for_mode(self.current_code_mode());
         let toast = self.toast.as_ref().and_then(|(m, err, at)| {
             (at.elapsed() < Duration::from_secs(3)).then_some((m.as_str(), *err))
         });
@@ -617,7 +618,6 @@ impl App {
             .filter(|img| self.editor.text().contains(&img.label))
             .collect();
         let background_tasks = self.background.running_tasks();
-        let need_sidebar = self.show_sidebar && frame.area().width >= 115;
         let sidebar_workers = if need_sidebar {
             self.build_sidebar_workers()
         } else {
@@ -645,6 +645,7 @@ impl App {
             model_label: &model,
             effort_label: &effort,
             mode_label: &mode,
+            code_mode_badge,
             tier: self.tier.as_deref(),
             busy: self.is_generating(),
             connecting: self.connecting,
@@ -652,6 +653,7 @@ impl App {
             scroll_target_entry,
             sidebar_scroll: self.sidebar_scroll,
             sidebar_changes: self.sidebar_changes,
+            sidebar_changes_items: &sidebar_changes_items,
             auto_follow: self.auto_follow,
             show_sidebar: self.show_sidebar,
             todo_bar_expanded: self.todo_bar_expanded,

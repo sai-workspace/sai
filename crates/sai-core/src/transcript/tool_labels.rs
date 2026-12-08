@@ -119,6 +119,13 @@ impl ToolLabelStyle {
                 "skill" => "技能",
                 "jev_route" => "Jev 路由",
                 "jev_audit" => "Jev 审计",
+                "code_mode" => {
+                    if lower == "wait" {
+                        "等待 Cell"
+                    } else {
+                        "Code Mode"
+                    }
+                }
                 _ if lower == "request_capability" => "Jev 能力",
                 _ if lower == "ask_question" || lower == "askuserquestion" => "提问",
                 _ if lower == "kill_shell" || lower == "killshell" => "终止进程",
@@ -234,6 +241,19 @@ impl ToolLabelStyle {
                             "Jev Auditing"
                         } else {
                             "Jev Audit"
+                        }
+                    }
+                    "code_mode" => {
+                        if lower == "wait" {
+                            if in_progress {
+                                "Waiting Cell"
+                            } else {
+                                "Waited Cell"
+                            }
+                        } else if in_progress {
+                            "Running Code Mode"
+                        } else {
+                            "Ran Code Mode"
                         }
                     }
                     _ if lower == "request_capability" => {
@@ -515,6 +535,7 @@ impl ToolLabelStyle {
             (Self::Zh, WorkStatusKind::Working) => "正在处理",
             (Self::Zh, WorkStatusKind::JevRouting) => "Jev 路由评估中",
             (Self::Zh, WorkStatusKind::JevAuditing) => "Jev 权限审计中",
+            (Self::Zh, WorkStatusKind::CodeMode) => "Code Mode 编排中",
             (Self::Semantic, WorkStatusKind::Thinking) => "Thinking",
             (Self::Semantic, WorkStatusKind::Generating) => "Generating",
             (Self::Semantic, WorkStatusKind::Waiting) => "Waiting",
@@ -527,6 +548,7 @@ impl ToolLabelStyle {
             (Self::Semantic, WorkStatusKind::Working) => "Working",
             (Self::Semantic, WorkStatusKind::JevRouting) => "Jev Routing",
             (Self::Semantic, WorkStatusKind::JevAuditing) => "Jev Auditing",
+            (Self::Semantic, WorkStatusKind::CodeMode) => "Running Code Mode",
         }
     }
 
@@ -642,6 +664,21 @@ pub enum WorkStatusKind {
     Working,
     JevRouting,
     JevAuditing,
+    CodeMode,
+}
+
+/// 判断工具调用是否属于 Code Mode 沙箱编排元工具（`exec` 或 `wait`）。
+///
+/// 参数:
+/// - `name`: 工具名称
+/// - `kind`: 归一化后的 ACP 工具类别
+///
+/// 返回:
+/// - 属于 Code Mode 工具时返回 `true`
+pub fn is_code_mode_tool(name: &str, kind: &str) -> bool {
+    kind.eq_ignore_ascii_case("code_mode")
+        || matches!(name.trim().to_ascii_lowercase().as_str(), "exec" | "wait")
+            && !kind.eq_ignore_ascii_case("execute")
 }
 
 /// 判断工具状态是否属于未完成/进行中态（用于语义英文选择进行时动词）。

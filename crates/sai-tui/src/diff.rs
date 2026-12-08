@@ -150,6 +150,8 @@ pub struct DiffRenderLine {
     pub content_left: u16,
     pub decorative: bool,
     pub join_previous: bool,
+    pub wrap_core_width: u16,
+    pub wrap_trailing_ws: linebreak::SoftWrapSpace,
 }
 
 /// 将已计算好的 `ComputedDiff` 渲染为可折叠的高亮视觉行列表（兼容旧调用方）。
@@ -257,6 +259,8 @@ pub fn render_lines_meta_with_cap(
                         content_left: content_left_col,
                         decorative: true,
                         join_previous: false,
+                        wrap_core_width: 0,
+                        wrap_trailing_ws: linebreak::SoftWrapSpace::None,
                     });
                 } else {
                     *overflow_omitted += 1;
@@ -353,6 +357,8 @@ pub fn render_lines_meta_with_cap(
             content_left: content_left_col,
             decorative: true,
             join_previous: false,
+            wrap_core_width: 0,
+            wrap_trailing_ws: linebreak::SoftWrapSpace::None,
         });
         // 跳过折叠段后重置语法高亮状态，避免多行注释跨省略段污染尾部
         let mut tail_hl = Highlighter::new(lang);
@@ -424,6 +430,7 @@ fn emit_highlighted_diff_row(
 
     let str_refs: Vec<&str> = cell_strs.iter().map(String::as_str).collect();
     let ranges = linebreak::lines(&str_refs, content_w);
+    let total_wraps = ranges.len();
 
     for (wrap_idx, range) in ranges.into_iter().enumerate() {
         *visual_emitted += 1;
@@ -431,6 +438,8 @@ fn emit_highlighted_diff_row(
             *overflow_omitted += 1;
             continue;
         }
+        let (wrap_core_width, wrap_trailing_ws) =
+            linebreak::soft_wrap_tail(&str_refs[range.clone()], wrap_idx + 1 < total_wraps);
 
         let mut spans = Vec::new();
         // 左侧 1 列中性内收（对齐 `sai` 的矩形色块边距）
@@ -482,6 +491,8 @@ fn emit_highlighted_diff_row(
             content_left,
             decorative: false,
             join_previous: wrap_idx > 0,
+            wrap_core_width,
+            wrap_trailing_ws,
         });
     }
 }

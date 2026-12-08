@@ -565,7 +565,15 @@ pub async fn run_builtin_kernel_with_clients(
                     &mut guard,
                     &runtime,
                 ) {
-                    // 磁盘配置原地热重载（skills / jev / prompt）已由辅助函数完成
+                    // 磁盘配置原地热重载（skills / jev / prompt / tools）；切回 Direct 时清理活跃 JS Cell
+                    if config_id == "__reload_tools__"
+                        && guard.tool_policy.mode == super::tools::exposure::ToolMode::Direct
+                    {
+                        let cm = guard.code_mode.clone();
+                        drop(guard);
+                        cm.shutdown_all().await;
+                        continue;
+                    }
                 } else if config_id == "model" {
                     let found = runtime.config.with_registry(|reg| reg.find_or_derive(&value));
                     if let Some(new_model) = found {

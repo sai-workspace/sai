@@ -282,14 +282,14 @@ impl BackgroundTaskManager {
             if let Some(t) = err_task {
                 let _ = tokio::time::timeout(Duration::from_millis(200), t).await;
             }
-            {
+            let flushed_delta = {
                 let mut rem = pending_delta
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if !rem.is_empty() {
-                    let chunk = std::mem::take(&mut *rem);
-                    (on_output_delta)(chunk);
-                }
+                (!rem.is_empty()).then(|| std::mem::take(&mut *rem))
+            };
+            if let Some(chunk) = flushed_delta {
+                (on_output_delta)(chunk);
             }
 
             let tail_output = capture
@@ -508,7 +508,7 @@ impl BackgroundTaskManager {
         mut cancel: watch::Receiver<bool>,
         mut user_steer: Option<UserSteerSignal>,
     ) -> Result<String, String> {
-        let mut done_rx = {
+        let (already_terminal, mut done_rx) = {
             let inner = self
                 .inner
                 .lock()
@@ -520,11 +520,16 @@ impl BackgroundTaskManager {
             else {
                 return Err(format!("未找到当前会话的后台任务 `{task_id}`。"));
             };
-            entry.done_rx.clone()
+            (entry.status.is_terminal(), entry.done_rx.clone())
         };
+        // 1. 终态任务直接返回最新状态与输出，绝不重复阻塞等待
+        if already_terminal {
+            return self.status_and_output(session_id, task_id, tail_lines);
+        }
 
         let mut cancelled_wait = false;
         let mut steer_yielded = false;
+        let mut timed_out_wait = false;
         if !*done_rx.borrow() {
             let steer_fut = async {
                 match user_steer.as_mut() {
@@ -541,8 +546,10 @@ impl BackgroundTaskManager {
                 () = &mut steer_fut => {
                     steer_yielded = true;
                 }
-                () = wait_watch_true(&mut done_rx) => {}
-                () = tokio::time::sleep(Duration::from_secs_f64(wait_secs)) => {}
+                () = wait_watch_done(&mut done_rx) => {}
+                () = tokio::time::sleep(Duration::from_secs_f64(wait_secs)) => {
+                    timed_out_wait = true;
+                }
             }
         }
 
@@ -553,6 +560,10 @@ impl BackgroundTaskManager {
             report.push_str(
                 "\n\n[因用户发送实时插话已提前结束等待，后台任务仍在运行；若用户指示停止该任务，请立即调用 manage_task(action=\"stop\")]",
             );
+        } else if timed_out_wait {
+            report.push_str(&format!(
+                "\n\n[已达到 wait_seconds={wait_secs:.1}s 等待上限，后台任务仍在运行]"
+            ));
         }
         Ok(report)
     }
@@ -584,7 +595,7 @@ impl BackgroundTaskManager {
             let mut stopped_ids = Vec::with_capacity(targets.len());
             for (tid, tx, mut done_rx) in targets {
                 let _ = tx.send(true);
-                let _ = tokio::time::timeout(Duration::from_secs(3), wait_watch_true(&mut done_rx))
+                let _ = tokio::time::timeout(Duration::from_secs(3), wait_watch_done(&mut done_rx))
                     .await;
                 stopped_ids.push(tid);
             }
@@ -594,7 +605,8 @@ impl BackgroundTaskManager {
             ));
         }
 
-        let (stop_tx, mut done_rx) = {
+        // 1. 先在独立锁作用域内校验状态并提取控制句柄，务必释放 self.inner 后再查询 status_and_output，杜绝同线程重入自死锁
+        let pending_stop = {
             let inner = self
                 .inner
                 .lock()
@@ -607,16 +619,17 @@ impl BackgroundTaskManager {
                 return Err(format!("未找到当前会话的后台任务 `{task_id}`。"));
             };
             if entry.status.is_terminal() {
-                return self.status_and_output(session_id, task_id, 100);
+                None
+            } else {
+                entry.silent_stop.store(true, Ordering::SeqCst);
+                Some((entry.stop_tx.clone(), entry.done_rx.clone()))
             }
-            entry.silent_stop.store(true, Ordering::SeqCst);
-            (entry.stop_tx.clone(), entry.done_rx.clone())
         };
 
-        if let Some(tx) = stop_tx {
+        if let Some((Some(tx), mut done_rx)) = pending_stop {
             let _ = tx.send(true);
             let _ =
-                tokio::time::timeout(Duration::from_secs(3), wait_watch_true(&mut done_rx)).await;
+                tokio::time::timeout(Duration::from_secs(3), wait_watch_done(&mut done_rx)).await;
         }
         self.status_and_output(session_id, task_id, 100)
     }
@@ -646,7 +659,7 @@ impl BackgroundTaskManager {
             if remain.is_zero() {
                 break;
             }
-            let _ = tokio::time::timeout(remain, wait_watch_true(&mut done_rx)).await;
+            let _ = tokio::time::timeout(remain, wait_watch_done(&mut done_rx)).await;
         }
     }
 }
@@ -705,6 +718,19 @@ fn prune_finished_history(inner: &mut ManagerInner) {
     });
 }
 
+/// 等待完成通道变为 `true`；若发送端已释放说明监管任务已退出，立即返回避免悬挂。
+async fn wait_watch_done(rx: &mut watch::Receiver<bool>) {
+    if *rx.borrow() {
+        return;
+    }
+    while rx.changed().await.is_ok() {
+        if *rx.borrow() {
+            return;
+        }
+    }
+}
+
+/// 等待取消或停止通道变为 `true`；发送端释放时不误触发取消。
 async fn wait_watch_true(rx: &mut watch::Receiver<bool>) {
     if *rx.borrow() {
         return;

@@ -16,6 +16,7 @@ use crate::kernel::tools::memory::{
 use crate::kernel::tools::skill_policy::{SkillExposure, SkillExposureCounts, SkillPolicyConfig};
 use crate::ui::prompt_viewer::{RenderedPromptDoc, render_markdown_document};
 
+use super::codemode_config_ui::{CodeModeConfigPanelState, CodeModeSettingField};
 use super::jev_config_ui::{JevConfigPanelState, JevSettingField};
 
 /// 全屏离屏知识与能力管理视图顶部标签页。
@@ -27,11 +28,13 @@ pub enum KnowledgeTab {
     Memory,
     /// Jev System One 连接、语义路由与权限自动审计配置
     Jev,
+    /// Code Mode 持久 QuickJS 沙箱暴露模式与默认等待配置
+    CodeMode,
 }
 
 impl KnowledgeTab {
     /// 返回全部标签页顺序（用于顶栏渲染与快捷键切换）。
-    pub const ALL: [Self; 3] = [Self::Skills, Self::Memory, Self::Jev];
+    pub const ALL: [Self; 4] = [Self::Skills, Self::Memory, Self::Jev, Self::CodeMode];
 
     /// 返回标签页标题。
     pub const fn label(self) -> &'static str {
@@ -39,6 +42,7 @@ impl KnowledgeTab {
             Self::Skills => "Skills",
             Self::Memory => "Memory",
             Self::Jev => "Jev",
+            Self::CodeMode => "CodeMode",
         }
     }
 
@@ -47,16 +51,18 @@ impl KnowledgeTab {
         match self {
             Self::Skills => Self::Memory,
             Self::Memory => Self::Jev,
-            Self::Jev => Self::Skills,
+            Self::Jev => Self::CodeMode,
+            Self::CodeMode => Self::Skills,
         }
     }
 
     /// 循环切换至上一个标签页。
     pub const fn prev(self) -> Self {
         match self {
-            Self::Skills => Self::Jev,
+            Self::Skills => Self::CodeMode,
             Self::Memory => Self::Skills,
             Self::Jev => Self::Memory,
+            Self::CodeMode => Self::Jev,
         }
     }
 }
@@ -176,6 +182,8 @@ pub struct KnowledgeManagerState {
     pub editor: Option<MemoryEditorState>,
     /// Jev System One 配置面板状态与字段内联编辑表单
     pub jev: JevConfigPanelState,
+    /// Code Mode 持久 JS 沙箱配置面板状态与字段内联编辑表单
+    pub codemode: CodeModeConfigPanelState,
     /// 待二次确认删除的记忆名（内联横条，禁止原生对话框）
     pub confirm_delete: Option<String>,
     /// 右侧预览区渲染缓存（仅在选中项、列宽、主题、图形协议、语言或内容修订号变化时重算）
@@ -226,6 +234,7 @@ impl KnowledgeManagerState {
             narrow_preview_open: false,
             editor: None,
             jev: JevConfigPanelState::default(),
+            codemode: CodeModeConfigPanelState::default(),
             confirm_delete: None,
             cached_doc: RenderedPromptDoc::default(),
             lang: crate::i18n::UiLang::Zh,
@@ -285,8 +294,9 @@ impl KnowledgeManagerState {
             })
             .collect();
 
-        // 3.5 重新加载 Jev System One 配置
+        // 3.5 重新加载 Jev System One 与 Code Mode 工具暴露配置
         self.jev.reload_from(self.models_path.as_ref());
+        self.codemode.reload_from(self.models_path.as_ref());
 
         // 4. 恢复同名选中项或安全钳制下标，并失效预览缓存
         self.doc_revision = self.doc_revision.wrapping_add(1);
@@ -371,12 +381,22 @@ impl KnowledgeManagerState {
             KnowledgeTab::Skills => self.filtered_skill_indices().len(),
             KnowledgeTab::Memory => self.filtered_memory_indices().len(),
             KnowledgeTab::Jev => self.jev.filtered_fields(&self.search_query).len(),
+            KnowledgeTab::CodeMode => self
+                .codemode
+                .filtered_fields(&self.search_query, self.lang)
+                .len(),
         }
     }
 
     /// 返回当前选中的 Jev 配置字段。
     pub fn selected_jev_field(&self) -> Option<JevSettingField> {
         let fields = self.jev.filtered_fields(&self.search_query);
+        fields.get(self.selected).copied()
+    }
+
+    /// 返回当前选中的 Code Mode 配置字段。
+    pub fn selected_codemode_field(&self, lang: crate::i18n::UiLang) -> Option<CodeModeSettingField> {
+        let fields = self.codemode.filtered_fields(&self.search_query, lang);
         fields.get(self.selected).copied()
     }
 
@@ -408,6 +428,9 @@ impl KnowledgeManagerState {
             KnowledgeTab::Jev => self
                 .selected_jev_field()
                 .map(|f| f.json_path().to_string()),
+            KnowledgeTab::CodeMode => self
+                .selected_codemode_field(self.lang)
+                .map(|f| f.json_path().to_string()),
         }
     }
 
@@ -425,6 +448,11 @@ impl KnowledgeManagerState {
             KnowledgeTab::Jev => self
                 .jev
                 .filtered_fields(&self.search_query)
+                .iter()
+                .position(|f| f.json_path().eq_ignore_ascii_case(name)),
+            KnowledgeTab::CodeMode => self
+                .codemode
+                .filtered_fields(&self.search_query, self.lang)
                 .iter()
                 .position(|f| f.json_path().eq_ignore_ascii_case(name)),
         };
@@ -453,6 +481,7 @@ impl KnowledgeManagerState {
         self.narrow_preview_open = false;
         self.editor = None;
         self.jev.editor = None;
+        self.codemode.editor = None;
         self.confirm_delete = None;
         self.cached_key = None;
         self.clamp_selection();
@@ -538,6 +567,9 @@ impl KnowledgeManagerState {
             KnowledgeTab::Jev => self
                 .jev
                 .build_preview_markdown_styled(self.selected_jev_field(), self.lang),
+            KnowledgeTab::CodeMode => self
+                .codemode
+                .build_preview_markdown_styled(self.selected_codemode_field(self.lang), self.lang),
         }
     }
 

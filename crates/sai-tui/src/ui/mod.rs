@@ -2,10 +2,12 @@
 
 mod acp_config_modal;
 pub mod activity;
+mod codemode_config_panel;
 mod connect_modal;
 mod connect_modal_models;
 mod elicitation;
 mod elicitation_layout;
+mod elicitation_multi;
 mod footer;
 pub mod footer_hits;
 pub mod format;
@@ -37,6 +39,8 @@ mod pulse_line;
 mod render_audit_tests;
 pub mod rows;
 pub mod selection;
+#[cfg(test)]
+mod selection_tests;
 pub mod sidebar;
 pub mod sidebar_changes;
 #[cfg(test)]
@@ -560,6 +564,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
                 transcript: view.transcript,
                 cwd: view.cwd,
                 mode_label: view.mode_label,
+                code_mode_badge: view.code_mode_badge,
                 tier: view.tier,
                 busy: view.busy,
                 background_tasks: view.background_tasks,
@@ -572,6 +577,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
                 hover: view.hover,
                 sidebar_scroll: view.sidebar_scroll,
                 changes_state: view.sidebar_changes,
+                changes_items: view.sidebar_changes_items,
                 current_goal: view.current_goal,
             },
         )

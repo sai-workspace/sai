@@ -420,12 +420,11 @@ async fn deferred_tool_search_and_invoke_preserves_prefix_cache_and_wire_name() 
         memories_dir: Some(mem_dir.clone()),
         ..BuiltinLaunchConfig::default()
     };
-    let backend = BuiltinBackend::spawn_with_clients(
+    let backend = BuiltinBackend::spawn_with_client(
         ws.to_string_lossy().into_owned(),
         Vec::new(),
         launch,
         llm.clone(),
-        None,
         ev_tx,
     );
     backend.send(AcpCommand::NewSession {
@@ -526,7 +525,7 @@ async fn skills_clock_and_context_remaining_tools_work_end_to_end() {
     ]));
 
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
-    let backend = BuiltinBackend::spawn_with_clients(
+    let backend = BuiltinBackend::spawn_with_client(
         ws.to_string_lossy().into_owned(),
         Vec::new(),
         BuiltinLaunchConfig {
@@ -535,7 +534,6 @@ async fn skills_clock_and_context_remaining_tools_work_end_to_end() {
             ..BuiltinLaunchConfig::default()
         },
         llm.clone(),
-        None,
         ev_tx,
     );
     backend.send(AcpCommand::NewSession {

@@ -12,7 +12,7 @@ use crate::acp::ToolDiff;
 use crate::kernel::ai::ContentBlock;
 
 use super::exposure::ToolSearchMeta;
-use super::{BoxFuture, KernelTool, ToolContext, ToolOutput, ToolRisk, resolve_tool_path};
+use super::{BoxFuture, KernelTool, ToolContext, ToolOutput, ToolRisk, resolve_safe_write_path};
 
 /// 补丁单文件操作类型。
 #[derive(Debug, Clone)]
@@ -136,17 +136,44 @@ impl KernelTool for ApplyPatchTool {
                 Err(msg) => return ToolOutput::err_text(format!("apply_patch 解析失败: {msg}")),
             };
 
-            // 2. 收集全部涉及路径并按字典序依次加锁（严格消除多文件并发死锁风险）
+            // 2. 校验所有涉及路径均严格位于工作区内（阻断 .. 穿越与符号链接逃逸），并按字典序加锁防死锁
             let mut lock_paths: BTreeSet<PathBuf> = BTreeSet::new();
             for op in &ops {
                 match op {
                     PatchOp::Add { path, .. } | PatchOp::Delete { path } => {
-                        lock_paths.insert(resolve_tool_path(&ctx.cwd, path));
+                        match resolve_safe_write_path(&ctx.cwd, path) {
+                            Ok(abs) => {
+                                lock_paths.insert(abs);
+                            }
+                            Err(msg) => {
+                                return ToolOutput::err_text(format!(
+                                    "apply_patch 路径校验失败: {msg}"
+                                ));
+                            }
+                        }
                     }
                     PatchOp::Update { path, move_to, .. } => {
-                        lock_paths.insert(resolve_tool_path(&ctx.cwd, path));
+                        match resolve_safe_write_path(&ctx.cwd, path) {
+                            Ok(abs) => {
+                                lock_paths.insert(abs);
+                            }
+                            Err(msg) => {
+                                return ToolOutput::err_text(format!(
+                                    "apply_patch 路径校验失败: {msg}"
+                                ));
+                            }
+                        }
                         if let Some(dst) = move_to {
-                            lock_paths.insert(resolve_tool_path(&ctx.cwd, dst));
+                            match resolve_safe_write_path(&ctx.cwd, dst) {
+                                Ok(abs) => {
+                                    lock_paths.insert(abs);
+                                }
+                                Err(msg) => {
+                                    return ToolOutput::err_text(format!(
+                                        "apply_patch 目标路径校验失败: {msg}"
+                                    ));
+                                }
+                            }
                         }
                     }
                 }
@@ -370,7 +397,7 @@ async fn stage_patch_ops(cwd: &Path, ops: &[PatchOp]) -> Result<Vec<StagedFileCh
     for op in ops {
         match op {
             PatchOp::Add { path, content } => {
-                let abs = resolve_tool_path(cwd, path);
+                let abs = resolve_safe_write_path(cwd, path)?;
                 if tokio::fs::try_exists(&abs).await.unwrap_or(false) {
                     return Err(format!("待新增文件 `{path}` 已存在，请改用 `*** Update File:`"));
                 }
@@ -385,7 +412,7 @@ async fn stage_patch_ops(cwd: &Path, ops: &[PatchOp]) -> Result<Vec<StagedFileCh
                 });
             }
             PatchOp::Delete { path } => {
-                let abs = resolve_tool_path(cwd, path);
+                let abs = resolve_safe_write_path(cwd, path)?;
                 let raw = tokio::fs::read_to_string(&abs)
                     .await
                     .map_err(|e| format!("无法读取待删除文件 `{path}`: {e}"))?;
@@ -405,7 +432,7 @@ async fn stage_patch_ops(cwd: &Path, ops: &[PatchOp]) -> Result<Vec<StagedFileCh
                 move_to,
                 hunks,
             } => {
-                let abs = resolve_tool_path(cwd, path);
+                let abs = resolve_safe_write_path(cwd, path)?;
                 let raw = tokio::fs::read_to_string(&abs)
                     .await
                     .map_err(|e| format!("无法读取待更新文件 `{path}`: {e}"))?;
@@ -419,7 +446,10 @@ async fn stage_patch_ops(cwd: &Path, ops: &[PatchOp]) -> Result<Vec<StagedFileCh
                     new_lf.clone()
                 };
                 let display_path = move_to.clone().unwrap_or_else(|| path.clone());
-                let move_to_abs = move_to.as_deref().map(|dst| resolve_tool_path(cwd, dst));
+                let move_to_abs = match move_to.as_deref() {
+                    Some(dst) => Some(resolve_safe_write_path(cwd, dst)?),
+                    None => None,
+                };
                 staged.push(StagedFileChange {
                     display_path,
                     abs_path: abs,

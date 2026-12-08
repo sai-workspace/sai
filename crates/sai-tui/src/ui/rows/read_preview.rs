@@ -398,6 +398,11 @@ pub(super) fn push_read_preview_rows(
             } else {
                 " ".repeat(prefix_w)
             };
+            let copy_meta = RowCopyMeta::from_folded(
+                u16::try_from(prefix_w).unwrap_or(u16::MAX),
+                false,
+                &fl,
+            );
             let mut spans = Vec::with_capacity(1 + fl.spans.len());
             spans.push(Span::styled(gutter, theme::faint()));
             spans.extend(fl.spans);
@@ -407,11 +412,7 @@ pub(super) fn push_read_preview_rows(
                 links: Vec::new(),
                 buttons: Vec::new(),
                 action: RowAction::Toggle,
-                copy_meta: RowCopyMeta {
-                    content_left: u16::try_from(prefix_w).unwrap_or(u16::MAX),
-                    decorative: false,
-                    join_previous: wrap_idx > 0,
-                },
+                copy_meta,
             });
         }
     }
@@ -436,11 +437,7 @@ pub(super) fn push_read_preview_rows(
             links: Vec::new(),
             buttons: Vec::new(),
             action: RowAction::Toggle,
-            copy_meta: RowCopyMeta {
-                content_left: 1,
-                decorative: true,
-                join_previous: false,
-            },
+            copy_meta: RowCopyMeta::decorative_line(1),
         });
     }
     if let Some(bar) = fold::action_bar(

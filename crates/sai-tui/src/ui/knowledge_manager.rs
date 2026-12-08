@@ -18,6 +18,10 @@ use crate::term_image::ImagePlacement;
 use crate::theme;
 
 use super::HoverTarget;
+use super::codemode_config_panel::{
+    codemode_header_stats, codemode_tab_badge, draw_codemode_field_editor_pane,
+    render_codemode_list_row,
+};
 use super::jev_config_panel::{draw_jev_field_editor_pane, render_jev_list_row};
 use super::knowledge_manager_detail::{draw_memory_editor_pane, draw_preview_pane};
 use super::overlay_hits::{KnowledgeManagerAction, KnowledgeManagerHits};
@@ -118,7 +122,8 @@ pub fn draw(
 
     // 5. 宽屏双栏 / 窄屏单栏主体
     let is_wide = full.width >= WIDE_SPLIT_MIN_COLS;
-    let has_active_editor = mgr.editor.is_some() || mgr.jev.editor.is_some();
+    let has_active_editor =
+        mgr.editor.is_some() || mgr.jev.editor.is_some() || mgr.codemode.editor.is_some();
     let (left_area, right_area) =
         split_body_panes(full, mgr.narrow_preview_open || has_active_editor);
     let mut image_placements = Vec::new();
@@ -147,6 +152,17 @@ pub fn draw(
             {
                 cursor_pos = Some(c);
             }
+        } else if let Some(ced) = &mgr.codemode.editor {
+            if let Some(c) = draw_codemode_field_editor_pane(
+                frame,
+                right_area,
+                ced,
+                hover,
+                &mut hits.actions,
+                lang,
+            ) {
+                cursor_pos = Some(c);
+            }
         } else {
             image_placements = draw_preview_pane(frame, right_area, mgr, hover, &mut hits, lang);
         }
@@ -159,6 +175,12 @@ pub fn draw(
     } else if let Some(jed) = &mgr.jev.editor {
         if let Some(c) =
             draw_jev_field_editor_pane(frame, right_area, jed, hover, &mut hits.actions, lang)
+        {
+            cursor_pos = Some(c);
+        }
+    } else if let Some(ced) = &mgr.codemode.editor {
+        if let Some(c) =
+            draw_codemode_field_editor_pane(frame, right_area, ced, hover, &mut hits.actions, lang)
         {
             cursor_pos = Some(c);
         }
@@ -203,6 +225,9 @@ fn draw_header_row(
                     (false, false) => t(lang, "关闭", "Off"),
                 };
                 format!(" {} ({badge}) ", tab.label())
+            }
+            KnowledgeTab::CodeMode => {
+                format!(" {} ({}) ", tab.label(), codemode_tab_badge(mgr.codemode.config.mode, lang))
             }
         };
         let w = UnicodeWidthStr::width(label.as_str()) as u16;
@@ -264,6 +289,7 @@ fn draw_header_row(
                 format!("路由:{r_s} · 审计:{a_s} · 密钥:{k_s} · {}", info.model)
             }
         }
+        KnowledgeTab::CodeMode => codemode_header_stats(&mgr.codemode.config, lang),
     };
     let stats_w = UnicodeWidthStr::width(stats.as_str()) as u16 + 1;
     let used = cur_x.saturating_sub(area.x);
@@ -360,13 +386,24 @@ fn draw_controls_row(
                 cur_x = cur_x.saturating_add(w + 1);
             }
         }
-        KnowledgeTab::Jev => {
-            for (label, act) in [
-                (t(lang, "[切换/编辑 Space]", "[Toggle/Edit Space]"), KnowledgeManagerAction::JevToggleOrEdit),
-                (t(lang, "[← 减小]", "[← Dec]"), KnowledgeManagerAction::JevStep { delta: -1 }),
-                (t(lang, "[→ 增大]", "[→ Inc]"), KnowledgeManagerAction::JevStep { delta: 1 }),
-                (t(lang, "[重置项 0]", "[Reset 0]"), KnowledgeManagerAction::JevResetField),
-            ] {
+        KnowledgeTab::Jev | KnowledgeTab::CodeMode => {
+            let is_cm = mgr.tab == KnowledgeTab::CodeMode;
+            let btns = if is_cm {
+                [
+                    (t(lang, "[切换/编辑 Space]", "[Toggle/Edit Space]"), KnowledgeManagerAction::CodeModeToggleOrEdit),
+                    (t(lang, "[← 上一项/减小]", "[← Prev/Dec]"), KnowledgeManagerAction::CodeModeStep { delta: -1 }),
+                    (t(lang, "[→ 下一项/增大]", "[→ Next/Inc]"), KnowledgeManagerAction::CodeModeStep { delta: 1 }),
+                    (t(lang, "[重置项 0]", "[Reset 0]"), KnowledgeManagerAction::CodeModeResetField),
+                ]
+            } else {
+                [
+                    (t(lang, "[切换/编辑 Space]", "[Toggle/Edit Space]"), KnowledgeManagerAction::JevToggleOrEdit),
+                    (t(lang, "[← 减小]", "[← Dec]"), KnowledgeManagerAction::JevStep { delta: -1 }),
+                    (t(lang, "[→ 增大]", "[→ Inc]"), KnowledgeManagerAction::JevStep { delta: 1 }),
+                    (t(lang, "[重置项 0]", "[Reset 0]"), KnowledgeManagerAction::JevResetField),
+                ]
+            };
+            for (label, act) in btns {
                 let w = UnicodeWidthStr::width(label) as u16;
                 if cur_x.saturating_add(w + 16) > area.right() {
                     break;
@@ -440,6 +477,7 @@ fn draw_list_pane(
             KnowledgeTab::Skills => t(lang, "  （无匹配的 Skill 条目）", "  (No matching skills)"),
             KnowledgeTab::Memory => t(lang, "  （暂无跨会话记忆，按 n 新建）", "  (No memories yet; press n to create)"),
             KnowledgeTab::Jev => t(lang, "  （无匹配的 Jev 配置项）", "  (No matching Jev settings)"),
+            KnowledgeTab::CodeMode => t(lang, "  （无匹配的 Code Mode 配置项）", "  (No matching Code Mode settings)"),
         };
         frame.render_widget(Paragraph::new(Line::styled(empty_msg, theme::dim())), area);
         return;
@@ -501,6 +539,16 @@ fn draw_list_pane(
                 hits.list_items
                     .push((Rect::new(area.x, row_y, area.width, 1), vis_idx));
                 rows.push(render_jev_list_row(field, &mgr.jev.config, selected, text_w, lang));
+            }
+        }
+        KnowledgeTab::CodeMode => {
+            let fields = mgr.codemode.filtered_fields(&mgr.search_query, lang);
+            for (vis_idx, &field) in fields.iter().enumerate().skip(scroll).take(visible) {
+                let selected = vis_idx == mgr.selected;
+                let row_y = area.y.saturating_add((vis_idx - scroll) as u16);
+                hits.list_items
+                    .push((Rect::new(area.x, row_y, area.width, 1), vis_idx));
+                rows.push(render_codemode_list_row(field, &mgr.codemode.config, selected, text_w, lang));
             }
         }
     }
@@ -618,7 +666,7 @@ fn draw_footer_row(
     // 3. 常规快捷键提示
     let hint = if mgr.editor.is_some() {
         t(lang, " Tab 切字段 · Ctrl+S 保存记忆 · Esc 取消返回 ", " Tab Field · Ctrl+S Save · Esc Cancel ")
-    } else if mgr.jev.editor.is_some() {
+    } else if mgr.jev.editor.is_some() || mgr.codemode.editor.is_some() {
         t(lang, " Enter/Ctrl+S 校验并保存 · Esc 取消返回 ", " Enter/Ctrl+S Save · Esc Cancel ")
     } else {
         match mgr.tab {
@@ -632,7 +680,7 @@ fn draw_footer_row(
                 " ↑↓ 选择 · n 新建 · e 编辑 · d 删除 · / 检索 · y 复制路径 · j/k 滚预览 · Tab 切标签 · q/Esc 返回 ",
                 " ↑↓ Select · n New · e Edit · d Delete · / Search · y Copy Path · j/k Scroll · Tab Tabs · q/Esc Back ",
             ),
-            KnowledgeTab::Jev => t(
+            KnowledgeTab::Jev | KnowledgeTab::CodeMode => t(
                 lang,
                 " ↑↓ 选择 · Space/Enter 切换或编辑 · ←→ 步进微调 · 0 恢复默认 · / 筛选 · j/k 滚预览 · Tab 切标签 · q/Esc 返回 ",
                 " ↑↓ Select · Space/Enter Edit · ←→ Step · 0 Reset · / Filter · j/k Scroll · Tab Tabs · q/Esc Back ",

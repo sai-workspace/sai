@@ -239,6 +239,7 @@ pub(super) fn try_push_rich_media(
                 links,
                 graphics: Vec::new(),
                 joined: false,
+                ..Folded::default()
             },
             content_offset: u16::try_from(lead_w + left_pad).unwrap_or(u16::MAX),
             decorative: true,
@@ -281,6 +282,7 @@ pub(super) fn try_push_rich_media(
                 links,
                 graphics: Vec::new(),
                 joined: false,
+                ..Folded::default()
             },
             content_offset: u16::try_from(lead_w + left_pad).unwrap_or(u16::MAX),
             decorative: true,
@@ -400,6 +402,7 @@ pub(super) fn render_table_math_rows(tex: &str, cell_width: usize) -> Option<Vec
             links,
             graphics,
             joined: false,
+            ..Folded::default()
         });
     }
     Some(out)

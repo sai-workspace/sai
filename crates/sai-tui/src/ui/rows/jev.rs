@@ -141,7 +141,10 @@ pub(super) fn build_jev_tool(
         }
         let cells: Vec<&str> = sanitized.graphemes(true).collect();
         let ranges = linebreak::lines(&cells, body_w);
+        let total_wraps = ranges.len();
         for (line_idx, range) in ranges.into_iter().enumerate() {
+            let (wrap_core_width, wrap_trailing_ws) =
+                linebreak::soft_wrap_tail(&cells[range.clone()], line_idx + 1 < total_wraps);
             let seg: String = cells[range].concat();
             let mut spans = vec![Span::styled("  ", theme::faint())];
             spans.extend(style_jev_detail_segment(&seg, line_idx == 0, tool_labels));
@@ -151,11 +154,12 @@ pub(super) fn build_jev_tool(
                 links: Vec::new(),
                 buttons: Vec::new(),
                 action: RowAction::Toggle,
-                copy_meta: RowCopyMeta {
-                    content_left: 2,
-                    decorative: false,
-                    join_previous: line_idx > 0,
-                },
+                copy_meta: RowCopyMeta::wrapped(
+                    2,
+                    line_idx > 0,
+                    wrap_core_width,
+                    wrap_trailing_ws,
+                ),
             });
         }
     }

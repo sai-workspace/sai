@@ -227,6 +227,16 @@ pub enum KnowledgeManagerAction {
     JevSaveEdit,
     /// Jev 字段编辑器取消
     JevCancelEdit,
+    /// CodeMode 标签页：循环模式、切换开关或打开编辑框
+    CodeModeToggleOrEdit,
+    /// CodeMode 标签页：步进切换模式或微调毫秒值
+    CodeModeStep { delta: i32 },
+    /// CodeMode 标签页：将当前选中项恢复为默认值
+    CodeModeResetField,
+    /// CodeMode 字段编辑器保存
+    CodeModeSaveEdit,
+    /// CodeMode 字段编辑器取消
+    CodeModeCancelEdit,
     /// 复制当前选中项路径
     CopyPath,
     /// 刷新磁盘技能与记忆清单

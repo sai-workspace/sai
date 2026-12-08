@@ -38,10 +38,13 @@ pub struct MdLine {
 impl MdLine {
     fn plain(lead: Vec<Span<'static>>, folded: Folded) -> Self {
         let lead_w: usize = lead.iter().map(|s| s.content.width()).sum();
+        let content_offset = u16::try_from(lead_w)
+            .unwrap_or(u16::MAX)
+            .saturating_add(folded.content_indent);
         Self {
             lead,
             folded,
-            content_offset: u16::try_from(lead_w).unwrap_or(u16::MAX),
+            content_offset,
             decorative: false,
         }
     }

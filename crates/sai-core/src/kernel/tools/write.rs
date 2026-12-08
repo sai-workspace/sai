@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use crate::acp::ToolDiff;
 use crate::kernel::ai::ContentBlock;
 
-use super::{BoxFuture, KernelTool, ToolContext, ToolOutput, ToolRisk, resolve_tool_path};
+use super::{BoxFuture, KernelTool, ToolContext, ToolOutput, ToolRisk, resolve_safe_write_path};
 
 /// 内置文件写入工具。
 pub struct WriteTool;
@@ -57,7 +57,10 @@ impl KernelTool for WriteTool {
             let Some(content) = args["content"].as_str() else {
                 return ToolOutput::err_text("write 参数缺失: content 必须为字符串");
             };
-            let abs = resolve_tool_path(&ctx.cwd, raw_path);
+            let abs = match resolve_safe_write_path(&ctx.cwd, raw_path) {
+                Ok(p) => p,
+                Err(msg) => return ToolOutput::err_text(format!("write 路径校验失败: {msg}")),
+            };
 
             // 1. 获取目标路径写锁，避免并发工具交错覆写同一文件
             let file_lock = ctx.file_locks.lock_for(&abs);

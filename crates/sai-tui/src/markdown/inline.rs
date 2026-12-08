@@ -95,8 +95,14 @@ pub struct Folded {
     pub spans: Vec<Span<'static>>,
     pub links: Vec<(u16, u16, String)>,
     pub graphics: Vec<InlinePlacementRef>,
-    #[allow(dead_code)]
+    /// 当前行为同一逻辑行的软折行续行
     pub joined: bool,
+    /// 续行相对外层容器前导额外缩进的装饰列宽（如窄屏卡片表格的挂起缩进）
+    pub content_indent: u16,
+    /// 存在后续软折行续行时，本行去除行尾空白后的正文本体显示宽度
+    pub wrap_core_width: u16,
+    /// 存在后续软折行续行时，本行被 `trim_end()` 剥离的精确行尾空白
+    pub wrap_trailing_ws: linebreak::SoftWrapSpace,
 }
 
 impl Folded {
@@ -161,20 +167,65 @@ pub fn fold(pieces: &[Piece], width: u16) -> Vec<Folded> {
 
 fn lay(out: &mut Vec<Folded>, para: &[(&str, usize)], pieces: &[Piece], width: u16) {
     let cells: Vec<&str> = para.iter().map(|(g, _)| *g).collect();
-    for (k, range) in linebreak::lines(&cells, usize::from(width.max(1)))
-        .into_iter()
-        .enumerate()
-    {
+    let ranges = linebreak::lines(&cells, usize::from(width.max(1)));
+    let total = ranges.len();
+    for (k, range) in ranges.into_iter().enumerate() {
+        let seg = &para[range];
+        let (wrap_core_width, wrap_trailing_ws) =
+            inline_soft_wrap_tail(seg, pieces, k + 1 < total);
         let mut line = Folded {
             joined: k > 0,
+            wrap_core_width,
+            wrap_trailing_ws,
             ..Folded::default()
         };
         let mut cur_w = 0usize;
-        for &(g, index) in &para[range] {
+        for &(g, index) in seg {
             line.push_with_col(&mut cur_w, g, &pieces[index]);
         }
         out.push(line);
     }
+}
+
+/// 计算单条富文本折行片段的行尾精确空白与主体列宽（跳过原子行内图形占位，避免将图形空格误判为行尾空白）。
+fn inline_soft_wrap_tail(
+    seg: &[(&str, usize)],
+    pieces: &[Piece],
+    has_next_wrapped_row: bool,
+) -> (u16, linebreak::SoftWrapSpace) {
+    if !has_next_wrapped_row {
+        return (0, linebreak::SoftWrapSpace::None);
+    }
+    let mut split = seg.len();
+    while split > 0 {
+        let (g, idx) = seg[split - 1];
+        if pieces[idx].graphic.is_some() || !linebreak::is_all_whitespace_cell(g) {
+            break;
+        }
+        split -= 1;
+    }
+    if split == seg.len() {
+        return (0, linebreak::SoftWrapSpace::None);
+    }
+    let core_w: usize = seg[..split]
+        .iter()
+        .map(|&(g, idx)| {
+            pieces[idx]
+                .graphic
+                .as_ref()
+                .map_or_else(|| g.width(), |gr| usize::from(gr.cols.max(1)))
+        })
+        .sum();
+    let ws = if split + 1 == seg.len() && seg[split].0 == " " {
+        linebreak::SoftWrapSpace::SingleAsciiSpace
+    } else {
+        let mut buf = String::new();
+        for &(g, _) in &seg[split..] {
+            buf.push_str(g);
+        }
+        linebreak::SoftWrapSpace::from_trailing(&buf)
+    };
+    (u16::try_from(core_w).unwrap_or(u16::MAX), ws)
 }
 
 pub fn plain(folded: &Folded) -> String {

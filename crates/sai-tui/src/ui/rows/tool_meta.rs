@@ -101,11 +101,12 @@ pub(super) fn push_highlighted_command_lines(
     let clean_cmd = sanitize::sanitize_multiline(cmd, 4);
     let lang = markdown::code::detect_shell_language(&clean_cmd);
     let body_w = inner_w.saturating_sub(2).max(4);
-    let mut rendered_rows: Vec<Vec<Span<'static>>> = Vec::new();
+    let mut rendered_rows: Vec<(Vec<Span<'static>>, RowCopyMeta)> = Vec::new();
     for (line_idx, raw_line) in clean_cmd.lines().enumerate() {
         let pieces = markdown::code::highlight_shell_line(raw_line, Some(lang));
         let folded = markdown::inline::fold(&pieces, body_w as u16);
         for (wrap_idx, fl) in folded.into_iter().enumerate() {
+            let copy_meta = RowCopyMeta::from_folded(4, false, &fl);
             let mut spans = vec![Span::styled("│ ", theme::faint())];
             if line_idx == 0 && wrap_idx == 0 {
                 spans.push(Span::styled("$ ", theme::picked()));
@@ -113,22 +114,18 @@ pub(super) fn push_highlighted_command_lines(
                 spans.push(Span::raw("  "));
             }
             spans.extend(fl.spans);
-            rendered_rows.push(spans);
+            rendered_rows.push((spans, copy_meta));
         }
     }
     let omitted = rendered_rows.len().saturating_sub(max_lines);
-    for spans in rendered_rows.into_iter().take(max_lines) {
+    for (spans, copy_meta) in rendered_rows.into_iter().take(max_lines) {
         out.push(RenderRow {
             entry_id,
             spans,
             links: Vec::new(),
             buttons: Vec::new(),
             action: RowAction::Toggle,
-            copy_meta: RowCopyMeta {
-                content_left: 4,
-                decorative: false,
-                join_previous: false,
-            },
+            copy_meta,
         });
     }
     if let Some(bar) = fold::action_bar(
@@ -158,12 +155,18 @@ pub(super) fn push_detail_lines(
     tool_labels: super::ToolLabelStyle,
     out: &mut Vec<RenderRow>,
 ) {
+    struct DetailRow {
+        spans: Vec<Span<'static>>,
+        links: Vec<(u16, u16, String)>,
+        copy_meta: RowCopyMeta,
+    }
     let clean_text = sanitize::sanitize_multiline(text, 4);
-    let mut rendered_rows: Vec<(Vec<Span<'static>>, Vec<(u16, u16, String)>)> = Vec::new();
+    let mut rendered_rows: Vec<DetailRow> = Vec::new();
     for raw in clean_text.lines() {
         let pieces = style_detail_line(raw, style);
         let folded = markdown::inline::fold(&pieces, inner_w.max(4) as u16);
         for fl in folded {
+            let copy_meta = RowCopyMeta::from_folded(2, false, &fl);
             let mut spans = Vec::with_capacity(1 + fl.spans.len());
             spans.push(Span::styled("│ ", theme::faint()));
             spans.extend(fl.spans);
@@ -172,22 +175,22 @@ pub(super) fn push_detail_lines(
                 .into_iter()
                 .map(|(a, b, url)| (a.saturating_add(2), b.saturating_add(2), url))
                 .collect();
-            rendered_rows.push((spans, links));
+            rendered_rows.push(DetailRow {
+                spans,
+                links,
+                copy_meta,
+            });
         }
     }
     let omitted = rendered_rows.len().saturating_sub(max_lines);
-    for (spans, links) in rendered_rows.into_iter().take(max_lines) {
+    for row in rendered_rows.into_iter().take(max_lines) {
         out.push(RenderRow {
             entry_id,
-            spans,
-            links,
+            spans: row.spans,
+            links: row.links,
             buttons: Vec::new(),
             action: RowAction::Toggle,
-            copy_meta: RowCopyMeta {
-                content_left: 2,
-                decorative: false,
-                join_previous: false,
-            },
+            copy_meta: row.copy_meta,
         });
     }
     if let Some(bar) = fold::action_bar(

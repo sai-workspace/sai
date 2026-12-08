@@ -148,6 +148,14 @@ pub(super) fn export_conversation_markdown(entries: &[crate::transcript::Entry])
             crate::transcript::EntryKind::User { .. } => {
                 out.push(format!("> **User**\n>\n> {}", e.text.replace('\n', "\n> ")));
             }
+            crate::transcript::EntryKind::GoalTurn { round, .. } => {
+                let obj = e.text.trim();
+                if obj.is_empty() {
+                    out.push(format!("> **Goal · Round {round}**"));
+                } else {
+                    out.push(format!("> **Goal · Round {round}** — {obj}"));
+                }
+            }
             crate::transcript::EntryKind::Assistant { .. } if !e.text.trim().is_empty() => {
                 out.push(e.text.clone());
             }
@@ -168,7 +176,7 @@ pub(super) fn last_turn_final_assistant_text(
     entries: &[crate::transcript::Entry],
 ) -> Option<(u64, String)> {
     for entry in entries.iter().rev() {
-        if matches!(entry.kind, crate::transcript::EntryKind::User { .. }) {
+        if entry.kind.is_turn_start() {
             break;
         }
         if matches!(entry.kind, crate::transcript::EntryKind::Assistant { .. }) {

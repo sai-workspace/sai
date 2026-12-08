@@ -254,6 +254,21 @@ impl WorkerActorState {
                 w.transcript.append_tool_output_delta(&call_id, &chunk);
             }
             SessionUpdate::Plan(items) => w.transcript.update_plan(items),
+            SessionUpdate::GoalTurnStarted {
+                round,
+                objective,
+                tokens_used,
+                token_budget,
+                time_used_seconds,
+            } => {
+                w.transcript.push_goal_turn(
+                    round,
+                    objective,
+                    tokens_used,
+                    token_budget,
+                    time_used_seconds,
+                );
+            }
             SessionUpdate::UserMessageChunk { .. }
             | SessionUpdate::AvailableCommands(_)
             | SessionUpdate::ConfigOptions(_)

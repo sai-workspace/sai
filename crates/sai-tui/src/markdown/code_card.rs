@@ -110,6 +110,7 @@ pub(super) fn render_code_block<F>(
                 links: Vec::new(),
                 graphics: Vec::new(),
                 joined: false,
+                ..Folded::default()
             },
             content_offset: u16::try_from(lead_w + left_inset + inner_pad_left)
                 .unwrap_or(u16::MAX),
@@ -147,6 +148,7 @@ pub(super) fn render_code_block<F>(
                     links: Vec::new(),
                     graphics: Vec::new(),
                     joined: false,
+                    ..Folded::default()
                 },
                 content_offset: u16::try_from(lead_w + left_inset + inner_pad_left)
                     .unwrap_or(u16::MAX),
@@ -228,6 +230,9 @@ pub(super) fn render_code_block<F>(
                     links: Vec::new(),
                     graphics: Vec::new(),
                     joined: folded_line.joined,
+                    content_indent: folded_line.content_indent,
+                    wrap_core_width: folded_line.wrap_core_width,
+                    wrap_trailing_ws: folded_line.wrap_trailing_ws,
                 },
                 content_offset: u16::try_from(lead_w + left_inset + inner_pad_left)
                     .unwrap_or(u16::MAX),

@@ -462,7 +462,7 @@ impl Transcript {
     pub fn attach_pending_question(&mut self, record: QuestionRecord) {
         let mut target_id = None;
         for e in self.entries.iter_mut().rev() {
-            if matches!(e.kind, EntryKind::User { .. }) {
+            if e.kind.is_turn_start() {
                 break;
             }
             if let EntryKind::Tool {
@@ -509,7 +509,7 @@ impl Transcript {
         // 1. 优先复用当前回合内尚未结案（无记录或仍处于待答态）的提问工具条目，避免产生重复卡片
         let mut matched_id = None;
         for e in self.entries.iter_mut().rev() {
-            if matches!(e.kind, EntryKind::User { .. }) {
+            if e.kind.is_turn_start() {
                 break;
             }
             if let EntryKind::Tool {

@@ -232,8 +232,8 @@ impl App {
             if side.changes.header_row == Some(row) {
                 return HoverTarget::SidebarChangesHeader;
             }
-            if let Some((_, eid)) = side.changes.file_rows.iter().find(|(y, _)| *y == row) {
-                return HoverTarget::SidebarChangeFile(*eid);
+            if let Some(hit) = side.changes.file_rows.iter().find(|h| h.row == row) {
+                return HoverTarget::SidebarChangeFile(hit.index);
             }
             if side.changes.more_row == Some(row) {
                 return HoverTarget::SidebarChangesMore;
@@ -453,24 +453,35 @@ impl App {
             if self.last_hits.sidebar.changes.header_row == Some(row) {
                 let next_collapsed = !self.last_hits.sidebar.changes.effectively_collapsed;
                 self.sidebar_changes.collapsed = Some(next_collapsed);
+                self.request_git_changes_refresh(true);
                 return;
             }
             if self.last_hits.sidebar.changes.more_row == Some(row) {
                 self.sidebar_changes.show_all = !self.sidebar_changes.show_all;
                 return;
             }
-            if let Some((_, eid)) = self
+            if let Some(hit) = self
                 .last_hits
                 .sidebar
                 .changes
                 .file_rows
                 .iter()
-                .find(|(y, _)| *y == row)
+                .find(|h| h.row == row)
+                .cloned()
             {
-                let eid = *eid;
-                self.transcript.set_entry_expanded(eid, true);
-                self.auto_follow = false;
-                self.pending_scroll_to_entry = Some(eid);
+                if let Some(eid) = hit.entry_id {
+                    self.transcript.set_entry_expanded(eid, true);
+                    self.auto_follow = false;
+                    self.pending_scroll_to_entry = Some(eid);
+                } else {
+                    crate::clipboard::copy_text(&hit.path);
+                    let msg = if crate::i18n::is_en(self.tool_labels) {
+                        format!("Copied changed path: {}", hit.path)
+                    } else {
+                        format!("已复制改动路径：{}", hit.path)
+                    };
+                    self.toast(msg, false);
+                }
                 return;
             }
             if let Some((_, eid)) = self

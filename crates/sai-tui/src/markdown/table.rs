@@ -108,8 +108,16 @@ fn stacked(head: &[Cell], rows: &[Vec<Cell>], width: u16) -> Vec<Folded> {
             let folded = fold(&pieces, width.saturating_sub(2).max(1));
             for (fi, mut fl) in folded.into_iter().enumerate() {
                 if fi > 0 {
-                    // 续行挂起缩进 2 列，使「键：值」卡片边界更易扫读
+                    // 续行挂起缩进 2 列，使「键：值」卡片边界更易扫读，并同步偏移 content_indent/链接/图形避免混入复制
                     fl.spans.insert(0, Span::raw("  "));
+                    fl.content_indent = fl.content_indent.saturating_add(2);
+                    for (a, b, _) in &mut fl.links {
+                        *a = a.saturating_add(2);
+                        *b = b.saturating_add(2);
+                    }
+                    for g in &mut fl.graphics {
+                        g.col_start = g.col_start.saturating_add(2);
+                    }
                 }
                 out.push(fl);
             }
@@ -233,6 +241,7 @@ fn row_lines(row: &[Cell], widths: &[usize], aligns: &[Alignment], head: bool) -
                 links,
                 graphics,
                 joined: false,
+                ..Folded::default()
             }
         })
         .collect()
@@ -271,6 +280,7 @@ fn line(spans: Vec<Span<'static>>) -> Folded {
         links: Vec::new(),
         graphics: Vec::new(),
         joined: false,
+        ..Folded::default()
     }
 }
 

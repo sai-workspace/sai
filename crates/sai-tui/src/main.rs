@@ -21,6 +21,7 @@ mod markdown;
 mod paste;
 mod rich_media;
 mod sanitize;
+mod term_guard;
 mod term_image;
 mod term_input;
 mod theme;
@@ -37,12 +38,10 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use crossterm::cursor;
 use crossterm::event::{
-    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event,
-    KeyEventKind, poll, read,
+    DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, KeyEventKind, poll, read,
 };
 use crossterm::terminal::{
-    BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterAlternateScreen, LeaveAlternateScreen,
-    disable_raw_mode, enable_raw_mode,
+    BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterAlternateScreen, enable_raw_mode,
 };
 use crossterm::{execute, queue};
 use ratatui::Terminal;
@@ -51,6 +50,7 @@ use tokio::sync::mpsc;
 
 use crate::acp::AcpEvent;
 use crate::app::completion_async::CompletionIndexEvent;
+use crate::app::git_changes::GitChangesEvent;
 use crate::app::{App, ConnectEvent, UserPrefs};
 use crate::backend::BackendHandle;
 use crate::kernel::BuiltinLaunchConfig;
@@ -321,9 +321,11 @@ async fn main() -> Result<()> {
     app.completion_cache.set_include_agy_builtin_skills(local_agy);
     if local_agy && let Some(root) = paths::agy_brain_dir() { app.subagents.enable_local(root); }
 
-    // 1.5 挂载非阻塞工作区文件补全索引通道并后台预热（大目录输入 @ 零主线程阻塞）
+    // 1.5 挂载非阻塞工作区文件补全索引与 Git 改动探测通道并后台预热
     let (completion_tx, mut completion_rx) = mpsc::unbounded_channel::<CompletionIndexEvent>();
     app.attach_completion_tx(completion_tx);
+    let (git_changes_tx, mut git_changes_rx) = mpsc::unbounded_channel::<GitChangesEvent>();
+    app.attach_git_changes_tx(git_changes_tx);
 
     // 2. 按配置异步启动微信接入守护（不阻塞终端初始化与首帧渲染）
     let (wechat_tx, mut wechat_rx) = mpsc::unbounded_channel::<WechatEvent>();
@@ -339,13 +341,15 @@ async fn main() -> Result<()> {
     // 终端初始化与 panic 还原保护
     let orig_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let _ = restore_terminal();
+        let _ = term_guard::restore_terminal();
         orig_hook(info);
     }));
 
     enable_raw_mode()?;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen)?;
+    // 独占备用屏期间隔离进程级 stderr，防止底层依赖 eprintln! 直接污染输入框与画面
+    let _stderr_guard = term_guard::silence_stderr_guard();
     // 在开启鼠标/键盘增强协议与后台输入线程前完成一次有界终端图形能力探测（兼容 Herdr 等封装终端的 Kitty Graphics），
     // 并保留探测窗口内用户提前输入的普通事件交给主循环回放。
     let initial_events = term_image::probe::initialize_terminal_graphics();
@@ -365,6 +369,7 @@ async fn main() -> Result<()> {
         &mut worker_call_rx,
         &mut worker_event_rx,
         &mut completion_rx,
+        &mut git_changes_rx,
         initial_events,
     )
     .await;
@@ -377,7 +382,7 @@ async fn main() -> Result<()> {
     if let Some(client) = &app.client {
         client.shutdown().await;
     }
-    let _ = restore_terminal();
+    let _ = term_guard::restore_terminal();
     result
 }
 
@@ -446,6 +451,7 @@ async fn run_loop(
     worker_call_rx: &mut mpsc::UnboundedReceiver<WorkerControlCall>,
     worker_event_rx: &mut mpsc::UnboundedReceiver<(u64, AcpEvent)>,
     completion_rx: &mut mpsc::UnboundedReceiver<CompletionIndexEvent>,
+    git_changes_rx: &mut mpsc::UnboundedReceiver<GitChangesEvent>,
     initial_events: Vec<Event>,
 ) -> Result<()> {
     let mut term_input = TerminalInputReader::spawn();
@@ -477,9 +483,9 @@ async fn run_loop(
             term_input.pause();
             let _ = image_presenter.clear_all(terminal.backend_mut());
             let _ = terminal.backend_mut().flush();
-            let _ = restore_terminal();
+            let _ = term_guard::restore_terminal();
             let edited = editor::edit_in_external_editor(&initial).map_err(|e| e.to_string());
-            resume_terminal(app.mouse_capture)?;
+            term_guard::resume_terminal(app.mouse_capture)?;
             terminal.clear()?;
             // 丢弃退出编辑器时残留在终端缓冲区的按键事件，防止误触发发送
             while poll(NONBLOCK_POLL_TIMEOUT).unwrap_or(false) {
@@ -522,6 +528,11 @@ async fn run_loop(
         }
         while let Ok(ev) = completion_rx.try_recv() {
             if app.handle_completion_index_event(ev) {
+                dirty = true;
+            }
+        }
+        while let Ok(ev) = git_changes_rx.try_recv() {
+            if app.handle_git_changes_event(ev) {
                 dirty = true;
             }
         }
@@ -673,6 +684,18 @@ async fn run_loop(
                     }
                 }
             }
+            maybe_git = git_changes_rx.recv() => {
+                if let Some(ev) = maybe_git {
+                    if app.handle_git_changes_event(ev) {
+                        dirty = true;
+                    }
+                    while let Ok(next_ev) = git_changes_rx.try_recv() {
+                        if app.handle_git_changes_event(next_ev) {
+                            dirty = true;
+                        }
+                    }
+                }
+            }
             () = async {
                 match wait_delay {
                     Some(d) => tokio::time::sleep(d).await,
@@ -682,34 +705,6 @@ async fn run_loop(
         }
     }
     term_input.stop();
-    Ok(())
-}
-
-fn restore_terminal() -> Result<()> {
-    let mut stdout = io::stdout();
-    // 1. 必须在离开备用屏之前弹出 Kitty 键盘增强协议，并解除同步更新与光标隐藏
-    keyboard::disable(&mut stdout);
-    execute!(
-        stdout,
-        EndSynchronizedUpdate,
-        cursor::Show,
-        DisableMouseCapture,
-        DisableBracketedPaste,
-        LeaveAlternateScreen
-    )?;
-    let _ = stdout.flush();
-    disable_raw_mode()?;
-    Ok(())
-}
-
-fn resume_terminal(mouse_capture: bool) -> Result<()> {
-    enable_raw_mode()?;
-    let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen, EnableBracketedPaste)?;
-    if mouse_capture {
-        execute!(stdout, EnableMouseCapture)?;
-    }
-    keyboard::enable(&mut stdout);
     Ok(())
 }
 

@@ -210,12 +210,27 @@ pub async fn run_agent_turn_with_options(
                 });
             }
         }
+        let goal_snap = guard.tree.build_context().goal;
+        // 1.1 若本回合为 Goal 自动续跑，立即向前端广播带轮次号与进度的起点标记，避免多轮执行混成一团
+        if is_auto_goal_turn && let Some(goal) = goal_snap.as_ref() {
+            let round = guard.tree.active_goal_continuation_round().max(1);
+            let _ = runtime.event_tx.send(AcpEvent::Update {
+                session_id: sid.clone(),
+                update: SessionUpdate::GoalTurnStarted {
+                    round,
+                    objective: goal.objective.clone(),
+                    tokens_used: goal.tokens_used,
+                    token_budget: goal.token_budget,
+                    time_used_seconds: goal.time_used_seconds,
+                },
+            });
+        }
         (
             sid,
             guard.goal_runtime.clone(),
             guard.history_handle.clone(),
             guard.mode,
-            guard.tree.build_context().goal,
+            goal_snap,
             idle_expired,
             Arc::clone(&guard.tool_router),
         )

@@ -64,6 +64,10 @@ impl KernelTool for CodeModeExecTool {
         ToolRisk::Interactive
     }
 
+    fn acp_kind(&self) -> &'static str {
+        "code_mode"
+    }
+
     fn default_exposure(&self) -> ToolExposure {
         ToolExposure::DirectModelOnly
     }
@@ -156,6 +160,10 @@ impl KernelTool for CodeModeWaitTool {
 
     fn risk(&self) -> ToolRisk {
         ToolRisk::Interactive
+    }
+
+    fn acp_kind(&self) -> &'static str {
+        "code_mode"
     }
 
     fn default_exposure(&self) -> ToolExposure {

@@ -221,9 +221,14 @@ fn tui_jev_dual_mode_interactive_editing_masking_validation_and_reload_signal() 
     let after_reset = read_models_file(&models_path).unwrap().jev.unwrap();
     assert!(after_reset.audit.policy.is_none());
 
-    // 7. 窄屏渲染不崩溃，且 Tab 在 Jev -> Skills -> Memory -> Jev 间循环
+    // 7. 窄屏渲染不崩溃，且 Tab 在 Jev -> CodeMode -> Skills 间循环
     let mut narrow_term = Terminal::new(TestBackend::new(72, 24)).unwrap();
     narrow_term.draw(|f| app.render(f)).unwrap();
+    app.handle_key(key(KeyCode::Tab));
+    assert_eq!(
+        app.knowledge_manager.as_ref().map(|m| m.tab),
+        Some(KnowledgeTab::CodeMode)
+    );
     app.handle_key(key(KeyCode::Tab));
     assert_eq!(
         app.knowledge_manager.as_ref().map(|m| m.tab),

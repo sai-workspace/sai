@@ -344,26 +344,26 @@ fn clicking_changed_file_inside_collapsed_turn_expands_turn_opens_diff_and_scrol
     );
 
     // 3. 点击侧栏 engine.rs 行：自动展开折叠回合 + 展开 Diff + 单帧精准滚动到该条目
-    let (file_y, hit_eid) = app
+    let hit = app
         .last_hits
         .sidebar
         .changes
         .file_rows
         .iter()
-        .copied()
-        .find(|(_, eid)| *eid == edit_entry_id)
+        .find(|h| h.entry_id == Some(edit_entry_id))
+        .cloned()
         .expect("engine.rs row hitbox");
-    assert_eq!(hit_eid, edit_entry_id);
+    assert_eq!(hit.entry_id, Some(edit_entry_id));
     let side_x = app.last_hits.sidebar.area.x + 3;
     app.handle_mouse(MouseEvent {
         kind: MouseEventKind::Moved,
         column: side_x,
-        row: file_y,
+        row: hit.row,
         modifiers: KeyModifiers::NONE,
     });
-    assert_eq!(app.hover, HoverTarget::SidebarChangeFile(edit_entry_id));
+    assert_eq!(app.hover, HoverTarget::SidebarChangeFile(hit.index));
 
-    click_at(&mut app, side_x, file_y);
+    click_at(&mut app, side_x, hit.row);
     assert!(
         !app.transcript.is_turn_fold_collapsed(anchor_id),
         "clicking sidebar change file must auto-expand its collapsed turn"
@@ -443,4 +443,134 @@ fn short_terminal_auto_compacts_changes_to_keep_sessions_visible_and_allows_manu
         manual_view.contains("compact.rs") && !app.last_hits.sidebar.changes.effectively_collapsed,
         "manual click must expand Changes even on short terminal:\n{manual_view}"
     );
+}
+
+#[test]
+fn git_changes_tracks_real_repo_modifications_untracked_deletions_commits_and_click_links() {
+    use std::process::Command;
+
+    theme::init(ThemePreset::MiyuLavender, true);
+    let root = std::env::temp_dir().join(format!(
+        "sai-tui-git-changes-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let src_dir = root.join("src");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    let run_git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    // 1. 初始化真实 Git 仓库并创建基线提交
+    run_git(&["init"]);
+    run_git(&["config", "user.email", "dev@example.com"]);
+    run_git(&["config", "user.name", "Dev"]);
+    std::fs::write(src_dir.join("lib.rs"), "pub fn a() {}\npub fn b() {}\n").unwrap();
+    std::fs::write(src_dir.join("obsolete.rs"), "fn old1() {}\nfn old2() {}\n").unwrap();
+    run_git(&["add", "-A"]);
+    run_git(&["commit", "-m", "init"]);
+
+    // 2. 在工作区制造真实 Git 改动：修改 lib.rs (+2 -1)、删除 obsolete.rs (-2)、新增未跟踪 new_mod.rs (+3)
+    std::fs::write(
+        src_dir.join("lib.rs"),
+        "pub fn a() {}\npub fn b_new() {}\npub fn c() {}\n",
+    )
+    .unwrap();
+    std::fs::remove_file(src_dir.join("obsolete.rs")).unwrap();
+    std::fs::write(
+        src_dir.join("new_mod.rs"),
+        "pub const X: u32 = 1;\npub const Y: u32 = 2;\npub const Z: u32 = 3;\n",
+    )
+    .unwrap();
+
+    // 3. 仅依赖 Git 识别（未注入任何 ToolDiff）即可在侧边栏准确展示 3 个文件的状态与行统计
+    let mut app = App::new(None, root.display().to_string(), None, true, false);
+    app.connecting = false;
+    app.transcript.push_user("检查 Git 改动".into(), Vec::new());
+
+    let _ = render_text(&mut app, 136, 38);
+    let side = sidebar_text(&app);
+    assert!(
+        side.contains("改动")
+            && side.contains("3 · +5 -3")
+            && side.contains("lib.rs")
+            && side.contains("obsolete.rs")
+            && side.contains("new_mod.rs"),
+        "sidebar Changes must reflect real git working-tree changes:\n{side}"
+    );
+    assert_eq!(app.last_hits.sidebar.changes.file_rows.len(), 3);
+
+    // 4. 点击无会话 Diff 条目的纯 Git 改动文件：不崩溃且弹出复制路径提示
+    let pure_git_hit = app
+        .last_hits
+        .sidebar
+        .changes
+        .file_rows
+        .iter()
+        .find(|h| h.path == "src/new_mod.rs")
+        .cloned()
+        .expect("new_mod.rs hitbox");
+    assert_eq!(pure_git_hit.entry_id, None);
+    let side_x = app.last_hits.sidebar.area.x + 3;
+    click_at(&mut app, side_x, pure_git_hit.row);
+    assert!(
+        app.toast
+            .as_ref()
+            .is_some_and(|(m, err, _)| !*err && m.contains("src/new_mod.rs")),
+        "clicking pure-git file should copy path and show toast: {:?}",
+        app.toast
+    );
+
+    // 5. 若会话中同时存在 lib.rs 的 ToolDiff，Git 列表自动交联 entry_id 以支持点击跳回 Diff
+    let lib_eid = app.transcript.upsert_tool(
+        "c_lib".into(),
+        Some("edit_file".into()),
+        Some("src/lib.rs".into()),
+        Some("edit".into()),
+        Some("completed".into()),
+        None,
+        None,
+        vec![ToolDiff {
+            path: src_dir.join("lib.rs").display().to_string(),
+            old_text: "pub fn b() {}\n".into(),
+            new_text: "pub fn b_new() {}\npub fn c() {}\n".into(),
+        }],
+    );
+    let _ = render_text(&mut app, 136, 38);
+    let linked_hit = app
+        .last_hits
+        .sidebar
+        .changes
+        .file_rows
+        .iter()
+        .find(|h| h.path == "src/lib.rs")
+        .cloned()
+        .expect("lib.rs hitbox");
+    assert_eq!(linked_hit.entry_id, Some(lib_eid));
+
+    // 6. 执行 git commit 清空工作区并刷新后，Changes 立即消失（不再展示已提交的旧会话 Diff）
+    run_git(&["add", "-A"]);
+    run_git(&["commit", "-m", "apply changes"]);
+    app.refresh_git_changes_sync();
+    let _ = render_text(&mut app, 136, 38);
+    let clean_side = sidebar_text(&app);
+    assert!(
+        !clean_side.contains("改动") && app.last_hits.sidebar.changes.file_rows.is_empty(),
+        "clean git repo must hide Changes section even if old transcript diffs exist:\n{clean_side}"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
 }

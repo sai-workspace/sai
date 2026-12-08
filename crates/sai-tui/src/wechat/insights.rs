@@ -554,6 +554,9 @@ fn collect_tail_digest_lines(entries: &[Entry], limit: usize, is_generating: boo
                 let tag = if *is_error { "[错误]" } else { "[提示]" };
                 format!("{tag} {}", clip_inline(&entry.text, 90))
             }
+            EntryKind::GoalTurn { round, .. } => {
+                format!("[目标·第{round}轮] {}", clip_inline(&entry.text, 72))
+            }
         };
         picked.push(line);
         if picked.len() >= limit {

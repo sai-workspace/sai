@@ -3,11 +3,12 @@
 
 use std::collections::HashMap;
 
-use crate::acp::{SessionUpdate, ToolImage};
+use crate::acp::{SessionUpdate, ThreadGoal, ToolImage};
 use crate::kernel::agent::jev_bridge::is_internal_jev_preselect;
 use crate::kernel::agent::jev_events::replay_preselect_tool_update;
 use crate::kernel::agent::runtime_context::is_internal_context_message;
 use crate::kernel::ai::{ContentBlock, LlmMessage};
+use crate::kernel::goal::steering::{is_goal_continuation_context, parse_continuation_turn_meta};
 
 use super::{SessionEntry, SessionEntryKind, SessionTree};
 
@@ -21,6 +22,39 @@ pub fn is_compaction_checkpoint_text(text: &str) -> bool {
 }
 
 impl SessionTree {
+    /// 统计当前分支上最新激活 `goal_id` 已产生的自动续跑回合次数（1-based，切换新目标时归零）。
+    ///
+    /// 返回:
+    /// - 当前目标在激活路径上的自动续跑轮次计数
+    pub(crate) fn active_goal_continuation_round(&self) -> u32 {
+        let mut active_goal_id: Option<&str> = None;
+        let mut round = 0u32;
+        for entry in self.path_to_leaf() {
+            match &entry.kind {
+                SessionEntryKind::GoalSnapshot { goal } => {
+                    let next_id = goal.as_ref().map(|g| g.goal_id.as_str());
+                    if next_id != active_goal_id {
+                        active_goal_id = next_id;
+                        round = 0;
+                    }
+                }
+                SessionEntryKind::Message {
+                    message: LlmMessage::User { content, .. },
+                } => {
+                    let first_text = content.iter().find_map(|b| match b {
+                        ContentBlock::Text { text } => Some(text.as_str()),
+                        _ => None,
+                    });
+                    if first_text.is_some_and(is_goal_continuation_context) {
+                        round = round.saturating_add(1);
+                    }
+                }
+                _ => {}
+            }
+        }
+        round
+    }
+
     /// 将当前激活路径还原为一组 `SessionUpdate`，用于 `LoadSession` 时在 TUI 重建对话时间线。
     pub fn replay_updates(&self) -> Vec<SessionUpdate> {
         let mut updates = Vec::new();
@@ -56,8 +90,20 @@ impl SessionTree {
             }
         }
 
-        // 2. 按时间顺序还原可见消息，跳过内部 `<goal-context>` 与 `<runtime-context>` 注入块
+        // 2. 按时间顺序还原可见消息：将 `<goal-context kind="continuation">` 还原为每轮起点标记，跳过其余内部注入块
+        let mut active_goal: Option<&ThreadGoal> = None;
+        let mut active_goal_id: Option<&str> = None;
+        let mut goal_round = 0u32;
         for entry in &path {
+            if let SessionEntryKind::GoalSnapshot { goal } = &entry.kind {
+                let next_id = goal.as_ref().map(|g| g.goal_id.as_str());
+                if next_id != active_goal_id {
+                    active_goal_id = next_id;
+                    goal_round = 0;
+                }
+                active_goal = goal.as_ref();
+                continue;
+            }
             let SessionEntryKind::Message { message } = &entry.kind else {
                 continue;
             };
@@ -87,6 +133,27 @@ impl SessionTree {
                         if let Some(jev_update) = replay_preselect_tool_update(&entry.id, &text) {
                             updates.push(jev_update);
                         }
+                        continue;
+                    }
+                    if images.is_empty() && let Some(meta) = parse_continuation_turn_meta(&text) {
+                        goal_round = goal_round.saturating_add(1);
+                        let objective = if !meta.objective.is_empty() {
+                            meta.objective
+                        } else {
+                            active_goal
+                                .map(|g| g.objective.clone())
+                                .unwrap_or_default()
+                        };
+                        let token_budget = meta
+                            .token_budget
+                            .or_else(|| active_goal.and_then(|g| g.token_budget));
+                        updates.push(SessionUpdate::GoalTurnStarted {
+                            round: goal_round,
+                            objective,
+                            tokens_used: meta.tokens_used,
+                            token_budget,
+                            time_used_seconds: meta.time_used_seconds,
+                        });
                         continue;
                     }
                     if images.is_empty() && is_internal_context_message(&text) {
@@ -516,6 +583,7 @@ fn infer_kind_from_tool_name(name: &str) -> &'static str {
         "edit" => "edit",
         "write" => "write",
         "bash" => "execute",
+        "exec" | "wait" => "code_mode",
         _ => "other",
     }
 }

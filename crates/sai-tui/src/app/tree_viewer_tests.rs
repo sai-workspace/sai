@@ -442,6 +442,7 @@ async fn builtin_kernel_emits_jev_tui_events_and_navigates_tree_with_branch_repl
         Vec::new(),
         BuiltinLaunchConfig {
             ephemeral: true,
+            models_path: Some(ws.join("models.json")),
             default_mode: Some(ExecutionMode::Default),
             jev: Some(jev_cfg),
             ..BuiltinLaunchConfig::default()

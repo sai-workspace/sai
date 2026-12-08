@@ -296,11 +296,7 @@ pub(super) fn build_expanded_read_group_header(
         links: Vec::new(),
         buttons: Vec::new(),
         action: RowAction::ToggleReadGroup,
-        copy_meta: RowCopyMeta {
-            content_left: 0,
-            decorative: true,
-            join_previous: false,
-        },
+        copy_meta: RowCopyMeta::decorative_line(0),
     });
 }
 

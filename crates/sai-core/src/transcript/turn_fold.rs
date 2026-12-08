@@ -5,6 +5,13 @@ use std::collections::HashMap;
 
 use super::{Entry, EntryKind, Transcript};
 
+impl EntryKind {
+    /// 判断条目是否为新一轮对话/推进的边界起点（普通用户提问或 Goal 自动续跑回合起点）。
+    pub const fn is_turn_start(&self) -> bool {
+        matches!(self, Self::User { .. } | Self::GoalTurn { .. })
+    }
+}
+
 /// 单轮已完成对话中“最后一条助手正文之前”的过程折叠区间描述。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TurnProcessFold {
@@ -47,7 +54,7 @@ pub(crate) fn resolve_turn_process_start(
     let mut start = anchor_idx;
     while start > 0 {
         let prev = &entries[start - 1];
-        if matches!(prev.kind, EntryKind::User { .. })
+        if prev.kind.is_turn_start()
             || matches!(prev.kind, EntryKind::Assistant { done_line: Some(_) })
             || existing_folds.contains_key(&prev.id)
         {
@@ -65,6 +72,40 @@ pub(crate) fn resolve_turn_process_start(
 }
 
 impl Transcript {
+    /// 追加一条长程目标（Goal）自动续跑回合起点标记（作为独立回合边界，永不被折叠吞并）。
+    ///
+    /// 参数:
+    /// - `round`: 当前目标的 1-based 自动续跑轮次号
+    /// - `objective`: 当前目标正文摘要
+    /// - `tokens_used`: 本轮开始前该目标累计已消耗 Token 数
+    /// - `token_budget`: 可选的 Token 预算上限
+    /// - `time_used_seconds`: 本轮开始前该目标累计推进耗时（秒）
+    ///
+    /// 返回:
+    /// - 新建条目的唯一 ID
+    pub fn push_goal_turn(
+        &mut self,
+        round: u32,
+        objective: impl Into<String>,
+        tokens_used: u64,
+        token_budget: Option<u64>,
+        time_used_seconds: u64,
+    ) -> u64 {
+        self.finish_open_thoughts();
+        let id = self.alloc_id();
+        self.entries.push(Entry {
+            id,
+            text: objective.into(),
+            kind: EntryKind::GoalTurn {
+                round: round.max(1),
+                tokens_used,
+                token_budget,
+                time_used_seconds,
+            },
+        });
+        id
+    }
+
     /// 【对话记录】【回合收尾折叠】在当前回合正常完成并产出最终非空助手正文后，自动折叠其前置全部过程条目。
     ///
     /// 参数:
@@ -96,13 +137,13 @@ impl Transcript {
         let mut seg_start = 0usize;
 
         while seg_start < len {
-            if matches!(self.entries[seg_start].kind, EntryKind::User { .. }) {
+            if self.entries[seg_start].kind.is_turn_start() {
                 seg_start += 1;
                 continue;
             }
-            // 1. 找到当前分段结束位置（下一条 User 或数组末尾）
+            // 1. 找到当前分段结束位置（下一条 User / GoalTurn 或数组末尾）
             let mut seg_end = seg_start;
-            while seg_end < len && !matches!(self.entries[seg_end].kind, EntryKind::User { .. }) {
+            while seg_end < len && !self.entries[seg_end].kind.is_turn_start() {
                 seg_end += 1;
             }
 

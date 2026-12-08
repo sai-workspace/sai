@@ -15,6 +15,7 @@ pub mod image_norm;
 pub mod interactive;
 pub mod manage_task;
 pub mod memory;
+pub mod path_guard;
 pub mod read;
 pub mod reload_config;
 pub mod router;
@@ -327,6 +328,11 @@ pub trait KernelTool: Send + Sync {
     /// 工具风险等级分类。
     fn risk(&self) -> ToolRisk;
 
+    /// 向前端时间线广播的 ACP 语义类别（默认从风险等级派生，`exec`/`wait` 等专属工具可覆写）。
+    fn acp_kind(&self) -> &'static str {
+        self.risk().acp_kind()
+    }
+
     /// 结合具体入参计算动态风险等级（默认直接回退静态 `risk()`；多动作工具可按参数分级）。
     fn effective_risk(&self, _args: &Value) -> ToolRisk {
         self.risk()
@@ -476,6 +482,8 @@ impl ToolRegistry {
             .collect()
     }
 }
+
+pub use path_guard::resolve_safe_write_path;
 
 /// 将工具入参路径解析为绝对路径（兼容 `@path` 前缀、`~` 主目录展开与相对路径拼接）。
 ///

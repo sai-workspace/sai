@@ -64,6 +64,14 @@ impl App {
             self.handle_jev_editor_key(key);
             return;
         }
+        if self
+            .knowledge_manager
+            .as_ref()
+            .is_some_and(|m| m.codemode.editor.is_some())
+        {
+            self.handle_codemode_editor_key(key);
+            return;
+        }
 
         // 3. 顶部实时筛选搜索输入态（Enter/Esc 退出输入保持筛选，Backspace 删字）
         let in_search = self
@@ -225,6 +233,8 @@ impl App {
             KeyCode::Enter => {
                 if cur_tab == KnowledgeTab::Jev {
                     self.activate_selected_jev_field();
+                } else if cur_tab == KnowledgeTab::CodeMode {
+                    self.activate_selected_codemode_field();
                 } else if let Some(mgr) = &mut self.knowledge_manager {
                     mgr.narrow_preview_open = !mgr.narrow_preview_open;
                 }
@@ -235,7 +245,8 @@ impl App {
                 }
                 self.notify_kernel_skills_reloaded();
                 self.notify_kernel_jev_reloaded();
-                self.toast("已重新扫描 Skills、Memory 与 Jev 配置", false);
+                self.notify_kernel_tools_reloaded();
+                self.toast("已重新扫描 Skills、Memory、Jev 与 Code Mode 配置", false);
             }
             KeyCode::Char('y' | 'Y') => {
                 self.copy_selected_knowledge_path();
@@ -312,6 +323,9 @@ impl App {
             }
             KeyCode::Char('0') if cur_tab == KnowledgeTab::Jev => {
                 self.reset_selected_jev_field();
+            }
+            other if cur_tab == KnowledgeTab::CodeMode => {
+                let _ = self.handle_codemode_tab_key(other);
             }
             _ => {}
         }
@@ -420,7 +434,7 @@ impl App {
                 .selected_memory()
                 .map(|m| m.summary.path.display().to_string())
                 .unwrap_or_else(|| mgr.memories_dir.display().to_string()),
-            KnowledgeTab::Jev => mgr
+            KnowledgeTab::Jev | KnowledgeTab::CodeMode => mgr
                 .models_path
                 .as_ref()
                 .map(|p| p.display().to_string())
@@ -694,6 +708,13 @@ impl App {
                     mgr.jev.editor = None;
                 }
             }
+            act @ (KnowledgeManagerAction::CodeModeToggleOrEdit
+            | KnowledgeManagerAction::CodeModeStep { .. }
+            | KnowledgeManagerAction::CodeModeResetField
+            | KnowledgeManagerAction::CodeModeSaveEdit
+            | KnowledgeManagerAction::CodeModeCancelEdit) => {
+                let _ = self.handle_codemode_mouse_action(act);
+            }
             KnowledgeManagerAction::CopyPath => {
                 self.copy_selected_knowledge_path();
             }
@@ -703,7 +724,8 @@ impl App {
                 }
                 self.notify_kernel_skills_reloaded();
                 self.notify_kernel_jev_reloaded();
-                self.toast("已刷新 Skills、Memory 与 Jev 配置", false);
+                self.notify_kernel_tools_reloaded();
+                self.toast("已刷新 Skills、Memory、Jev 与 Code Mode 配置", false);
             }
             KnowledgeManagerAction::Close => {
                 self.knowledge_manager = None;

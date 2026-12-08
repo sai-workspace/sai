@@ -271,7 +271,11 @@ fn status_kind_for_tool(kind: &str, name: &str) -> crate::ui::rows::tool_labels:
     if lower.contains("compact") || lower.contains("compress") {
         return WorkStatusKind::Compacting;
     }
+    if crate::transcript::is_code_mode_tool(name, kind) {
+        return WorkStatusKind::CodeMode;
+    }
     match kind {
+        "code_mode" => WorkStatusKind::CodeMode,
         "jev_route" => WorkStatusKind::JevRouting,
         "jev_audit" => WorkStatusKind::JevAuditing,
         "edit" | "delete" | "move" => WorkStatusKind::Editing,

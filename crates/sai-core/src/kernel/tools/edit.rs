@@ -7,7 +7,7 @@ use similar::TextDiff;
 use crate::acp::ToolDiff;
 use crate::kernel::ai::ContentBlock;
 
-use super::{BoxFuture, KernelTool, ToolContext, ToolOutput, ToolRisk, resolve_tool_path};
+use super::{BoxFuture, KernelTool, ToolContext, ToolOutput, ToolRisk, resolve_safe_write_path};
 
 /// 单条目标替换片段。
 #[derive(Debug, Clone)]
@@ -89,7 +89,10 @@ impl KernelTool for EditTool {
                 Ok(p) => p,
                 Err(msg) => return ToolOutput::err_text(msg),
             };
-            let abs = resolve_tool_path(&ctx.cwd, raw_path);
+            let abs = match resolve_safe_write_path(&ctx.cwd, raw_path) {
+                Ok(p) => p,
+                Err(msg) => return ToolOutput::err_text(format!("edit 路径校验失败: {msg}")),
+            };
 
             // 1. 获取目标路径写锁并读取原文
             let file_lock = ctx.file_locks.lock_for(&abs);

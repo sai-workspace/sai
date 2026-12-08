@@ -641,17 +641,20 @@ async fn handle_jev_slash(
     }
 }
 
+fn resolve_kernel_models_save_path(runtime: &LoopRuntime) -> Option<std::path::PathBuf> {
+    let launch = runtime.config.launch();
+    launch.models_path.clone().or_else(|| {
+        (!launch.ephemeral)
+            .then(crate::paths::kernel_models_path)
+            .flatten()
+    })
+}
+
 fn persist_kernel_jev_config(
     runtime: &LoopRuntime,
     cfg: &crate::kernel::jev::JevConfig,
 ) -> String {
-    let launch = runtime.config.launch();
-    let save_path = launch.models_path.clone().or_else(|| {
-        (!launch.ephemeral)
-            .then(crate::paths::kernel_models_path)
-            .flatten()
-    });
-    let Some(path) = save_path else {
+    let Some(path) = resolve_kernel_models_save_path(runtime) else {
         return String::new();
     };
     match crate::kernel::config_store::save_jev_config(&path, cfg) {
@@ -701,7 +704,7 @@ async fn handle_codemode_slash(
         return "用法：`/codemode [status|off|on|only]`".into();
     };
 
-    let (direct_names, cm_to_shutdown) = {
+    let (direct_names, next_policy, cm_to_shutdown) = {
         let mut guard = session.lock().await;
         guard.tool_policy.mode = mode;
         guard.rebuild_tool_router(&runtime.tools);
@@ -713,16 +716,34 @@ async fn handle_codemode_slash(
                 .into_iter()
                 .map(String::from)
                 .collect::<Vec<_>>(),
+            guard.tool_policy.clone(),
             cm,
         )
     };
     if let Some(cm) = cm_to_shutdown {
         cm.shutdown_all().await;
     }
+    let persist_note = persist_kernel_tool_policy(runtime, &next_policy);
     format!(
-        "已切换当前会话工具模式为 `{}`（顶层工具 {} 个：`{}`）。",
+        "已切换当前会话工具模式为 `{}`（顶层工具 {} 个：`{}`）{persist_note}。",
         mode.as_str(),
         direct_names.len(),
         direct_names.join(", ")
     )
+}
+
+fn persist_kernel_tool_policy(
+    runtime: &LoopRuntime,
+    policy: &super::tools::exposure::ToolPolicyConfig,
+) -> String {
+    let Some(path) = resolve_kernel_models_save_path(runtime) else {
+        return String::new();
+    };
+    match crate::kernel::config_store::save_tool_policy(&path, policy) {
+        Ok(_) => {
+            let _ = runtime.config.reload_from_disk(false);
+            format!("，已持久化至 `{}`", path.display())
+        }
+        Err(err) => format!("（仅当前会话生效，写盘失败：{err}）"),
+    }
 }

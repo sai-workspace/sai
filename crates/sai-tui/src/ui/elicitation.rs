@@ -13,6 +13,7 @@ use crate::theme;
 
 use super::HoverTarget;
 use super::elicitation_layout::{build_body, compute_scroll_offset};
+use super::elicitation_multi::multi_select_title_tag;
 use super::overlay_hits::{ElicitationHits, OverlayFooterAction, build_right_hint_line};
 
 /// 计算提问抽屉在当前内容列宽与主栏高度下的合理外框高度（基于真实折行行数，最高可用约 75% 主栏高度）。
@@ -71,15 +72,7 @@ pub fn draw_elicitation_drawer(
     frame.render_widget(Clear, area);
 
     let field_count = state.req.fields.len();
-    let title = if field_count > 1 {
-        if crate::i18n::is_en(lang) {
-            format!(" ◇ Agent Question ({}/{}) ", state.active_field + 1, field_count)
-        } else {
-            format!(" ◇ 代理提问 ({}/{}) ", state.active_field + 1, field_count)
-        }
-    } else {
-        crate::i18n::t(lang, " ◇ 代理提问 ", " ◇ Agent Question ").to_string()
-    };
+    let title = build_drawer_title(state, area.width, lang);
 
     let bottom_y = area.bottom().saturating_sub(1);
     let (hint_line, footer_actions) = build_footer_hints(area, bottom_y, state, hover, lang);
@@ -256,6 +249,7 @@ fn build_footer_hints(
     let active = state.active_field.min(field_count - 1);
     let field = &state.req.fields[active];
     let is_editing = state.answers[active].editing_text;
+    let is_multi = matches!(field.kind, ElicitationFieldKind::MultiSelect { .. });
     let prefix = match (&field.kind, is_editing, field_count > 1) {
         (ElicitationFieldKind::Text { .. } | ElicitationFieldKind::Number { .. }, _, true) => {
             t(lang, "输入回答 · Tab 切题 · ", "Type answer · Tab Next · ")
@@ -264,23 +258,84 @@ fn build_footer_hints(
             t(lang, "输入回答 · ", "Type answer · ")
         }
         (_, true, _) => t(lang, "输入自定义内容 · ", "Type custom answer · "),
-        (ElicitationFieldKind::MultiSelect { .. }, false, _) => {
-            t(lang, "点击/Space 勾选 · ", "Click/Space Toggle · ")
+        (ElicitationFieldKind::MultiSelect { .. }, false, true) => {
+            t(lang, "Space/点击 勾选 · ←→ 切题 · ", "Space/Click Toggle · ←→ Switch · ")
         }
-        (_, false, true) => t(lang, "点击/↑↓ 选择 · ←→ 切题 · ", "Click/↑↓ Select · ←→ Switch · "),
-        (_, false, false) => t(lang, "点击/↑↓ 选择 · ", "Click/↑↓ Select · "),
+        (ElicitationFieldKind::MultiSelect { .. }, false, false) => {
+            t(lang, "Space/点击/1-9 勾选 · ", "Space/Click/1-9 Toggle · ")
+        }
+        (_, false, true) => {
+            t(lang, "↑↓/点击 单选 · ←→ 切题 · ", "↑↓/Click Pick · ←→ Switch · ")
+        }
+        (_, false, false) => t(lang, "↑↓/点击/1-9 单选 · ", "↑↓/Click/1-9 Pick · "),
+    };
+    let confirm_lbl = if is_multi {
+        t(lang, "Enter 提交", "Enter Submit")
+    } else {
+        t(lang, "Enter 确认", "Enter Confirm")
     };
     build_right_hint_line(
         area,
         bottom_y,
         &[
             (prefix, None),
-            (t(lang, "Enter 提交", "Enter Submit"), Some(OverlayFooterAction::Confirm)),
+            (confirm_lbl, Some(OverlayFooterAction::Confirm)),
             (" · ", None),
             (t(lang, "Esc 取消", "Esc Cancel"), Some(OverlayFooterAction::Close)),
         ],
         hover,
     )
+}
+
+/// 生成提问抽屉顶栏标题，显式区隔单选、多选（含实时已选数）、确认与输入题型。
+///
+/// 参数:
+/// - `state`: 当前提问表单状态
+/// - `drawer_w`: 抽屉外框总列宽
+/// - `lang`: 当前界面语言
+///
+/// 返回:
+/// - 带题型徽标且自适应窄屏的顶栏标题
+fn build_drawer_title(
+    state: &ElicitationState,
+    drawer_w: u16,
+    lang: crate::i18n::UiLang,
+) -> String {
+    use crate::i18n::{is_en, t};
+
+    let field_count = state.req.fields.len();
+    let base = if field_count > 1 {
+        if is_en(lang) {
+            format!(" ◇ Agent Question ({}/{})", state.active_field + 1, field_count)
+        } else {
+            format!(" ◇ 代理提问 ({}/{})", state.active_field + 1, field_count)
+        }
+    } else {
+        t(lang, " ◇ 代理提问", " ◇ Agent Question").to_string()
+    };
+
+    if state.req.mode == "url" || field_count == 0 {
+        return format!("{base} ");
+    }
+    let active = state.active_field.min(field_count - 1);
+    let field = &state.req.fields[active];
+    let tag = match &field.kind {
+        ElicitationFieldKind::SingleSelect(_) => t(lang, "单选", "Single").to_string(),
+        ElicitationFieldKind::MultiSelect { .. } => multi_select_title_tag(state, active, lang),
+        ElicitationFieldKind::Boolean { .. } => t(lang, "确认", "Confirm").to_string(),
+        ElicitationFieldKind::Text { .. } | ElicitationFieldKind::Number { .. } => {
+            t(lang, "输入", "Input").to_string()
+        }
+    };
+    if tag.is_empty() {
+        return format!("{base} ");
+    }
+    let full = format!("{base} · {tag} ");
+    if full.width() + 4 <= usize::from(drawer_w) {
+        full
+    } else {
+        format!("{base} ")
+    }
 }
 
 /// 构造多题提问顶部的固定切换页签行与对应水平热区。

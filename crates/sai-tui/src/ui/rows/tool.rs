@@ -88,6 +88,27 @@ pub(super) fn build_tool(
         return;
     }
 
+    // 0.6 Code Mode 持久 QuickJS 沙箱工具（exec / wait）走专用 JS 语法高亮卡片渲染
+    if crate::transcript::is_code_mode_tool(name, kind) {
+        super::code_mode::build_code_mode_tool(
+            entry_id,
+            transcript,
+            name,
+            title,
+            kind,
+            status,
+            raw_input,
+            output,
+            expanded,
+            width,
+            busy,
+            elapsed_ms,
+            tool_labels,
+            out,
+        );
+        return;
+    }
+
     let (icon, icon_style) = match status {
         "completed" => ("✓", theme::good()),
         "failed" | "error" | "cancelled" => ("✕", theme::error()),
@@ -399,6 +420,8 @@ pub(super) fn build_tool(
                             content_left: dl.content_left,
                             decorative: dl.decorative,
                             join_previous: dl.join_previous,
+                            wrap_core_width: dl.wrap_core_width,
+                            wrap_trailing_ws: dl.wrap_trailing_ws,
                         },
                     });
                 }

@@ -502,3 +502,47 @@ pub fn save_prompt_config(path: &Path, cfg: &PromptConfig) -> Result<PromptConfi
         .with_context(|| format!("写入配置文件失败 {}", path.display()))?;
     Ok(normalized)
 }
+
+/// 【Code Mode】【加载共享工具暴露策略】从指定或默认 `models.json` 读取 `tools` 配置段。
+///
+/// 参数:
+/// - `path`: 可选显式 `models.json` 路径；为空时自动定位 `sai-agent/models.json`
+///
+/// 返回:
+/// - 规范化后的 [`ToolPolicyConfig`]；文件缺失或未配置时返回默认值
+pub fn load_tool_policy(path: Option<&Path>) -> ToolPolicyConfig {
+    let resolved = path
+        .map(Path::to_path_buf)
+        .or_else(crate::paths::kernel_models_path);
+    let Some(file_path) = resolved else {
+        return ToolPolicyConfig::default();
+    };
+    read_models_file(&file_path)
+        .and_then(|doc| doc.tools)
+        .unwrap_or_default()
+        .normalized()
+}
+
+/// 【Code Mode】【持久化工具暴露策略】先校验数值边界，再将 `ToolPolicyConfig` 增量写回 `models.json`，
+/// 完整保留既有供应商、模型、上下文上限、技能、Jev、ACP 与提示词配置；恢复全默认时自动清理 `tools` 键。
+///
+/// 参数:
+/// - `path`: `models.json` 目标路径
+/// - `policy`: 待持久化的 [`ToolPolicyConfig`]
+///
+/// 返回:
+/// - 写盘成功返回规范化后的 [`ToolPolicyConfig`]
+pub fn save_tool_policy(path: &Path, policy: &ToolPolicyConfig) -> Result<ToolPolicyConfig> {
+    policy.validate().map_err(|msg| anyhow::anyhow!(msg))?;
+    let normalized = policy.normalized();
+    let mut doc = read_models_file(path).unwrap_or_default();
+    doc.tools = (normalized != ToolPolicyConfig::default()).then(|| normalized.clone());
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("无法创建配置目录 {}", parent.display()))?;
+    }
+    let json_text = serde_json::to_string_pretty(&doc)?;
+    std::fs::write(path, json_text)
+        .with_context(|| format!("写入配置文件失败 {}", path.display()))?;
+    Ok(normalized)
+}

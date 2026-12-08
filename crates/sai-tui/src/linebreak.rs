@@ -7,6 +7,81 @@ use unicode_width::UnicodeWidthStr;
 const NO_START: &str = "。，、．：；！？）］｝」』】〕〉》〗〙〛”’…—～ー々ゝゞ,.;:!?)]}%";
 const NO_END: &str = "（［｛「『【〔〈《〖〘〚“‘([{";
 
+/// 软折行行尾精确空白载体：空串与单空格零堆分配，多空格或非 ASCII 空白按需保留原文。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum SoftWrapSpace {
+    #[default]
+    None,
+    SingleAsciiSpace,
+    Custom(String),
+}
+
+impl SoftWrapSpace {
+    /// 按行尾空白文本构造轻量表示。
+    ///
+    /// 参数:
+    /// - `ws`: 行尾连续空白子串
+    ///
+    /// 返回:
+    /// - 对应的 `SoftWrapSpace` 变体
+    pub fn from_trailing(ws: &str) -> Self {
+        match ws {
+            "" => Self::None,
+            " " => Self::SingleAsciiSpace,
+            other => Self::Custom(other.to_string()),
+        }
+    }
+
+    /// 返回对应的原始空白字符串切片。
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::None => "",
+            Self::SingleAsciiSpace => " ",
+            Self::Custom(s) => s.as_str(),
+        }
+    }
+}
+
+/// 判断单个字素簇是否全部由 `str::trim_end()` 会剥离的空白字符组成。
+pub fn is_all_whitespace_cell(g: &str) -> bool {
+    !g.is_empty() && g.chars().all(char::is_whitespace)
+}
+
+/// 【折行复制】【行尾空白提取】计算单条折行片段去除行尾空白后的显示宽度与精确行尾空白串，
+/// 供划词复制在拼接软折行时 100% 还原源文本（含单空格、多空格、全角空格、行尾越界空格及无空格硬折行）。
+///
+/// 参数:
+/// - `slice`: 当前视觉行对应的字素切片
+/// - `has_next_wrapped_row`: 紧随其后是否还有同一逻辑行的软折行续行
+///
+/// 返回:
+/// - `(core_width, trailing_ws)`；当无后续软折行或行尾无空白时返回 `(0, SoftWrapSpace::None)`
+pub fn soft_wrap_tail(slice: &[&str], has_next_wrapped_row: bool) -> (u16, SoftWrapSpace) {
+    if !has_next_wrapped_row {
+        return (0, SoftWrapSpace::None);
+    }
+    // 1. 从尾部向前回溯所有会被 `trim_end()` 清除的纯空白字素
+    let mut split = slice.len();
+    while split > 0 && is_all_whitespace_cell(slice[split - 1]) {
+        split -= 1;
+    }
+    if split == slice.len() {
+        return (0, SoftWrapSpace::None);
+    }
+    // 2. 分别汇总主体列宽与精确行尾空白文本
+    let core_w: usize = slice[..split].iter().map(|g| g.width()).sum();
+    let ws = if split + 1 == slice.len() && slice[split] == " " {
+        SoftWrapSpace::SingleAsciiSpace
+    } else {
+        let mut buf = String::new();
+        for g in &slice[split..] {
+            buf.push_str(g);
+        }
+        SoftWrapSpace::from_trailing(&buf)
+    };
+    (u16::try_from(core_w).unwrap_or(u16::MAX), ws)
+}
+
 /// 将不含 `\n` 的一段字素簇按 `width` 列折成多行。空段返回 `[0..0]`。
 pub fn lines(cells: &[&str], width: usize) -> Vec<Range<usize>> {
     let width = width.max(1);

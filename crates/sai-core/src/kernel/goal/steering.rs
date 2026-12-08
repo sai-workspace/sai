@@ -10,10 +10,73 @@ use crate::kernel::ai::{ContentBlock, LlmMessage};
 
 /// 内部 Goal 上下文片段前缀标记（回放历史时间线时用于跳过内部系统提示词，不污染用户气泡）。
 pub const INTERNAL_GOAL_CONTEXT_PREFIX: &str = "<goal-context ";
+/// 自动续跑 Goal 回合的固定 XML 开头标记（用于实时轮次计数与历史回放还原每轮开始标记）。
+pub const INTERNAL_GOAL_CONTINUATION_PREFIX: &str = "<goal-context kind=\"continuation\">";
+
+/// 从持久化 `<goal-context kind="continuation">` 块中解析出的单轮元数据。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GoalContinuationMeta {
+    pub objective: String,
+    pub tokens_used: u64,
+    pub token_budget: Option<u64>,
+    pub time_used_seconds: u64,
+}
 
 /// 判断一条 `User` 文本是否属于内置 Goal 引擎自动注入的内部续跑/转向消息。
 pub fn is_internal_goal_context(text: &str) -> bool {
     text.trim_start().starts_with(INTERNAL_GOAL_CONTEXT_PREFIX)
+}
+
+/// 判断一条 `User` 文本是否为 Goal 自动续跑回合的起始注入消息。
+///
+/// 参数:
+/// - `text`: 用户消息纯文本
+///
+/// 返回:
+/// - 属于 `<goal-context kind="continuation">` 续跑指令时返回 `true`
+pub fn is_goal_continuation_context(text: &str) -> bool {
+    text.trim_start()
+        .starts_with(INTERNAL_GOAL_CONTINUATION_PREFIX)
+}
+
+/// 从持久化的 `<goal-context kind="continuation">` 文本解析目标正文、Token 用量、预算与耗时。
+///
+/// 参数:
+/// - `text`: 持久化的续跑消息文本
+///
+/// 返回:
+/// - 解析成功返回 `Some(GoalContinuationMeta)`，非续跑块返回 `None`
+pub fn parse_continuation_turn_meta(text: &str) -> Option<GoalContinuationMeta> {
+    if !is_goal_continuation_context(text) {
+        return None;
+    }
+    let objective = extract_xml_tag(text, "goal_objective")
+        .map(|raw| unescape_xml_text(raw.trim()))
+        .unwrap_or_default();
+    let mut tokens_used = 0u64;
+    let mut token_budget = None;
+    let mut time_used_seconds = 0u64;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("- Tokens used:")
+            && let Ok(v) = rest.trim().parse::<u64>()
+        {
+            tokens_used = v;
+        } else if let Some(rest) = trimmed.strip_prefix("- Token budget:") {
+            token_budget = rest.trim().parse::<u64>().ok();
+        } else if let Some(rest) = trimmed.strip_prefix("- Elapsed time:")
+            && let Some(secs_str) = rest.trim().strip_suffix("seconds")
+            && let Ok(v) = secs_str.trim().parse::<u64>()
+        {
+            time_used_seconds = v;
+        }
+    }
+    Some(GoalContinuationMeta {
+        objective,
+        tokens_used,
+        token_budget,
+        time_used_seconds,
+    })
 }
 
 /// 构造线程空闲自动续跑回合的上下文注入消息（完整复刻 Codex `continuation.md` + `goal_objective` 非信任区隔离）。
@@ -174,4 +237,173 @@ fn escape_xml_text(input: &str) -> String {
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
+}
+
+fn unescape_xml_text(input: &str) -> String {
+    input
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+fn extract_xml_tag<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = text.find(&open)? + open.len();
+    let end = text[start..].find(&close)? + start;
+    Some(&text[start..end])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::acp::{SessionUpdate, ThreadGoalStatus};
+    use crate::kernel::ai::{AssistantMessage, ContentBlock, LlmMessage, LlmUsage, StopReason, WireApi};
+    use crate::kernel::session::{SessionEntryKind, SessionTree};
+    use crate::transcript::{EntryKind, Transcript};
+
+    fn sample_goal(id: &str, objective: &str, used: u64, budget: Option<u64>, secs: u64) -> ThreadGoal {
+        ThreadGoal {
+            goal_id: id.into(),
+            objective: objective.into(),
+            status: ThreadGoalStatus::Active,
+            token_budget: budget,
+            tokens_used: used,
+            time_used_seconds: secs,
+            created_at: 1_700_000_000,
+            updated_at: 1_700_000_000 + secs as i64,
+        }
+    }
+
+    fn asst_msg(text: &str) -> LlmMessage {
+        LlmMessage::Assistant(AssistantMessage {
+            content: vec![ContentBlock::Text {
+                text: text.to_string(),
+            }],
+            api: WireApi::OpenAiCompletions,
+            model: "test-model".into(),
+            provider: "test".into(),
+            usage: LlmUsage::default(),
+            stop_reason: StopReason::Stop,
+            error_message: None,
+            timestamp: 1_700_000_010,
+        })
+    }
+
+    #[test]
+    fn continuation_message_roundtrips_meta_and_replay_emits_numbered_goal_turns() {
+        // 1. 验证续跑消息元信息解析与 XML 反转义往返一致
+        let g1_r1 = sample_goal("goal-1", "修复 <edge> & 回归测试", 0, Some(200_000), 0);
+        let msg1 = build_continuation_message(&g1_r1, true);
+        let text1 = match &msg1 {
+            LlmMessage::User { content, .. } => match &content[0] {
+                ContentBlock::Text { text } => text.as_str(),
+                _ => panic!("expected text block"),
+            },
+            _ => panic!("expected user message"),
+        };
+        let meta1 = parse_continuation_turn_meta(text1).expect("should parse continuation meta");
+        assert_eq!(meta1.objective, "修复 <edge> & 回归测试");
+        assert_eq!(meta1.tokens_used, 0);
+        assert_eq!(meta1.token_budget, Some(200_000));
+        assert_eq!(meta1.time_used_seconds, 0);
+
+        // 2. 构造包含 goal-1 两轮续跑与新目标 goal-2 一轮续跑的会话树
+        let mut tree = SessionTree::new("/tmp/goal-replay".into(), None);
+        tree.append(SessionEntryKind::GoalSnapshot {
+            goal: Some(g1_r1.clone()),
+        });
+        tree.append(SessionEntryKind::Message { message: msg1 });
+        tree.append(SessionEntryKind::Message {
+            message: asst_msg("第一轮完成。"),
+        });
+
+        let g1_r2 = sample_goal("goal-1", "修复 <edge> & 回归测试", 42_000, Some(200_000), 84);
+        tree.append(SessionEntryKind::GoalSnapshot {
+            goal: Some(g1_r2.clone()),
+        });
+        tree.append(SessionEntryKind::Message {
+            message: build_continuation_message(&g1_r2, true),
+        });
+        tree.append(SessionEntryKind::Message {
+            message: asst_msg("第二轮完成。"),
+        });
+        assert_eq!(tree.active_goal_continuation_round(), 2);
+
+        let g2_r1 = sample_goal("goal-2", "第二个独立目标", 0, None, 0);
+        tree.append(SessionEntryKind::GoalSnapshot {
+            goal: Some(g2_r1.clone()),
+        });
+        tree.append(SessionEntryKind::Message {
+            message: build_continuation_message(&g2_r1, true),
+        });
+        assert_eq!(
+            tree.active_goal_continuation_round(),
+            1,
+            "切换新 goal_id 后轮次计数应从 1 重新开始"
+        );
+
+        // 3. 回放更新流应按顺序发出 3 条 GoalTurnStarted，且不得泄露内部 <goal-context>
+        let updates = tree.replay_updates();
+        assert!(
+            !updates.iter().any(|u| matches!(
+                u,
+                SessionUpdate::UserMessageChunk { text, .. } if text.contains("<goal-context")
+            )),
+            "replay must not leak raw <goal-context> into UserMessageChunk"
+        );
+        let turns: Vec<(u32, String, u64, Option<u64>, u64)> = updates
+            .iter()
+            .filter_map(|u| match u {
+                SessionUpdate::GoalTurnStarted {
+                    round,
+                    objective,
+                    tokens_used,
+                    token_budget,
+                    time_used_seconds,
+                } => Some((
+                    *round,
+                    objective.clone(),
+                    *tokens_used,
+                    *token_budget,
+                    *time_used_seconds,
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            turns,
+            vec![
+                (1, "修复 <edge> & 回归测试".to_string(), 0, Some(200_000), 0),
+                (
+                    2,
+                    "修复 <edge> & 回归测试".to_string(),
+                    42_000,
+                    Some(200_000),
+                    84
+                ),
+                (1, "第二个独立目标".to_string(), 0, None, 0),
+            ]
+        );
+
+        // 4. Transcript 按 GoalTurn 切分历史回合折叠，每轮起点标记永不被折叠吞并
+        let mut tr = Transcript::new();
+        let g1_id = tr.push_goal_turn(1, "目标A", 0, None, 0);
+        tr.append_thought("思考一");
+        tr.append_assistant("第一轮总结");
+        let g2_id = tr.push_goal_turn(2, "目标A", 12_000, None, 30);
+        tr.append_thought("思考二");
+        tr.append_assistant("第二轮总结");
+        tr.collapse_completed_turns();
+        let folds = tr.active_turn_folds();
+        assert_eq!(folds.len(), 2, "两轮 Goal 应各自形成独立折叠区间");
+        assert!(
+            folds.iter().all(|f| {
+                !matches!(tr.entries[f.start_idx].kind, EntryKind::GoalTurn { .. })
+                    && tr.entries[f.start_idx].id != g1_id
+                    && tr.entries[f.start_idx].id != g2_id
+            }),
+            "GoalTurn 起点标记绝不能被吞入折叠过程区间"
+        );
+    }
 }

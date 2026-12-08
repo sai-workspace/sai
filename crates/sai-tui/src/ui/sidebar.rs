@@ -14,7 +14,7 @@ use crate::app::{GoalViewState, SessionLiveStatus, SidebarSessionItem, SidebarWo
 use crate::background::BackgroundTask;
 use crate::linebreak;
 use crate::theme;
-use crate::transcript::{Transcript, short_id};
+use crate::transcript::{FileChangeSummary, Transcript, short_id};
 use crate::ui::HoverTarget;
 use crate::ui::activity;
 use crate::ui::format::format_compact_time_styled;
@@ -44,6 +44,7 @@ pub struct SidebarData<'a> {
     pub transcript: &'a Transcript,
     pub cwd: &'a str,
     pub mode_label: &'a str,
+    pub code_mode_badge: Option<&'a str>,
     pub tier: Option<&'a str>,
     pub busy: bool,
     pub background_tasks: &'a [BackgroundTask],
@@ -56,6 +57,7 @@ pub struct SidebarData<'a> {
     pub hover: &'a HoverTarget,
     pub sidebar_scroll: usize,
     pub changes_state: SidebarChangesState,
+    pub changes_items: &'a [FileChangeSummary],
     pub current_goal: Option<&'a GoalViewState>,
 }
 
@@ -144,10 +146,13 @@ pub fn draw(frame: &mut Frame, area: Rect, data: &SidebarData<'_>) -> SidebarHit
             hover_bg,
         ));
         lines.push(Line::styled(short_cwd, theme::dim()));
-        let meta = match data.tier {
+        let mut meta = match data.tier {
             Some(tier) if !tier.trim().is_empty() => format!("{} · {tier}", data.mode_label),
             _ => data.mode_label.to_string(),
         };
+        if let Some(badge) = data.code_mode_badge {
+            meta.push_str(&format!(" · {badge}"));
+        }
         lines.push(Line::styled(linebreak::clip(&meta, w), theme::faint()));
     }
     lines.push(divider_line.clone());

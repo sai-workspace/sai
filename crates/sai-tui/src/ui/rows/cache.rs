@@ -48,11 +48,20 @@ struct CachedReadFile {
     lines: Option<Arc<Vec<String>>>,
 }
 
+/// 思考正文折行缓存项：保留单行文本以及软折行无损复制元信息。
+#[derive(Debug, Clone)]
+pub struct WrappedThoughtLine {
+    pub text: String,
+    pub join_previous: bool,
+    pub wrap_core_width: u16,
+    pub wrap_trailing_ws: linebreak::SoftWrapSpace,
+}
+
 /// 渲染帧间复用的时间线多级有界 LRU 缓存。
 pub struct MdCache {
     clock: u64,
     entries: HashMap<CacheKey, CachedEntry<MdRenderResult>>,
-    thoughts: HashMap<ThoughtCacheKey, CachedEntry<Vec<String>>>,
+    thoughts: HashMap<ThoughtCacheKey, CachedEntry<Vec<WrappedThoughtLine>>>,
     diffs: HashMap<(u64, usize), CachedEntry<Arc<diff::ComputedDiff>>>,
     read_files: HashMap<String, CachedReadFile>,
 }
@@ -163,8 +172,13 @@ impl MdCache {
     /// - `inner_w`: 可用列宽
     ///
     /// 返回:
-    /// - 折行后的字符串切片
-    pub fn wrap_thought(&mut self, entry_id: u64, trimmed: &str, inner_w: usize) -> &[String] {
+    /// - 折行后的 `WrappedThoughtLine` 切片
+    pub fn wrap_thought(
+        &mut self,
+        entry_id: u64,
+        trimmed: &str,
+        inner_w: usize,
+    ) -> &[WrappedThoughtLine] {
         let key = ThoughtCacheKey {
             entry_id,
             width: u16::try_from(inner_w).unwrap_or(u16::MAX),
@@ -185,8 +199,17 @@ impl MdCache {
             let mut wrapped = Vec::new();
             for raw_line in clean.lines() {
                 let cells: Vec<&str> = raw_line.graphemes(true).collect();
-                for range in linebreak::lines(&cells, inner_w) {
-                    wrapped.push(cells[range].concat());
+                let ranges = linebreak::lines(&cells, inner_w);
+                let total = ranges.len();
+                for (wrap_idx, range) in ranges.into_iter().enumerate() {
+                    let (wrap_core_width, wrap_trailing_ws) =
+                        linebreak::soft_wrap_tail(&cells[range.clone()], wrap_idx + 1 < total);
+                    wrapped.push(WrappedThoughtLine {
+                        text: cells[range].concat(),
+                        join_previous: wrap_idx > 0,
+                        wrap_core_width,
+                        wrap_trailing_ws,
+                    });
                 }
             }
             slot.fingerprint = fp;

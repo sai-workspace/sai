@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::ui::rows::RowCopyMeta;
 
@@ -181,13 +181,15 @@ pub fn extract_selection(
     let in_body = body_text.width > 0 && sel.zone == body_text;
     let mut lines: Vec<String> = Vec::new();
     let mut prev_emitted_y: Option<u16> = None;
+    let mut prev_meta: Option<&RowCopyMeta> = None;
+    let mut prev_from_rel: u16 = 0;
 
     for y in sy..=ey {
         let Some((raw_from, to)) = sel.row_col_range(y) else {
             continue;
         };
         let meta = if in_body {
-            row_copy_meta.get(&y).copied()
+            row_copy_meta.get(&y)
         } else {
             None
         };
@@ -195,14 +197,17 @@ pub fn extract_selection(
         if multi_row && meta.is_some_and(|m| m.decorative) {
             continue;
         }
-        let from = if let Some(m) = meta {
-            raw_from.max(body_text.x.saturating_add(m.content_left))
+        let content_origin =
+            meta.map_or(body_text.x, |m| body_text.x.saturating_add(m.content_left));
+        let from = if meta.is_some() {
+            raw_from.max(content_origin)
         } else {
             raw_from
         };
         if from > to {
             continue;
         }
+        let from_rel = from.saturating_sub(content_origin);
         let mut line = String::new();
         for (x, w, sym) in snapshot.row_cells(y) {
             if x + w > from && x <= to {
@@ -219,17 +224,21 @@ pub fn extract_selection(
             && prev_emitted_y == Some(y.saturating_sub(1))
             && let Some(last) = lines.last_mut()
         {
-            // 英文按空格软折行时行尾空格已被 trim_end 剥离；若相邻两端均为拉丁/数字词字符则补回单个空格
-            if needs_space_between_soft_wrap(last, &trimmed) {
-                last.push(' ');
+            // 3. 依据折行期精确记录的源空白无损还原软折行边界（禁止按字符启发式猜测空格）
+            if (!trimmed.is_empty() || y < ey)
+                && let Some(pm) = prev_meta
+            {
+                append_soft_wrap_ws(last, pm, prev_from_rel);
             }
             last.push_str(&trimmed);
         } else {
             lines.push(trimmed);
         }
         prev_emitted_y = Some(y);
+        prev_meta = meta;
+        prev_from_rel = from_rel;
     }
-    // 3. 去掉首尾全空行（保留中间有意义的空行）
+    // 4. 去掉首尾全空行（保留中间有意义的空行）
     while lines.first().is_some_and(String::is_empty) {
         lines.remove(0);
     }
@@ -260,7 +269,7 @@ pub fn apply_selection_highlight(
     let max_y = full.bottom().saturating_sub(1);
     for y in sy.max(full.y)..=ey.min(max_y) {
         let meta = if in_body {
-            row_copy_meta.get(&y).copied()
+            row_copy_meta.get(&y)
         } else {
             None
         };
@@ -290,22 +299,30 @@ pub fn apply_selection_highlight(
     }
 }
 
-fn needs_space_between_soft_wrap(prev: &str, next: &str) -> bool {
-    let Some(a) = prev.chars().last() else {
-        return false;
-    };
-    let Some(b) = next.chars().next() else {
-        return false;
-    };
-    if a.is_whitespace() || b.is_whitespace() {
-        return false;
+/// 【划词复制】【软折行空白还原】按上一视觉行记录的精确行尾空白与起选列偏移，无损补回被 `trim_end()` 剥离的源空白。
+///
+/// 参数:
+/// - `dst`: 待追加文本的上一逻辑行缓冲区
+/// - `prev_meta`: 上一视觉行的复制元信息
+/// - `prev_from_rel`: 上一视觉行相对其内容起点 `content_left` 的起选列偏移
+fn append_soft_wrap_ws(dst: &mut String, prev_meta: &RowCopyMeta, prev_from_rel: u16) {
+    let ws = prev_meta.wrap_trailing_ws.as_str();
+    if ws.is_empty() {
+        return;
     }
-    // 路径分隔符或连字符断行不应插空格
-    if matches!(a, '/' | '\\' | '-' | '_' | '(' | '[' | '{' | '"' | '\'') {
-        return false;
+    // 1. 起选点落在行尾空白之前（含常规整行选择或行中拖选），全量还原该行尾空白
+    if prev_from_rel <= prev_meta.wrap_core_width {
+        dst.push_str(ws);
+        return;
     }
-    a.is_ascii()
-        && b.is_ascii()
-        && (a.is_ascii_alphanumeric() || matches!(a, ',' | ';' | ':' | '.' | '!' | '?' | ')' | ']'))
-        && (b.is_ascii_alphanumeric() || matches!(b, '(' | '[' | '{' | '"' | '\'' | '`'))
+    // 2. 起选点落在行尾空白内部时，仅补入起选列之后的剩余空白；落在右侧留白外时自动忽略
+    let skip_cols = usize::from(prev_from_rel.saturating_sub(prev_meta.wrap_core_width));
+    let mut skipped = 0usize;
+    for ch in ws.chars() {
+        if skipped >= skip_cols {
+            dst.push(ch);
+        } else {
+            skipped = skipped.saturating_add(ch.width().unwrap_or(1));
+        }
+    }
 }

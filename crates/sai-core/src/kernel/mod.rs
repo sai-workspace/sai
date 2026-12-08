@@ -23,6 +23,8 @@ pub mod session;
 pub mod tools;
 
 #[cfg(test)]
+mod tests_audit_fixes;
+#[cfg(test)]
 mod tests_builtin_skills;
 #[cfg(test)]
 mod tests_code_mode;
@@ -191,9 +193,14 @@ impl BuiltinBackend {
         llm: Arc<dyn LlmClient>,
         event_tx: mpsc::UnboundedSender<AcpEvent>,
     ) -> Self {
-        // 离线模拟测试未显式指定配置文件或 Jev 策略时隔离宿主 ~/.config/sai/models.json，避免误触发线上 Jev 审批/路由
-        if launch.models_path.is_none() && launch.jev.is_none() {
-            launch.jev = Some(jev::JevConfig::default());
+        // 离线模拟测试未显式指定配置文件时隔离宿主 ~/.config/sai/models.json，避免误触发线上 Jev 或全局 CodeModeOnly
+        if launch.models_path.is_none() {
+            if launch.jev.is_none() {
+                launch.jev = Some(jev::JevConfig::default());
+            }
+            if launch.tool_policy.is_none() {
+                launch.tool_policy = Some(tools::exposure::ToolPolicyConfig::default());
+            }
         }
         Self::spawn_with_clients(cwd, extra_env, launch, llm, None, event_tx)
     }

@@ -229,6 +229,14 @@ pub(super) fn apply_runtime_reload_option(
             session.pending_disk_context_refresh = true;
             true
         }
+        "__reload_tools__" => {
+            // 4. `/codemode` 更新 `models.json -> tools` 后原地热同步工具模式并重建路由器
+            let _ = runtime.config.reload_from_disk(false);
+            session.tool_policy = runtime.tool_policy();
+            session.rebuild_tool_router(&runtime.tools);
+            session.pending_disk_context_refresh = true;
+            true
+        }
         _ => false,
     }
 }

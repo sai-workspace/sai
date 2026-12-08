@@ -303,6 +303,14 @@ impl ManagedWorker {
                         status: None,
                     });
                 }
+                EntryKind::GoalTurn { round, .. } => {
+                    recent_lines.push(WorkerTranscriptLine {
+                        kind: "notice".into(),
+                        title: format!("目标 · 第 {round} 轮"),
+                        text: truncate_preview(&entry.text, 240),
+                        status: None,
+                    });
+                }
             }
         }
         WorkerDetailSnapshot {

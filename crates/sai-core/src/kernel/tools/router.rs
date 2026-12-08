@@ -245,7 +245,7 @@ impl ToolRouter {
 
             let exec_desc = build_exec_tool_description(
                 &code_mode_entries_for_desc,
-                policy.default_exec_yield_time_ms,
+                policy.effective_exec_yield_time_ms(),
                 mode == ToolMode::CodeModeOnly,
                 include_tool_search,
                 include_request_capability,
@@ -302,7 +302,7 @@ impl ToolRouter {
             deferred_bm25_docs,
             code_mode_catalog,
             code_mode_by_js_name,
-            default_exec_yield_time_ms: policy.default_exec_yield_time_ms,
+            default_exec_yield_time_ms: policy.effective_exec_yield_time_ms(),
         }
     }
 

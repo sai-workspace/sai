@@ -1,7 +1,7 @@
 //! 【代理提问】【零截断折行布局】将提问标题、说明、单选/多选项（含选项说明）与自由输入按列宽完整折行，
 //! 避免单行裁切丢失信息，并输出精确的选项行范围与视口滚动计算。
 
-use ratatui::style::Style;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -12,6 +12,8 @@ use crate::linebreak;
 use crate::sanitize;
 use crate::theme;
 use crate::transcript::is_generic_elicitation_message;
+
+use super::elicitation_multi::append_multi_select_body;
 
 /// 单个可点击选项在折行内容区中所占的视觉行区间 `[line_start, line_end)`。
 #[derive(Debug, Clone, Copy)]
@@ -102,24 +104,21 @@ pub(super) fn build_body(
         push_wrapped_paragraphs(&mut lines, &field.description, max_w, theme::dim());
     }
 
-    // 4. 选项与自由输入区：每个选项（含说明）完整折行，并记录多行命中热区
+    // 4. 按题型分发渲染：单选使用圆形单选标（◉/○），多选交由独立模块渲染几何复选框（▣/□）
     match &field.kind {
         ElicitationFieldKind::SingleSelect(opts) => {
             cursor_is_first_opt = !ans.editing_text && ans.cursor_opt == 0;
             for (idx, opt) in opts.iter().enumerate() {
                 let is_cur = !ans.editing_text && ans.cursor_opt == idx;
                 let is_picked = ans.selected_idx == Some(idx);
-                let mark = if is_picked { "●" } else { "○" };
-                let prefix = format!(" {mark} [{}] ", idx + 1);
-                let span = push_wrapped_option(
+                let span = push_radio_option(
                     &mut lines,
-                    &prefix,
+                    idx,
                     &opt.label,
                     &opt.description,
                     is_cur,
                     is_picked,
                     max_w,
-                    idx,
                 );
                 if is_cur {
                     focus_start = span.line_start;
@@ -149,50 +148,12 @@ pub(super) fn build_body(
                 options.push(span);
             }
         }
-        ElicitationFieldKind::MultiSelect { options: opts, .. } => {
-            cursor_is_first_opt = !ans.editing_text && ans.cursor_opt == 0;
-            for (idx, opt) in opts.iter().enumerate() {
-                let is_cur = !ans.editing_text && ans.cursor_opt == idx;
-                let is_on = ans.checked.get(idx).copied().unwrap_or(false);
-                let mark = if is_on { "[x]" } else { "[ ]" };
-                let prefix = format!(" {mark} [{}] ", idx + 1);
-                let span = push_wrapped_option(
-                    &mut lines,
-                    &prefix,
-                    &opt.label,
-                    &opt.description,
-                    is_cur,
-                    is_on,
-                    max_w,
-                    idx,
-                );
-                if is_cur {
-                    focus_start = span.line_start;
-                    focus_end = span.line_end;
-                }
-                options.push(span);
-            }
-            if field.other_key.is_some() {
-                let is_cur = ans.editing_text || ans.cursor_opt == opts.len();
-                let (span, cpos) = push_wrapped_write_in(
-                    &mut lines,
-                    &ans.text,
-                    is_cur,
-                    ans.editing_text,
-                    max_w,
-                    opts.len(),
-                    lang,
-                );
-                if is_cur {
-                    focus_start = span.line_start;
-                    focus_end = span.line_end;
-                    cursor_is_first_opt = opts.is_empty();
-                }
-                if cpos.is_some() {
-                    cursor_pos = cpos;
-                }
-                options.push(span);
-            }
+        ElicitationFieldKind::MultiSelect { .. } => {
+            let mf = append_multi_select_body(&mut lines, &mut options, state, active, max_w, lang);
+            focus_start = mf.focus_start;
+            focus_end = mf.focus_end;
+            cursor_pos = mf.cursor_pos;
+            cursor_is_first_opt = mf.cursor_is_first_opt;
         }
         ElicitationFieldKind::Boolean { .. } => {
             cursor_is_first_opt = ans.cursor_opt == 0;
@@ -204,18 +165,7 @@ pub(super) fn build_body(
             for (idx, label) in labels.iter().enumerate() {
                 let is_cur = ans.cursor_opt == idx;
                 let is_picked = (idx == 0) == ans.bool_val;
-                let mark = if is_picked { "●" } else { "○" };
-                let prefix = format!(" {mark} [{}] ", idx + 1);
-                let span = push_wrapped_option(
-                    &mut lines,
-                    &prefix,
-                    label,
-                    "",
-                    is_cur,
-                    is_picked,
-                    max_w,
-                    idx,
-                );
+                let span = push_radio_option(&mut lines, idx, label, "", is_cur, is_picked, max_w);
                 if is_cur {
                     focus_start = span.line_start;
                     focus_end = span.line_end;
@@ -309,7 +259,7 @@ fn push_wrapped_paragraphs(
 }
 
 /// 渲染带固定前缀的完整折行段落（续行自动按前缀列宽悬挂缩进）。
-fn push_prefixed_wrapped(
+pub(super) fn push_prefixed_wrapped(
     lines: &mut Vec<Line<'static>>,
     prefix: &str,
     prefix_style: Style,
@@ -347,21 +297,35 @@ fn push_prefixed_wrapped(
     }
 }
 
-/// 渲染单个选项及其完整说明：单行放得下则紧凑同行展示，放不下则自动多行悬挂折行，绝不丢字。
-#[allow(clippy::too_many_arguments)]
-fn push_wrapped_option(
+/// 渲染单个单选/布尔选项及其完整说明（圆形 `◉` / `○` + 无括号序号 `1.`，单行放不下时悬挂折行）。
+///
+/// 参数:
+/// - `lines`: 目标渲染行缓冲
+/// - `opt_idx`: 选项序号（0-based）
+/// - `label`: 选项主标题
+/// - `description`: 可选补充说明
+/// - `is_cur`: 是否处于当前键盘/鼠标焦点
+/// - `is_picked`: 是否已被选中
+/// - `max_w`: 内容区可用列宽
+///
+/// 返回:
+/// - 该选项在内容区占据的视觉行区间
+fn push_radio_option(
     lines: &mut Vec<Line<'static>>,
-    prefix: &str,
+    opt_idx: usize,
     label: &str,
     description: &str,
     is_cur: bool,
     is_picked: bool,
     max_w: usize,
-    opt_idx: usize,
 ) -> OptionSpan {
     let line_start = lines.len();
     let clean_label = sanitize::sanitize_multiline(label.trim(), 4);
     let clean_desc = sanitize::sanitize_multiline(description.trim(), 4);
+    let gutter = if is_cur { "▸ " } else { "  " };
+    let glyph = if is_picked { "◉ " } else { "○ " };
+    let num = format!("{}. ", opt_idx + 1);
+    let prefix = format!("{gutter}{glyph}{num}");
     let prefix_w = prefix.width();
     let body_w = max_w.saturating_sub(prefix_w).max(4);
     let indent = " ".repeat(prefix_w);
@@ -390,12 +354,7 @@ fn push_wrapped_option(
                 theme::picked_bar(),
             ));
         } else {
-            let st = if is_picked {
-                theme::good()
-            } else {
-                theme::text()
-            };
-            let mut spans = vec![Span::styled(format!("{prefix}{clean_label}"), st)];
+            let mut spans = build_unfocused_radio_spans(gutter, glyph, &num, &clean_label, is_picked);
             if !clean_desc.is_empty() {
                 spans.push(Span::styled(format!(" — {clean_desc}"), theme::dim()));
             }
@@ -427,16 +386,20 @@ fn push_wrapped_option(
     for raw in clean_label.split('\n') {
         let cells: Vec<&str> = raw.graphemes(true).collect();
         for range in linebreak::lines(&cells, body_w) {
-            let lead = if first { prefix } else { indent.as_str() };
-            let text_line = format!("{lead}{}", cells[range].concat());
+            let chunk = cells[range].concat();
             if is_cur {
+                let lead = if first { prefix.as_str() } else { indent.as_str() };
+                let text_line = format!("{lead}{chunk}");
                 let pad = max_w.saturating_sub(text_line.width());
                 lines.push(Line::styled(
                     format!("{text_line}{}", " ".repeat(pad)),
                     label_style,
                 ));
+            } else if first {
+                let spans = build_unfocused_radio_spans(gutter, glyph, &num, &chunk, is_picked);
+                lines.push(Line::from(spans));
             } else {
-                lines.push(Line::styled(text_line, label_style));
+                lines.push(Line::styled(format!("{indent}{chunk}"), label_style));
             }
             first = false;
         }
@@ -467,8 +430,33 @@ fn push_wrapped_option(
     }
 }
 
+/// 组装未聚焦单选行的分色文本片段（圆形单选标 + 淡化序号 + 选项正文）。
+fn build_unfocused_radio_spans(
+    gutter: &'static str,
+    glyph: &'static str,
+    num: &str,
+    text: &str,
+    is_picked: bool,
+) -> Vec<Span<'static>> {
+    let (glyph_st, num_st, text_st) = if is_picked {
+        (
+            theme::good().add_modifier(Modifier::BOLD),
+            theme::dim(),
+            theme::good(),
+        )
+    } else {
+        (theme::faint(), theme::faint(), theme::text())
+    };
+    vec![
+        Span::raw(gutter),
+        Span::styled(glyph, glyph_st),
+        Span::styled(num.to_string(), num_st),
+        Span::styled(text.to_string(), text_st),
+    ]
+}
+
 /// 渲染单选/多选附带的「自定义」自由输入行（长内容自动折行，不截断已输入文本）。
-fn push_wrapped_write_in(
+pub(super) fn push_wrapped_write_in(
     lines: &mut Vec<Line<'static>>,
     text: &str,
     highlighted: bool,
@@ -478,7 +466,9 @@ fn push_wrapped_write_in(
     lang: crate::i18n::UiLang,
 ) -> (OptionSpan, Option<(u16, usize)>) {
     let line_start = lines.len();
-    let prefix = crate::i18n::t(lang, " 自定义: ", " Custom: ");
+    let gutter = if highlighted || editing { "▸ " } else { "  " };
+    let label = crate::i18n::t(lang, "自定义: ", "Custom: ");
+    let prefix = format!("{gutter}{label}");
     let prefix_w = prefix.width();
     let body_w = max_w.saturating_sub(prefix_w + 1).max(4);
     let indent = " ".repeat(prefix_w);
@@ -521,7 +511,7 @@ fn push_wrapped_write_in(
         let chunk = cells[range].concat();
         last_col = prefix_w + chunk.width();
         if highlighted && !editing {
-            let lead = if idx == 0 { prefix } else { indent.as_str() };
+            let lead = if idx == 0 { prefix.as_str() } else { indent.as_str() };
             let full = format!("{lead}{chunk}");
             let pad = max_w.saturating_sub(full.width());
             lines.push(Line::styled(
@@ -531,7 +521,7 @@ fn push_wrapped_write_in(
         } else if idx == 0 {
             lines.push(Line::from(vec![
                 Span::styled(
-                    prefix,
+                    prefix.clone(),
                     if editing {
                         theme::accent_bold()
                     } else {

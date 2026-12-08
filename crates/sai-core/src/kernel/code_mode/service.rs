@@ -28,6 +28,7 @@ pub trait NestedToolDispatcher: Send + Sync {
         &'a self,
         tool_name: String,
         arguments: Value,
+        cell_cancel: watch::Receiver<bool>,
     ) -> BoxFuture<'a, Result<Value, String>>;
 }
 
@@ -44,6 +45,8 @@ struct CellState {
 struct LiveCell {
     cell_id: String,
     interrupt: Arc<AtomicBool>,
+    /// 单 Cell 取消广播通道：触发 `terminate: true`、回合取消或会话关闭时同步中止所有在途嵌套工具
+    cancel_tx: watch::Sender<bool>,
     state: AsyncMutex<CellState>,
     notify: Arc<Notify>,
 }
@@ -103,11 +106,13 @@ impl CodeModeService {
         let (event_tx, mut event_rx) = tokio_mpsc::unbounded_channel::<WorkerEvent>();
         let (reply_tx, reply_rx) = std_mpsc::channel::<HostToolReply>();
         let interrupt = Arc::new(AtomicBool::new(false));
+        let (cell_cancel_tx, cell_cancel_rx) = watch::channel(*cancel.borrow());
         let notify = Arc::new(Notify::new());
 
         let live = Arc::new(LiveCell {
             cell_id: cell_id.clone(),
             interrupt: Arc::clone(&interrupt),
+            cancel_tx: cell_cancel_tx,
             state: AsyncMutex::new(CellState {
                 buffered: Vec::new(),
                 yield_requested: false,
@@ -160,8 +165,9 @@ impl CodeModeService {
                     } => {
                         let disp = Arc::clone(&dispatcher);
                         let tx = reply_tx.clone();
+                        let nested_cancel = cell_cancel_rx.clone();
                         tokio::spawn(async move {
-                            let reply = match disp.dispatch(tool_name, arguments).await {
+                            let reply = match disp.dispatch(tool_name, arguments, nested_cancel).await {
                                 Ok(val) => HostToolReply {
                                     id,
                                     ok: true,
@@ -240,6 +246,7 @@ impl CodeModeService {
         if terminate {
             let started = Instant::now();
             live.interrupt.store(true, Ordering::SeqCst);
+            let _ = live.cancel_tx.send(true);
             let items = {
                 let mut st = live.state.lock().await;
                 st.terminated = true;
@@ -263,6 +270,7 @@ impl CodeModeService {
         let cells: Vec<Arc<LiveCell>> = self.inner.cells.lock().await.drain().map(|(_, c)| c).collect();
         for cell in cells {
             cell.interrupt.store(true, Ordering::SeqCst);
+            let _ = cell.cancel_tx.send(true);
             cell.state.lock().await.terminated = true;
             cell.notify.notify_waiters();
         }
@@ -280,6 +288,11 @@ impl CodeModeService {
         let deadline = tokio::time::Instant::now() + Duration::from_millis(yield_time_ms.clamp(50, 600_000));
 
         loop {
+            // 1. 必须在加锁检查状态前注册并启用 Notify 等待者，避免监督任务在放锁与 select 之间发送通知导致丢唤醒悬挂
+            let notified = live.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+
             {
                 let mut st = live.state.lock().await;
                 if let Some(err_opt) = st.finished.clone() {
@@ -315,6 +328,7 @@ impl CodeModeService {
 
             if *cancel.borrow() {
                 live.interrupt.store(true, Ordering::SeqCst);
+                let _ = live.cancel_tx.send(true);
                 let items = {
                     let mut st = live.state.lock().await;
                     st.terminated = true;
@@ -328,7 +342,6 @@ impl CodeModeService {
                 };
             }
 
-            let notified = live.notify.notified();
             let sleep = tokio::time::sleep_until(deadline);
             let steer_fut = async {
                 match user_steer.as_mut() {
@@ -339,7 +352,7 @@ impl CodeModeService {
 
             tokio::select! {
                 biased;
-                _ = notified => {}
+                _ = &mut notified => {}
                 res = cancel.changed() => {
                     if res.is_ok() && *cancel.borrow() {
                         continue;

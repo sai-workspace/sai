@@ -201,6 +201,7 @@ impl App {
                 }
                 let stop_for_worker = stop_reason.clone();
                 self.handle_prompt_finished(prompt_id, stop_reason, usage);
+                self.request_git_changes_refresh(false);
                 if self.active_backend_id == 0
                     && !self.busy
                     && self.active_worker.is_some()
@@ -478,6 +479,13 @@ impl App {
                 }
                 if !is_terminal {
                     self.mark_async_turn_activity();
+                } else {
+                    if !self.busy && self.async_turn_last_event.is_some() {
+                        // 工具刚返回终态时刷新异步计时并清除旧 usage 标记，防止等待模型下一轮 TTFT 时过早收尾
+                        self.async_turn_last_event = Some(std::time::Instant::now());
+                        self.async_turn_saw_usage = false;
+                    }
+                    self.request_git_changes_refresh(false);
                 }
                 let entry_id = self.transcript.upsert_tool(
                     call_id.clone(),
@@ -549,10 +557,34 @@ impl App {
                 }
                 if self.async_turn_last_event.is_some() {
                     self.async_turn_saw_usage = true;
+                    self.async_turn_last_event = Some(std::time::Instant::now());
                 }
             }
             SessionUpdate::GoalUpdated(goal) => {
                 self.current_goal = goal.map(super::GoalViewState::new);
+            }
+            SessionUpdate::GoalTurnStarted {
+                round,
+                objective,
+                tokens_used,
+                token_budget,
+                time_used_seconds,
+            } => {
+                // 1. 实时连续推进时若上一轮异步回合尚未到达静默结算窗口，立即封口上一轮，避免相邻两轮混并
+                if !self.connecting && !self.busy && self.async_turn_last_event.is_some() {
+                    self.finish_async_turn();
+                }
+                self.transcript.push_goal_turn(
+                    round,
+                    objective,
+                    tokens_used,
+                    token_budget,
+                    time_used_seconds,
+                );
+                // 2. 立即点亮本轮活动计时与状态行，在首字返回前即给出明确的推进反馈
+                if !self.connecting {
+                    self.mark_async_turn_activity();
+                }
             }
         }
     }

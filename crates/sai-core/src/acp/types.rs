@@ -360,6 +360,19 @@ pub enum SessionUpdate {
     },
     /// 会话级长程目标（Goal）最新状态快照（`None` 表示已清空）
     GoalUpdated(Option<ThreadGoal>),
+    /// 长程目标（Goal）新一轮自动续跑回合开始标记（实时续跑与历史回放均按轮次发出）
+    GoalTurnStarted {
+        /// 当前目标的 1-based 自动续跑轮次号
+        round: u32,
+        /// 当前目标正文（前端按可用宽度紧凑截断）
+        objective: String,
+        /// 本轮开始前该目标累计已消耗 Token 数
+        tokens_used: u64,
+        /// 可选的 Token 预算上限
+        token_budget: Option<u64>,
+        /// 本轮开始前该目标累计已推进时长（秒）
+        time_used_seconds: u64,
+    },
 }
 
 #[derive(Debug, Clone)]

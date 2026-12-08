@@ -16,7 +16,7 @@ use crate::background::BackgroundTask;
 use crate::completion::CompletionMenu;
 use crate::input::InputEditor;
 use crate::term_image::ImagePlacement;
-use crate::transcript::{FoldSection, Transcript};
+use crate::transcript::{FileChangeSummary, FoldSection, Transcript};
 
 use super::footer_hits::{FooterChip, FooterHits};
 use super::home::HomeHits;
@@ -51,7 +51,7 @@ pub enum HoverTarget {
     },
     SidebarSession(String),
     SidebarChangesHeader,
-    SidebarChangeFile(u64),
+    SidebarChangeFile(usize),
     SidebarChangesMore,
     SidebarGoal,
     SidebarContext,
@@ -161,6 +161,7 @@ pub struct ViewState<'a> {
     pub model_label: &'a str,
     pub effort_label: &'a str,
     pub mode_label: &'a str,
+    pub code_mode_badge: Option<&'a str>,
     pub tier: Option<&'a str>,
     pub busy: bool,
     pub connecting: bool,
@@ -168,6 +169,7 @@ pub struct ViewState<'a> {
     pub scroll_target_entry: Option<u64>,
     pub sidebar_scroll: usize,
     pub sidebar_changes: SidebarChangesState,
+    pub sidebar_changes_items: &'a [FileChangeSummary],
     pub auto_follow: bool,
     pub show_sidebar: bool,
     pub todo_bar_expanded: bool,

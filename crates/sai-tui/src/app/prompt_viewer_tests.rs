@@ -150,6 +150,7 @@ async fn kernel_inspect_system_prompt_is_non_mutating_before_turn_one_and_frozen
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
     let launch = BuiltinLaunchConfig {
         ephemeral: true,
+        models_path: Some(std::env::temp_dir().join("sai-prompt-viewer-isolated-models.json")),
         ..BuiltinLaunchConfig::default()
     };
     let handle = tokio::spawn(run_builtin_kernel(

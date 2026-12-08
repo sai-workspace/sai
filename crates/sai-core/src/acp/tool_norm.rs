@@ -191,7 +191,7 @@ pub fn is_placeholder_name(raw: &str) -> bool {
 pub fn is_non_shell_tool(name: &str, kind: &str) -> bool {
     if matches!(
         kind,
-        "mcp" | "subagent" | "question" | "skill" | "jev_route" | "jev_audit"
+        "mcp" | "subagent" | "question" | "skill" | "jev_route" | "jev_audit" | "code_mode"
     ) {
         return true;
     }
@@ -354,6 +354,20 @@ fn normalize_name_and_kind(
         return (clean, "mcp".to_string());
     }
 
+    // 2.5 优先识别 Code Mode 沙箱编排工具（`exec` 含 `code` 入参，或 `wait` 含 `cell_id` 入参，避免与 Shell 命令混淆）
+    if name.eq_ignore_ascii_case("exec")
+        && (incoming_kind == "code_mode"
+            || raw_input.and_then(|v| v.get("code")).and_then(Value::as_str).is_some())
+    {
+        return ("exec".to_string(), "code_mode".to_string());
+    }
+    if name.eq_ignore_ascii_case("wait")
+        && (incoming_kind == "code_mode"
+            || raw_input.and_then(|v| v.get("cell_id")).and_then(Value::as_str).is_some())
+    {
+        return ("wait".to_string(), "code_mode".to_string());
+    }
+
     // 3. 映射 Claude / Codex / agy 已知工具名称到规范名称与语义类别
     if !is_placeholder_name(&name)
         && let Some((canon, mapped_kind)) = map_known_tool_name(&name)
@@ -405,6 +419,7 @@ fn normalize_raw_kind(raw: &str) -> String {
         "skill" => "skill".into(),
         "jev_route" => "jev_route".into(),
         "jev_audit" => "jev_audit".into(),
+        "code_mode" | "codemode" => "code_mode".into(),
         "other" => "other".into(),
         custom if custom.starts_with('_') => "other".into(),
         _ => "other".into(),

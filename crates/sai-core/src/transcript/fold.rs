@@ -129,7 +129,7 @@ impl Transcript {
             .entries
             .iter()
             .rev()
-            .take_while(|e| !matches!(e.kind, super::EntryKind::User { .. }))
+            .take_while(|e| !e.kind.is_turn_start())
             .find(|e| {
                 matches!(e.kind, super::EntryKind::Assistant { .. }) && !e.text.trim().is_empty()
             })
@@ -139,17 +139,19 @@ impl Transcript {
         }
     }
 
-    /// 将历史会话恢复（`LoadSession`）载入的全部已完成回合标记为可折叠最终答复。
+    /// 将历史会话恢复（`LoadSession`）载入的全部已完成回合标记为可折叠最终答复（含以工具结尾的历史回合）。
     pub fn mark_loaded_turns_finished(&mut self) {
         let mut turn_start = 0usize;
         while turn_start < self.entries.len() {
             let mut turn_end = turn_start + 1;
             while turn_end < self.entries.len()
-                && !matches!(self.entries[turn_end].kind, super::EntryKind::User { .. })
+                && !self.entries[turn_end].kind.is_turn_start()
             {
                 turn_end += 1;
             }
-            if let Some(final_id) = self.entries[turn_start..turn_end]
+            let slice = &self.entries[turn_start..turn_end];
+            // 1. 标记该历史回合的最后一条非空助手正文为已完成
+            if let Some(final_id) = slice
                 .iter()
                 .rev()
                 .find(|e| {
@@ -159,6 +161,12 @@ impl Transcript {
                 .map(|e| e.id)
             {
                 self.completed_turns.insert(final_id);
+            }
+            // 2. 若历史回合末尾停留在工具/思考/空结束行，同步登记末尾条目 ID，确保 Code Mode 工具结尾回合同样可收起
+            if let Some(tail) = slice.last()
+                && !tail.kind.is_turn_start()
+            {
+                self.completed_turns.insert(tail.id);
             }
             turn_start = turn_end;
         }

@@ -418,3 +418,108 @@ fn session_resume_replay_folds_completed_turns_and_sidebar_jump_expands_hidden_e
         "auto-expanded turn must show plan detail and semantic collapse controls:\n{expanded}"
     );
 }
+
+#[test]
+fn async_goal_code_mode_turn_does_not_split_after_slow_exec_and_folds_all_nested_tools() {
+    use std::time::{Duration, Instant};
+
+    theme::init(ThemePreset::MiyuLavender, true);
+    let mut app = App::new(None, "/tmp/sai-cm-goal".into(), None, true, false);
+    app.connecting = false;
+    app.transcript.session_id = Some("sess-cm-1".into());
+    app.auto_follow = false;
+    app.scroll = 0;
+
+    // 1. 用户下发 /goal 指令并结束首轮指令回执，随后进入无 PromptFinished 的异步自动续跑
+    app.transcript
+        .push_user("/goal 审计 Code Mode 工具".into(), Vec::new());
+    app.transcript.append_assistant("已启动长程目标。");
+    app.transcript.finish_turn("Gemini 4", "end_turn", None);
+
+    // 2. 异步续跑触发 Code Mode exec + 嵌套 bash/read，模拟 exec 耗时 4 秒返回终态
+    app.handle_acp_event(AcpEvent::Update {
+        session_id: "sess-cm-1".into(),
+        update: SessionUpdate::AgentThoughtChunk("准备通过 Code Mode 批量执行审计脚本".into()),
+    });
+    app.handle_acp_event(AcpEvent::Update {
+        session_id: "sess-cm-1".into(),
+        update: SessionUpdate::ToolCall {
+            call_id: "cm_1".into(),
+            name: "exec".into(),
+            title: "exec: const r = await tools.bash(...)".into(),
+            kind: "code_mode".into(),
+            status: "in_progress".into(),
+            raw_input: Some(serde_json::json!({ "code": "const r = await tools.bash({ command: \"echo ok\" });" })),
+            output: None,
+            diffs: Vec::new(),
+            images: Vec::new(),
+        },
+    });
+    app.handle_acp_event(AcpEvent::Update {
+        session_id: "sess-cm-1".into(),
+        update: SessionUpdate::ToolCall {
+            call_id: "cm_1__cm_1".into(),
+            name: "bash".into(),
+            title: "echo ok".into(),
+            kind: "execute".into(),
+            status: "completed".into(),
+            raw_input: Some(serde_json::json!({ "command": "echo ok" })),
+            output: Some("ok".into()),
+            diffs: Vec::new(),
+            images: Vec::new(),
+        },
+    });
+    // 模拟 exec 已运行 4s 后返回终态，紧接着模型思考首字等待 3s（必须不能中途切出空 done_line）
+    app.async_turn_last_event = Some(Instant::now() - Duration::from_secs(4));
+    app.handle_acp_event(AcpEvent::Update {
+        session_id: "sess-cm-1".into(),
+        update: SessionUpdate::ToolCallUpdate {
+            call_id: "cm_1".into(),
+            name: None,
+            title: None,
+            kind: None,
+            status: Some("completed".into()),
+            raw_input: None,
+            output: Some("ok".into()),
+            diffs: Vec::new(),
+            images: Vec::new(),
+        },
+    });
+    app.async_turn_last_event = Some(Instant::now() - Duration::from_secs(3));
+    assert!(
+        !app.tick_timers(),
+        "post-tool LLM TTFT gap (3s) must not prematurely close async Code Mode turn"
+    );
+
+    // 3. 模型输出最终结论与 Usage，静默 600ms 后自动收尾并整段折叠 Code Mode exec 与嵌套工具
+    app.handle_acp_event(AcpEvent::Update {
+        session_id: "sess-cm-1".into(),
+        update: SessionUpdate::AgentMessageChunk("审计完成：所有 Code Mode 检查均通过。".into()),
+    });
+    app.handle_acp_event(AcpEvent::Update {
+        session_id: "sess-cm-1".into(),
+        update: SessionUpdate::Usage {
+            used: 18_000,
+            size: 1_000_000,
+        },
+    });
+    app.async_turn_last_event = Some(Instant::now() - Duration::from_millis(600));
+    assert!(app.tick_timers(), "async Code Mode turn should settle after Usage + 500ms");
+
+    let anchor_id = app.transcript.entries.last().unwrap().id;
+    assert!(
+        app.transcript.is_turn_fold_collapsed(anchor_id),
+        "Code Mode exec and nested tools must collapse into turn fold once final reply settles"
+    );
+    let view = render_text(&mut app, 120, 36);
+    assert!(
+        view.contains("已折叠过程")
+            && view.contains("2 次工具")
+            && view.contains("审计完成：所有 Code Mode 检查均通过。"),
+        "collapsed view should summarize both Code Mode exec and nested tool:\n{view}"
+    );
+    assert!(
+        !view.contains("echo ok"),
+        "nested tool inside Code Mode should be hidden when collapsed:\n{view}"
+    );
+}

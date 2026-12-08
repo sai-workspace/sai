@@ -344,6 +344,7 @@ impl NestedToolDispatcher for CellNestedDispatcher {
         &'a self,
         tool_name: String,
         arguments: Value,
+        cell_cancel: watch::Receiver<bool>,
     ) -> BoxFuture<'a, Result<Value, String>> {
         Box::pin(async move {
             // 1. 解析合法的 Code Mode 嵌套工具，禁止调用 DirectModelOnly / Hidden 工具
@@ -386,7 +387,7 @@ impl NestedToolDispatcher for CellNestedDispatcher {
             };
 
             let title = tool.title_for_args(&normalized_args);
-            let kind = tool.risk().acp_kind();
+            let kind = tool.acp_kind();
             emit_tool_start(
                 &self.bridge.runtime.event_tx,
                 &self.bridge.session_id,
@@ -400,9 +401,9 @@ impl NestedToolDispatcher for CellNestedDispatcher {
             );
 
             // 3. 可变风险嵌套工具串行通过权限审批（含 Jev 审核与人工弹窗），只读工具直通不排队
-            if tool.risk().is_mutating() {
+            if tool.effective_risk(&normalized_args).is_mutating() {
                 let _approval_guard = self.bridge.approval_gate.lock().await;
-                if *self.bridge.cancel.borrow() {
+                if *cell_cancel.borrow() || *self.bridge.cancel.borrow() {
                     let out = ToolOutput::err_text("工具调用已取消");
                     emit_tool_finish(&self.bridge.runtime.event_tx, &self.bridge.session_id, &nested_call_id, &out);
                     return Err(out.display_output);
@@ -455,7 +456,7 @@ impl NestedToolDispatcher for CellNestedDispatcher {
                 self.bridge.history_handle.clone(),
                 Some(bridge_arc),
                 steer,
-                self.bridge.cancel.clone(),
+                cell_cancel,
             )
             .await;
 

@@ -143,7 +143,7 @@ pub const GATEWAY_TOOL_NAMES: &[&str] = &[
 ];
 
 /// 工具暴露与策略配置（持久化于 `models.json` 的可选 `tools` 字段中）。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ToolPolicyConfig {
     /// 顶层工具模式（`direct` / `code_mode` / `code_mode_only`）
@@ -176,11 +176,64 @@ pub struct ToolPolicyConfig {
     pub default_exec_yield_time_ms: u64,
 }
 
+impl Default for ToolPolicyConfig {
+    fn default() -> Self {
+        Self {
+            mode: ToolMode::Direct,
+            defer_non_core: false,
+            allow_tools: Vec::new(),
+            deny_tools: Vec::new(),
+            force_direct: Vec::new(),
+            force_deferred: Vec::new(),
+            default_exec_yield_time_ms: default_exec_yield_time_ms(),
+        }
+    }
+}
+
+/// Code Mode `exec` 默认单次 yield 等待时长（毫秒）。
+pub const DEFAULT_CODE_MODE_YIELD_MS: u64 = 10_000;
+/// Code Mode `exec` yield 时长最小合法值（毫秒）。
+pub const MIN_CODE_MODE_YIELD_MS: u64 = 500;
+/// Code Mode `exec` yield 时长最大合法值（毫秒）。
+pub const MAX_CODE_MODE_YIELD_MS: u64 = 300_000;
+
 fn default_exec_yield_time_ms() -> u64 {
-    10_000
+    DEFAULT_CODE_MODE_YIELD_MS
 }
 
 impl ToolPolicyConfig {
+    /// 返回生效的单次 `exec` yield 等待时长（0 回退默认 10000ms，并夹紧至安全上下限）。
+    pub const fn effective_exec_yield_time_ms(&self) -> u64 {
+        if self.default_exec_yield_time_ms == 0 {
+            DEFAULT_CODE_MODE_YIELD_MS
+        } else if self.default_exec_yield_time_ms < MIN_CODE_MODE_YIELD_MS {
+            MIN_CODE_MODE_YIELD_MS
+        } else if self.default_exec_yield_time_ms > MAX_CODE_MODE_YIELD_MS {
+            MAX_CODE_MODE_YIELD_MS
+        } else {
+            self.default_exec_yield_time_ms
+        }
+    }
+
+    /// 规范化字段值（修正为 0 的默认等待时长）。
+    pub fn normalized(&self) -> Self {
+        let mut out = self.clone();
+        if out.default_exec_yield_time_ms == 0 {
+            out.default_exec_yield_time_ms = DEFAULT_CODE_MODE_YIELD_MS;
+        }
+        out
+    }
+
+    /// 校验持久化前的配置合法性（确保 yield 等待时长落在 `[500, 300000]` 毫秒区间内）。
+    pub fn validate(&self) -> Result<(), String> {
+        let ms = self.default_exec_yield_time_ms;
+        if ms != 0 && !(MIN_CODE_MODE_YIELD_MS..=MAX_CODE_MODE_YIELD_MS).contains(&ms) {
+            return Err(format!(
+                "defaultExecYieldTimeMs 需在 {MIN_CODE_MODE_YIELD_MS}..={MAX_CODE_MODE_YIELD_MS} ms 范围内，当前为 {ms}"
+            ));
+        }
+        Ok(())
+    }
     /// 计算指定工具在当前策略与 Jev 路由开关下的最终 `ToolExposure`（默认未压缩且未启用 Goal）。
     ///
     /// 参数:

@@ -45,13 +45,26 @@ impl SidebarChangesState {
     }
 }
 
+/// 侧边栏单条改动文件命中目标。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SidebarChangeHit {
+    /// 屏幕 Y 坐标
+    pub row: u16,
+    /// 在当前改动列表中的展示索引（供悬停精准高亮）
+    pub index: usize,
+    /// 关联的会话内工具 Diff 条目 ID（无会话条目时为 `None`）
+    pub entry_id: Option<u64>,
+    /// 相对路径或原始文件路径（用于无 Diff 条目时一键复制）
+    pub path: String,
+}
+
 /// 侧边栏「改动」面板单帧可见屏幕命中热区。
 #[derive(Default, Debug, Clone)]
 pub struct SidebarChangesHits {
     /// 「改动」标题行所在屏幕行（点击切换收起/展开）
     pub header_row: Option<u16>,
-    /// 可见改动文件行列表：`(screen_y, latest_entry_id)`
-    pub file_rows: Vec<(u16, u64)>,
+    /// 可见改动文件行命中列表
+    pub file_rows: Vec<SidebarChangeHit>,
     /// 「+N 更多文件 / ▴ 收起列表」控制行所在屏幕行
     pub more_row: Option<u16>,
     /// 本帧实际生效的收起状态（供点击标题时准确翻转）
@@ -62,7 +75,7 @@ pub struct SidebarChangesHits {
 #[derive(Default)]
 pub(super) struct ChangesLineMarks {
     pub header_row: Option<usize>,
-    pub file_rows: Vec<(usize, u64)>,
+    pub file_rows: Vec<(usize, usize, Option<u64>, String)>,
     pub more_row: Option<usize>,
     pub effectively_collapsed: bool,
 }
@@ -91,7 +104,14 @@ impl ChangesLineMarks {
             file_rows: self
                 .file_rows
                 .into_iter()
-                .filter_map(|(r, eid)| project(r).map(|sy| (sy, eid)))
+                .filter_map(|(r, index, entry_id, path)| {
+                    project(r).map(|row| SidebarChangeHit {
+                        row,
+                        index,
+                        entry_id,
+                        path,
+                    })
+                })
                 .collect(),
             more_row: self.more_row.and_then(project),
             effectively_collapsed: self.effectively_collapsed,
@@ -117,7 +137,7 @@ pub(super) fn append_changes_section(
     inner_height: u16,
     hover_bg: Color,
 ) -> ChangesLineMarks {
-    let changes = data.transcript.file_changes();
+    let changes = data.changes_items;
     if changes.is_empty() {
         return ChangesLineMarks::default();
     }
@@ -182,11 +202,19 @@ pub(super) fn append_changes_section(
     };
     let content_room = usize::from(w.saturating_sub(2));
 
-    for (change, label) in changes.iter().zip(display_names.iter()).take(show_count) {
-        marks.file_rows.push((lines.len(), change.latest_entry_id));
+    for (idx, (change, label)) in changes
+        .iter()
+        .zip(display_names.iter())
+        .take(show_count)
+        .enumerate()
+    {
+        let entry_id = (change.latest_entry_id > 0).then_some(change.latest_entry_id);
+        marks
+            .file_rows
+            .push((lines.len(), idx, entry_id, change.path.clone()));
         let hovered = matches!(
             data.hover,
-            HoverTarget::SidebarChangeFile(eid) if *eid == change.latest_entry_id
+            HoverTarget::SidebarChangeFile(i) if *i == idx
         );
         let row_bg = if hovered {
             Style::new().bg(hover_bg)

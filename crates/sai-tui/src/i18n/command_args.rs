@@ -63,6 +63,7 @@ const KNOWN_COMMAND_ALIASES: &[&str] = &[
     "sysprompt",
     "prompt",
     "memories",
+    "code-mode",
     "img",
     "paste",
     "tool-labels",
@@ -268,6 +269,7 @@ const COPY_ARGS: &[SlashArgSpec] = &[SlashArgSpec::leaf(
 )];
 
 const CODEMODE_ARGS: &[SlashArgSpec] = &[
+    SlashArgSpec::leaf("ui", "打开 Code Mode 交互配置视图", "Open Code Mode config UI"),
     SlashArgSpec::leaf("status", "查看当前 Code Mode 与工具暴露状态", "Show Code Mode status"),
     SlashArgSpec::leaf("off", "切回直通模式 (Direct)", "Switch to Direct mode"),
     SlashArgSpec::leaf("on", "启用 Code Mode 与直通并存", "Enable mixed Code Mode"),
@@ -292,6 +294,7 @@ pub fn canonical_command_name(cmd_lower: &str) -> &str {
         "prompt" => "prompt-config",
         "sysprompt" => "system-prompt",
         "memories" => "memory",
+        "code-mode" => "codemode",
         "wx" => "wechat",
         "todo" | "tasks" => "todos",
         "thinking" => "thought",

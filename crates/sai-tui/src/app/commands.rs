@@ -132,6 +132,7 @@ impl App {
             "skills" => self.handle_skills_command(arg),
             "memory" | "memories" => self.handle_memory_command(arg),
             "jev" => self.handle_jev_command(arg),
+            "codemode" | "code-mode" => self.handle_codemode_command(arg),
             "mode" => {
                 self.handle_mode_command(arg);
                 true

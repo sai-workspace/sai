@@ -397,6 +397,10 @@ impl SessionSlot {
                 });
                 if !is_terminal {
                     self.mark_async_turn_activity();
+                } else if !self.busy && self.async_turn_last_event.is_some() {
+                    // 工具刚返回终态时刷新异步计时并清除旧 usage 标记，防止等待模型下一轮 TTFT 时过早收尾
+                    self.async_turn_last_event = Some(Instant::now());
+                    self.async_turn_saw_usage = false;
                 }
                 let entry_id = self.transcript.upsert_tool(
                     call_id.clone(),
@@ -456,10 +460,34 @@ impl SessionSlot {
                 }
                 if self.async_turn_last_event.is_some() {
                     self.async_turn_saw_usage = true;
+                    self.async_turn_last_event = Some(Instant::now());
                 }
             }
             SessionUpdate::GoalUpdated(goal) => {
                 self.current_goal = goal.map(super::GoalViewState::new);
+            }
+            SessionUpdate::GoalTurnStarted {
+                round,
+                objective,
+                tokens_used,
+                token_budget,
+                time_used_seconds,
+            } => {
+                if !self.connecting && !self.busy && self.async_turn_last_event.take().is_some() {
+                    self.async_turn_saw_usage = false;
+                    let label = self.turn_done_model_label();
+                    self.transcript.finish_turn(&label, "end_turn", None);
+                }
+                self.transcript.push_goal_turn(
+                    round,
+                    objective,
+                    tokens_used,
+                    token_budget,
+                    time_used_seconds,
+                );
+                if !self.connecting {
+                    self.mark_async_turn_activity();
+                }
             }
         }
     }
@@ -537,11 +565,8 @@ impl SessionSlot {
             && !self.busy
             && !self.background.has_foreground_tool()
         {
-            let idle_limit = if self.async_turn_saw_usage {
-                Duration::from_millis(500)
-            } else {
-                Duration::from_millis(1500)
-            };
+            let idle_limit =
+                async_turn_idle_limit(self.async_turn_saw_usage, &self.transcript.entries);
             if last_ev.elapsed() >= idle_limit {
                 self.async_turn_last_event = None;
                 self.async_turn_saw_usage = false;
@@ -561,14 +586,42 @@ impl SessionSlot {
             && !self.busy
             && !self.background.has_foreground_tool()
         {
-            let limit = if self.async_turn_saw_usage {
-                Duration::from_millis(500)
-            } else {
-                Duration::from_millis(1500)
-            };
+            let limit =
+                async_turn_idle_limit(self.async_turn_saw_usage, &self.transcript.entries);
             return Some(limit.saturating_sub(last_ev.elapsed()));
         }
         None
+    }
+}
+
+/// 根据是否已收到本步 `Usage` 及时间线尾部条目类型计算异步续答静默收尾阈值。
+///
+/// 参数:
+/// - `saw_usage`: 当前异步续答回合是否已收到最新一次模型 `Usage`
+/// - `entries`: 当前会话时间线条目切片
+///
+/// 返回:
+/// - 距离最后一次流式活动后判定回合已自然结束的等待时长
+pub(super) fn async_turn_idle_limit(
+    saw_usage: bool,
+    entries: &[crate::transcript::Entry],
+) -> Duration {
+    if saw_usage {
+        return Duration::from_millis(500);
+    }
+    // 1. 工具刚结束、尚在思考或刚启动新一轮 Goal 续跑且未收到新一轮 Usage，拉长兜底窗口防中途误切
+    let waiting_llm_after_tool = entries.last().is_some_and(|e| {
+        matches!(
+            e.kind,
+            crate::transcript::EntryKind::Tool { .. }
+                | crate::transcript::EntryKind::Thought { .. }
+                | crate::transcript::EntryKind::GoalTurn { .. }
+        )
+    });
+    if waiting_llm_after_tool {
+        Duration::from_secs(15)
+    } else {
+        Duration::from_millis(1500)
     }
 }
 
@@ -588,7 +641,7 @@ pub(super) fn last_turn_assistant_text(transcript: &Transcript) -> Option<String
                     return Some(text.to_string());
                 }
             }
-            EntryKind::User { .. } => break,
+            EntryKind::User { .. } | EntryKind::GoalTurn { .. } => break,
             _ => {}
         }
     }

@@ -144,7 +144,7 @@ impl TurnProcessStats {
                         stats.error_notices += 1;
                     }
                 }
-                EntryKind::User { .. } => {}
+                EntryKind::User { .. } | EntryKind::GoalTurn { .. } => {}
             }
         }
         stats
@@ -259,11 +259,7 @@ fn build_turn_fold_bar(
         links: Vec::new(),
         buttons: Vec::new(),
         action: RowAction::ToggleTurnFold,
-        copy_meta: RowCopyMeta {
-            content_left: 0,
-            decorative: true,
-            join_previous: false,
-        },
+        copy_meta: RowCopyMeta::decorative_line(0),
     });
 }
 
@@ -351,10 +347,6 @@ pub(super) fn build_expanded_turn_fold_footer(
         links: Vec::new(),
         buttons: Vec::new(),
         action: RowAction::ToggleTurnFold,
-        copy_meta: RowCopyMeta {
-            content_left: 0,
-            decorative: true,
-            join_previous: false,
-        },
+        copy_meta: RowCopyMeta::decorative_line(0),
     });
 }

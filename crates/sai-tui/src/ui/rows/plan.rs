@@ -117,7 +117,10 @@ pub(super) fn build_plan(
         let clean_content = crate::sanitize::sanitize_inline(&item.content);
         let cells: Vec<&str> = clean_content.graphemes(true).collect();
         let wrapped = linebreak::lines(&cells, inner_w);
+        let total_wraps = wrapped.len();
         for (wrap_idx, range) in wrapped.into_iter().enumerate() {
+            let (wrap_core_width, wrap_trailing_ws) =
+                linebreak::soft_wrap_tail(&cells[range.clone()], wrap_idx + 1 < total_wraps);
             let seg = cells[range].concat();
             let spans = if wrap_idx == 0 {
                 vec![
@@ -137,11 +140,12 @@ pub(super) fn build_plan(
                 links: Vec::new(),
                 buttons: Vec::new(),
                 action: RowAction::Toggle,
-                copy_meta: RowCopyMeta {
-                    content_left: 4,
-                    decorative: false,
-                    join_previous: wrap_idx > 0,
-                },
+                copy_meta: RowCopyMeta::wrapped(
+                    4,
+                    wrap_idx > 0,
+                    wrap_core_width,
+                    wrap_trailing_ws,
+                ),
             });
         }
     }

@@ -290,7 +290,7 @@ fn partition_tool_calls(
             };
 
         let title = tool.title_for_args(&exec_args);
-        let kind = tool.risk().acp_kind();
+        let kind = tool.acp_kind();
         emit_tool_start(
             &runtime.event_tx,
             session_id,

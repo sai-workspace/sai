@@ -354,11 +354,7 @@ pub(super) fn push_tool_image_rows(
                     links,
                     buttons,
                     action: RowAction::None,
-                    copy_meta: RowCopyMeta {
-                        content_left: col_offset,
-                        decorative: true,
-                        join_previous: false,
-                    },
+                    copy_meta: RowCopyMeta::decorative_line(col_offset),
                 });
             }
 
@@ -392,11 +388,7 @@ pub(super) fn push_tool_image_rows(
                     links,
                     buttons,
                     action: RowAction::None,
-                    copy_meta: RowCopyMeta {
-                        content_left: 2,
-                        decorative: true,
-                        join_previous: false,
-                    },
+                    copy_meta: RowCopyMeta::decorative_line(2),
                 });
             } else {
                 let mut spans = vec![Span::raw("  ")];
@@ -440,11 +432,7 @@ pub(super) fn push_tool_image_rows(
                     links,
                     buttons,
                     action: RowAction::None,
-                    copy_meta: RowCopyMeta {
-                        content_left: 2,
-                        decorative: true,
-                        join_previous: false,
-                    },
+                    copy_meta: RowCopyMeta::decorative_line(2),
                 });
             }
         } else {

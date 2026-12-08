@@ -25,7 +25,7 @@ pub use question::{
     QuestionAnswer, QuestionRecord, QuestionRecordItem, is_generic_elicitation_message,
     is_question_tool,
 };
-pub use tool_labels::{ToolLabelStyle, WorkStatusKind};
+pub use tool_labels::{ToolLabelStyle, WorkStatusKind, is_code_mode_tool};
 pub use turn_fold::TurnProcessFold;
 use format::{format_latency, format_token_speed, generated_tokens};
 
@@ -81,6 +81,13 @@ pub enum EntryKind {
     },
     Notice {
         is_error: bool,
+    },
+    /// 长程目标（Goal）自动续跑回合起点标记（作为独立回合边界，不被折叠吞并）。
+    GoalTurn {
+        round: u32,
+        tokens_used: u64,
+        token_budget: Option<u64>,
+        time_used_seconds: u64,
     },
 }
 
@@ -331,7 +338,7 @@ impl Transcript {
             // 1. 收到空任务清单时同步移除当前回合已有的任务卡片，避免正文与底栏状态不一致
             let mut remove_idx = None;
             for (idx, e) in self.entries.iter().enumerate().rev() {
-                if matches!(e.kind, EntryKind::User { .. }) {
+                if e.kind.is_turn_start() {
                     break;
                 }
                 if matches!(e.kind, EntryKind::Plan { .. }) {
@@ -344,9 +351,9 @@ impl Transcript {
             }
             return;
         }
-        // 2. 若当前回合（最近一条用户消息之后）已存在任务卡片，则原地更新内容，不重复堆叠多张清单
+        // 2. 若当前回合（最近一条用户消息或 Goal 回合起点之后）已存在任务卡片，则原地更新内容，不重复堆叠多张清单
         for e in self.entries.iter_mut().rev() {
-            if matches!(e.kind, EntryKind::User { .. }) {
+            if e.kind.is_turn_start() {
                 break;
             }
             if let EntryKind::Plan { items: existing, .. } = &mut e.kind {
@@ -468,7 +475,7 @@ impl Transcript {
             .entries
             .iter()
             .rev()
-            .take_while(|e| !matches!(e.kind, EntryKind::User { .. }))
+            .take_while(|e| !e.kind.is_turn_start())
             .any(|e| {
                 !matches!(
                     &e.kind,

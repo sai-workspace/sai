@@ -114,6 +114,14 @@ impl BackgroundTracker {
         if let Some(st) = status
             && is_terminal_status(st)
         {
+            // 若父级 Code Mode `exec` 调用已结束或让出，将仍活跃的 `__cm_*` 嵌套子调用标记为后台任务，
+            // 避免异步续答回合因已让出 Cell 的子调用而被 `has_foreground_tool()` 永久阻塞收尾
+            let nested_prefix = format!("{call_id}__cm_");
+            for child in &mut self.active {
+                if child.call_id.starts_with(&nested_prefix) {
+                    child.is_background = true;
+                }
+            }
             if let Some(pos) = self.active.iter().position(|t| t.call_id == call_id) {
                 let removed = self.active.remove(pos);
                 if removed.is_background {
@@ -172,9 +180,12 @@ impl BackgroundTracker {
         if chunk.trim().is_empty() {
             return;
         }
-        // 1. 工具未完结却已产生正文输出，说明执行类工具已让出控制权并转入后台运行
+        // 1. 工具未完结却已产生正文输出，说明执行类工具或 Code Mode 嵌套子调用已让出控制权并转入后台运行
         for task in &mut self.active {
-            if !task.is_background && is_backgroundable_tool(&task.kind, &task.name) {
+            if !task.is_background
+                && (is_backgroundable_tool(&task.kind, &task.name)
+                    || task.call_id.contains("__cm_"))
+            {
                 task.is_background = true;
             }
         }
@@ -287,7 +298,7 @@ fn is_explicit_background(name: Option<&str>, raw_input: Option<&Value>) -> bool
 
 /// 判断某工具在 Agent 继续生成回复时未结束，是否应自动识别为已转入后台。
 fn is_backgroundable_tool(kind: &str, name: &str) -> bool {
-    if kind == "execute" {
+    if matches!(kind, "execute" | "code_mode") {
         return true;
     }
     let lower = name.to_ascii_lowercase();
@@ -496,5 +507,42 @@ mod tests {
         );
         assert!(finished.is_none());
         assert_eq!(tracker.running_count(), 0);
+    }
+
+    #[test]
+    fn yielded_code_mode_exec_promotes_nested_cm_children_off_foreground_block() {
+        let mut tracker = BackgroundTracker::default();
+        tracker.on_tool_event(
+            "exec_1",
+            50,
+            Some("exec"),
+            Some("exec: await tools.bash(...)"),
+            Some("code_mode"),
+            Some("in_progress"),
+            None,
+        );
+        tracker.on_tool_event(
+            "exec_1__cm_1",
+            51,
+            Some("bash"),
+            Some("sleep 30"),
+            Some("execute"),
+            Some("in_progress"),
+            None,
+        );
+        assert!(tracker.has_foreground_tool());
+
+        // 父级 exec 到达 yield/completed 终态时，嵌套 __cm_1 不得继续阻塞异步续答的前台工具检查
+        tracker.on_tool_event(
+            "exec_1",
+            50,
+            None,
+            None,
+            None,
+            Some("completed"),
+            None,
+        );
+        assert!(!tracker.has_foreground_tool());
+        assert_eq!(tracker.running_count(), 1);
     }
 }
