@@ -67,6 +67,9 @@ impl App {
         if self.prompt_config_modal.is_some() {
             return Some(self.handle_prompt_config_mouse(mouse));
         }
+        if self.usage_modal.is_some() {
+            return Some(self.handle_usage_modal_mouse(mouse));
+        }
         if self.picker.is_some() {
             return Some(self.handle_picker_mouse(mouse));
         }
@@ -614,7 +617,15 @@ impl App {
                     match action {
                         OverlayFooterAction::AcceptCompletion => {
                             let idx = self.completion_selected.min(len - 1);
-                            self.accept_completion_item(&menu, idx);
+                            if menu.kind == CompletionKind::Command {
+                                let _ = self.handle_command_completion_key(
+                                    &menu,
+                                    idx,
+                                    crossterm::event::KeyCode::Tab,
+                                );
+                            } else {
+                                self.accept_completion_item(&menu, idx);
+                            }
                         }
                         OverlayFooterAction::Close => {
                             self.completion_dismissed_text = Some(self.editor.text().to_string());
@@ -639,19 +650,12 @@ impl App {
     }
 
     fn accept_completion_item(&mut self, menu: &crate::completion::CompletionMenu, idx: usize) {
-        if let Some(item) = menu.items.get(idx) {
-            match menu.kind {
-                CompletionKind::Command => {
-                    let cmd = item
-                        .command_name
-                        .as_deref()
-                        .map(|n| format!("/{n}"))
-                        .unwrap_or_else(|| item.label.clone());
-                    self.editor.clear();
-                    self.completion_selected = 0;
-                    self.submit_text(cmd);
-                }
-                CompletionKind::Skill | CompletionKind::File => {
+        match menu.kind {
+            CompletionKind::Command => {
+                self.accept_command_completion_click(menu, idx);
+            }
+            CompletionKind::Skill | CompletionKind::File => {
+                if let Some(item) = menu.items.get(idx) {
                     self.editor
                         .replace_before_cursor(menu.replace_start, &item.insert_text);
                     self.completion_selected = 0;

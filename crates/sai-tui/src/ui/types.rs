@@ -10,7 +10,7 @@ use crate::app::{
     AcpConfigModalState, ConnectModalState, ElicitationState, GoalModalState, GoalViewState,
     KnowledgeManagerState, ModelConfigModalState, PendingImage, PromptConfigModalState,
     PromptViewerState, QueuedMode, SidebarSessionItem, SidebarWorkerItem, TreeViewerState,
-    WechatLoginOverlay,
+    UsageCacheState, UsageModalState, WechatLoginOverlay,
 };
 use crate::background::BackgroundTask;
 use crate::completion::CompletionMenu;
@@ -194,6 +194,7 @@ pub struct ViewState<'a> {
     pub model_config_modal: Option<&'a ModelConfigModalState>,
     pub acp_config_modal: Option<&'a AcpConfigModalState>,
     pub prompt_config_modal: Option<&'a PromptConfigModalState>,
+    pub usage_modal: Option<(&'a UsageModalState, &'a UsageCacheState)>,
     pub current_goal: Option<&'a GoalViewState>,
     pub goal_modal: Option<&'a GoalModalState>,
     pub permission: Option<(&'a PermissionRequest, usize)>,

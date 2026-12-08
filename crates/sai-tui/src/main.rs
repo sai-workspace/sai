@@ -26,6 +26,7 @@ mod term_input;
 mod theme;
 mod todo;
 mod ui;
+mod usage;
 mod wechat;
 
 use std::io::{self, BufWriter, Write};
@@ -49,6 +50,7 @@ use ratatui::backend::CrosstermBackend;
 use tokio::sync::mpsc;
 
 use crate::acp::AcpEvent;
+use crate::app::completion_async::CompletionIndexEvent;
 use crate::app::{App, ConnectEvent, UserPrefs};
 use crate::backend::BackendHandle;
 use crate::kernel::BuiltinLaunchConfig;
@@ -319,6 +321,10 @@ async fn main() -> Result<()> {
     app.completion_cache.set_include_agy_builtin_skills(local_agy);
     if local_agy && let Some(root) = paths::agy_brain_dir() { app.subagents.enable_local(root); }
 
+    // 1.5 挂载非阻塞工作区文件补全索引通道并后台预热（大目录输入 @ 零主线程阻塞）
+    let (completion_tx, mut completion_rx) = mpsc::unbounded_channel::<CompletionIndexEvent>();
+    app.attach_completion_tx(completion_tx);
+
     // 2. 按配置异步启动微信接入守护（不阻塞终端初始化与首帧渲染）
     let (wechat_tx, mut wechat_rx) = mpsc::unbounded_channel::<WechatEvent>();
     let wechat_enabled = if cli.wechat {
@@ -358,6 +364,7 @@ async fn main() -> Result<()> {
         &mut wechat_rx,
         &mut worker_call_rx,
         &mut worker_event_rx,
+        &mut completion_rx,
         initial_events,
     )
     .await;
@@ -438,6 +445,7 @@ async fn run_loop(
     wechat_rx: &mut mpsc::UnboundedReceiver<WechatEvent>,
     worker_call_rx: &mut mpsc::UnboundedReceiver<WorkerControlCall>,
     worker_event_rx: &mut mpsc::UnboundedReceiver<(u64, AcpEvent)>,
+    completion_rx: &mut mpsc::UnboundedReceiver<CompletionIndexEvent>,
     initial_events: Vec<Event>,
 ) -> Result<()> {
     let mut term_input = TerminalInputReader::spawn();
@@ -512,6 +520,11 @@ async fn run_loop(
             app.handle_worker_acp_event(bid, ev);
             dirty = true;
         }
+        while let Ok(ev) = completion_rx.try_recv() {
+            if app.handle_completion_index_event(ev) {
+                dirty = true;
+            }
+        }
 
         if app.tick_timers() {
             dirty = true;
@@ -521,6 +534,7 @@ async fn run_loop(
         let animating = app.is_generating()
             || app.connecting
             || app.is_connect_fetching()
+            || app.is_usage_loading()
             || app.has_active_question();
         let anim_due = animating && last_anim_draw.elapsed() >= Duration::from_millis(32);
         let bg_tick_due = app.has_background_tasks()
@@ -644,6 +658,18 @@ async fn run_loop(
                     dirty = true;
                     while let Ok((nbid, next_ev)) = worker_event_rx.try_recv() {
                         app.handle_worker_acp_event(nbid, next_ev);
+                    }
+                }
+            }
+            maybe_comp = completion_rx.recv() => {
+                if let Some(ev) = maybe_comp {
+                    if app.handle_completion_index_event(ev) {
+                        dirty = true;
+                    }
+                    while let Ok(next_ev) = completion_rx.try_recv() {
+                        if app.handle_completion_index_event(next_ev) {
+                            dirty = true;
+                        }
                     }
                 }
             }

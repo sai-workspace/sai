@@ -37,6 +37,7 @@ pub const LOCAL_COMMANDS_ZH: &[(&str, &str)] = &[
     ("todo", "展开 / 收起待办清单 (Ctrl+T，同 /todos)"),
     ("copy", "复制回答原文（/copy [n|all]）；或鼠标直接拖拽划词自动复制"),
     ("mouse", "开关鼠标捕获（关闭后可直接终端划词）"),
+    ("usage", "查看 AGY 账号模型组额度与重置倒计时（支持 /usage refresh | copy，别名 /quota）"),
     ("status", "查看当前会话、模型、上下文与配置状态"),
     ("help", "查看快捷键与命令帮助"),
     ("quit", "退出 sai"),
@@ -77,6 +78,7 @@ pub const LOCAL_COMMANDS_EN: &[(&str, &str)] = &[
     ("todo", "Expand / collapse Todos bar (Ctrl+T, alias for /todos)"),
     ("copy", "Copy assistant reply (/copy [n|all]); or drag to select and auto-copy"),
     ("mouse", "Toggle mouse capture (disable for native terminal selection)"),
+    ("usage", "Inspect AGY account model quota and reset countdown (/usage [refresh|copy], alias /quota)"),
     ("status", "View current session, model, context, and config status"),
     ("help", "View keybindings and slash commands"),
     ("quit", "Quit sai"),
@@ -123,6 +125,7 @@ const HELP_ROWS_ZH: &[(&str, &str)] = &[
     ("/theme · /bg", "14 套内置配色 + 自定义 JSON (/theme export|reload|dir) / 透明背景"),
     ("/lang · /tools [zh|en]", "切换界面语言与工具语义风格（中文 / English）"),
     ("/wechat [on|off|login]", "微信扫码接入、开关异步守护与状态查询（发图暂存，/end 提交）"),
+    ("/status · /usage", "查看当前会话上下文状态或异步查询 AGY 账号额度与重置倒计时"),
     ("/copy [n|all] · /mouse", "复制回答原文 / 开关鼠标捕获；直接左键拖选松手自动复制"),
     ("鼠标拖拽 / 点击", "左键拖选正文或侧边栏松手即复制（不串栏）；点击展开或开链接"),
 ];
@@ -153,6 +156,7 @@ const HELP_ROWS_EN: &[(&str, &str)] = &[
     ("/theme · /bg", "14 built-in themes + custom JSON (/theme export|reload|dir) / transparent bg"),
     ("/lang · /tools [zh|en]", "Switch UI language & semantic tool labels (Chinese / English)"),
     ("/wechat [on|off|login]", "WeChat QR login, toggle async bridge daemon, and inspect status"),
+    ("/status · /usage", "Inspect session context status or asynchronously query AGY account quota"),
     ("/copy [n|all] · /mouse", "Copy reply text / toggle mouse capture; drag-select auto-copies"),
     ("Mouse Drag / Click", "Drag body or sidebar to copy cleanly; click cards/links to expand or open"),
 ];

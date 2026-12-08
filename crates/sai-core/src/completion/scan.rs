@@ -3,18 +3,30 @@
 use std::collections::{HashSet, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use super::builtin_skills::builtin_skill_entries;
 use super::{SkillEntry, SkillSource};
 
 const MAX_INDEXED_FILES: usize = 4000;
 const MAX_SCAN_DEPTH: usize = 8;
+/// 单次后台扫描最多访问目录数上限，防止巨型仓/挂载盘无限遍历。
+const MAX_SCANNED_DIRS: usize = 3000;
+/// 单个平铺目录最多读取并排序的条目数上限，避免十万级单层目录拖死遍历。
+const MAX_ENTRIES_PER_DIR: usize = 2000;
+/// 单次后台扫描最长墙钟耗时上限。
+const MAX_SCAN_DURATION: Duration = Duration::from_millis(2500);
+/// 渐进首包提前推送阈值（达到文件数或耗时即刻推送首批候选，让 `@` 几乎瞬时出结果）。
+const EARLY_BATCH_FILES: usize = 200;
+const EARLY_BATCH_DELAY: Duration = Duration::from_millis(120);
 
-/// 常见构建产物与缓存目录黑名单，避免遍历耗时目录。
+/// 常见构建产物、包管理与巨型非源码目录黑名单，避免遍历耗时目录。
 const IGNORED_DIRS: &[&str] = &[
     ".git",
     ".hg",
     ".svn",
+    ".repo",
     "target",
     "node_modules",
     "dist",
@@ -32,6 +44,20 @@ const IGNORED_DIRS: &[&str] = &[
     ".cache",
     ".gradle",
     ".cargo",
+    "bazel-bin",
+    "bazel-out",
+    "bazel-testlogs",
+    "buck-out",
+    ".buck-out",
+    "cmake-build-debug",
+    "cmake-build-release",
+    "DerivedData",
+    "Pods",
+    "coverage",
+    ".tox",
+    ".terraform",
+    "zig-out",
+    ".zig-cache",
 ];
 
 /// 扫描跨 Agent 通用 Skills 目录（默认含 `agy` 内置目录），解析 `SKILL.md` frontmatter。
@@ -243,27 +269,84 @@ fn unquote_yaml_scalar(raw: &str) -> String {
 }
 
 /// 广度优先扫描工作区文件（自动跳过常见构建/缓存目录与根目录 `.gitignore` 简单目录项）。
+///
+/// 参数:
+/// - `cwd`: 工作区根目录路径
+///
+/// 返回:
+/// - 扫描到的相对文件路径列表（按广度优先、受目录与时间预算保护）
 pub fn scan_workspace_files(cwd: &str) -> Vec<String> {
+    let cancel = AtomicBool::new(false);
+    scan_workspace_files_progressive(cwd, &cancel, |_, _| {})
+}
+
+/// 【工作区文件索引】【可取消渐进扫描】在后台线程广度优先遍历工作区文件，
+/// 受目录数、单层条目数与墙钟时长三重保护，并在首批浅层文件就绪时提前回调推送，避免大目录长期等待。
+///
+/// 参数:
+/// - `cwd`: 工作区根目录路径
+/// - `cancel`: 取消标志（切换工作区或退出时置 `true` 立即中止）
+/// - `on_batch`: 批次回调 `(当前累计文件快照, 是否已完成最终批次)`
+///
+/// 返回:
+/// - 最终采集到的相对文件路径列表（被取消时返回已采集片段）
+pub fn scan_workspace_files_progressive<F>(
+    cwd: &str,
+    cancel: &AtomicBool,
+    mut on_batch: F,
+) -> Vec<String>
+where
+    F: FnMut(Vec<String>, bool),
+{
     let root = Path::new(cwd);
-    if !root.is_dir() {
+    if !root.is_dir() || cancel.load(Ordering::Relaxed) {
+        if !cancel.load(Ordering::Relaxed) {
+            on_batch(Vec::new(), true);
+        }
         return Vec::new();
     }
+
+    let started = Instant::now();
     let extra_ignored = read_simple_gitignore_dirs(root);
     let mut files = Vec::new();
     let mut queue: VecDeque<(PathBuf, String, usize)> = VecDeque::new();
     queue.push_back((root.to_path_buf(), String::new(), 0));
+    let mut scanned_dirs = 0usize;
+    let mut sent_early_batch = false;
 
+    // 1. 广度优先逐层遍历，受文件上限、目录上限、单目录条目上限与时长预算保护
     while let Some((dir, rel_prefix, depth)) = queue.pop_front() {
-        if files.len() >= MAX_INDEXED_FILES {
+        if cancel.load(Ordering::Relaxed)
+            || files.len() >= MAX_INDEXED_FILES
+            || scanned_dirs >= MAX_SCANNED_DIRS
+            || started.elapsed() >= MAX_SCAN_DURATION
+        {
             break;
         }
+        scanned_dirs += 1;
+
         let Ok(read_dir) = std::fs::read_dir(&dir) else {
             continue;
         };
-        let mut entries: Vec<_> = read_dir.filter_map(Result::ok).collect();
+        let mut entries = Vec::new();
+        for entry_res in read_dir {
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            if let Ok(entry) = entry_res {
+                entries.push(entry);
+                if entries.len() >= MAX_ENTRIES_PER_DIR {
+                    break;
+                }
+            }
+        }
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
         entries.sort_by_key(|e| e.file_name());
+
         for entry in entries {
-            if files.len() >= MAX_INDEXED_FILES {
+            if files.len() >= MAX_INDEXED_FILES || cancel.load(Ordering::Relaxed) {
                 break;
             }
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -273,7 +356,7 @@ pub fn scan_workspace_files(cwd: &str) -> Vec<String> {
             let Ok(ft) = entry.file_type() else {
                 continue;
             };
-            // 跳过符号链接防止死循环
+            // 跳过符号链接防止循环引用
             if ft.is_symlink() {
                 continue;
             }
@@ -294,6 +377,21 @@ pub fn scan_workspace_files(cwd: &str) -> Vec<String> {
                 files.push(rel);
             }
         }
+
+        // 2. 浅层首批文件就绪或超过 120ms 时提前回传一份增量快照，让 UI 立即可交互
+        if !sent_early_batch
+            && !files.is_empty()
+            && !queue.is_empty()
+            && (files.len() >= EARLY_BATCH_FILES || started.elapsed() >= EARLY_BATCH_DELAY)
+        {
+            sent_early_batch = true;
+            on_batch(files.clone(), false);
+        }
+    }
+
+    // 3. 未被取消时推送最终完整快照
+    if !cancel.load(Ordering::Relaxed) {
+        on_batch(files.clone(), true);
     }
     files
 }

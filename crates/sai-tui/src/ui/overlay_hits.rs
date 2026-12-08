@@ -28,6 +28,10 @@ pub enum OverlayFooterAction {
     OpenUrl,
     /// 补全菜单接受当前高亮项（等效 `Enter`）
     AcceptCompletion,
+    /// 刷新当前弹窗数据（等效 `R`）
+    Refresh,
+    /// 复制当前弹窗整理后的纯文本摘要（等效 `C`）
+    Copy,
 }
 
 /// 模态选择器（模型/思考等级/模式/状态/恢复会话/主题/队列/帮助）鼠标热区。
@@ -291,6 +295,19 @@ pub struct TreeViewerHits {
     pub preview_max_scroll: usize,
 }
 
+/// `/usage` AGY 账号额度弹窗鼠标热区与滚动元数据。
+#[derive(Default, Debug, Clone)]
+pub struct UsageModalHits {
+    /// 弹窗外框整体区域（点击外部关闭）
+    pub popup: Rect,
+    /// 底部边框动作按钮热区（`R 刷新` / `C 复制` / `Esc 关闭`）
+    pub footer_actions: Vec<(Rect, OverlayFooterAction)>,
+    /// 内容区可视行数
+    pub visible_rows: usize,
+    /// 内容区最大垂直滚动偏移
+    pub max_scroll: usize,
+}
+
 /// 单帧内所有活跃浮层与抽屉的鼠标命中热区汇总。
 #[derive(Default, Debug, Clone)]
 pub struct OverlayHits {
@@ -298,6 +315,7 @@ pub struct OverlayHits {
     pub model_config: ModelConfigHits,
     pub acp_config: AcpConfigHits,
     pub prompt_config: PromptConfigHits,
+    pub usage_modal: UsageModalHits,
     pub goal_modal: GoalModalHits,
     pub prompt_viewer: PromptViewerHits,
     pub knowledge_manager: KnowledgeManagerHits,

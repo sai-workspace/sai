@@ -336,6 +336,10 @@ impl App {
                 );
                 true
             }
+            "usage" | "quota" => {
+                self.handle_usage_command(arg);
+                true
+            }
             "status" => {
                 self.open_status_picker();
                 true

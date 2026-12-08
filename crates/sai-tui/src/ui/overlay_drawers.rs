@@ -35,14 +35,19 @@ pub fn draw_completion_menu(
 ) -> CompletionHits {
     use crate::i18n::{is_en, t};
     let suggestions = &menu.items;
-    if suggestions.is_empty() || input_frame.y < 3 {
+    let loading_empty = suggestions.is_empty() && menu.loading;
+    if (suggestions.is_empty() && !menu.loading) || input_frame.y < 3 {
         return CompletionHits::default();
     }
     let max_visible = usize::from(input_frame.y.saturating_sub(2)).min(8);
     if max_visible == 0 {
         return CompletionHits::default();
     }
-    let visible = suggestions.len().min(max_visible);
+    let visible = if loading_empty {
+        1
+    } else {
+        suggestions.len().min(max_visible)
+    };
     let height = visible as u16 + 2;
     let y = input_frame.y.saturating_sub(height);
     let area = Rect::new(input_frame.x, y, input_frame.width, height);
@@ -52,14 +57,52 @@ pub fn draw_completion_menu(
         footer_actions: Vec::new(),
     };
 
+    let start = if loading_empty {
+        0
+    } else {
+        selected
+            .saturating_sub(visible / 2)
+            .min(suggestions.len().saturating_sub(visible))
+    };
+    let count_label = if !loading_empty && suggestions.len() > visible {
+        let up = if start > 0 { "▲" } else { "" };
+        let down = if start + visible < suggestions.len() {
+            "▼"
+        } else {
+            ""
+        };
+        if up.is_empty() && down.is_empty() {
+            format!("{}-{}/{}", start + 1, start + visible, suggestions.len())
+        } else {
+            format!(
+                "{}-{}/{} {up}{down}",
+                start + 1,
+                start + visible,
+                suggestions.len()
+            )
+        }
+    } else {
+        suggestions.len().to_string()
+    };
+    let is_command_args = menu.kind == CompletionKind::Command
+        && suggestions
+            .first()
+            .is_some_and(|item| item.label.contains(' '));
+
     let (title, accept_label) = match menu.kind {
         CompletionKind::Command => (
-            if is_en(lang) {
-                format!(" Commands ({}) ", suggestions.len())
+            if is_command_args {
+                if is_en(lang) {
+                    format!(" Command Args ({count_label}) ")
+                } else {
+                    format!(" 命令参数 ({count_label}) ")
+                }
+            } else if is_en(lang) {
+                format!(" Commands ({count_label}) ")
             } else {
-                format!(" 命令 ({}) ", suggestions.len())
+                format!(" 命令 ({count_label}) ")
             },
-            t(lang, "Enter 执行", "Enter Run"),
+            t(lang, "Tab 补全", "Tab Complete"),
         ),
         CompletionKind::Skill => {
             let builtin_cnt = suggestions.iter().filter(|i| i.accent_primary).count();
@@ -82,16 +125,51 @@ pub fn draw_completion_menu(
             (title, t(lang, "Enter 插入", "Enter Insert"))
         }
         CompletionKind::File => (
-            if is_en(lang) {
-                format!(" Workspace Files ({}) ", suggestions.len())
+            if loading_empty {
+                if is_en(lang) {
+                    " Workspace Files (Indexing…) ".to_string()
+                } else {
+                    " 工作区文件 (索引中…) ".to_string()
+                }
+            } else if menu.loading {
+                if is_en(lang) {
+                    format!(" Workspace Files ({} · Indexing…) ", suggestions.len())
+                } else {
+                    format!(" 工作区文件 ({} · 索引中…) ", suggestions.len())
+                }
+            } else if is_en(lang) {
+                format!(" Workspace Files ({count_label}) ")
             } else {
-                format!(" 工作区文件 ({}) ", suggestions.len())
+                format!(" 工作区文件 ({count_label}) ")
             },
             t(lang, "Enter 插入", "Enter Insert"),
         ),
     };
-    let narrow_hdr = usize::from(area.width) < title.width() + 42;
-    let hint_segs: &[(&str, Option<OverlayFooterAction>)] = if narrow_hdr {
+    let narrow_hdr = usize::from(area.width) < title.width() + 46;
+    let hint_segs: &[(&str, Option<OverlayFooterAction>)] = if loading_empty {
+        &[(t(lang, "Esc 关闭", "Esc Close"), Some(OverlayFooterAction::Close))]
+    } else if menu.kind == CompletionKind::Command {
+        if usize::from(area.width) < title.width() + 34 {
+            &[
+                ("Tab/Enter", Some(OverlayFooterAction::AcceptCompletion)),
+                (" · ", None),
+                ("Esc", Some(OverlayFooterAction::Close)),
+            ]
+        } else if usize::from(area.width) < title.width() + 56 {
+            &[
+                (accept_label, Some(OverlayFooterAction::AcceptCompletion)),
+                (" · Enter · ", None),
+                (t(lang, "Esc 关闭", "Esc Close"), Some(OverlayFooterAction::Close)),
+            ]
+        } else {
+            &[
+                (t(lang, "↑↓/点击 选择 · ", "↑↓/Click Select · "), None),
+                (accept_label, Some(OverlayFooterAction::AcceptCompletion)),
+                (t(lang, " · Enter 确认 · ", " · Enter Confirm · "), None),
+                (t(lang, "Esc 关闭", "Esc Close"), Some(OverlayFooterAction::Close)),
+            ]
+        }
+    } else if narrow_hdr {
         &[
             ("Enter", Some(OverlayFooterAction::AcceptCompletion)),
             (" · ", None),
@@ -120,17 +198,47 @@ pub fn draw_completion_menu(
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    let start = if selected >= visible {
-        selected + 1 - visible
-    } else {
-        0
-    };
+    if loading_empty {
+        let msg = t(
+            lang,
+            " 正在后台扫描工作区文件，可继续输入过滤…",
+            " Indexing workspace files in background… keep typing to filter",
+        );
+        let clipped = linebreak::clip(msg, inner.width);
+        frame.render_widget(
+            Paragraph::new(vec![Line::styled(clipped, theme::dim())]),
+            inner,
+        );
+        return hits;
+    }
+
     let mut lines = Vec::new();
     let max_w = usize::from(inner.width);
     let label_cap = match menu.kind {
         CompletionKind::File => 28,
-        CompletionKind::Command | CompletionKind::Skill => 24,
+        CompletionKind::Command => 26,
+        CompletionKind::Skill => 24,
     };
+    let visible_slice = &suggestions[start..start + visible];
+    let col_label_w = visible_slice
+        .iter()
+        .map(|item| linebreak::clip(&item.label, label_cap).width())
+        .max()
+        .unwrap_or(14)
+        .max(14)
+        .min(max_w.saturating_sub(8).max(12));
+    let show_cmd_badge = menu.kind == CompletionKind::Command && max_w >= col_label_w + 26;
+    let cmd_badge_w = if show_cmd_badge {
+        visible_slice
+            .iter()
+            .filter_map(|item| item.badge)
+            .map(UnicodeWidthStr::width)
+            .max()
+            .unwrap_or(0)
+    } else {
+        0
+    };
+
     for (row_offset, (idx, item)) in suggestions
         .iter()
         .enumerate()
@@ -145,23 +253,45 @@ pub fn draw_completion_menu(
             ));
         }
         let is_sel = idx == selected;
-        let clipped_label = linebreak::clip(&item.label, label_cap);
-        let label_w = clipped_label.width().max(16);
-        let pad_after_label = label_w.saturating_sub(clipped_label.width());
-        let badge_w = item.badge.map_or(0, |b| b.width() + 1);
-        let desc_room = max_w.saturating_sub(label_w + 4 + badge_w);
+        let effective_label_cap = label_cap.min(col_label_w as u16);
+        let clipped_label = linebreak::clip(&item.label, effective_label_cap);
+        let pad_after_label = col_label_w.saturating_sub(clipped_label.width());
+        let effective_badge = if menu.kind == CompletionKind::Command && !show_cmd_badge {
+            None
+        } else {
+            item.badge
+        };
+        let badge_pad = if menu.kind == CompletionKind::Command && cmd_badge_w > 0 {
+            let cur_w = effective_badge.map_or(0, UnicodeWidthStr::width);
+            cmd_badge_w.saturating_sub(cur_w)
+        } else {
+            0
+        };
+        let badge_col_w = if menu.kind == CompletionKind::Command && cmd_badge_w > 0 {
+            cmd_badge_w + 2
+        } else {
+            effective_badge.map_or(0, |b| b.width() + 1)
+        };
+        let desc_room = max_w.saturating_sub(col_label_w + 3 + badge_col_w);
         let desc = linebreak::clip(&item.description, desc_room as u16);
-        let badge_prefix = item
-            .badge
-            .map(|b| format!("{b} "))
-            .unwrap_or_default();
-        let row_text = format!(
-            " {}{}  {badge_prefix}{desc}",
-            clipped_label,
-            " ".repeat(pad_after_label),
-        );
 
         if is_sel {
+            let badge_segment = if menu.kind == CompletionKind::Command && cmd_badge_w > 0 {
+                format!(
+                    "{}{}  ",
+                    effective_badge.unwrap_or(""),
+                    " ".repeat(badge_pad),
+                )
+            } else {
+                effective_badge
+                    .map(|b| format!("{b} "))
+                    .unwrap_or_default()
+            };
+            let row_text = format!(
+                " {}{}  {badge_segment}{desc}",
+                clipped_label,
+                " ".repeat(pad_after_label),
+            );
             let pad = max_w.saturating_sub(row_text.width());
             lines.push(Line::styled(
                 format!("{row_text}{}", " ".repeat(pad)),
@@ -183,7 +313,14 @@ pub fn draw_completion_menu(
                 Span::styled(clipped_label, label_style),
                 Span::raw(" ".repeat(pad_after_label + 2)),
             ];
-            if let Some(badge) = item.badge {
+            if menu.kind == CompletionKind::Command && cmd_badge_w > 0 {
+                if let Some(badge) = effective_badge {
+                    spans.push(Span::styled(badge, theme::faint()));
+                    spans.push(Span::raw(" ".repeat(badge_pad + 2)));
+                } else {
+                    spans.push(Span::raw(" ".repeat(cmd_badge_w + 2)));
+                }
+            } else if let Some(badge) = effective_badge {
                 let badge_style = if item.accent_primary {
                     theme::accent_bold()
                 } else {

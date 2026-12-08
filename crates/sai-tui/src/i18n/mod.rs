@@ -1,6 +1,7 @@
 //! 【TUI】【国际化与双语适配层】统一以 `ToolLabelStyle`（`Zh` 中文 / `Semantic` 英文）驱动整个
 //! TUI 界面文案，提供轻量查表、轮次结束行本地化、内置内核状态横幅与配置项描述双语转换。
 
+pub mod command_args;
 pub mod commands;
 pub mod ui_copy;
 

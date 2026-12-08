@@ -51,6 +51,7 @@ pub mod tree_viewer;
 #[cfg(test)]
 mod turn_fold_tests;
 pub mod types;
+mod usage_modal;
 mod wechat_qr;
 mod zorder;
 

@@ -4,6 +4,7 @@
 //! - `@`：当前工作区文件轻量索引与路径模糊搜索
 
 mod builtin_skills;
+mod items;
 mod scan;
 
 use std::collections::HashSet;
@@ -12,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use crate::acp::SlashCommandInfo;
 
-const FILES_CACHE_TTL: Duration = Duration::from_secs(10);
+const FILES_CACHE_TTL: Duration = Duration::from_secs(30);
 const SKILLS_CACHE_TTL: Duration = Duration::from_secs(30);
 const MAX_RESULTS: usize = 40;
 
@@ -20,8 +21,9 @@ const MAX_RESULTS: usize = 40;
 pub use builtin_skills::{
     SAI_BUILTIN_URI_PREFIX, builtin_skill_entries, is_sai_builtin_uri, read_builtin_skill_by_uri,
 };
-pub use scan::discover_kernel_skills;
-use scan::{discover_skills_with_options, scan_workspace_files, score_file_path, score_skill};
+use items::{build_command_items, build_file_items, build_skill_items};
+pub use scan::{discover_kernel_skills, scan_workspace_files_progressive};
+use scan::{discover_skills_with_options, scan_workspace_files};
 
 /// 输入补全触发模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +68,8 @@ pub struct CompletionMenu {
     pub kind: CompletionKind,
     pub replace_start: usize,
     pub items: Vec<CompletionItem>,
+    /// 仅 `@` 文件补全在后台异步索引中且尚无首批候选时为 `true`，供 UI 展示非阻塞加载态
+    pub loading: bool,
 }
 
 /// Skill 来源分类：严格区分 `sai` 内置技能与外部项目/用户/外部后端技能。
@@ -147,12 +151,18 @@ impl SkillEntry {
     }
 }
 
-/// 工作区文件与 Skills 索引缓存，避免按键输入时反复触盘。
+/// 工作区文件与 Skills 索引缓存，支持 Stale-While-Revalidate 与后台异步刷新，避免按键输入阻塞 UI。
 #[derive(Debug, Default)]
 pub struct CompletionCache {
     cwd: String,
     files: Vec<String>,
     files_at: Option<Instant>,
+    /// 标记当前目录的文件缓存已失效（保留旧列表供即时展示，同时触发后台静默刷新）
+    files_stale: bool,
+    /// 当前是否已有后台文件扫描任务正在运行
+    files_scanning: bool,
+    /// 单调递增的文件扫描代际号，用于丢弃切换目录前的迟到批次
+    files_generation: u64,
     skills: Vec<SkillEntry>,
     skills_at: Option<Instant>,
     /// 仅在使用外部 `agy acp` 后端时包含 `~/.gemini/antigravity-cli/builtin/skills`
@@ -169,12 +179,89 @@ impl CompletionCache {
         }
     }
 
-    /// 切换工作区或重置会话时清空缓存，确保下次触发读取最新目录内容。
+    /// 标记缓存待刷新（同工作区下采用 Stale-While-Revalidate：保留已有文件列表避免下次 `@` 空白或阻塞）。
     pub fn invalidate(&mut self) {
-        self.files.clear();
-        self.files_at = None;
+        self.files_stale = true;
         self.skills.clear();
         self.skills_at = None;
+    }
+
+    /// 内部切换工作区目录时彻底重置旧目录索引与扫描代际。
+    fn ensure_cwd(&mut self, cwd: &str) {
+        if self.cwd != cwd {
+            self.cwd = cwd.to_string();
+            self.files.clear();
+            self.files_at = None;
+            self.files_stale = true;
+            self.files_scanning = false;
+            self.files_generation = self.files_generation.wrapping_add(1);
+            self.skills.clear();
+            self.skills_at = None;
+        }
+    }
+
+    /// 判断指定目录是否需要发起一次新的后台文件扫描（已过期/脏标记且当前无在途扫描）。
+    ///
+    /// 参数:
+    /// - `cwd`: 当前工作区目录路径
+    ///
+    /// 返回:
+    /// - 需要发起后台扫描时返回 `true`
+    pub fn needs_file_refresh(&self, cwd: &str) -> bool {
+        if self.cwd != cwd {
+            return true;
+        }
+        if self.files_scanning {
+            return false;
+        }
+        self.files_stale
+            || self
+                .files_at
+                .is_none_or(|at| at.elapsed() >= FILES_CACHE_TTL)
+    }
+
+    /// 登记指定目录进入后台文件扫描态，并返回本次扫描对应的唯一代际编号。
+    ///
+    /// 参数:
+    /// - `cwd`: 目标工作区目录路径
+    ///
+    /// 返回:
+    /// - 单调递增的扫描代际号（回传结果须匹配此编号）
+    pub fn mark_files_scanning(&mut self, cwd: &str) -> u64 {
+        self.ensure_cwd(cwd);
+        self.files_generation = self.files_generation.wrapping_add(1);
+        self.files_scanning = true;
+        self.files_stale = false;
+        self.files_generation
+    }
+
+    /// 接收后台线程回传的渐进或最终文件索引快照（自动忽略旧目录或旧代际的迟到结果）。
+    ///
+    /// 参数:
+    /// - `cwd`: 本批次所属工作区目录
+    /// - `generation`: 发起扫描时分配的代际号
+    /// - `files`: 扫描得到的相对文件路径列表
+    /// - `complete`: 是否为最终完成批次
+    ///
+    /// 返回:
+    /// - 本批次被采纳并更新了内存缓存时返回 `true`，被丢弃时返回 `false`
+    pub fn apply_scanned_files(
+        &mut self,
+        cwd: &str,
+        generation: u64,
+        files: Vec<String>,
+        complete: bool,
+    ) -> bool {
+        if self.cwd != cwd || self.files_generation != generation {
+            return false;
+        }
+        self.files = files;
+        self.files_at = Some(Instant::now());
+        if complete {
+            self.files_scanning = false;
+            self.files_stale = false;
+        }
+        true
     }
 
     /// 返回当前工作区对应的 Skill 列表（带 30 秒 TTL 缓存）。
@@ -185,10 +272,7 @@ impl CompletionCache {
     /// 返回:
     /// - 缓存的 `SkillEntry` 切片
     pub fn skills_for(&mut self, cwd: &str) -> &[SkillEntry] {
-        if self.cwd != cwd {
-            self.cwd = cwd.to_string();
-            self.invalidate();
-        }
+        self.ensure_cwd(cwd);
         let stale = self
             .skills_at
             .is_none_or(|at| at.elapsed() >= SKILLS_CACHE_TTL);
@@ -199,7 +283,7 @@ impl CompletionCache {
         &self.skills
     }
 
-    /// 返回当前工作区文件相对路径列表（带 10 秒 TTL 缓存）。
+    /// 同步返回当前工作区文件相对路径列表（带 30 秒 TTL 缓存，供离线同步调用方与单测使用）。
     ///
     /// 参数:
     /// - `cwd`: 当前工作区根目录路径
@@ -207,21 +291,87 @@ impl CompletionCache {
     /// 返回:
     /// - 缓存的相对路径切片
     pub fn files_for(&mut self, cwd: &str) -> &[String] {
-        if self.cwd != cwd {
-            self.cwd = cwd.to_string();
-            self.invalidate();
-        }
-        let stale = self
-            .files_at
-            .is_none_or(|at| at.elapsed() >= FILES_CACHE_TTL);
+        self.ensure_cwd(cwd);
+        let stale = self.files_stale
+            || self
+                .files_at
+                .is_none_or(|at| at.elapsed() >= FILES_CACHE_TTL);
         if stale {
             self.files = scan_workspace_files(cwd);
             self.files_at = Some(Instant::now());
+            self.files_stale = false;
+            self.files_scanning = false;
         }
         &self.files
     }
 
-    /// 根据当前输入框内容与光标位置构建补全菜单（若未触发或无匹配则返回 `None`）。
+    /// 非阻塞构建补全菜单：绝不在调用线程触盘遍历工作区文件。
+    ///
+    /// 参数:
+    /// - `cwd`: 当前工作区目录
+    /// - `full_text`: 输入框完整文本
+    /// - `text_before_cursor`: 光标前的输入切片
+    /// - `local_cmds`: 客户端内置本地命令表
+    /// - `remote_cmds`: ACP 后端广播的命令列表
+    ///
+    /// 返回:
+    /// - `(Option<CompletionMenu>, bool)`: 补全菜单快照与「是否应触发后台工作区文件扫描」标记
+    pub fn build_menu_nonblocking(
+        &mut self,
+        cwd: &str,
+        full_text: &str,
+        text_before_cursor: &str,
+        local_cmds: &[(&str, &str)],
+        remote_cmds: &[SlashCommandInfo],
+    ) -> (Option<CompletionMenu>, bool) {
+        let Some(trigger) = detect_trigger(full_text, text_before_cursor) else {
+            return (None, false);
+        };
+        match trigger.kind {
+            CompletionKind::Command => {
+                let skills = self.skills_for(cwd);
+                let items = build_command_items(&trigger.query, local_cmds, remote_cmds, skills);
+                let menu = (!items.is_empty()).then_some(CompletionMenu {
+                    kind: trigger.kind,
+                    replace_start: trigger.replace_start,
+                    items,
+                    loading: false,
+                });
+                (menu, false)
+            }
+            CompletionKind::Skill => {
+                let skills = self.skills_for(cwd);
+                let items = build_skill_items(&trigger.query, skills, remote_cmds);
+                let menu = (!items.is_empty()).then_some(CompletionMenu {
+                    kind: trigger.kind,
+                    replace_start: trigger.replace_start,
+                    items,
+                    loading: false,
+                });
+                (menu, false)
+            }
+            CompletionKind::File => {
+                self.ensure_cwd(cwd);
+                let needs_scan = self.needs_file_refresh(cwd);
+                let items = build_file_items(&trigger.query, &self.files);
+                let loading = self.files_scanning || (needs_scan && self.files_at.is_none());
+                if items.is_empty() && !loading {
+                    return (None, needs_scan);
+                }
+                (
+                    Some(CompletionMenu {
+                        kind: trigger.kind,
+                        replace_start: trigger.replace_start,
+                        items,
+                        loading,
+                    }),
+                    needs_scan,
+                )
+            }
+        }
+    }
+
+    /// 同步根据当前输入框内容与光标位置构建补全菜单（若未触发或无匹配则返回 `None`）。
     ///
     /// 参数:
     /// - `cwd`: 当前工作区目录
@@ -262,6 +412,7 @@ impl CompletionCache {
             kind: trigger.kind,
             replace_start: trigger.replace_start,
             items,
+            loading: false,
         })
     }
 }
@@ -295,8 +446,11 @@ pub fn detect_trigger(full_text: &str, text_before_cursor: &str) -> Option<Compl
         });
     }
 
-    // 2. 行首 `/` 触发命令补全（保持无换行且无空格时自动弹出）
-    if full_text.starts_with('/') && !full_text.contains('\n') && !full_text.contains(' ') {
+    // 2. 行首 `/` 触发命令及子命令/参数补全（单行且光标位于输入末尾，避免编辑行中文本时误覆盖尾部）
+    if full_text.starts_with('/')
+        && !full_text.contains('\n')
+        && text_before_cursor.len() == full_text.len()
+    {
         return Some(CompletionTrigger {
             kind: CompletionKind::Command,
             query: full_text[1..].to_string(),
@@ -439,182 +593,6 @@ pub fn rewrite_skill_mentions_for_backend(
         }
     }
     out
-}
-
-/// 构造 `/` 命令菜单候选项（排除已归类到 `#` 的本地已知 Skills）。
-///
-/// 当输入非空查询词时，按匹配紧密度稳定排序：
-/// 精确命令名 > 命令名前缀 > 命令名子串 > 仅描述命中，防止输入 `/resume` 等精确命令时
-/// 被描述中含同名关键词的其他命令（如 `/goal ... resume`）抢占第 0 项。
-fn build_command_items(
-    query: &str,
-    local_cmds: &[(&str, &str)],
-    remote_cmds: &[SlashCommandInfo],
-    skills: &[SkillEntry],
-) -> Vec<CompletionItem> {
-    let q = query.trim().to_ascii_lowercase();
-    let skill_names: HashSet<String> = skills
-        .iter()
-        .map(|s| s.name.to_ascii_lowercase())
-        .collect();
-    let match_rank = |name: &str, desc: &str| -> Option<u8> {
-        if q.is_empty() {
-            return Some(0);
-        }
-        let n = name.to_ascii_lowercase();
-        if n == q {
-            Some(0)
-        } else if n.starts_with(&q) {
-            Some(1)
-        } else if n.contains(&q) {
-            Some(2)
-        } else if desc.to_ascii_lowercase().contains(&q) {
-            Some(3)
-        } else {
-            None
-        }
-    };
-    let mut scored: Vec<(u8, CompletionItem)> = Vec::new();
-    for &(name, desc) in local_cmds {
-        if let Some(rank) = match_rank(name, desc) {
-            scored.push((
-                rank,
-                CompletionItem {
-                    label: format!("/{name}"),
-                    insert_text: format!("/{name} "),
-                    description: desc.to_string(),
-                    badge: None,
-                    accent_primary: true,
-                    command_name: Some(name.to_string()),
-                },
-            ));
-        }
-    }
-    for cmd in remote_cmds {
-        if local_cmds.iter().any(|(n, _)| *n == cmd.name) {
-            continue;
-        }
-        if skill_names.contains(&cmd.name.to_ascii_lowercase()) {
-            continue;
-        }
-        if let Some(rank) = match_rank(&cmd.name, &cmd.description) {
-            scored.push((
-                rank,
-                CompletionItem {
-                    label: format!("/{}", cmd.name),
-                    insert_text: format!("/{} ", cmd.name),
-                    description: cmd.description.clone(),
-                    badge: None,
-                    accent_primary: false,
-                    command_name: Some(cmd.name.clone()),
-                },
-            ));
-        }
-    }
-    if !q.is_empty() {
-        scored.sort_by_key(|(rank, _)| *rank);
-    }
-    scored.into_iter().map(|(_, item)| item).collect()
-}
-
-/// 构造 `#` Skills 搜索候选项：将 `sai` 内置技能与外部技能按独立徽标、主强调色与分组权重清晰区分。
-fn build_skill_items(
-    query: &str,
-    skills: &[SkillEntry],
-    remote_cmds: &[SlashCommandInfo],
-) -> Vec<CompletionItem> {
-    let remote_desc: std::collections::HashMap<String, &str> = remote_cmds
-        .iter()
-        .map(|c| (c.name.to_ascii_lowercase(), c.description.as_str()))
-        .collect();
-    let empty_query = query.trim().is_empty();
-    let mut scored: Vec<(i32, bool, CompletionItem)> = Vec::new();
-    for skill in skills {
-        let lower_name = skill.name.to_ascii_lowercase();
-        let in_remote = remote_desc.contains_key(&lower_name);
-        let desc = if !skill.description.is_empty() {
-            skill.description.clone()
-        } else {
-            remote_desc
-                .get(&lower_name)
-                .copied()
-                .unwrap_or("")
-                .to_string()
-        };
-        let score = score_skill(&skill.name, &desc, query);
-        if let Some(sc) = score {
-            let is_builtin = skill.is_sai_builtin();
-            let boost = if is_builtin && empty_query {
-                500
-            } else if !is_builtin && in_remote {
-                5
-            } else {
-                0
-            };
-            scored.push((
-                sc + boost,
-                is_builtin,
-                CompletionItem {
-                    label: format!("#{}", skill.name),
-                    insert_text: format!("#{} ", skill.name),
-                    description: desc,
-                    badge: skill.source.completion_badge(),
-                    accent_primary: is_builtin,
-                    command_name: None,
-                },
-            ));
-        }
-    }
-    scored.sort_by(|a, b| {
-        b.0.cmp(&a.0)
-            .then_with(|| b.1.cmp(&a.1))
-            .then_with(|| a.2.label.cmp(&b.2.label))
-    });
-    scored
-        .into_iter()
-        .take(MAX_RESULTS)
-        .map(|(_, _, item)| item)
-        .collect()
-}
-
-/// 构造 `@` 工作区文件搜索候选项，按文件名与路径模糊匹配打分排序。
-fn build_file_items(query: &str, files: &[String]) -> Vec<CompletionItem> {
-    let mut scored: Vec<(i32, &str)> = files
-        .iter()
-        .filter_map(|path| score_file_path(path, query).map(|s| (s, path.as_str())))
-        .collect();
-    scored.sort_by(|a, b| {
-        b.0.cmp(&a.0)
-            .then_with(|| a.1.len().cmp(&b.1.len()))
-            .then_with(|| a.1.cmp(b.1))
-    });
-    scored
-        .into_iter()
-        .take(MAX_RESULTS)
-        .map(|(_, path)| {
-            let (file_name, parent_dir) = split_file_label(path);
-            let insert_text = if path.contains(char::is_whitespace) {
-                format!("@\"{path}\" ")
-            } else {
-                format!("@{path} ")
-            };
-            CompletionItem {
-                label: format!("@{file_name}"),
-                insert_text,
-                description: parent_dir,
-                badge: None,
-                accent_primary: true,
-                command_name: None,
-            }
-        })
-        .collect()
-}
-
-fn split_file_label(rel_path: &str) -> (&str, String) {
-    match rel_path.rsplit_once('/') {
-        Some((dir, file)) => (file, dir.to_string()),
-        None => (rel_path, ".".to_string()),
-    }
 }
 
 #[cfg(test)]

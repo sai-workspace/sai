@@ -200,6 +200,7 @@ impl App {
         self.md_cache = MdCache::new();
         self.git_branch_cache = None;
         self.completion_cache.invalidate();
+        self.prewarm_workspace_files();
         self.completion_dismissed_text = None;
         self.selection = None;
         self.dragging = false;

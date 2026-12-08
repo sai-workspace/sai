@@ -320,6 +320,7 @@ impl App {
                     self.open_config_picker("model", title, PickerKind::Model);
                 }
                 "context" => self.open_context_modal(),
+                "usage" => self.open_usage_modal(false),
                 _ => {}
             },
             PickerKind::Queue => match item.id.as_str() {

@@ -49,6 +49,7 @@ impl OverlayMask {
             || view.model_config_modal.is_some()
             || view.acp_config_modal.is_some()
             || view.prompt_config_modal.is_some()
+            || view.usage_modal.is_some()
             || view.goal_modal.is_some()
             || view.wechat_login.is_some()
             || view.connect_modal.is_some();
@@ -92,6 +93,7 @@ pub(super) fn predict_completion_rect(input_frame: Rect, view: &ViewState<'_>) -
         || view.model_config_modal.is_some()
         || view.acp_config_modal.is_some()
         || view.prompt_config_modal.is_some()
+        || view.usage_modal.is_some()
         || view.goal_modal.is_some()
         || view.wechat_login.is_some()
         || view.connect_modal.is_some()
@@ -100,14 +102,19 @@ pub(super) fn predict_completion_rect(input_frame: Rect, view: &ViewState<'_>) -
         return None;
     }
     let menu = view.completion_menu?;
-    if menu.items.is_empty() {
+    let loading_empty = menu.items.is_empty() && menu.loading;
+    if menu.items.is_empty() && !menu.loading {
         return None;
     }
     let max_visible = usize::from(input_frame.y.saturating_sub(2)).min(8);
     if max_visible == 0 {
         return None;
     }
-    let visible = menu.items.len().min(max_visible);
+    let visible = if loading_empty {
+        1
+    } else {
+        menu.items.len().min(max_visible)
+    };
     let height = visible as u16 + 2;
     let y = input_frame.y.saturating_sub(height);
     Some(Rect::new(input_frame.x, y, input_frame.width, height))

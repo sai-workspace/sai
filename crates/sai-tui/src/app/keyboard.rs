@@ -88,6 +88,13 @@ impl App {
             return;
         }
 
+        // 0.77 `/usage` AGY 账号额度弹窗捕获按键
+        if self.usage_modal.is_some() {
+            self.windows_paste.reset();
+            self.handle_usage_modal_key(key);
+            return;
+        }
+
         // 1. 模态选择器（视觉与鼠标均位于底部抽屉之上，按键路由必须一致防止误操作隐藏抽屉）
         if self.picker.is_some() {
             self.windows_paste.reset();
@@ -343,47 +350,52 @@ impl App {
         // 4. 统一输入补全菜单导航（`/` 命令、`#` Skills、`@` 文件）
         if let Some(menu) = self.active_completion_menu() {
             let len = menu.items.len();
-            let sel = self.completion_selected.min(len.saturating_sub(1));
-            match key.code {
-                KeyCode::Up => {
-                    self.completion_selected = if sel == 0 { len - 1 } else { sel - 1 };
-                    return;
-                }
-                KeyCode::Down => {
-                    self.completion_selected = (sel + 1) % len;
-                    return;
-                }
-                KeyCode::Tab => {
-                    if let Some(item) = menu.items.get(sel) {
-                        self.editor
-                            .replace_before_cursor(menu.replace_start, &item.insert_text);
-                        self.completion_selected = 0;
+            if len > 0 {
+                let sel = self.completion_selected.min(len.saturating_sub(1));
+                match key.code {
+                    KeyCode::Up => {
+                        self.completion_selected = if sel == 0 { len - 1 } else { sel - 1 };
+                        return;
                     }
-                    return;
-                }
-                KeyCode::Enter if key.modifiers.is_empty() => {
-                    if let Some(item) = menu.items.get(sel) {
-                        match menu.kind {
-                            CompletionKind::Command => {
-                                let cmd = item
-                                    .command_name
-                                    .as_deref()
-                                    .map(|n| format!("/{n}"))
-                                    .unwrap_or_else(|| item.label.clone());
-                                self.editor.clear();
-                                self.completion_selected = 0;
-                                self.submit_text(cmd);
+                    KeyCode::Down => {
+                        self.completion_selected = (sel + 1) % len;
+                        return;
+                    }
+                    KeyCode::Tab => {
+                        if menu.kind == CompletionKind::Command {
+                            if self.handle_command_completion_key(&menu, sel, KeyCode::Tab) {
+                                return;
                             }
-                            CompletionKind::Skill | CompletionKind::File => {
-                                self.editor
-                                    .replace_before_cursor(menu.replace_start, &item.insert_text);
-                                self.completion_selected = 0;
-                            }
+                        } else if let Some(item) = menu.items.get(sel) {
+                            self.editor
+                                .replace_before_cursor(menu.replace_start, &item.insert_text);
+                            self.completion_selected = 0;
+                            return;
                         }
                     }
-                    return;
+                    KeyCode::Enter if key.modifiers.is_empty() => match menu.kind {
+                        CompletionKind::Command => {
+                            if self.handle_command_completion_key(&menu, sel, KeyCode::Enter) {
+                                return;
+                            }
+                        }
+                        CompletionKind::Skill | CompletionKind::File => {
+                            if let Some(item) = menu.items.get(sel) {
+                                self.editor.replace_before_cursor(
+                                    menu.replace_start,
+                                    &item.insert_text,
+                                );
+                                self.completion_selected = 0;
+                            }
+                            return;
+                        }
+                    },
+                    _ => {}
                 }
-                _ => {}
+            } else if menu.loading
+                && matches!(key.code, KeyCode::Up | KeyCode::Down | KeyCode::Tab)
+            {
+                return;
             }
         }
 
@@ -393,6 +405,7 @@ impl App {
             self.dragging = false;
         }
         let input_w = self.last_hits.input_text_width.max(16);
+        let prev_text = self.editor.text().to_string();
         match (key.code, key.modifiers) {
             (KeyCode::Enter, m)
                 if m.contains(KeyModifiers::SHIFT)
@@ -462,6 +475,9 @@ impl App {
                 self.editor.insert_char(c);
             }
             _ => {}
+        }
+        if self.editor.text() != prev_text {
+            self.completion_selected = 0;
         }
     }
 

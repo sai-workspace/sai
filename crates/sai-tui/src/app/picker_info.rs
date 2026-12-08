@@ -189,6 +189,12 @@ impl App {
             sid,
             false,
         ));
+        items.push(PickerItem::simple(
+            "usage",
+            t(lang, "查看 AGY 账号额度 (/usage)", "Check AGY Account Quota (/usage)"),
+            self.status_usage_detail(),
+            false,
+        ));
         self.picker = Some(PickerState::new(
             PickerKind::Status,
             t(lang, "上下文与会话状态", "Context & Session Status"),

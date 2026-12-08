@@ -66,6 +66,26 @@ fn builtin_choice_descriptions_and_command_lists_have_no_cjk_in_english() {
         assert!(!contains_cjk(key), "unexpected CJK in help key `{key}`");
         assert!(!contains_cjk(desc), "unexpected CJK in help desc `{desc}`");
     }
+
+    for &owner in super::command_args::ALL_SUBCOMMAND_OWNERS {
+        if let Some(cat) = super::command_args::command_category_badge(owner, UiLang::Semantic) {
+            assert!(!contains_cjk(cat), "unexpected CJK in EN category `{cat}` for `{owner}`");
+        }
+        let specs = super::command_args::command_subcommands(owner);
+        assert!(!specs.is_empty(), "expected subcommands for `{owner}`");
+        for spec in specs {
+            assert!(!contains_cjk(spec.args), "unexpected CJK in arg `{}`", spec.args);
+            assert!(
+                !contains_cjk(spec.description(UiLang::Semantic)),
+                "unexpected CJK in EN arg desc for `{owner} {}`: `{}`",
+                spec.args,
+                spec.description(UiLang::Semantic)
+            );
+        }
+    }
+    assert!(!contains_cjk(super::command_args::arg_category_badge(
+        UiLang::Semantic
+    )));
 }
 
 fn render_app_text(app: &mut crate::app::App, width: u16, height: u16) -> String {

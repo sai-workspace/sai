@@ -7,6 +7,7 @@ mod acp_config_tests;
 mod acp_pool;
 mod backend_switch;
 mod commands;
+pub mod completion_async;
 mod connect;
 #[cfg(test)]
 mod connect_tests;
@@ -48,10 +49,12 @@ mod session_slot;
 mod sessions;
 #[cfg(test)]
 mod sessions_tests;
+mod slash_completion;
 pub mod tree_viewer;
 mod tree_viewer_input;
 #[cfg(test)]
 mod tree_viewer_tests;
+pub mod usage_modal;
 mod wechat;
 mod wechat_audit;
 #[cfg(test)]
@@ -94,6 +97,7 @@ pub use session_slot::{
     SessionLiveStatus, SessionSlot, SidebarSessionItem, SidebarWorkerItem, WorkerMeta,
 };
 pub use tree_viewer::TreeViewerState;
+pub use usage_modal::{UsageCacheState, UsageModalState};
 pub use wechat::{WechatLoginOverlay, WechatRuntime};
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -107,7 +111,8 @@ use crate::acp::{
 use crate::backend::BackendHandle;
 use crate::background::BackgroundTracker;
 use crate::clipboard::LoadedImage;
-use crate::completion::{CompletionCache, CompletionMenu};
+use crate::completion::CompletionCache;
+use completion_async::CompletionAsyncState;
 use crate::input::InputEditor;
 use crate::paste::WindowsPasteState;
 use crate::transcript::Transcript;
@@ -189,6 +194,7 @@ pub struct App {
     pub started_at: Instant,
     pub toast: Option<(String, bool, Instant)>,
     pub completion_cache: CompletionCache,
+    pub completion_async: CompletionAsyncState,
     pub completion_selected: usize,
     pub completion_dismissed_text: Option<String>,
     pub pending_images: Vec<PendingImage>,
@@ -202,6 +208,8 @@ pub struct App {
     pub model_config_modal: Option<ModelConfigModalState>,
     pub acp_config_modal: Option<AcpConfigModalState>,
     pub prompt_config_modal: Option<PromptConfigModalState>,
+    pub usage_cache: UsageCacheState,
+    pub usage_modal: Option<UsageModalState>,
     pub pending_model_config_followup: Option<PendingModelFollowup>,
     pub current_goal: Option<GoalViewState>,
     pub goal_modal: Option<GoalModalState>,
@@ -298,6 +306,7 @@ impl App {
             started_at: Instant::now(),
             toast: None,
             completion_cache: CompletionCache::default(),
+            completion_async: CompletionAsyncState::default(),
             completion_selected: 0,
             completion_dismissed_text: None,
             pending_images: Vec::new(),
@@ -311,6 +320,8 @@ impl App {
             model_config_modal: None,
             acp_config_modal: None,
             prompt_config_modal: None,
+            usage_cache: UsageCacheState::default(),
+            usage_modal: None,
             pending_model_config_followup: None,
             current_goal: None,
             goal_modal: None,
@@ -419,6 +430,9 @@ impl App {
         if let Some(w_delay) = self.next_worker_timer_delay() {
             consider(w_delay);
         }
+        if let Some(u_delay) = self.next_usage_timer_delay() {
+            consider(u_delay);
+        }
         min_delay
     }
 
@@ -430,6 +444,7 @@ impl App {
         let mut changed = !self.connecting && self.subagents.poll(self.transcript.session_id.as_deref());
         changed |= self.tick_parallel_session_timers();
         changed |= self.tick_worker_timers();
+        changed |= self.poll_usage_events();
         // 1. 清理超时 3 秒的 Toast，确保清除后空闲循环零空转
         if self
             .toast
@@ -553,33 +568,6 @@ impl App {
             .unwrap_or_else(|| self.current_mode.clone())
     }
 
-    /// 计算当前光标位置应展示的统一补全菜单（`/` 命令、`#` Skills、`@` 文件）。
-    ///
-    /// 返回:
-    /// - 触发且未被本次 `Esc` 关闭时返回 `Some(CompletionMenu)`，否则返回 `None`
-    pub fn active_completion_menu(&mut self) -> Option<CompletionMenu> {
-        if self.editor.is_empty() {
-            self.completion_dismissed_text = None;
-            return None;
-        }
-        let full = self.editor.text().to_string();
-        if let Some(dismissed) = &self.completion_dismissed_text {
-            if dismissed == &full {
-                return None;
-            }
-            self.completion_dismissed_text = None;
-        }
-        let before = self.editor.text_before_cursor().to_string();
-        let cmds = crate::i18n::commands::local_commands(self.tool_labels);
-        self.completion_cache.build_menu(
-            &self.cwd,
-            &full,
-            &before,
-            cmds,
-            &self.available_commands,
-        )
-    }
-
     /// 返回当前工作目录的 Git 分支名（按目录缓存 2 秒，零子进程开销）。
     fn current_git_branch(&mut self) -> Option<String> {
         let now = Instant::now();
@@ -690,6 +678,7 @@ impl App {
             model_config_modal: self.model_config_modal.as_ref(),
             acp_config_modal: self.acp_config_modal.as_ref(),
             prompt_config_modal: self.prompt_config_modal.as_ref(),
+            usage_modal: self.usage_modal.as_ref().map(|m| (m, &self.usage_cache)),
             current_goal: self.current_goal.as_ref(),
             goal_modal: self.goal_modal.as_ref(),
             connect_modal: self.connect_modal.as_ref(),
@@ -742,6 +731,11 @@ impl App {
             tree.preview_visible_rows = hits.overlay.tree_viewer.preview_visible_rows.max(1);
             tree.preview_max_scroll = hits.overlay.tree_viewer.preview_max_scroll;
             tree.preview_scroll = tree.preview_scroll.min(tree.preview_max_scroll);
+        }
+        if let Some(um) = &mut self.usage_modal {
+            um.visible_rows = hits.overlay.usage_modal.visible_rows.max(1);
+            um.max_scroll = hits.overlay.usage_modal.max_scroll;
+            um.scroll = um.scroll.min(um.max_scroll);
         }
         self.last_hits = hits;
     }

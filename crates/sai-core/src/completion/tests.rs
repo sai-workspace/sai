@@ -32,6 +32,36 @@ fn detects_command_skill_and_file_triggers_without_email_or_url_false_positives(
     // 邮箱和 URL 锚点不能误触发
     assert_eq!(detect_trigger("foo@bar.com", "foo@bar.com"), None);
     assert_eq!(detect_trigger("https://a.io#top", "https://a.io#top"), None);
+
+    // 单行 `/` 子命令触发需光标位于末尾；光标在行中时不触发，避免覆盖尾部文本
+    assert_eq!(
+        detect_trigger("/goal pa", "/goal pa"),
+        Some(CompletionTrigger {
+            kind: CompletionKind::Command,
+            query: "goal pa".into(),
+            replace_start: 0,
+        })
+    );
+    assert_eq!(detect_trigger("/goal pause", "/go"), None);
+    assert_eq!(detect_trigger("/goal\npause", "/goal\npause"), None);
+
+    // `/` 命令后输入 `@` 或 `#` 时优先触发文件/技能补全
+    assert_eq!(
+        detect_trigger("/goal 检查 @src/ma", "/goal 检查 @src/ma"),
+        Some(CompletionTrigger {
+            kind: CompletionKind::File,
+            query: "src/ma".into(),
+            replace_start: "/goal 检查 ".len(),
+        })
+    );
+    assert_eq!(
+        detect_trigger("/goal 使用 #code-re", "/goal 使用 #code-re"),
+        Some(CompletionTrigger {
+            kind: CompletionKind::Skill,
+            query: "code-re".into(),
+            replace_start: "/goal 使用 ".len(),
+        })
+    );
 }
 
 #[test]
@@ -228,4 +258,93 @@ fn read_builtin_skill_by_uri_resolves_canonical_and_rejects_invalid_paths() {
     assert!(read_builtin_skill_by_uri("builtin://sai/nonexistent/SKILL.md").is_none());
     assert!(read_builtin_skill_by_uri("builtin://sai/../etc/passwd").is_none());
     assert!(!is_sai_builtin_uri("/tmp/sai-help/SKILL.md"));
+}
+
+#[test]
+fn nonblocking_file_completion_supports_loading_swr_and_generation_isolation() {
+    let mut cache = CompletionCache::default();
+    let cwd = "/tmp/nonblocking-demo";
+
+    // 1. 冷启动时非阻塞查询不触盘，立即返回 loading=true 与 needs_scan=true
+    let (menu, needs_scan) = cache.build_menu_nonblocking(cwd, "@main", "@main", &[], &[]);
+    assert!(needs_scan);
+    let m = menu.expect("冷启动应返回加载态菜单");
+    assert!(m.loading);
+    assert!(m.items.is_empty());
+
+    // 2. 标记进入扫描态后重复查询不重复触发扫描
+    let gen1 = cache.mark_files_scanning(cwd);
+    let (_, needs_again) = cache.build_menu_nonblocking(cwd, "@main", "@main", &[], &[]);
+    assert!(!needs_again);
+
+    // 3. 首批渐进结果到达：立即可选且仍保持 loading=true
+    assert!(cache.apply_scanned_files(cwd, gen1, vec!["src/main.rs".into()], false));
+    let (partial_menu, _) = cache.build_menu_nonblocking(cwd, "@main", "@main", &[], &[]);
+    let pm = partial_menu.expect("首批到达后应立即可选");
+    assert!(pm.loading);
+    assert_eq!(pm.items[0].insert_text, "@src/main.rs ");
+
+    // 4. 最终批次到达且旧代际被丢弃
+    assert!(!cache.apply_scanned_files(cwd, gen1.wrapping_sub(1), vec!["stale.rs".into()], true));
+    assert!(cache.apply_scanned_files(
+        cwd,
+        gen1,
+        vec!["src/main.rs".into(), "src/lib.rs".into()],
+        true
+    ));
+    let (done_menu, needs_after) = cache.build_menu_nonblocking(cwd, "@lib", "@lib", &[], &[]);
+    assert!(!needs_after);
+    let dm = done_menu.expect("完成后应匹配 lib.rs");
+    assert!(!dm.loading);
+    assert_eq!(dm.items[0].insert_text, "@src/lib.rs ");
+
+    // 5. invalidate() 后采用 SWR：旧缓存立即可用不阻塞，同时请求后台静默刷新
+    cache.invalidate();
+    let (swr_menu, needs_refresh) = cache.build_menu_nonblocking(cwd, "@main", "@main", &[], &[]);
+    assert!(needs_refresh);
+    let sm = swr_menu.expect("invalidate 后旧文件缓存仍应即时可用");
+    assert_eq!(sm.items[0].insert_text, "@src/main.rs ");
+}
+
+#[test]
+fn progressive_workspace_scan_emits_early_batch_and_respects_cancellation() {
+    use std::sync::atomic::AtomicBool;
+
+    let root = std::env::temp_dir().join(format!(
+        "sai_core_progressive_scan_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let sub_a = root.join("dir_a");
+    let sub_b = root.join("dir_b");
+    std::fs::create_dir_all(&sub_a).unwrap();
+    std::fs::create_dir_all(&sub_b).unwrap();
+    for i in 0..220 {
+        std::fs::write(sub_a.join(format!("file_{i:03}.rs")), "").unwrap();
+    }
+    std::fs::write(sub_b.join("deep_target.rs"), "").unwrap();
+
+    // 1. 超过 EARLY_BATCH_FILES 时应先回传增量批次再回传最终批次
+    let cancel = AtomicBool::new(false);
+    let mut batches = Vec::new();
+    let all = scan_workspace_files_progressive(root.to_str().unwrap(), &cancel, |files, done| {
+        batches.push((files.len(), done));
+    });
+    assert!(all.iter().any(|p| p == "dir_b/deep_target.rs"));
+    assert!(
+        batches.len() >= 2 && !batches[0].1 && batches.last().unwrap().1,
+        "应至少包含一次增量批次与一次完成批次，实际: {batches:?}"
+    );
+
+    // 2. 取消令牌置 true 时立即返回空结果且不推送批次
+    let cancelled = AtomicBool::new(true);
+    let mut cancelled_calls = 0usize;
+    let empty =
+        scan_workspace_files_progressive(root.to_str().unwrap(), &cancelled, |_, _| {
+            cancelled_calls += 1;
+        });
+    assert!(empty.is_empty());
+    assert_eq!(cancelled_calls, 0);
+
+    let _ = std::fs::remove_dir_all(&root);
 }
