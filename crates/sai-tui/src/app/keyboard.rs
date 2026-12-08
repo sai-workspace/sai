@@ -81,6 +81,13 @@ impl App {
             return;
         }
 
+        // 0.76 `/prompt-config` 内置提示词配置弹窗捕获按键
+        if self.prompt_config_modal.is_some() {
+            self.windows_paste.reset();
+            self.handle_prompt_config_key(key);
+            return;
+        }
+
         // 1. 模态选择器（视觉与鼠标均位于底部抽屉之上，按键路由必须一致防止误操作隐藏抽屉）
         if self.picker.is_some() {
             self.windows_paste.reset();
@@ -458,14 +465,53 @@ impl App {
         }
     }
 
-    /// 准备写入外部编辑器（`$EDITOR` / `notepad.exe`）的输入正文（展开大段粘贴块）。
+    /// 准备写入外部编辑器（`$EDITOR` / `notepad.exe`）的输入正文（弹窗打开时优先编辑开头提示词）。
     pub fn prepare_external_editor_buffer(&self) -> String {
+        if let Some(m) = &self.prompt_config_modal {
+            return m.base_prompt.text().to_string();
+        }
         self.editor.expanded_text()
     }
 
-    /// 外部编辑器退出后，将编辑后的正文替换回输入框并同步待发送图片附件。
+    /// 外部编辑器退出后，将编辑后的正文替换回弹窗提示词或主输入框并同步待发送图片附件。
     pub fn apply_external_editor_result(&mut self, result: Result<String, String>) {
         self.windows_paste.reset();
+        if let Some(m) = &mut self.prompt_config_modal {
+            match result {
+                Ok(edited) => {
+                    let clean = edited.replace("\r\n", "\n");
+                    let prev = m.base_prompt.text().to_string();
+                    m.base_prompt.replace_from_external(clean.clone(), &[]);
+                    m.focused = super::prompt_config_modal::PromptConfigFocus::BasePrompt;
+                    m.manual_scroll = false;
+                    let note = if clean == prev {
+                        crate::i18n::t(
+                            self.tool_labels,
+                            "外部编辑器未修改提示词内容",
+                            "External editor left prompt unchanged",
+                        )
+                        .to_string()
+                    } else if crate::i18n::is_en(self.tool_labels) {
+                        format!(
+                            "Loaded prompt from external editor ({} chars); press Ctrl+S to save",
+                            clean.chars().count()
+                        )
+                    } else {
+                        format!(
+                            "已从外部编辑器载入提示词 ({} 字符)，按 Ctrl+S 保存生效",
+                            clean.chars().count()
+                        )
+                    };
+                    m.status_note = Some((note.clone(), false));
+                    self.toast(note, false);
+                }
+                Err(err) => {
+                    m.status_note = Some((err.clone(), true));
+                    self.toast(err, true);
+                }
+            }
+            return;
+        }
         match result {
             Ok(edited) => {
                 let prev = self.editor.expanded_text();
@@ -498,6 +544,9 @@ impl App {
             return;
         }
         if self.handle_acp_config_paste(&text) {
+            return;
+        }
+        if self.handle_prompt_config_paste(&text) {
             return;
         }
         if self.handle_goal_modal_paste(&text) {

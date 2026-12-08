@@ -124,6 +124,10 @@ impl App {
                 self.handle_system_prompt_command();
                 true
             }
+            "prompt-config" | "prompt" => {
+                self.handle_prompt_config_command(arg);
+                true
+            }
             "tree" => self.handle_tree_command(arg),
             "skills" => self.handle_skills_command(arg),
             "memory" | "memories" => self.handle_memory_command(arg),

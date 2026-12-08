@@ -19,6 +19,7 @@ use crate::prefs::WorkerRolePreset;
 pub struct RuntimeConfigState {
     pub registry: ModelRegistry,
     pub instruction_file: Option<PathBuf>,
+    pub base_prompt: Option<String>,
     pub jev_config: JevConfig,
     pub tool_policy: ToolPolicyConfig,
     pub skill_policy: SkillPolicyConfig,
@@ -52,7 +53,8 @@ impl RuntimeConfigState {
     /// - 初始化完成的 `RuntimeConfigState`
     pub fn load_initial(launch: &BuiltinLaunchConfig) -> Self {
         let registry = ModelRegistry::load(launch);
-        let instruction_file = resolve_effective_instruction_file(launch, &registry, None);
+        let instruction_file = resolve_effective_instruction_file(launch, &registry, None, false);
+        let base_prompt = registry.base_prompt().map(ToOwned::to_owned);
         let jev_config = launch
             .jev
             .clone()
@@ -68,6 +70,7 @@ impl RuntimeConfigState {
         Self {
             registry,
             instruction_file,
+            base_prompt,
             jev_config,
             tool_policy,
             skill_policy,
@@ -127,6 +130,15 @@ impl SharedRuntimeConfig {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .instruction_file
+            .clone()
+    }
+
+    /// 获取当前生效的自定义开头内置系统提示词（未自定义时返回 `None`）。
+    pub fn base_prompt(&self) -> Option<String> {
+        self.state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .base_prompt
             .clone()
     }
 
@@ -227,7 +239,9 @@ impl SharedRuntimeConfig {
             &self.launch,
             &new_registry,
             prefs_instruction.as_ref(),
+            !self.launch.ephemeral,
         );
+        let new_base_prompt = new_registry.base_prompt().map(ToOwned::to_owned);
         let new_jev = self
             .launch
             .jev
@@ -265,6 +279,7 @@ impl SharedRuntimeConfig {
         let next_state = RuntimeConfigState {
             registry: new_registry,
             instruction_file: new_instruction_file,
+            base_prompt: new_base_prompt,
             jev_config: new_jev,
             tool_policy: new_tool_policy,
             skill_policy: new_skill_policy,
@@ -288,11 +303,12 @@ fn resolve_effective_instruction_file(
     launch: &BuiltinLaunchConfig,
     registry: &ModelRegistry,
     reloaded_prefs_instruction: Option<&PathBuf>,
+    prefs_reloaded: bool,
 ) -> Option<PathBuf> {
     launch
         .instruction_file
         .clone()
         .or_else(|| registry.instruction_file().map(PathBuf::from))
         .or_else(|| reloaded_prefs_instruction.cloned())
-        .or_else(|| launch.fallback_instruction_file.clone())
+        .or_else(|| (!prefs_reloaded).then(|| launch.fallback_instruction_file.clone()).flatten())
 }

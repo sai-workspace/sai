@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::acp::AcpConfig;
 
+use super::agent::prompt::normalize_base_prompt_override;
 use super::ai::{CacheRetention, ModelCost, ThinkingLevel, WireApi};
 use super::context_budget::deserialize_optional_context_tokens;
 use super::discovery::DiscoveredModel;
@@ -27,6 +28,9 @@ pub struct ModelsFile {
     /// 可选显式指定的单个系统指令文件路径（不配置时默认不自动读取任何 AGENT.md / CLAUDE.md）
     #[serde(default, alias = "instruction_file", skip_serializing_if = "Option::is_none")]
     pub instruction_file: Option<String>,
+    /// 可选用户自定义的开头内置系统提示词正文（为空时使用内核默认 `DEFAULT_BASE_SYSTEM_PROMPT`）
+    #[serde(default, alias = "base_prompt", skip_serializing_if = "Option::is_none")]
+    pub base_prompt: Option<String>,
     /// 按 `provider/model` 键保存的上下文窗口甜点上限覆盖（覆盖内置目录模型或未单独写入 providers 的模型）
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub context_limits: HashMap<String, u64>,
@@ -417,4 +421,84 @@ pub fn save_acp_config(path: &Path, acp: &AcpConfig) -> Result<()> {
     std::fs::write(path, json_text)
         .with_context(|| format!("写入配置文件失败 {}", path.display()))?;
     Ok(())
+}
+
+/// 【内置提示词】【共享全局配置结构】封装 `models.json` 中的外部指令文件路径与自定义开头提示词。
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptConfig {
+    /// 可选外部 Markdown 指令文件路径（如 `AGENTS.md`、`CLAUDE.md`、`~/rules.md`）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instruction_file: Option<String>,
+    /// 可选自定义开头内置系统提示词正文（`None` 表示使用内核默认内置提示词）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_prompt: Option<String>,
+}
+
+impl PromptConfig {
+    /// 规范化两个配置字段（裁剪空白、去除与默认提示词一致的冗余覆盖）。
+    ///
+    /// 返回:
+    /// - 规范化后的 [`PromptConfig`]
+    pub fn normalized(&self) -> Self {
+        let instruction_file = self
+            .instruction_file
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let base_prompt = normalize_base_prompt_override(self.base_prompt.as_deref());
+        Self {
+            instruction_file,
+            base_prompt,
+        }
+    }
+}
+
+/// 【内置提示词】【加载共享提示词配置】从指定或默认 `models.json` 读取 `instructionFile` 与 `basePrompt`。
+///
+/// 参数:
+/// - `path`: 可选显式 `models.json` 路径；为空时自动定位 `sai-agent/models.json`
+///
+/// 返回:
+/// - 规范化后的 [`PromptConfig`]；文件缺失时返回默认空配置
+pub fn load_prompt_config(path: Option<&Path>) -> PromptConfig {
+    let resolved = path
+        .map(Path::to_path_buf)
+        .or_else(crate::paths::kernel_models_path);
+    let Some(file_path) = resolved else {
+        return PromptConfig::default();
+    };
+    let Some(doc) = read_models_file(&file_path) else {
+        return PromptConfig::default();
+    };
+    PromptConfig {
+        instruction_file: doc.instruction_file,
+        base_prompt: doc.base_prompt,
+    }
+    .normalized()
+}
+
+/// 【内置提示词】【持久化共享提示词配置】将 `instructionFile` 与 `basePrompt` 增量写回 `models.json`，
+/// 完整保留既有供应商、模型、上下文上限、工具、技能、Jev 与 ACP 配置；空值或默认提示词自动清理对应键。
+///
+/// 参数:
+/// - `path`: `models.json` 目标路径
+/// - `cfg`: 待持久化的 [`PromptConfig`]
+///
+/// 返回:
+/// - 写盘成功返回规范化后的 [`PromptConfig`]
+pub fn save_prompt_config(path: &Path, cfg: &PromptConfig) -> Result<PromptConfig> {
+    let normalized = cfg.normalized();
+    let mut doc = read_models_file(path).unwrap_or_default();
+    doc.instruction_file = normalized.instruction_file.clone();
+    doc.base_prompt = normalized.base_prompt.clone();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("无法创建配置目录 {}", parent.display()))?;
+    }
+    let json_text = serde_json::to_string_pretty(&doc)?;
+    std::fs::write(path, json_text)
+        .with_context(|| format!("写入配置文件失败 {}", path.display()))?;
+    Ok(normalized)
 }

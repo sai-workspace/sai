@@ -31,6 +31,7 @@ pub(super) fn build_system_prompt_snapshot(
 ) -> SystemPromptSnapshot {
     let direct_names = session.tool_router.direct_names();
     let direct_schemas = session.tool_router.direct_schemas();
+    let base_prompt = runtime.base_prompt();
     let instr_path = runtime.instruction_file();
 
     // 1. 获取已冻结的系统提示词；首轮前则无副作用生成实时预览
@@ -41,6 +42,7 @@ pub(super) fn build_system_prompt_snapshot(
             capture_frozen_system_prompt_with_options(
                 &session.cwd,
                 &direct_names,
+                base_prompt.as_deref(),
                 instr_path.as_deref(),
                 &session.skill_policy,
                 session.jev_routing_enabled,
@@ -61,6 +63,7 @@ pub(super) fn build_system_prompt_snapshot(
             &frozen_prompt,
             &session.cwd,
             session.mode,
+            base_prompt.as_deref(),
             instr_path.as_deref(),
             false,
             &session.skill_policy,
@@ -185,4 +188,47 @@ fn extract_user_text(msg: &LlmMessage) -> Option<String> {
         }
     }
     (!parts.is_empty()).then(|| parts.join("\n"))
+}
+
+/// 【内置内核】【配置热重载分发】处理 TUI/GUI 通过 `SetConfigOption` 发送的磁盘配置原地热重载信号
+/// （`__reload_skills__` / `__reload_jev__` / `__reload_prompt__`），在不中断会话与 KV 缓存的前提下刷新运行态。
+///
+/// 参数:
+/// - `config_id`: 内部热重载配置键
+/// - `session`: 当前会话可变引用
+/// - `runtime`: 内核共享运行时依赖
+///
+/// 返回:
+/// - 命中并完成热重载返回 `true`，否则返回 `false`
+pub(super) fn apply_runtime_reload_option(
+    config_id: &str,
+    session: &mut BuiltinSession,
+    runtime: &LoopRuntime,
+) -> bool {
+    match config_id {
+        "__reload_skills__" => {
+            // 1. `/skills` 更新 `models.json` 后原地热刷新技能暴露策略，不改动激活模型
+            let _ = runtime.config.reload_from_disk(false);
+            session.skill_policy = runtime.skill_policy();
+            session.pending_disk_context_refresh = true;
+            true
+        }
+        "__reload_jev__" => {
+            // 2. `/jev` 更新 `models.json` 后原地热同步 Jev 路由/审计开关并重建工具路由器
+            let _ = runtime.config.reload_from_disk(false);
+            let jev_cfg = runtime.jev_config();
+            session.jev_routing_enabled = jev_cfg.routing.enabled;
+            session.jev_audit_enabled = jev_cfg.audit.enabled;
+            session.rebuild_tool_router(&runtime.tools);
+            session.pending_disk_context_refresh = true;
+            true
+        }
+        "__reload_prompt__" => {
+            // 3. `/prompt-config` 更新 `models.json` 后原地热重载指令文件与开头提示词
+            let _ = runtime.config.reload_from_disk(false);
+            session.pending_disk_context_refresh = true;
+            true
+        }
+        _ => false,
+    }
 }

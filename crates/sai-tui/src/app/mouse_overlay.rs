@@ -64,6 +64,9 @@ impl App {
         if self.acp_config_modal.is_some() {
             return Some(self.handle_acp_config_mouse(mouse));
         }
+        if self.prompt_config_modal.is_some() {
+            return Some(self.handle_prompt_config_mouse(mouse));
+        }
         if self.picker.is_some() {
             return Some(self.handle_picker_mouse(mouse));
         }

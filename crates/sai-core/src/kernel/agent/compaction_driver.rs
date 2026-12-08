@@ -54,16 +54,19 @@ pub fn ensure_frozen_system_prompt(guard: &mut BuiltinSession, runtime: &LoopRun
         return false;
     }
     let direct_names = guard.tool_router.direct_names();
+    let base_prompt = runtime.base_prompt();
     let instr_path = runtime.instruction_file();
     let frozen = capture_frozen_system_prompt_with_options(
         &guard.cwd,
         &direct_names,
+        base_prompt.as_deref(),
         instr_path.as_deref(),
         &guard.skill_policy,
         guard.jev_routing_enabled,
     );
     let entry = guard.tree.append(SessionEntryKind::SystemPromptSnapshot {
         text: frozen.text.clone(),
+        base_prompt_hash: frozen.base_prompt_hash.clone(),
         instruction_hash: frozen.instruction_hash.clone(),
         skills_hash: frozen.skills_hash.clone(),
     });

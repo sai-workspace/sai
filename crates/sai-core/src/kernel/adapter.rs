@@ -560,19 +560,12 @@ pub async fn run_builtin_kernel_with_clients(
                         });
                     }
                     updated = true;
-                } else if config_id == "__reload_skills__" {
-                    // TUI `/skills` 更新 `models.json` 后原地热刷新技能暴露策略，不改动激活模型
-                    let _ = runtime.config.reload_from_disk(false);
-                    guard.skill_policy = runtime.skill_policy();
-                    guard.pending_disk_context_refresh = true;
-                } else if config_id == "__reload_jev__" {
-                    // TUI `/jev` 更新 `models.json` 后原地热同步 Jev 路由/审计开关并重建工具路由器
-                    let _ = runtime.config.reload_from_disk(false);
-                    let jev_cfg = runtime.jev_config();
-                    guard.jev_routing_enabled = jev_cfg.routing.enabled;
-                    guard.jev_audit_enabled = jev_cfg.audit.enabled;
-                    guard.rebuild_tool_router(&runtime.tools);
-                    guard.pending_disk_context_refresh = true;
+                } else if super::adapter_prompt_inspect::apply_runtime_reload_option(
+                    &config_id,
+                    &mut guard,
+                    &runtime,
+                ) {
+                    // 磁盘配置原地热重载（skills / jev / prompt）已由辅助函数完成
                 } else if config_id == "model" {
                     let found = runtime.config.with_registry(|reg| reg.find_or_derive(&value));
                     if let Some(new_model) = found {

@@ -112,6 +112,10 @@ pub(super) async fn handle_kernel_slash_command(
             let base = guard.tree.stats_summary(guard.file_path.as_deref());
             let eff_thinking = guard.model.clamp_thinking(guard.thinking);
             let wire_preview = guard.model.thinking_wire_preview(eff_thinking);
+            let base_prompt_summary = match runtime.base_prompt() {
+                Some(custom) => format!("已自定义（{} 字符）", custom.chars().count()),
+                None => "默认内置提示词".to_string(),
+            };
             let instr_path = runtime.instruction_file();
             let instr = match instr_path.as_deref() {
                 Some(cfg_path) => match load_configured_instruction_file(
@@ -155,7 +159,7 @@ pub(super) async fn handle_kernel_slash_command(
             let deferred_cnt = guard.tool_router.deferred_entries().len();
             let loaded_cnt = guard.tool_visibility.loaded_tools.len();
             format!(
-                "{base}\n- 激活模型：`{}`（协议 `{}` · reasoning={}）\n- 思考等级：`{}`（请求字段：{wire_preview}）\n- 上下文窗口：{ctx_summary}\n- 当前目标：{goal_summary}\n- 执行模式：`{}`\n- 工具暴露：`{}`（顶层 {} · 延迟 {} · 已解锁 {}）\n- Jev System One：routing={} · audit={}\n- 后台任务：{bg_summary}\n- 指令注入文件：{instr}",
+                "{base}\n- 激活模型：`{}`（协议 `{}` · reasoning={}）\n- 思考等级：`{}`（请求字段：{wire_preview}）\n- 上下文窗口：{ctx_summary}\n- 当前目标：{goal_summary}\n- 执行模式：`{}`\n- 工具暴露：`{}`（顶层 {} · 延迟 {} · 已解锁 {}）\n- Jev System One：routing={} · audit={}\n- 后台任务：{bg_summary}\n- 开头内置提示词：{base_prompt_summary}\n- 指令注入文件：{instr}",
                 guard.model.full_key(),
                 guard.model.api.as_str(),
                 guard.model.reasoning,

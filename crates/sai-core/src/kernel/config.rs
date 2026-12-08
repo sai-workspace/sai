@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use crate::acp::{ConfigChoice, ConfigOption};
 
 use super::BuiltinLaunchConfig;
+use super::agent::prompt::normalize_base_prompt_override;
 use super::ai::{CacheRetention, ModelSpec, ThinkingLevel, WireApi};
 use super::config_catalog::{builtin_catalog, default_base_url_for};
 use super::config_store::{ProviderFileEntry, read_models_file};
@@ -21,6 +22,7 @@ pub struct ModelRegistry {
     default_model_key: String,
     default_thinking: ThinkingLevel,
     instruction_file: Option<String>,
+    base_prompt: Option<String>,
     jev: JevConfig,
     tool_policy: ToolPolicyConfig,
     skill_policy: SkillPolicyConfig,
@@ -39,6 +41,7 @@ impl ModelRegistry {
         let mut file_default_provider: Option<String> = None;
         let mut file_default_model: Option<String> = None;
         let mut file_instruction_file: Option<String> = None;
+        let mut file_base_prompt: Option<String> = None;
         let mut file_jev = JevConfig::default();
         let mut file_tool_policy = ToolPolicyConfig::default();
         let mut file_skill_policy = SkillPolicyConfig::default();
@@ -67,6 +70,7 @@ impl ModelRegistry {
                 .instruction_file
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty());
+            file_base_prompt = normalize_base_prompt_override(parsed.base_prompt.as_deref());
             if let Some(jev_cfg) = parsed.jev {
                 file_jev = jev_cfg;
             }
@@ -119,6 +123,7 @@ impl ModelRegistry {
             default_model_key: default_key,
             default_thinking: cli_thinking.unwrap_or(ThinkingLevel::Off),
             instruction_file: file_instruction_file,
+            base_prompt: file_base_prompt,
             jev: file_jev,
             tool_policy: file_tool_policy,
             skill_policy: file_skill_policy,
@@ -128,6 +133,11 @@ impl ModelRegistry {
     /// 返回 `models.json` 中显式配置的单个指令文件路径（未配置时返回 `None`）。
     pub fn instruction_file(&self) -> Option<&str> {
         self.instruction_file.as_deref()
+    }
+
+    /// 返回 `models.json` 中显式配置的自定义开头内置系统提示词（未配置或与默认相同时返回 `None`）。
+    pub fn base_prompt(&self) -> Option<&str> {
+        self.base_prompt.as_deref()
     }
 
     /// 返回从 `models.json` 读取的 Jev 路由与审核配置。

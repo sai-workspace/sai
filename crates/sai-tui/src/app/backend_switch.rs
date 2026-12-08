@@ -293,6 +293,7 @@ impl App {
         self.elicitation = None;
         self.model_config_modal = None;
         self.acp_config_modal = None;
+        self.prompt_config_modal = None;
         self.pending_model_config_followup = None;
         self.goal_modal = None;
         self.current_goal = None;

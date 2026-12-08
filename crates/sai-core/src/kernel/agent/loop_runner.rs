@@ -68,6 +68,11 @@ impl LoopRuntime {
         self.config.instruction_file()
     }
 
+    /// 获取当前最新生效的自定义开头内置系统提示词（未自定义时返回 `None`）。
+    pub fn base_prompt(&self) -> Option<String> {
+        self.config.base_prompt()
+    }
+
     /// 获取当前最新生效的 Jev System One 路由与审计配置。
     pub fn jev_config(&self) -> JevConfig {
         self.config.jev_config()
@@ -166,12 +171,14 @@ pub async fn run_agent_turn_with_options(
             history_recall_exposed: guard.has_exposed_history_recall_tools(),
             goal_tools_exposed: guard.has_exposed_goal_tools(),
         };
+        let base_prompt = runtime.base_prompt();
         let instr_path = runtime.instruction_file();
         if let Some(ctx_msg) = diff_runtime_context_message_with_options(
             &mut guard.runtime_context,
             &frozen,
             &cwd_snap,
             mode_snap,
+            base_prompt.as_deref(),
             instr_path.as_deref(),
             !just_captured,
             &skill_policy_snap,
@@ -317,12 +324,14 @@ pub async fn run_agent_turn_with_options(
                     goal_tools_exposed: guard.has_exposed_goal_tools(),
                 };
                 let force_disk_check = std::mem::take(&mut guard.pending_disk_context_refresh);
+                let base_prompt = runtime.base_prompt();
                 let instr_path = runtime.instruction_file();
                 if let Some(delta_msg) = diff_runtime_context_message_with_options(
                     &mut guard.runtime_context,
                     &frozen,
                     &cwd_snap,
                     mode_snap,
+                    base_prompt.as_deref(),
                     instr_path.as_deref(),
                     force_disk_check,
                     &skill_policy_snap,

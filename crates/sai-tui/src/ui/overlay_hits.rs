@@ -6,6 +6,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::app::acp_config_modal::AcpConfigFocus;
 use crate::app::knowledge_manager::{KnowledgeTab, SkillFilter};
+use crate::app::prompt_config_modal::PromptConfigAction;
 use crate::app::prompt_viewer::PromptViewerTab;
 use crate::app::tree_viewer::TreeFilterMode;
 use crate::kernel::tools::skill_policy::SkillExposure;
@@ -128,6 +129,25 @@ pub struct AcpConfigHits {
     pub set_default_btn: Rect,
     /// 「恢复默认 / 删除」快捷按钮热区
     pub reset_btn: Rect,
+    /// 底部边框动作按钮热区（保存 / 关闭）
+    pub footer_actions: Vec<(Rect, OverlayFooterAction)>,
+}
+
+/// `/prompt-config` 内置提示词配置弹窗鼠标热区。
+#[derive(Default, Debug, Clone)]
+pub struct PromptConfigHits {
+    /// 弹窗外框整体区域（点击外部关闭）
+    pub popup: Rect,
+    /// 外部指令文件路径单行输入框热区
+    pub instruction_box: Rect,
+    /// 开头内置系统提示词多行编辑框热区
+    pub base_prompt_box: Rect,
+    /// 多行编辑区可用文本列宽
+    pub base_text_width: u16,
+    /// 多行编辑区最大垂直滚动行数
+    pub base_max_scroll: usize,
+    /// 弹窗内快捷动作胶囊热区（`[AGENTS.md]` / `[CLAUDE.md]` / `[清空]` / `[$EDITOR]` / `[恢复默认]`）
+    pub actions: Vec<(Rect, PromptConfigAction)>,
     /// 底部边框动作按钮热区（保存 / 关闭）
     pub footer_actions: Vec<(Rect, OverlayFooterAction)>,
 }
@@ -277,6 +297,7 @@ pub struct OverlayHits {
     pub picker: PickerHits,
     pub model_config: ModelConfigHits,
     pub acp_config: AcpConfigHits,
+    pub prompt_config: PromptConfigHits,
     pub goal_modal: GoalModalHits,
     pub prompt_viewer: PromptViewerHits,
     pub knowledge_manager: KnowledgeManagerHits,

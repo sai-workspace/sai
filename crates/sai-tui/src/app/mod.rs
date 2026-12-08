@@ -36,6 +36,10 @@ mod picker;
 mod picker_info;
 mod prefs;
 mod prefs_commands;
+pub mod prompt_config_modal;
+mod prompt_config_state;
+#[cfg(test)]
+mod prompt_config_tests;
 pub mod prompt_viewer;
 #[cfg(test)]
 mod prompt_viewer_tests;
@@ -83,6 +87,7 @@ pub use goal::{GoalBadgeTone, GoalModalState, GoalViewState};
 pub use knowledge_manager::KnowledgeManagerState;
 pub use model_config::{ModelConfigModalState, PendingModelFollowup};
 pub use prefs::UserPrefs;
+pub use prompt_config_modal::PromptConfigModalState;
 pub use prompt_viewer::PromptViewerState;
 pub use queue::{InFlightPrompt, QueuedMessage, QueuedMode};
 pub use session_slot::{
@@ -196,6 +201,7 @@ pub struct App {
     pub picker: Option<PickerState>,
     pub model_config_modal: Option<ModelConfigModalState>,
     pub acp_config_modal: Option<AcpConfigModalState>,
+    pub prompt_config_modal: Option<PromptConfigModalState>,
     pub pending_model_config_followup: Option<PendingModelFollowup>,
     pub current_goal: Option<GoalViewState>,
     pub goal_modal: Option<GoalModalState>,
@@ -304,6 +310,7 @@ impl App {
             picker: None,
             model_config_modal: None,
             acp_config_modal: None,
+            prompt_config_modal: None,
             pending_model_config_followup: None,
             current_goal: None,
             goal_modal: None,
@@ -682,6 +689,7 @@ impl App {
             picker: self.picker.as_ref(),
             model_config_modal: self.model_config_modal.as_ref(),
             acp_config_modal: self.acp_config_modal.as_ref(),
+            prompt_config_modal: self.prompt_config_modal.as_ref(),
             current_goal: self.current_goal.as_ref(),
             goal_modal: self.goal_modal.as_ref(),
             connect_modal: self.connect_modal.as_ref(),

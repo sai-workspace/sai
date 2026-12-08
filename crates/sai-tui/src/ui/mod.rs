@@ -29,6 +29,7 @@ mod overlay_drawers;
 pub mod overlay_hits;
 mod overlay_resume;
 mod permission_drawer;
+mod prompt_config_modal;
 pub mod prompt_viewer;
 mod prompt_viewer_doc;
 mod pulse_line;

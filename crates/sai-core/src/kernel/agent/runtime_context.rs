@@ -12,8 +12,9 @@ use crate::kernel::tools::skill_policy::SkillPolicyConfig;
 
 use super::hooks::ExecutionMode;
 use super::prompt::{
-    GOAL_TOOLS_GUIDELINE, HISTORY_RECALL_GUIDELINE, build_static_system_prompt,
+    GOAL_TOOLS_GUIDELINE, HISTORY_RECALL_GUIDELINE, build_static_system_prompt_with_base,
     format_skills_xml_with_policy, load_configured_instruction_file,
+    normalize_base_prompt_override,
 };
 
 /// 内部运行期上下文差异消息前缀（在 TUI 回放、标题推导、BM25 检索与原话锚点中统一跳过）。
@@ -36,6 +37,8 @@ pub fn is_internal_context_message(text: &str) -> bool {
 pub struct FrozenSystemPrompt {
     /// 冻结后的纯静态系统提示词正文（不含 `date` 与 `ExecutionMode`）
     pub text: String,
+    /// 首轮捕获时的自定义开头提示词正文指纹（使用内核默认时为 `None`）
+    pub base_prompt_hash: Option<String>,
     /// 首轮捕获时的显式指令文件正文指纹（无文件时为 `None`）
     pub instruction_hash: Option<String>,
     /// 首轮捕获时的 `<available_skills>` XML 指纹（无 Skills 时为 `None`）
@@ -51,6 +54,8 @@ pub struct RuntimeContextBaseline {
     pub mode: ExecutionMode,
     /// 模型当前已知的本地日期（`YYYY-MM-DD`）
     pub date: String,
+    /// 模型当前已知的自定义开头提示词指纹
+    pub base_prompt_hash: Option<String>,
     /// 模型当前已知的显式指令文件指纹
     pub instruction_hash: Option<String>,
     /// 模型当前已知的 Skills 清单指纹
@@ -84,32 +89,39 @@ pub struct RuntimeToolGuides {
 pub fn capture_frozen_system_prompt_with_options(
     cwd: &str,
     tool_names: &[&str],
+    base_prompt_override: Option<&str>,
     instruction_file: Option<&Path>,
     skill_policy: &SkillPolicyConfig,
     jev_routing_enabled: bool,
 ) -> FrozenSystemPrompt {
-    // 1. 按需加载显式配置的单个指令文件并计算稳定内容指纹
+    // 1. 规范化自定义开头提示词并计算稳定内容指纹
+    let normalized_base = normalize_base_prompt_override(base_prompt_override);
+    let base_prompt_hash = normalized_base.as_deref().map(stable_fingerprint);
+
+    // 2. 按需加载显式配置的单个指令文件并计算稳定内容指纹
     let loaded_instr = instruction_file
         .and_then(|cfg| load_configured_instruction_file(cfg, Path::new(cwd)));
     let instruction_hash = loaded_instr
         .as_ref()
         .map(|(p, c)| stable_fingerprint(&format!("{}\n{c}", p.display())));
 
-    // 2. 按 SkillPolicyConfig 渲染所有处于 Index / NameOnly 状态的静态技能区块并计算指纹
+    // 3. 按 SkillPolicyConfig 渲染所有处于 Index / NameOnly 状态的静态技能区块并计算指纹
     let skills = discover_kernel_skills(cwd);
     let skills_xml = format_skills_xml_with_policy(&skills, skill_policy, jev_routing_enabled);
     let skills_hash = (!skills_xml.is_empty()).then(|| stable_fingerprint(&skills_xml));
 
-    // 3. 组装不含 date 与 ExecutionMode 的纯静态系统提示词
-    let text = build_static_system_prompt(
+    // 4. 组装不含 date 与 ExecutionMode 的纯静态系统提示词
+    let text = build_static_system_prompt_with_base(
         cwd,
         tool_names,
+        normalized_base.as_deref(),
         loaded_instr.as_ref().map(|(p, c)| (p.as_path(), c.as_str())),
         &skills_xml,
     );
 
     FrozenSystemPrompt {
         text,
+        base_prompt_hash,
         instruction_hash,
         skills_hash,
     }
@@ -126,10 +138,12 @@ pub fn restore_frozen_system_prompt(path: &[&SessionEntry]) -> Option<FrozenSyst
     path.iter().rev().find_map(|entry| match &entry.kind {
         SessionEntryKind::SystemPromptSnapshot {
             text,
+            base_prompt_hash,
             instruction_hash,
             skills_hash,
         } => Some(FrozenSystemPrompt {
             text: text.clone(),
+            base_prompt_hash: base_prompt_hash.clone(),
             instruction_hash: instruction_hash.clone(),
             skills_hash: skills_hash.clone(),
         }),
@@ -164,6 +178,7 @@ pub fn diff_runtime_context_message_with_options(
     frozen: &FrozenSystemPrompt,
     cwd: &str,
     mode: ExecutionMode,
+    base_prompt_override: Option<&str>,
     instruction_file: Option<&Path>,
     check_disk_changes: bool,
     skill_policy: &SkillPolicyConfig,
@@ -177,6 +192,7 @@ pub fn diff_runtime_context_message_with_options(
         baseline.initialized = true;
         baseline.mode = mode;
         baseline.date = today.clone();
+        baseline.base_prompt_hash = frozen.base_prompt_hash.clone();
         baseline.instruction_hash = frozen.instruction_hash.clone();
         baseline.skills_hash = frozen.skills_hash.clone();
         baseline.history_recall_announced =
@@ -199,6 +215,7 @@ pub fn diff_runtime_context_message_with_options(
             append_disk_context_deltas(
                 baseline,
                 cwd,
+                base_prompt_override,
                 instruction_file,
                 skill_policy,
                 jev_routing_enabled,
@@ -212,7 +229,7 @@ pub fn diff_runtime_context_message_with_options(
         return Some(wrap_runtime_context_user_message(body));
     }
 
-    // 2. 增量模式：仅在执行模式、本地日期、动态工具首次注入或磁盘指令/Skills 确实变化时生成尾部更新片段
+    // 2. 增量模式：仅在执行模式、本地日期、动态工具首次注入或磁盘指令/Skills/开头提示词确实变化时生成尾部更新片段
     let mut updates: Vec<String> = Vec::new();
     if mode != baseline.mode {
         baseline.mode = mode;
@@ -236,6 +253,7 @@ pub fn diff_runtime_context_message_with_options(
         append_disk_context_deltas(
             baseline,
             cwd,
+            base_prompt_override,
             instruction_file,
             skill_policy,
             jev_routing_enabled,
@@ -254,15 +272,37 @@ pub fn diff_runtime_context_message_with_options(
     Some(wrap_runtime_context_user_message(body))
 }
 
-/// 探测磁盘显式指令文件与静态可见 Skills 清单变更，仅在指纹变化时追加增量文本并推进基线。
+/// 探测自定义开头提示词、磁盘显式指令文件与静态可见 Skills 清单变更，仅在指纹变化时追加增量文本并推进基线。
 fn append_disk_context_deltas(
     baseline: &mut RuntimeContextBaseline,
     cwd: &str,
+    base_prompt_override: Option<&str>,
     instruction_file: Option<&Path>,
     skill_policy: &SkillPolicyConfig,
     jev_routing_enabled: bool,
     updates: &mut Vec<String>,
 ) {
+    // 0. 探测自定义开头系统提示词热更新（通过尾部增量下发，严禁击穿前置 KV 缓存）
+    let current_base = normalize_base_prompt_override(base_prompt_override);
+    let new_base_hash = current_base.as_deref().map(stable_fingerprint);
+    if new_base_hash != baseline.base_prompt_hash {
+        baseline.base_prompt_hash = new_base_hash;
+        match current_base {
+            Some(custom) => {
+                updates.push(format!(
+                    "The opening built-in system prompt was updated in configuration and supersedes earlier opening instructions:\n\
+                     <base-prompt-override>\n{custom}\n</base-prompt-override>"
+                ));
+            }
+            None => {
+                updates.push(
+                    "The custom opening built-in system prompt was cleared; default built-in kernel guidelines now apply."
+                        .to_string(),
+                );
+            }
+        }
+    }
+
     // 1. 探测指令文件磁盘热更新，不改动冻结系统提示词
     let current_instr =
         instruction_file.and_then(|cfg| load_configured_instruction_file(cfg, Path::new(cwd)));

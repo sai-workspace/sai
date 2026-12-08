@@ -68,6 +68,8 @@ pub enum SessionEntryKind {
     /// 首轮冻结的静态系统提示词快照（持久化后 `/resume` 可严格复原相同前缀）
     SystemPromptSnapshot {
         text: String,
+        #[serde(default, rename = "basePromptHash", skip_serializing_if = "Option::is_none")]
+        base_prompt_hash: Option<String>,
         #[serde(default, rename = "instructionHash", skip_serializing_if = "Option::is_none")]
         instruction_hash: Option<String>,
         #[serde(default, rename = "skillsHash", skip_serializing_if = "Option::is_none")]
