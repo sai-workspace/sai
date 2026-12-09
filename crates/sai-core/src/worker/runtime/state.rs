@@ -93,6 +93,10 @@ pub(super) struct ManagedWorker {
     pub last_duration_ms: Option<u64>,
     pub transcript: Transcript,
     pub handle: Option<BackendHandle>,
+    /// 本 Worker 自上次投影后状态或对话流是否发生变化
+    pub snapshot_dirty: bool,
+    /// 缓存的最近只读详情快照（未变时复用并 O(1) 共享 `Arc<Transcript>`）
+    pub cached_detail: Option<WorkerDetailSnapshot>,
 }
 
 impl ManagedWorker {
@@ -160,6 +164,8 @@ impl ManagedWorker {
             last_duration_ms: None,
             transcript: Transcript::new(),
             handle: Some(handle),
+            snapshot_dirty: true,
+            cached_detail: None,
         }
     }
 
@@ -233,6 +239,20 @@ impl ManagedWorker {
             },
             last_error: self.last_error.clone(),
         }
+    }
+
+    /// 返回缓存或增量重建的只读详情快照，未发生变化的 Worker 仅 O(1) 复用 `Arc<Transcript>`。
+    pub(super) fn detail_snapshot_cached(&mut self) -> WorkerDetailSnapshot {
+        if self.snapshot_dirty || self.cached_detail.is_none() {
+            let snap = self.to_detail_snapshot();
+            self.cached_detail = Some(snap.clone());
+            self.snapshot_dirty = false;
+            return snap;
+        }
+        self.cached_detail
+            .as_ref()
+            .cloned()
+            .unwrap_or_else(|| self.to_detail_snapshot())
     }
 
     /// 生成面向 GUI HUD 与详情浮卡的完整只读投影快照。

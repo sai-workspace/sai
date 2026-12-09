@@ -44,7 +44,7 @@ pub fn can_load_builtin_session_transcript(child_id: &str) -> bool {
         return false;
     }
     let store = JsonlSessionStore::new(kernel_sessions_dir());
-    store.load(child_id, None).is_ok()
+    store.has_session_fast(child_id)
 }
 
 /// 从本地 `agy` 子代理日志文件限量读取并投影为完整 [`Transcript`]。

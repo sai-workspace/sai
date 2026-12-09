@@ -46,6 +46,10 @@ pub(super) struct WorkerActorState {
     pub next_worker_seq: u64,
     pub next_prompt_id: u64,
     pub waiters: Vec<PendingWaiter>,
+    /// 是否存在尚未合并推送的流式 Worker 快照变更
+    pub snapshots_dirty: bool,
+    /// 最近一次实际发布快照的时间戳（用于合并高频流式事件）
+    pub last_snapshot_publish: Instant,
 }
 
 /// 【Worker 编排】【运行后台 Actor】驱动命令通道、后端事件通道与周期超时巡检。
@@ -84,10 +88,13 @@ pub(super) async fn run_worker_actor(
         next_worker_seq: 0,
         next_prompt_id: 0,
         waiters: Vec::new(),
+        snapshots_dirty: false,
+        last_snapshot_publish: Instant::now() - Duration::from_secs(1),
     };
 
-    let mut tick = tokio::time::interval(Duration::from_millis(250));
+    let mut tick = tokio::time::interval(Duration::from_millis(80));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut last_timeout_check = Instant::now();
 
     loop {
         tokio::select! {
@@ -112,7 +119,13 @@ pub(super) async fn run_worker_actor(
                 state.handle_backend_event(&wid, ev);
             }
             _ = tick.tick() => {
-                state.tick_timeouts_and_waiters();
+                if state.snapshots_dirty {
+                    state.publish_snapshots();
+                }
+                if last_timeout_check.elapsed() >= Duration::from_millis(240) {
+                    last_timeout_check = Instant::now();
+                    state.tick_timeouts_and_waiters();
+                }
             }
         }
     }
@@ -126,13 +139,27 @@ impl WorkerActorState {
         }
     }
 
-    /// 将当前全部 Worker 投影刷新至共享快照槽位，并通知宿主重绘。
-    pub(super) fn publish_snapshots(&self) {
-        let list: Vec<WorkerDetailSnapshot> = self
-            .order
-            .iter()
-            .filter_map(|id| self.workers.get(id).map(ManagedWorker::to_detail_snapshot))
-            .collect();
+    /// 将指定 Worker 标记为快照脏，并按 80ms 合并节拍节流推送高频流式增量。
+    pub(super) fn mark_worker_snapshot_dirty(&mut self, worker_id: &str, immediate: bool) {
+        if let Some(w) = self.workers.get_mut(worker_id) {
+            w.snapshot_dirty = true;
+        }
+        self.snapshots_dirty = true;
+        if immediate || self.last_snapshot_publish.elapsed() >= Duration::from_millis(80) {
+            self.publish_snapshots();
+        }
+    }
+
+    /// 将当前全部 Worker 投影刷新至共享快照槽位，并通知宿主重绘（未变更 Worker 仅 O(1) 复用缓存快照）。
+    pub(super) fn publish_snapshots(&mut self) {
+        let mut list = Vec::with_capacity(self.order.len());
+        for id in &self.order {
+            if let Some(w) = self.workers.get_mut(id) {
+                list.push(w.detail_snapshot_cached());
+            }
+        }
+        self.snapshots_dirty = false;
+        self.last_snapshot_publish = Instant::now();
         if let Ok(mut guard) = self.snapshots.write() {
             *guard = list.clone();
         }

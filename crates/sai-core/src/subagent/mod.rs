@@ -7,7 +7,9 @@ mod parent;
 mod tests;
 pub mod transcript_view;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -250,6 +252,9 @@ impl Agent {
     }
 }
 
+/// 本地可读子日志探测缓存有效期（避免绘制帧重复触盘 `stat`/`read_dir`）。
+const INSPECT_PROBE_TTL: Duration = Duration::from_secs(2);
+
 #[derive(Default)]
 pub struct Tracker {
     root: Option<PathBuf>,
@@ -257,6 +262,8 @@ pub struct Tracker {
     pub agents: Vec<Agent>,
     last_poll: Option<Instant>,
     next_agent: usize,
+    /// `child_id -> (是否具备可读本地日志, 最近探测时间)`，彻底消除每帧重复磁盘探测
+    inspectable_cache: Mutex<HashMap<String, (bool, Instant)>>,
 }
 
 impl Tracker {
@@ -276,12 +283,24 @@ impl Tracker {
         let Some(id) = agent.id.as_deref() else {
             return false;
         };
-        if let Some(root) = self.root.as_deref()
-            && transcript_view::can_load_local_agy_transcript(root, id)
+        if let Ok(guard) = self.inspectable_cache.lock()
+            && let Some(&(cached, at)) = guard.get(id)
+            && ((cached && agent.phase.finished()) || at.elapsed() < INSPECT_PROBE_TTL)
         {
-            return true;
+            return cached;
         }
-        transcript_view::can_load_builtin_session_transcript(id)
+        let ok = self
+            .root
+            .as_deref()
+            .is_some_and(|root| transcript_view::can_load_local_agy_transcript(root, id))
+            || transcript_view::can_load_builtin_session_transcript(id);
+        if let Ok(mut guard) = self.inspectable_cache.lock() {
+            if guard.len() >= 256 {
+                guard.clear();
+            }
+            guard.insert(id.to_owned(), (ok, Instant::now()));
+        }
+        ok
     }
 
     /// 按需读取指定子代理的本地只读 [`crate::transcript::Transcript`] 快照。
@@ -348,6 +367,9 @@ impl Tracker {
             self.agents.push(Agent::new(&tool, launch.clone(), None));
         }
         for id in ids {
+            if let Ok(mut guard) = self.inspectable_cache.lock() {
+                guard.remove(&id);
+            }
             if self
                 .agents
                 .iter()

@@ -25,6 +25,15 @@ impl WorkerActorState {
         if !self.workers.contains_key(worker_id) {
             return;
         }
+        let is_streaming_delta = matches!(
+            &event,
+            AcpEvent::Update {
+                update: SessionUpdate::AgentMessageChunk(_)
+                    | SessionUpdate::AgentThoughtChunk(_)
+                    | SessionUpdate::ToolCallUpdate { .. },
+                ..
+            }
+        );
         match event {
             AcpEvent::Initialized { .. } => {
                 // 1. 握手完成后立即发起新建会话请求
@@ -197,7 +206,7 @@ impl WorkerActorState {
             | AcpEvent::BtwFinished { .. } => {}
         }
 
-        self.publish_snapshots();
+        self.mark_worker_snapshot_dirty(worker_id, !is_streaming_delta);
         self.flush_waiters();
     }
 
@@ -416,6 +425,7 @@ impl WorkerActorState {
                 timed_out_ids.push(id.clone());
             }
         }
+        let any_timed_out = !timed_out_ids.is_empty();
         for wid in timed_out_ids {
             if let Some(w) = self.workers.get_mut(&wid) {
                 if let (Some(handle), Some(sid)) = (&w.handle, &w.session_id) {
@@ -429,6 +439,7 @@ impl WorkerActorState {
                 ));
                 w.transcript
                     .push_notice(w.last_error.clone().unwrap_or_default(), true);
+                w.snapshot_dirty = true;
             }
             self.finish_worker_turn(
                 &wid,
@@ -436,6 +447,9 @@ impl WorkerActorState {
                 None,
                 Some("Worker 执行超过 timeout_secs 上限".into()),
             );
+        }
+        if any_timed_out {
+            self.publish_snapshots();
         }
 
         self.flush_waiters_at(now);

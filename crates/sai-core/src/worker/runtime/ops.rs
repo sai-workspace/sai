@@ -63,6 +63,7 @@ impl WorkerActorState {
         w.turn_started_at = Some(Instant::now());
         w.transcript.begin_turn();
         w.transcript.push_user(prompt.clone(), Vec::new());
+        w.snapshot_dirty = true;
         handle.send(AcpCommand::Prompt {
             prompt_id,
             session_id: sid,
@@ -171,6 +172,7 @@ impl WorkerActorState {
                 } else {
                     w.refresh_worktree_diff();
                 }
+                w.snapshot_dirty = true;
                 let summary = w.to_summary(false);
                 WorkerRpcResponse::Ok {
                     message: msg,
@@ -205,6 +207,7 @@ impl WorkerActorState {
             w.status = "cancelled".into();
             w.exit_reason = Some("cancelled".into());
             w.transcript.push_notice("已取消当前回合", false);
+            w.snapshot_dirty = true;
             let summary = w.to_summary(false);
             WorkerRpcResponse::Ok {
                 message: format!("已取消 Worker `{}` ({wid})", summary.name),
@@ -281,6 +284,7 @@ impl WorkerActorState {
                 w.status = "running".into();
             }
             w.transcript.push_notice(label, option_id.is_none());
+            w.snapshot_dirty = true;
             if let Some(handle) = &w.handle {
                 handle.send(AcpCommand::AnswerPermission { rpc_id, option_id });
             }

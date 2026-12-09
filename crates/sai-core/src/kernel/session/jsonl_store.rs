@@ -74,6 +74,47 @@ impl JsonlSessionStore {
         Ok(())
     }
 
+    /// 按会话 ID 快速探测本机目录中是否存在对应内置 JSONL 会话文件（不读取与反序列化文件内容）。
+    ///
+    /// 参数:
+    /// - `session_id`: 目标会话 ID 或前缀
+    ///
+    /// 返回:
+    /// - 存在匹配命名的 `.jsonl` 文件时返回 `true`
+    pub fn has_session_fast(&self, session_id: &str) -> bool {
+        let target = sanitize_filename(session_id.trim());
+        if target.is_empty() {
+            return false;
+        }
+        let exact_suffix = format!("_{target}.jsonl");
+        let prefix_marker = format!("_{target}");
+        let Ok(buckets) = std::fs::read_dir(&self.root) else {
+            return false;
+        };
+        for bucket in buckets.filter_map(Result::ok) {
+            let dir = bucket.path();
+            if !dir.is_dir() {
+                continue;
+            }
+            let Ok(files) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for file_entry in files.filter_map(Result::ok) {
+                let name = file_entry.file_name();
+                let Some(s) = name.to_str() else {
+                    continue;
+                };
+                if !s.ends_with(".jsonl") {
+                    continue;
+                }
+                if s.ends_with(&exact_suffix) || s.contains(&prefix_marker) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// 按会话 ID（完整 ID 或前缀）查找并加载对应的树状会话。
     ///
     /// 参数:
