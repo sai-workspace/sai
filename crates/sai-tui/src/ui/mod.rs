@@ -2,6 +2,7 @@
 
 mod acp_config_modal;
 pub mod activity;
+mod btw_modal;
 mod codemode_config_panel;
 mod connect_modal;
 mod connect_modal_catalog;

@@ -434,6 +434,17 @@ pub enum AcpCommand {
         session_id: String,
         target_id: Option<String>,
     },
+    /// 发起 `/btw` 旁路追问（复用当前会话上下文前缀、零写入主历史、不阻塞运行中主回合）
+    AskBtw {
+        btw_id: u64,
+        session_id: String,
+        question: String,
+    },
+    /// 取消在途的 `/btw` 旁路追问（仅中止旁路请求，绝不干扰主回合）
+    CancelBtw {
+        btw_id: u64,
+        session_id: String,
+    },
     AnswerPermission {
         rpc_id: Value,
         option_id: Option<String>,
@@ -486,6 +497,21 @@ pub enum AcpEvent {
     SessionTreeSnapshot(super::SessionTreeSnapshot),
     /// 内置内核原地切换分支完成，携带新分支完整回放事件供前端重建对话时间线
     SessionTreeNavigated(super::SessionTreeNavigated),
+    /// `/btw` 旁路追问流式增量输出（正文或思考，绝不写入主对话时间线）
+    BtwDelta {
+        btw_id: u64,
+        session_id: String,
+        text: String,
+        is_thought: bool,
+    },
+    /// `/btw` 旁路追问结束事件（含可选用量、错误信息或主动取消标志）
+    BtwFinished {
+        btw_id: u64,
+        session_id: String,
+        usage: Option<TurnUsage>,
+        error: Option<String>,
+        cancelled: bool,
+    },
     Error(String),
     Disconnected(String),
 }

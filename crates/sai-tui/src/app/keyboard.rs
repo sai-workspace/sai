@@ -95,6 +95,13 @@ impl App {
             return;
         }
 
+        // 0.78 `/btw` 旁路追问浮窗捕获按键
+        if self.btw_modal.is_some() {
+            self.windows_paste.reset();
+            self.handle_btw_key(key);
+            return;
+        }
+
         // 1. 模态选择器（视觉与鼠标均位于底部抽屉之上，按键路由必须一致防止误操作隐藏抽屉）
         if self.picker.is_some() {
             self.windows_paste.reset();

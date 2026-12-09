@@ -7,10 +7,10 @@ use ratatui::layout::Rect;
 
 use crate::acp::{PermissionRequest, SessionSummary};
 use crate::app::{
-    AcpConfigModalState, ConnectModalState, ElicitationState, GoalModalState, GoalViewState,
-    KnowledgeManagerState, ModelConfigModalState, PendingImage, PromptConfigModalState,
-    PromptViewerState, QueuedMode, SidebarSessionItem, SidebarWorkerItem, TreeViewerState,
-    UsageCacheState, UsageModalState, WechatLoginOverlay,
+    AcpConfigModalState, BtwModalState, ConnectModalState, ElicitationState, GoalModalState,
+    GoalViewState, KnowledgeManagerState, ModelConfigModalState, PendingImage,
+    PromptConfigModalState, PromptViewerState, QueuedMode, SidebarSessionItem, SidebarWorkerItem,
+    TreeViewerState, UsageCacheState, UsageModalState, WechatLoginOverlay,
 };
 use crate::background::BackgroundTask;
 use crate::completion::CompletionMenu;
@@ -197,6 +197,7 @@ pub struct ViewState<'a> {
     pub acp_config_modal: Option<&'a AcpConfigModalState>,
     pub prompt_config_modal: Option<&'a PromptConfigModalState>,
     pub usage_modal: Option<(&'a UsageModalState, &'a UsageCacheState)>,
+    pub btw_modal: Option<&'a BtwModalState>,
     pub current_goal: Option<&'a GoalViewState>,
     pub goal_modal: Option<&'a GoalModalState>,
     pub permission: Option<(&'a PermissionRequest, usize)>,

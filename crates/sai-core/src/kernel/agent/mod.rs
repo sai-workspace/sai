@@ -1,6 +1,7 @@
 //! 【内置内核】【会话运行时状态】封装单个内置会话的树状历史、模型/思考等级/执行模式、
 //! 冻结系统提示词快照、运行期上下文差异基线、永久放行类别集合以及在途回合控制句柄。
 
+pub mod btw_driver;
 pub mod compaction_driver;
 pub mod hooks;
 pub mod jev_bridge;
@@ -189,6 +190,8 @@ pub struct BuiltinSession {
     pub auto_title_attempted: bool,
     /// 在途旁路标题请求的取消信号发送端（用户手动 `/rename` 或关闭内核时立即取消防竞态）
     pub title_cancel: Option<watch::Sender<bool>>,
+    /// 在途 `/btw` 旁路追问的 `(btw_id, 取消发送端)`，与主回合完全解耦
+    pub btw_cancel: Option<(u64, watch::Sender<bool>)>,
 }
 
 impl BuiltinSession {
@@ -278,6 +281,7 @@ impl BuiltinSession {
             pending_disk_context_refresh: false,
             auto_title_attempted,
             title_cancel: None,
+            btw_cancel: None,
         }
     }
 
@@ -375,6 +379,13 @@ impl BuiltinSession {
     /// 取消当前在途的旁路会话标题生成任务（如存在）。
     pub fn cancel_pending_title(&mut self) {
         if let Some(tx) = self.title_cancel.take() {
+            let _ = tx.send(true);
+        }
+    }
+
+    /// 取消当前在途的 `/btw` 旁路追问任务（如存在，不影响主回合）。
+    pub fn cancel_pending_btw(&mut self) {
+        if let Some((_, tx)) = self.btw_cancel.take() {
             let _ = tx.send(true);
         }
     }

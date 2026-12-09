@@ -50,6 +50,7 @@ impl OverlayMask {
             || view.acp_config_modal.is_some()
             || view.prompt_config_modal.is_some()
             || view.usage_modal.is_some()
+            || view.btw_modal.is_some()
             || view.goal_modal.is_some()
             || view.wechat_login.is_some()
             || view.connect_modal.is_some();
@@ -94,6 +95,7 @@ pub(super) fn predict_completion_rect(input_frame: Rect, view: &ViewState<'_>) -
         || view.acp_config_modal.is_some()
         || view.prompt_config_modal.is_some()
         || view.usage_modal.is_some()
+        || view.btw_modal.is_some()
         || view.goal_modal.is_some()
         || view.wechat_login.is_some()
         || view.connect_modal.is_some()

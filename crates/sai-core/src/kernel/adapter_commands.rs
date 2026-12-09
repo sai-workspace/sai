@@ -72,6 +72,10 @@ pub(super) fn kernel_slash_commands() -> Vec<SlashCommandInfo> {
             description: "查看与管理项目/全局跨会话记忆 (/memory [list|show|search|add|append|delete|distill|dir])"
                 .into(),
         },
+        SlashCommandInfo {
+            name: "btw".into(),
+            description: "发起不污染主上下文、不打断运行中回合的只读旁路追问 (/btw <问题>)".into(),
+        },
     ]
 }
 

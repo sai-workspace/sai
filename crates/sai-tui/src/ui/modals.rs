@@ -8,7 +8,7 @@ use crate::term_image::ImagePlacement;
 
 use super::overlay_hits::OverlayHits;
 use super::{
-    ViewState, acp_config_modal, connect_modal, goal_modal, model_config_modal, overlay,
+    ViewState, acp_config_modal, btw_modal, connect_modal, goal_modal, model_config_modal, overlay,
     prompt_config_modal, usage_modal, wechat_qr,
 };
 
@@ -71,6 +71,10 @@ pub(super) fn draw_blocking_modal(
         overlay_hits.usage_modal =
             usage_modal::draw(frame, full, um, uc, view.started_at, view.hover, lang);
         None
+    } else if let Some(btw) = view.btw_modal {
+        let (btw_hits, cur) = btw_modal::draw(frame, full, btw, view.started_at, view.hover, lang);
+        overlay_hits.btw_modal = btw_hits;
+        cur
     } else if let Some(picker) = view.picker {
         let (pk_hits, cur) = overlay::draw_picker(frame, full, picker, view.hover, lang);
         overlay_hits.picker = pk_hits;

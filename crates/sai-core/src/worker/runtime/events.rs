@@ -192,7 +192,9 @@ impl WorkerActorState {
             | AcpEvent::HostConfigReloaded
             | AcpEvent::SystemPromptSnapshot(_)
             | AcpEvent::SessionTreeSnapshot(_)
-            | AcpEvent::SessionTreeNavigated(_) => {}
+            | AcpEvent::SessionTreeNavigated(_)
+            | AcpEvent::BtwDelta { .. }
+            | AcpEvent::BtwFinished { .. } => {}
         }
 
         self.publish_snapshots();

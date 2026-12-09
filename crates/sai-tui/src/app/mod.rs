@@ -6,6 +6,9 @@ mod acp_config_state;
 mod acp_config_tests;
 mod acp_pool;
 mod backend_switch;
+pub mod btw;
+#[cfg(test)]
+mod btw_tests;
 mod codemode_commands;
 pub mod codemode_config_ui;
 mod commands;
@@ -89,6 +92,7 @@ mod workers_tests;
 pub use acp_config_modal::AcpConfigModalState;
 pub use acp_pool::WorkerManager;
 pub use backend_switch::PrimaryBackendHost;
+pub use btw::BtwModalState;
 pub use connect::{
     CatalogOverlayState, ConnectEvent, ConnectModalState, ConnectRow, ConnectStep, EditFormState,
     FormSlot, ProbeSuccessKind,
@@ -220,6 +224,10 @@ pub struct App {
     pub prompt_config_modal: Option<PromptConfigModalState>,
     pub usage_cache: UsageCacheState,
     pub usage_modal: Option<UsageModalState>,
+    /// `/btw` 旁路追问独立浮窗状态（不写入主对话流，支持运行中并发提问）
+    pub btw_modal: Option<BtwModalState>,
+    /// 旁路追问自增唯一编号
+    pub next_btw_id: u64,
     pub pending_model_config_followup: Option<PendingModelFollowup>,
     pub current_goal: Option<GoalViewState>,
     pub goal_modal: Option<GoalModalState>,
@@ -333,6 +341,8 @@ impl App {
             prompt_config_modal: None,
             usage_cache: UsageCacheState::default(),
             usage_modal: None,
+            btw_modal: None,
+            next_btw_id: 1,
             pending_model_config_followup: None,
             current_goal: None,
             goal_modal: None,
@@ -381,6 +391,7 @@ impl App {
             || fg_worker_pending_cfg
             || self.has_running_parallel_session()
             || self.workers.has_pending_orchestration()
+            || self.btw_modal.as_ref().is_some_and(|m| m.running)
     }
 
     /// 判断当前是否存在待用户回答的代理提问抽屉（供主循环驱动 32ms Ember 心跳动效）。
@@ -686,6 +697,7 @@ impl App {
             acp_config_modal: self.acp_config_modal.as_ref(),
             prompt_config_modal: self.prompt_config_modal.as_ref(),
             usage_modal: self.usage_modal.as_ref().map(|m| (m, &self.usage_cache)),
+            btw_modal: self.btw_modal.as_ref(),
             current_goal: self.current_goal.as_ref(),
             goal_modal: self.goal_modal.as_ref(),
             connect_modal: self.connect_modal.as_ref(),
@@ -715,35 +727,7 @@ impl App {
         self.permission_detail_scroll = self
             .permission_detail_scroll
             .min(hits.overlay.permission.detail_max_scroll);
-        if let Some(viewer) = &mut self.prompt_viewer {
-            viewer.visible_rows = hits.overlay.prompt_viewer.visible_rows.max(1);
-            viewer.max_scroll = hits.overlay.prompt_viewer.max_scroll;
-            if hits.overlay.prompt_viewer.text_width > 0 {
-                viewer.last_text_width = hits.overlay.prompt_viewer.text_width;
-            }
-            viewer.scroll = viewer.scroll.min(viewer.max_scroll);
-        }
-        if let Some(mgr) = &mut self.knowledge_manager {
-            mgr.list_visible_rows = hits.overlay.knowledge_manager.list_visible_rows.max(1);
-            mgr.list_max_scroll = hits.overlay.knowledge_manager.list_max_scroll;
-            mgr.list_scroll = mgr.list_scroll.min(mgr.list_max_scroll);
-            mgr.preview_visible_rows = hits.overlay.knowledge_manager.preview_visible_rows.max(1);
-            mgr.preview_max_scroll = hits.overlay.knowledge_manager.preview_max_scroll;
-            mgr.preview_scroll = mgr.preview_scroll.min(mgr.preview_max_scroll);
-        }
-        if let Some(tree) = &mut self.tree_viewer {
-            tree.list_visible_rows = hits.overlay.tree_viewer.list_visible_rows.max(1);
-            tree.list_max_scroll = hits.overlay.tree_viewer.list_max_scroll;
-            tree.list_scroll = tree.list_scroll.min(tree.list_max_scroll);
-            tree.preview_visible_rows = hits.overlay.tree_viewer.preview_visible_rows.max(1);
-            tree.preview_max_scroll = hits.overlay.tree_viewer.preview_max_scroll;
-            tree.preview_scroll = tree.preview_scroll.min(tree.preview_max_scroll);
-        }
-        if let Some(um) = &mut self.usage_modal {
-            um.visible_rows = hits.overlay.usage_modal.visible_rows.max(1);
-            um.max_scroll = hits.overlay.usage_modal.max_scroll;
-            um.scroll = um.scroll.min(um.max_scroll);
-        }
+        self.sync_overlay_scroll_bounds(&hits);
         self.last_hits = hits;
     }
 }

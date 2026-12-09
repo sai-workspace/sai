@@ -25,6 +25,8 @@ pub mod tools;
 #[cfg(test)]
 mod tests_audit_fixes;
 #[cfg(test)]
+mod tests_btw;
+#[cfg(test)]
 mod tests_builtin_skills;
 #[cfg(test)]
 mod tests_code_mode;

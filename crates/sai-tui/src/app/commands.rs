@@ -106,6 +106,7 @@ impl App {
                 self.handle_worker_command(arg);
                 true
             }
+            "btw" => self.handle_btw_command(arg),
             "model" => {
                 let title = crate::i18n::t(self.tool_labels, "选择模型", "Select Model");
                 self.open_config_picker("model", title, PickerKind::Model);

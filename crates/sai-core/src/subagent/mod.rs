@@ -5,6 +5,7 @@ mod metadata;
 mod parent;
 #[cfg(test)]
 mod tests;
+pub mod transcript_view;
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -259,6 +260,51 @@ pub struct Tracker {
 }
 
 impl Tracker {
+    /// 返回当前已启用的本地 `agy` 子会话日志根目录（未启用本地模式时返回 `None`）。
+    pub fn local_root(&self) -> Option<&std::path::Path> {
+        self.root.as_deref()
+    }
+
+    /// 判断指定子代理是否具备本地可读日志，可在 GUI 中切换至独立子视图渲染其工作过程。
+    ///
+    /// 参数:
+    /// - `agent`: 待探测的子代理记录
+    ///
+    /// 返回:
+    /// - 存在可读本地 `agy` 子日志或内置 `sai` 会话日志时返回 `true`
+    pub fn can_inspect_agent(&self, agent: &Agent) -> bool {
+        let Some(id) = agent.id.as_deref() else {
+            return false;
+        };
+        if let Some(root) = self.root.as_deref()
+            && transcript_view::can_load_local_agy_transcript(root, id)
+        {
+            return true;
+        }
+        transcript_view::can_load_builtin_session_transcript(id)
+    }
+
+    /// 按需读取指定子代理的本地只读 [`crate::transcript::Transcript`] 快照。
+    ///
+    /// 参数:
+    /// - `agent`: 目标子代理记录
+    ///
+    /// 返回:
+    /// - 具备可读本地日志且包含有效条目时返回 `Some(Transcript)`
+    pub fn load_agent_transcript(&self, agent: &Agent) -> Option<crate::transcript::Transcript> {
+        let id = agent.id.as_deref()?;
+        if let Some(root) = self.root.as_deref()
+            && let Some(tr) = transcript_view::load_local_agy_transcript(
+                root,
+                id,
+                transcript_view::SUBAGENT_TRANSCRIPT_READ_CAP,
+            )
+        {
+            return Some(tr);
+        }
+        transcript_view::load_builtin_session_transcript(id)
+    }
+
     /// 仅为明确启动的本地 agy 设置 `root`；解析失败时保留纯协议显示。
     pub fn enable_local(&mut self, root: PathBuf) {
         self.root = crate::paths::canonicalize_clean(&root).ok();

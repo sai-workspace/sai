@@ -56,6 +56,9 @@ impl App {
         if self.usage_modal.is_some() {
             return Some(self.handle_usage_modal_mouse(mouse));
         }
+        if self.btw_modal.is_some() {
+            return Some(self.handle_btw_mouse(mouse));
+        }
         if self.picker.is_some() {
             return Some(self.handle_picker_mouse(mouse));
         }

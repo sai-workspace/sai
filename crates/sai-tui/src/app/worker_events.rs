@@ -206,6 +206,27 @@ impl App {
                     self.apply_session_tree_navigated(nav);
                 }
             }
+            AcpEvent::BtwDelta {
+                btw_id,
+                text,
+                is_thought,
+                ..
+            } => {
+                if is_fg {
+                    self.handle_btw_delta(btw_id, text, is_thought);
+                }
+            }
+            AcpEvent::BtwFinished {
+                btw_id,
+                usage,
+                error,
+                cancelled,
+                ..
+            } => {
+                if is_fg {
+                    self.handle_btw_finished(btw_id, usage, error, cancelled);
+                }
+            }
             AcpEvent::Error(msg) => {
                 self.on_worker_error(&slot_key, is_fg, msg);
             }

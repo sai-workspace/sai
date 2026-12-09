@@ -7,21 +7,19 @@ use std::sync::Arc;
 
 use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
 
-use crate::acp::{AcpCommand, AcpEvent, ImagePayload, SessionUpdate};
+use crate::acp::{AcpCommand, AcpEvent, SessionUpdate};
 
 use super::BuiltinLaunchConfig;
-use super::adapter_commands::{
-    handle_kernel_slash_command, is_kernel_slash_command, kernel_slash_commands,
-};
+use super::adapter_commands::{handle_kernel_slash_command, is_kernel_slash_command};
 pub use super::adapter_host::AdapterHost;
+use super::adapter_prompt_inspect::{build_user_llm_message, emit_session_ready_bundle};
 use super::agent::hooks::ExecutionMode;
 use super::agent::loop_runner::{
     LoopRuntime, persist_entry_best_effort, run_agent_turn, run_agent_turn_with_options,
 };
 use super::agent::runtime_config::SharedRuntimeConfig;
 use super::agent::{ActiveTurnHandle, BuiltinSession, QueuedPromptEntry, TurnQueues};
-use super::ai::{ContentBlock, LlmClient, LlmMessage, ThinkingLevel};
-use super::config::ModelRegistry;
+use super::ai::{LlmClient, ThinkingLevel};
 use super::config_store::save_model_context_limit;
 use super::context_budget::parse_context_tokens;
 use super::goal::runtime::GoalRuntimeHandle;
@@ -177,6 +175,7 @@ pub async fn run_builtin_kernel_with_clients(
                         let sid = guard.tree.header.id.clone();
                         guard.cancel_active_turn();
                         guard.cancel_pending_title();
+                        guard.cancel_pending_btw();
                         (sid, guard.code_mode.clone())
                     };
                     host.cancel_session_waiters(&sid);
@@ -532,6 +531,22 @@ pub async fn run_builtin_kernel_with_clients(
                     )));
                 }
             }
+            AcpCommand::AskBtw { btw_id, session_id, question } => {
+                if let Some(sess) = sessions.get(&session_id).cloned() {
+                    super::agent::btw_driver::spawn_btw_request(runtime.clone(), sess, session_id, btw_id, question);
+                } else {
+                    let _ = event_tx.send(AcpEvent::BtwFinished {
+                        btw_id, session_id, usage: None, error: Some("当前内置会话尚未就绪，无法发起旁路追问".into()), cancelled: false,
+                    });
+                }
+            }
+            AcpCommand::CancelBtw { btw_id, session_id } => {
+                if let Some(sess) = sessions.get(&session_id).cloned() {
+                    tokio::spawn(async move {
+                        super::agent::btw_driver::cancel_btw_request(&sess, btw_id).await;
+                    });
+                }
+            }
             AcpCommand::SetConfigOption {
                 session_id,
                 config_id,
@@ -701,46 +716,4 @@ pub async fn run_builtin_kernel_with_clients(
 
     // 退出内核前强杀全部仍在运行的后台任务进程树，避免孤儿进程残留
     background_tasks.stop_all().await;
-}
-
-fn emit_session_ready_bundle(
-    event_tx: &mpsc::UnboundedSender<AcpEvent>,
-    registry: &ModelRegistry,
-    session_id: &str,
-    model: &super::ai::ModelSpec,
-    thinking: ThinkingLevel,
-    mode_str: &str,
-    is_load: bool,
-) {
-    let config_options = registry.build_config_options(model, thinking, mode_str);
-    let _ = event_tx.send(AcpEvent::SessionReady {
-        session_id: session_id.to_string(),
-        config_options,
-        modes: ExecutionMode::all_mode_infos(),
-        current_mode: Some(mode_str.to_string()),
-        current_model_name: Some(model.name.clone()),
-        tier: Some(model.provider.clone()),
-        is_load,
-    });
-    let _ = event_tx.send(AcpEvent::Update {
-        session_id: session_id.to_string(),
-        update: SessionUpdate::AvailableCommands(kernel_slash_commands()),
-    });
-}
-
-fn build_user_llm_message(text: String, images: Vec<ImagePayload>) -> LlmMessage {
-    let mut blocks = Vec::with_capacity(images.len() + 1);
-    if !text.trim().is_empty() || images.is_empty() {
-        blocks.push(ContentBlock::Text { text });
-    }
-    for img in images {
-        blocks.push(ContentBlock::Image {
-            mime_type: img.mime_type,
-            data: img.base64_data,
-        });
-    }
-    LlmMessage::User {
-        content: blocks,
-        timestamp: chrono::Utc::now().timestamp_millis(),
-    }
 }

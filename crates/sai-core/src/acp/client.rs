@@ -349,6 +349,18 @@ async fn dispatch_command(
                 "当前外部 ACP 后端不支持会话分支树交互跳转，请切换至内置内核".into(),
             ));
         }
+        AcpCommand::AskBtw {
+            btw_id, session_id, ..
+        } => {
+            let _ = event_tx.send(AcpEvent::BtwFinished {
+                btw_id,
+                session_id,
+                usage: None,
+                error: Some("当前外部 ACP 后端暂不支持 /btw 旁路追问，请切换至内置内核 (builtin) 使用".into()),
+                cancelled: false,
+            });
+        }
+        AcpCommand::CancelBtw { .. } => {}
         AcpCommand::AnswerPermission { rpc_id, option_id } => {
             let outcome = match option_id {
                 Some(opt) => json!({ "outcome": "selected", "optionId": opt }),

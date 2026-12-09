@@ -469,3 +469,66 @@ pub(super) fn format_session_slash_summary(
         guard.jev_audit_enabled,
     )
 }
+
+/// 广播内置会话就绪事件包（配置选项、执行模式与斜杠命令补全清单）。
+///
+/// 参数:
+/// - `event_tx`: 协议事件发送通道
+/// - `registry`: 模型注册表
+/// - `session_id`: 会话标识
+/// - `model`: 当前激活模型
+/// - `thinking`: 当前思考等级
+/// - `mode_str`: 当前执行模式字符串
+/// - `is_load`: 是否为恢复历史会话
+pub(super) fn emit_session_ready_bundle(
+    event_tx: &tokio::sync::mpsc::UnboundedSender<AcpEvent>,
+    registry: &super::config::ModelRegistry,
+    session_id: &str,
+    model: &super::ai::ModelSpec,
+    thinking: super::ai::ThinkingLevel,
+    mode_str: &str,
+    is_load: bool,
+) {
+    let config_options = registry.build_config_options(model, thinking, mode_str);
+    let _ = event_tx.send(AcpEvent::SessionReady {
+        session_id: session_id.to_string(),
+        config_options,
+        modes: super::agent::hooks::ExecutionMode::all_mode_infos(),
+        current_mode: Some(mode_str.to_string()),
+        current_model_name: Some(model.name.clone()),
+        tier: Some(model.provider.clone()),
+        is_load,
+    });
+    let _ = event_tx.send(AcpEvent::Update {
+        session_id: session_id.to_string(),
+        update: SessionUpdate::AvailableCommands(super::adapter_commands::kernel_slash_commands()),
+    });
+}
+
+/// 将前端文本与图片附件组装为内核 `LlmMessage::User`。
+///
+/// 参数:
+/// - `text`: 用户正文
+/// - `images`: 附带的图片载荷列表
+///
+/// 返回:
+/// - 组装完成的 `LlmMessage::User`
+pub(super) fn build_user_llm_message(
+    text: String,
+    images: Vec<crate::acp::ImagePayload>,
+) -> super::ai::LlmMessage {
+    let mut blocks = Vec::with_capacity(images.len() + 1);
+    if !text.trim().is_empty() || images.is_empty() {
+        blocks.push(super::ai::ContentBlock::Text { text });
+    }
+    for img in images {
+        blocks.push(super::ai::ContentBlock::Image {
+            mime_type: img.mime_type,
+            data: img.base64_data,
+        });
+    }
+    super::ai::LlmMessage::User {
+        content: blocks,
+        timestamp: chrono::Utc::now().timestamp_millis(),
+    }
+}

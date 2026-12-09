@@ -98,6 +98,7 @@ pub struct Entry {
     pub kind: EntryKind,
 }
 
+#[derive(Debug, Clone)]
 pub struct Transcript {
     pub session_id: Option<String>,
     pub title: Option<String>,

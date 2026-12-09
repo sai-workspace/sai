@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Instant;
 
 use tokio::sync::oneshot;
@@ -36,6 +37,8 @@ pub struct WorkerDetailSnapshot {
     pub pending_permission: Option<PermissionRequest>,
     /// 最近对话与工具动态记录（按时间正序，最多保留末尾 40 条）
     pub recent_lines: Vec<WorkerTranscriptLine>,
+    /// 供 GUI 切换至子 Agent 视图时直接复用的完整结构化对话流快照（`Arc` 共享零拷贝传递）
+    pub transcript: Arc<Transcript>,
 }
 
 /// 挂起等待单个或多个 Worker 完成回合的屏障等待器。
@@ -318,6 +321,7 @@ impl ManagedWorker {
             busy: self.is_in_flight(),
             pending_permission: self.pending_permission.clone(),
             recent_lines,
+            transcript: Arc::new(self.transcript.clone()),
         }
     }
 }

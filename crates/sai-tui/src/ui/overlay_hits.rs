@@ -325,6 +325,19 @@ pub struct UsageModalHits {
     pub max_scroll: usize,
 }
 
+/// `/btw` 旁路追问浮窗鼠标热区与滚动元数据。
+#[derive(Default, Debug, Clone)]
+pub struct BtwModalHits {
+    /// 弹窗外框整体区域（点击外部关闭）
+    pub popup: Rect,
+    /// 底部边框动作按钮热区（`n 追问` / `c 复制` / `Esc 关闭`）
+    pub footer_actions: Vec<(Rect, OverlayFooterAction)>,
+    /// 内容区可视行数
+    pub visible_rows: usize,
+    /// 内容区最大垂直滚动偏移
+    pub max_scroll: usize,
+}
+
 /// `/connect` 供应商接入向导弹窗鼠标热区。
 #[derive(Default, Debug, Clone)]
 pub struct ConnectModalHits {
@@ -347,6 +360,7 @@ pub struct OverlayHits {
     pub acp_config: AcpConfigHits,
     pub prompt_config: PromptConfigHits,
     pub usage_modal: UsageModalHits,
+    pub btw_modal: BtwModalHits,
     pub goal_modal: GoalModalHits,
     pub prompt_viewer: PromptViewerHits,
     pub knowledge_manager: KnowledgeManagerHits,
