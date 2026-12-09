@@ -15,6 +15,7 @@ use super::jev::JevConfig;
 use super::session::title_config::SessionTitleConfig;
 use super::tools::exposure::ToolPolicyConfig;
 use super::tools::skill_policy::SkillPolicyConfig;
+use super::tools::web::WebConfig;
 
 /// 内置内核可用的全部模型目录与默认解析器。
 #[derive(Debug, Clone)]
@@ -28,6 +29,7 @@ pub struct ModelRegistry {
     tool_policy: ToolPolicyConfig,
     skill_policy: SkillPolicyConfig,
     session_title: SessionTitleConfig,
+    web_config: WebConfig,
 }
 
 impl ModelRegistry {
@@ -48,6 +50,7 @@ impl ModelRegistry {
         let mut file_tool_policy = ToolPolicyConfig::default();
         let mut file_skill_policy = SkillPolicyConfig::default();
         let mut file_session_title = SessionTitleConfig::default();
+        let mut file_web_config = WebConfig::default();
 
         // 1. 叠加读取用户 `models.json`，支持新增供应商、覆写默认地址/凭据与可选单文件指令路径
         let config_path = launch
@@ -85,6 +88,9 @@ impl ModelRegistry {
             }
             if let Some(title_cfg) = parsed.title {
                 file_session_title = title_cfg.normalized();
+            }
+            if let Some(web_cfg) = parsed.web {
+                file_web_config = web_cfg;
             }
             if let Some(root_ret) = parsed.cache_retention {
                 for m in &mut models {
@@ -134,6 +140,7 @@ impl ModelRegistry {
             tool_policy: file_tool_policy,
             skill_policy: file_skill_policy,
             session_title: file_session_title,
+            web_config: file_web_config,
         }
     }
 
@@ -165,6 +172,25 @@ impl ModelRegistry {
     /// 返回从 `models.json` 读取的会话自动命名与标题模型配置。
     pub fn session_title(&self) -> &SessionTitleConfig {
         &self.session_title
+    }
+
+    /// 返回从 `models.json` 读取的多供应商网络搜索与抓取配置。
+    pub fn web_config(&self) -> &WebConfig {
+        &self.web_config
+    }
+
+    /// 查找指定供应商在 `models.json` 或环境变量中已配置的 API Key（供 DeepSeek Search/Fetch 零重复配置复用）。
+    ///
+    /// 参数:
+    /// - `provider`: 供应商标识（忽略大小写，如 `"deepseek"`）
+    ///
+    /// 返回:
+    /// - 命中可用密钥时返回 `Some(String)`
+    pub fn provider_api_key(&self, provider: &str) -> Option<String> {
+        self.models
+            .iter()
+            .filter(|m| m.provider.eq_ignore_ascii_case(provider))
+            .find_map(ModelSpec::resolve_api_key)
     }
 
     /// 列出全部已注册模型（按凭据就绪优先排序，供标题模型选择器与配置项复用）。

@@ -410,6 +410,9 @@ async fn microcompact_commit_also_auto_injects_history_recall_tools() {
         jev_evaluator: None,
         memories_dir: std::env::temp_dir().join("sai-mc-tools-test"),
         worker_bridge: None,
+        web_runtime: Arc::new(crate::kernel::tools::web::WebRuntime::from_registry(
+            crate::kernel::tools::web::WebProviderRegistry::default(),
+        )),
         worker_depth: 0,
     };
 

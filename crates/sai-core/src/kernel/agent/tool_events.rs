@@ -197,6 +197,7 @@ pub(super) fn build_tool_context(
         memories_dir: Some(runtime.memories_dir.clone()),
         runtime_bridge,
         worker_bridge: runtime.worker_bridge.clone(),
+        web_runtime: Some(Arc::clone(&runtime.web_runtime)),
         worker_depth: runtime.worker_depth,
     }
 }

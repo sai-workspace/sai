@@ -78,6 +78,8 @@ mod tests_unit_compaction;
 mod tests_unit_helpers;
 #[cfg(test)]
 mod tests_unit_models;
+#[cfg(test)]
+mod tests_web_tools;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -131,6 +133,10 @@ pub struct BuiltinLaunchConfig {
     pub skill_policy: Option<tools::skill_policy::SkillPolicyConfig>,
     /// 可选会话自动命名与标题模型配置覆盖
     pub session_title: Option<session::title_config::SessionTitleConfig>,
+    /// 可选多供应商网络搜索与抓取配置覆盖
+    pub web: Option<tools::web::WebConfig>,
+    /// 可选自定义网络搜索/抓取运行时覆盖（用于宿主插件注入自定义搜索供应商或测试 Mock）
+    pub web_runtime: Option<Arc<tools::web::WebRuntime>>,
     /// 可选跨会话记忆存储根目录覆盖（便于测试隔离）
     pub memories_dir: Option<PathBuf>,
     /// 从 Winc `ai.*` 设置桥接注入的供应商/模型配置
@@ -156,6 +162,8 @@ impl std::fmt::Debug for BuiltinLaunchConfig {
             .field("tool_policy", &self.tool_policy)
             .field("skill_policy", &self.skill_policy)
             .field("session_title", &self.session_title)
+            .field("web", &self.web)
+            .field("web_runtime", &self.web_runtime.is_some())
             .field("memories_dir", &self.memories_dir)
             .field("winc_bridge", &self.winc_bridge)
             .field("worker_bridge", &self.worker_bridge.is_some())

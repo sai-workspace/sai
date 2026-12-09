@@ -17,6 +17,7 @@ use super::jev::JevConfig;
 use super::session::title_config::SessionTitleConfig;
 use super::tools::exposure::ToolPolicyConfig;
 use super::tools::skill_policy::SkillPolicyConfig;
+use super::tools::web::WebConfig;
 
 /// `models.json` 根配置文档结构（兼容 pi 与 sai-agent 格式）。
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -53,6 +54,9 @@ pub struct ModelsFile {
     /// 可选会话自动命名与独立标题模型配置（`autoEnabled` / `model`）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<SessionTitleConfig>,
+    /// 可选多供应商网络搜索与网页抓取配置（默认对接 DeepSeek Search & Fetch API）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web: Option<WebConfig>,
     #[serde(default)]
     pub providers: HashMap<String, ProviderFileEntry>,
 }
@@ -138,8 +142,12 @@ pub fn read_models_file(path: &Path) -> Option<ModelsFile> {
 pub fn parse_models_file_strict(path: &Path) -> std::result::Result<ModelsFile, String> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| format!("读取配置文件 {} 失败: {e}", path.display()))?;
-    serde_json::from_str::<ModelsFile>(&text)
-        .map_err(|e| format!("解析配置文件 {} 失败: {e}", path.display()))
+    let parsed = serde_json::from_str::<ModelsFile>(&text)
+        .map_err(|e| format!("解析配置文件 {} 失败: {e}", path.display()))?;
+    if let Some(web_cfg) = &parsed.web {
+        web_cfg.validate()?;
+    }
+    Ok(parsed)
 }
 
 /// 读取 `models.json` 用于增量写回；目标文件尚未创建且为默认主路径时，

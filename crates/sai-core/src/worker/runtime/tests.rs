@@ -350,6 +350,7 @@ async fn enforces_depth_limit_and_native_tool_risk_classification() {
         memories_dir: None,
         runtime_bridge: None,
         worker_bridge: Some(Arc::new(handle.clone())),
+        web_runtime: None,
         worker_depth: 1,
     };
 

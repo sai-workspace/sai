@@ -13,6 +13,7 @@ use crate::kernel::jev::JevConfig;
 use crate::kernel::session::title_config::SessionTitleConfig;
 use crate::kernel::tools::exposure::ToolPolicyConfig;
 use crate::kernel::tools::skill_policy::SkillPolicyConfig;
+use crate::kernel::tools::web::WebConfig;
 use crate::prefs::WorkerRolePreset;
 
 /// 共享在 `LoopRuntime` 与 `adapter` 之间的最新运行时配置状态。
@@ -25,6 +26,7 @@ pub struct RuntimeConfigState {
     pub tool_policy: ToolPolicyConfig,
     pub skill_policy: SkillPolicyConfig,
     pub session_title: SessionTitleConfig,
+    pub web_config: WebConfig,
 }
 
 /// 单次配置校验/热重载执行后的结构化结果摘要。
@@ -74,6 +76,10 @@ impl RuntimeConfigState {
             .clone()
             .map(|c| c.normalized())
             .unwrap_or_else(|| registry.session_title().clone());
+        let web_config = launch
+            .web
+            .clone()
+            .unwrap_or_else(|| registry.web_config().clone());
         Self {
             registry,
             instruction_file,
@@ -82,6 +88,7 @@ impl RuntimeConfigState {
             tool_policy,
             skill_policy,
             session_title,
+            web_config,
         }
     }
 }
@@ -183,6 +190,15 @@ impl SharedRuntimeConfig {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .session_title
+            .clone()
+    }
+
+    /// 获取当前生效的多供应商网络搜索与抓取配置 `WebConfig` 快照。
+    pub fn web_config(&self) -> WebConfig {
+        self.state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .web_config
             .clone()
     }
 
@@ -302,6 +318,12 @@ impl SharedRuntimeConfig {
             .clone()
             .map(|c| c.normalized())
             .unwrap_or_else(|| new_registry.session_title().clone());
+        let new_web_config = self
+            .launch
+            .web
+            .clone()
+            .unwrap_or_else(|| new_registry.web_config().clone());
+        new_web_config.validate()?;
 
         let report = ReloadConfigReport {
             models_path,
@@ -329,6 +351,7 @@ impl SharedRuntimeConfig {
             tool_policy: new_tool_policy,
             skill_policy: new_skill_policy,
             session_title: new_session_title,
+            web_config: new_web_config,
         };
 
         // 4. 非只校验模式下原子写入共享运行状态

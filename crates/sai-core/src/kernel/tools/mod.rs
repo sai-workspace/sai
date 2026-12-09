@@ -25,6 +25,7 @@ pub mod skill_policy;
 pub mod skills;
 pub mod truncate;
 pub mod utility;
+pub mod web;
 pub mod worker;
 pub mod write;
 
@@ -316,6 +317,8 @@ pub struct ToolContext {
     pub runtime_bridge: Option<Arc<dyn KernelRuntimeBridge>>,
     /// 可选的宿主 Worker 编排桥接（供内置原生 `worker` 工具直连宿主 `WorkerRuntime`）
     pub worker_bridge: Option<Arc<dyn crate::worker::bridge::WorkerHostBridge>>,
+    /// 可选的网络搜索与网页抓取多供应商运行时句柄（缺省使用默认配置注册表）
+    pub web_runtime: Option<Arc<web::WebRuntime>>,
     /// 当前会话所处的 Worker 嵌套派生深度（主会话为 `0`）
     pub worker_depth: usize,
 }
@@ -379,6 +382,8 @@ pub trait KernelTool: Send + Sync {
                     | history::HISTORY_SEARCH_TOOL_NAME
                     | history::HISTORY_READ_TOOL_NAME
                     | worker::WORKER_TOOL_NAME
+                    | web::WEB_SEARCH_TOOL_NAME
+                    | web::WEB_FETCH_TOOL_NAME
             )
     }
 
@@ -423,6 +428,9 @@ impl ToolRegistry {
         reg.register(Arc::new(search::LsTool));
         reg.register(Arc::new(interactive::AskUserTool));
         reg.register(Arc::new(interactive::UpdatePlanTool));
+        // 1.5 可扩展网络搜索与网页抓取工具（常规模式 Direct；开启 defer_non_core/Jev 时自动延迟按需加载）
+        reg.register(Arc::new(web::WebSearchTool));
+        reg.register(Arc::new(web::WebFetchTool));
         // 2. 长程目标与无损历史回查工具（默认 Direct，开启 Jev 路由或 defer_non_core 时自动转为 Deferred）
         reg.register(Arc::new(crate::kernel::goal::tool::GetGoalTool));
         reg.register(Arc::new(crate::kernel::goal::tool::CreateGoalTool));

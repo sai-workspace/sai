@@ -86,7 +86,13 @@ pub async fn run_builtin_kernel_with_clients(
         .unwrap_or_else(crate::paths::kernel_memories_dir);
     let worker_bridge = launch.worker_bridge.clone();
     let worker_depth = launch.worker_depth;
+    let custom_web_runtime = launch.web_runtime.clone();
     let config = SharedRuntimeConfig::new(launch);
+    let web_runtime = custom_web_runtime.unwrap_or_else(|| {
+        Arc::new(crate::kernel::tools::web::WebRuntime::from_shared_config(
+            config.clone(),
+        ))
+    });
 
     let runtime = LoopRuntime {
         llm,
@@ -102,6 +108,7 @@ pub async fn run_builtin_kernel_with_clients(
         jev_evaluator,
         memories_dir,
         worker_bridge,
+        web_runtime,
         worker_depth,
     };
 
