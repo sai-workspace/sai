@@ -35,6 +35,10 @@ impl KernelTool for ToolSearchTool {
                     "type": "string",
                     "description": "Natural language or keyword query describing the tool or skill you need"
                 },
+                "namespace": {
+                    "type": "string",
+                    "description": "Optional namespace filter (e.g., `memory`, `skills`, `goal`, `history`, `utility`)"
+                },
                 "limit": {
                     "type": "integer",
                     "description": "Maximum number of tool matches to return (default 6, max 16)"
@@ -79,13 +83,17 @@ impl KernelTool for ToolSearchTool {
             let Some(query) = args["query"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
                 return ToolOutput::err_text("tool_search 参数缺失: query 不能为空");
             };
+            let namespace = args["namespace"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
             let limit = args["limit"].as_u64().unwrap_or(6).clamp(1, 16) as usize;
             let Some(bridge) = &ctx.runtime_bridge else {
                 return ToolOutput::err_text("tool_search 未绑定会话工具路由桥接");
             };
 
-            // 1. 检索延迟工具并标记为当前会话已加载
-            let hits = bridge.search_deferred_tools(query, limit);
+            // 1. 检索延迟工具（支持命名空间过滤与字段加权 BM25）并标记为当前会话已加载
+            let hits = bridge.search_deferred_tools_filtered(query, namespace, limit);
             let matched_names: Vec<String> = hits.iter().map(|h| h.name.clone()).collect();
             let _ = bridge.mark_tools_loaded(matched_names).await;
 

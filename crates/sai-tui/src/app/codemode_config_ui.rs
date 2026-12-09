@@ -76,8 +76,8 @@ impl CodeModeSettingField {
             ),
             Self::ExecYieldMs => t(
                 lang,
-                "单次 `exec` 调用默认等待持久 JS Cell 产生输出的最大毫秒数（范围 500..=300000，默认 10000）。超时后 Cell 保持后台存活，模型可用 `wait` 续等或终止。",
-                "Default milliseconds `exec` waits before yielding a running JS cell (500..=300000, default 10000). Yielded cells stay alive for `wait`.",
+                "单次 `exec` 调用默认等待持久 JS Cell 产生输出的最大毫秒数（范围 500..=300000，默认 30000）。超时后 Cell 保持后台存活，模型可用 `wait` 续等或终止。",
+                "Default milliseconds `exec` waits before yielding a running JS cell (500..=300000, default 30000). Yielded cells stay alive for `wait`.",
             ),
         }
     }

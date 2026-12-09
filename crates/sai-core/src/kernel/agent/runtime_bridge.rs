@@ -10,8 +10,9 @@ use tokio::sync::{Mutex as AsyncMutex, RwLock, watch};
 
 use crate::acp::{AcpEvent, SessionUpdate};
 use crate::kernel::code_mode::{
-    DEFAULT_MAX_OUTPUT_TOKENS, DEFAULT_WAIT_YIELD_TIME_MS, NestedToolDispatcher,
-    format_cell_observation, parse_exec_source,
+    CODE_MODE_LLM_TOOL_NAME, CodeModeDiffCollector, CodeModeLlmBudget, DEFAULT_MAX_OUTPUT_TOKENS,
+    DEFAULT_WAIT_YIELD_TIME_MS, NestedToolDispatcher, execute_code_mode_llm,
+    format_cell_observation, lookup_model_in_registry, parse_exec_source,
 };
 use crate::kernel::goal::runtime::GoalRuntimeHandle;
 use crate::kernel::session::{SessionEntryKind, estimate_fixed_prefix_tokens};
@@ -28,6 +29,7 @@ use super::BuiltinSession;
 use super::hooks::PreflightDecision;
 use super::jev_bridge::{execute_request_capability, persist_tool_visibility};
 use super::loop_runner::{LoopRuntime, persist_entry_best_effort};
+use super::title_driver::resolve_title_model;
 use super::tool_events::{
     emit_tool_finish, emit_tool_start, run_approved_tool, run_preflight_with_session,
 };
@@ -101,6 +103,16 @@ impl KernelRuntimeBridge for SessionRuntimeBridge {
         self.router.search_deferred_tools(query, limit)
     }
 
+    fn search_deferred_tools_filtered(
+        &self,
+        query: &str,
+        namespace: Option<&str>,
+        limit: usize,
+    ) -> Vec<DeferredToolHit> {
+        self.router
+            .search_deferred_tools_filtered(query, namespace, limit)
+    }
+
     fn request_capability<'a>(&'a self, need: &'a str) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
             execute_request_capability(&self.runtime, &self.session, &self.router, need).await
@@ -132,19 +144,24 @@ impl KernelRuntimeBridge for SessionRuntimeBridge {
                 .unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS);
 
             let code_mode_svc = { self.session.lock().await.code_mode.clone() };
+            let diff_collector = Arc::new(CodeModeDiffCollector::new());
             let dispatcher = Arc::new(CellNestedDispatcher {
                 parent_call_id: call_id.to_string(),
                 seq: AtomicU64::new(0),
                 bridge: self.clone(),
                 nested_exec_gate: Arc::new(RwLock::new(())),
+                diff_collector: Arc::clone(&diff_collector),
+                llm_budget: Arc::new(CodeModeLlmBudget::new()),
             });
             let catalog = self.router.code_mode_catalog();
             match code_mode_svc
                 .execute_cell(
                     parsed.code,
+                    parsed.inputs,
                     catalog,
                     yield_time_ms,
                     dispatcher,
+                    diff_collector,
                     ctx.on_output_delta,
                     ctx.cancel,
                     ctx.user_steer,
@@ -337,6 +354,8 @@ struct CellNestedDispatcher {
     seq: AtomicU64,
     bridge: SessionRuntimeBridge,
     nested_exec_gate: Arc<RwLock<()>>,
+    diff_collector: Arc<CodeModeDiffCollector>,
+    llm_budget: Arc<CodeModeLlmBudget>,
 }
 
 impl NestedToolDispatcher for CellNestedDispatcher {
@@ -347,19 +366,82 @@ impl NestedToolDispatcher for CellNestedDispatcher {
         cell_cancel: watch::Receiver<bool>,
     ) -> BoxFuture<'a, Result<Value, String>> {
         Box::pin(async move {
+            // 0. 沙箱专属无工具轻量 LLM 助手 `tools.llm`（零污染主对话 KV Cache，受并发与次数预算保护）
+            if tool_name == CODE_MODE_LLM_TOOL_NAME && self.bridge.router.allows_code_mode_llm() {
+                let nested_idx = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
+                let nested_call_id = format!("{}__cm_{nested_idx}", self.parent_call_id);
+                let prompt_brief: String = arguments["prompt"]
+                    .as_str()
+                    .unwrap_or("")
+                    .trim()
+                    .chars()
+                    .take(40)
+                    .collect();
+                let title = if prompt_brief.is_empty() {
+                    "llm".into()
+                } else {
+                    format!("llm: {prompt_brief}")
+                };
+                emit_tool_start(
+                    &self.bridge.runtime.event_tx,
+                    &self.bridge.session_id,
+                    &nested_call_id,
+                    CODE_MODE_LLM_TOOL_NAME,
+                    &title,
+                    "other",
+                    "in_progress",
+                    &arguments,
+                    None,
+                );
+                let session_model = { self.bridge.session.lock().await.model.clone() };
+                let fast_model = resolve_title_model(&self.bridge.runtime, &session_model);
+                let cfg = self.bridge.runtime.config.clone();
+                let res = execute_code_mode_llm(
+                    Arc::clone(&self.bridge.runtime.llm),
+                    &session_model,
+                    Some(&fast_model),
+                    |key| cfg.with_registry(|reg| lookup_model_in_registry(reg, key)),
+                    &self.llm_budget,
+                    &arguments,
+                    cell_cancel,
+                )
+                .await;
+                let finish_out = match &res {
+                    Ok(val) => ToolOutput::ok_text(
+                        val.as_str()
+                            .map(String::from)
+                            .unwrap_or_else(|| serde_json::to_string(val).unwrap_or_default()),
+                    ),
+                    Err(err) => ToolOutput::err_text(err.clone()),
+                };
+                emit_tool_finish(
+                    &self.bridge.runtime.event_tx,
+                    &self.bridge.session_id,
+                    &nested_call_id,
+                    &finish_out,
+                );
+                return res;
+            }
+
             // 1. 解析合法的 Code Mode 嵌套工具，禁止调用 DirectModelOnly / Hidden 工具
             let entry = self.bridge.router.resolve_code_mode_nested(&tool_name)?;
             let exec_name = entry.name.clone();
             let tool = Arc::clone(&entry.tool);
 
-            // 2. 对标 Codex：在 Code Mode 内调用 `tools.tool_search` 返回紧凑 JS 可调用签名清单
+            // 2. 对标 Codex 与 OpenCode：在 Code Mode 内调用 `tools.tool_search` 支持命名空间过滤与加权 BM25
             if exec_name == TOOL_SEARCH_NAME {
                 let query = arguments["query"].as_str().unwrap_or("").trim();
-                if query.is_empty() {
-                    return Err("tool_search query 不能为空".into());
+                let namespace = arguments["namespace"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if query.is_empty() && namespace.is_none() {
+                    return Err("tool_search query 与 namespace 不能同时为空".into());
                 }
                 let limit = arguments["limit"].as_u64().unwrap_or(8).clamp(1, 16) as usize;
-                let hits = self.bridge.search_deferred_tools(query, limit);
+                let hits = self
+                    .bridge
+                    .search_deferred_tools_filtered(query, namespace, limit);
                 let names: Vec<String> = hits.iter().map(|h| h.name.clone()).collect();
                 let _ = self.bridge.mark_tools_loaded(names).await;
                 let list: Vec<Value> = hits
@@ -368,6 +450,7 @@ impl NestedToolDispatcher for CellNestedDispatcher {
                         json!({
                             "name": h.js_name,
                             "tool_name": h.name,
+                            "namespace": h.namespace,
                             "description": h.description,
                             "signature": h.ts_signature,
                         })
@@ -459,6 +542,10 @@ impl NestedToolDispatcher for CellNestedDispatcher {
                 cell_cancel,
             )
             .await;
+
+            if !out.diffs.is_empty() {
+                self.diff_collector.record(&out.diffs);
+            }
 
             if let Some(gr) = &self.bridge.goal_runtime {
                 gr.on_tool_finished_progress(&self.bridge.turn_id, &exec_name, out.is_error)

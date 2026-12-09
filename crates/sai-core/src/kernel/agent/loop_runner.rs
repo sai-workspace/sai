@@ -179,6 +179,7 @@ pub async fn run_agent_turn_with_options(
         let tool_guides = RuntimeToolGuides {
             history_recall_exposed: guard.has_exposed_history_recall_tools(),
             goal_tools_exposed: guard.has_exposed_goal_tools(),
+            code_mode_catalog: guard.tool_router.code_mode_catalog_snapshot().clone(),
         };
         let base_prompt = runtime.base_prompt();
         let instr_path = runtime.instruction_file();
@@ -355,6 +356,7 @@ pub async fn run_agent_turn_with_options(
                 let tool_guides = RuntimeToolGuides {
                     history_recall_exposed: guard.has_exposed_history_recall_tools(),
                     goal_tools_exposed: guard.has_exposed_goal_tools(),
+                    code_mode_catalog: guard.tool_router.code_mode_catalog_snapshot().clone(),
                 };
                 let force_disk_check = std::mem::take(&mut guard.pending_disk_context_refresh);
                 let base_prompt = runtime.base_prompt();

@@ -212,7 +212,7 @@ pub fn build_static_system_prompt_with_base(
     }
     if tool_names.contains(&"exec") && tool_names.contains(&"wait") {
         extra_guidelines.push_str(
-            "- Code Mode (`exec`, `wait`): batch multi-step tool pipelines, loops, parallel `Promise.all`, and large output filtering inside a JavaScript cell via `await tools.<name>(args)`; persist cross-cell state with `store(key, value)` / `load(key)`, and resume yielded cells with `wait`.\n",
+            "- Code Mode (`exec`, `wait`): batch multi-step tool pipelines, loops, parallel `Promise.all`, and large output filtering inside a JavaScript cell via `await tools.<name>(args)` (or `tools.<namespace>.<name>(args)`); use `// @input: <name> <<'END'` Heredoc blocks for unescaped multi-line text, `tools.llm(...)` for structured lightweight extraction, `store`/`load` for cross-cell JSON state, and `wait` for yielded cells.\n",
         );
     }
     if tool_names.contains(&"history_search") || tool_names.contains(&"history_read") {

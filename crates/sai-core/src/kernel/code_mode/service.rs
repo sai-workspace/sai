@@ -15,6 +15,10 @@ use crate::acp::ToolImage;
 use crate::kernel::ai::ContentBlock;
 use crate::kernel::tools::{BoxFuture, ToolOutput, UserSteerSignal};
 
+use super::diagnostics::{
+    NestedCallRecord, NestedCallStatus, format_args_preview, format_failure_attribution,
+};
+use super::diffs::CodeModeDiffCollector;
 use super::protocol::{
     CellLaunchPayload, CellObservation, CellOutputItem, HostToolReply, WorkerCatalogEntry,
     WorkerEvent,
@@ -35,6 +39,7 @@ pub trait NestedToolDispatcher: Send + Sync {
 /// 单个运行中或已缓存待取回的 Cell 状态。
 struct CellState {
     buffered: Vec<CellOutputItem>,
+    call_traces: Vec<NestedCallRecord>,
     yield_requested: bool,
     terminated: bool,
     /// `Some(None)` 表示已成功完成，`Some(Some(err))` 表示异常结束，`None` 表示仍在运行
@@ -47,6 +52,8 @@ struct LiveCell {
     interrupt: Arc<AtomicBool>,
     /// 单 Cell 取消广播通道：触发 `terminate: true`、回合取消或会话关闭时同步中止所有在途嵌套工具
     cancel_tx: watch::Sender<bool>,
+    /// 脚本级聚合 Diff 收集器（在终态观测时挂载至外层 `ToolOutput.diffs`）
+    diff_collector: Arc<CodeModeDiffCollector>,
     state: AsyncMutex<CellState>,
     notify: Arc<Notify>,
 }
@@ -78,10 +85,12 @@ impl CodeModeService {
     /// 启动一个新 `exec` Cell 并在 `yield_time_ms` 窗口内观测首段输出或终态结果。
     ///
     /// 参数:
-    /// - `code`: 剥离 Pragma 后的纯 JS 源码
+    /// - `code`: 剥离 Pragma 与输入块后的纯 JS 源码
+    /// - `inputs`: 从 `// @input:` Heredoc 块提取的只读输入字典
     /// - `catalog`: 本次暴露给沙箱的嵌套工具目录
     /// - `yield_time_ms`: 首次返回前的最长等待毫秒数
     /// - `dispatcher`: 嵌套工具分发桥接
+    /// - `diff_collector`: 单 Cell 嵌套文件变更聚合器
     /// - `on_notify`: `notify(...)` 实时输出回调
     /// - `cancel`: 回合取消监听端
     /// - `user_steer`: 实时用户插话监听句柄（收到 `Ctrl+S` 时立刻 yield 返回）
@@ -92,9 +101,11 @@ impl CodeModeService {
     pub async fn execute_cell(
         &self,
         code: String,
+        inputs: BTreeMap<String, String>,
         catalog: Vec<WorkerCatalogEntry>,
         yield_time_ms: u64,
         dispatcher: Arc<dyn NestedToolDispatcher>,
+        diff_collector: Arc<CodeModeDiffCollector>,
         on_notify: Arc<dyn Fn(String) + Send + Sync>,
         cancel: watch::Receiver<bool>,
         user_steer: Option<UserSteerSignal>,
@@ -113,8 +124,10 @@ impl CodeModeService {
             cell_id: cell_id.clone(),
             interrupt: Arc::clone(&interrupt),
             cancel_tx: cell_cancel_tx,
+            diff_collector,
             state: AsyncMutex::new(CellState {
                 buffered: Vec::new(),
+                call_traces: Vec::new(),
                 yield_requested: false,
                 terminated: false,
                 finished: None,
@@ -131,6 +144,7 @@ impl CodeModeService {
             code,
             catalog,
             store: store_snapshot,
+            inputs,
         };
         if let Err(err) = spawn_cell_worker(launch, Arc::clone(&interrupt), event_tx, reply_rx) {
             self.inner.cells.lock().await.remove(&cell_id);
@@ -163,11 +177,31 @@ impl CodeModeService {
                         tool_name,
                         arguments,
                     } => {
+                        let args_preview = format_args_preview(&arguments);
+                        live_sup.state.lock().await.call_traces.push(NestedCallRecord {
+                            id,
+                            tool_name: tool_name.clone(),
+                            args_preview,
+                            status: NestedCallStatus::Running,
+                        });
                         let disp = Arc::clone(&dispatcher);
                         let tx = reply_tx.clone();
                         let nested_cancel = cell_cancel_rx.clone();
+                        let live_call = Arc::clone(&live_sup);
                         tokio::spawn(async move {
-                            let reply = match disp.dispatch(tool_name, arguments, nested_cancel).await {
+                            let res = disp.dispatch(tool_name, arguments, nested_cancel).await;
+                            let next_status = if res.is_ok() {
+                                NestedCallStatus::Completed
+                            } else {
+                                NestedCallStatus::Error
+                            };
+                            {
+                                let mut st = live_call.state.lock().await;
+                                if let Some(rec) = st.call_traces.iter_mut().find(|r| r.id == id) {
+                                    rec.status = next_status;
+                                }
+                            }
+                            let reply = match res {
                                 Ok(val) => HostToolReply {
                                     id,
                                     ok: true,
@@ -257,6 +291,7 @@ impl CodeModeService {
             return Ok(CellObservation::Terminated {
                 cell_id: cell_id.to_string(),
                 items,
+                diffs: live.diff_collector.snapshot(),
                 wall_time: started.elapsed(),
             });
         }
@@ -297,13 +332,16 @@ impl CodeModeService {
                 let mut st = live.state.lock().await;
                 if let Some(err_opt) = st.finished.clone() {
                     let items = std::mem::take(&mut st.buffered);
+                    let call_traces = std::mem::take(&mut st.call_traces);
                     let was_term = st.terminated;
                     drop(st);
                     self.inner.cells.lock().await.remove(&live.cell_id);
+                    let diffs = live.diff_collector.snapshot();
                     return if was_term {
                         CellObservation::Terminated {
                             cell_id: live.cell_id.clone(),
                             items,
+                            diffs,
                             wall_time: started.elapsed(),
                         }
                     } else {
@@ -311,6 +349,8 @@ impl CodeModeService {
                             cell_id: live.cell_id.clone(),
                             items,
                             error: err_opt,
+                            call_traces,
+                            diffs,
                             wall_time: started.elapsed(),
                         }
                     };
@@ -338,6 +378,7 @@ impl CodeModeService {
                 return CellObservation::Terminated {
                     cell_id: live.cell_id.clone(),
                     items,
+                    diffs: live.diff_collector.snapshot(),
                     wall_time: started.elapsed(),
                 };
             }
@@ -389,10 +430,12 @@ impl CodeModeService {
 /// - 可直接回传给 LLM 与前端时间线的 `ToolOutput`
 pub fn format_cell_observation(obs: CellObservation, max_tokens: usize) -> ToolOutput {
     let max_chars = max_tokens.clamp(64, 100_000).saturating_mul(4);
-    let (header, items, error_text, is_error) = match obs {
+    let (header, items, error_text, attribution, diffs, is_error) = match obs {
         CellObservation::Completed {
             items,
             error,
+            call_traces,
+            diffs,
             wall_time,
             ..
         } => {
@@ -403,7 +446,12 @@ pub fn format_cell_observation(obs: CellObservation, max_tokens: usize) -> ToolO
                 format!("Script completed\nWall time {ms}ms")
             };
             let is_err = error.is_some();
-            (hdr, items, error, is_err)
+            let attr = if is_err {
+                format_failure_attribution(&call_traces)
+            } else {
+                None
+            };
+            (hdr, items, error, attr, diffs, is_err)
         }
         CellObservation::Yielded {
             cell_id,
@@ -416,11 +464,14 @@ pub fn format_cell_observation(obs: CellObservation, max_tokens: usize) -> ToolO
             ),
             items,
             None,
+            None,
+            Vec::new(),
             false,
         ),
         CellObservation::Terminated {
             cell_id,
             items,
+            diffs,
             wall_time,
         } => (
             format!(
@@ -429,6 +480,8 @@ pub fn format_cell_observation(obs: CellObservation, max_tokens: usize) -> ToolO
             ),
             items,
             None,
+            None,
+            diffs,
             false,
         ),
     };
@@ -467,13 +520,17 @@ pub fn format_cell_observation(obs: CellObservation, max_tokens: usize) -> ToolO
         body.push_str("\nError:\n");
         body.push_str(&truncate_chars(&err, 4_000));
     }
+    if let Some(attr) = attribution {
+        body.push_str("\n\n");
+        body.push_str(&attr);
+    }
 
     content_blocks.insert(0, ContentBlock::Text { text: body.clone() });
     ToolOutput {
         content: content_blocks,
         is_error,
         display_output: body,
-        diffs: Vec::new(),
+        diffs,
         images,
         terminate: false,
         keep_open: false,

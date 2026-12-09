@@ -190,6 +190,17 @@ pub trait KernelRuntimeBridge: Send + Sync {
     /// 在当前会话有效路由快照中执行 BM25 延迟工具检索。
     fn search_deferred_tools(&self, query: &str, limit: usize) -> Vec<DeferredToolHit>;
 
+    /// 在当前会话有效路由快照中执行带可选命名空间过滤的加权 BM25 延迟工具检索。
+    fn search_deferred_tools_filtered(
+        &self,
+        query: &str,
+        namespace: Option<&str>,
+        limit: usize,
+    ) -> Vec<DeferredToolHit> {
+        let _ = namespace;
+        self.search_deferred_tools(query, limit)
+    }
+
     /// 发起一次 `request_capability` 能力申请（Jev 优先、BM25 自动兜底）。
     fn request_capability<'a>(&'a self, need: &'a str) -> BoxFuture<'a, ToolOutput>;
 

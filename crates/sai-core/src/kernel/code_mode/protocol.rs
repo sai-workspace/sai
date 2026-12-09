@@ -7,11 +7,17 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::acp::ToolDiff;
+
+use super::diagnostics::NestedCallRecord;
+
 /// 注入到 QuickJS `prelude.js` 的单条工具目录元数据。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkerCatalogEntry {
     pub js_name: String,
     pub tool_name: String,
+    #[serde(default)]
+    pub namespace: String,
     pub description: String,
     pub signature: String,
     pub parameters: Value,
@@ -23,6 +29,8 @@ pub struct CellLaunchPayload {
     pub code: String,
     pub catalog: Vec<WorkerCatalogEntry>,
     pub store: BTreeMap<String, Value>,
+    #[serde(default)]
+    pub inputs: BTreeMap<String, String>,
 }
 
 /// QuickJS Cell 线程向 Tokio 宿主监护任务发送的事件流。
@@ -86,6 +94,7 @@ pub enum CellObservation {
     Terminated {
         cell_id: String,
         items: Vec<CellOutputItem>,
+        diffs: Vec<ToolDiff>,
         wall_time: Duration,
     },
     /// Cell 已完整运行结束（`error = None` 为成功，`Some` 为脚本报错）
@@ -94,6 +103,8 @@ pub enum CellObservation {
         cell_id: String,
         items: Vec<CellOutputItem>,
         error: Option<String>,
+        call_traces: Vec<NestedCallRecord>,
+        diffs: Vec<ToolDiff>,
         wall_time: Duration,
     },
 }

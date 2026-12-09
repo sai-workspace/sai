@@ -7,6 +7,7 @@ use std::path::Path;
 
 use crate::completion::discover_kernel_skills;
 use crate::kernel::ai::{ContentBlock, LlmMessage};
+use crate::kernel::code_mode::{CodeModeCatalogSnapshot, diff_catalog_instruction};
 use crate::kernel::session::{SessionEntry, SessionEntryKind};
 use crate::kernel::tools::skill_policy::SkillPolicyConfig;
 
@@ -64,15 +65,19 @@ pub struct RuntimeContextBaseline {
     pub history_recall_announced: bool,
     /// 当前窗口是否已告知模型长程 Goal 工具（`get_goal`/`create_goal`/`update_goal`）的使用说明
     pub goal_tools_announced: bool,
+    /// 当前窗口已下发给模型的 Code Mode 目录快照（用于计算增量 Delta，未变化时零额外 Token）
+    pub code_mode_catalog: Option<CodeModeCatalogSnapshot>,
 }
 
 /// 运行期动态工具使用指引的当前曝光态（用于在不破坏冻结前缀的前提下按需通过 `<runtime-context>` 补充说明）。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RuntimeToolGuides {
     /// 当前会话是否已向模型暴露上下文压缩回查工具（`history_search`/`history_read`）
     pub history_recall_exposed: bool,
     /// 当前会话是否已向模型暴露 Goal 工具（`get_goal`/`create_goal`/`update_goal`）
     pub goal_tools_exposed: bool,
+    /// 当前路由器的 Code Mode 工具目录快照（非 Code Mode 时 `active = false`）
+    pub code_mode_catalog: CodeModeCatalogSnapshot,
 }
 
 /// 【内置内核】【构建冻结系统提示词】读取初始显式指令文件与按 `SkillPolicyConfig` 解析后的静态 Skills XML 并固化为不可变快照。
@@ -211,6 +216,13 @@ pub fn diff_runtime_context_message_with_options(
             baseline.goal_tools_announced = true;
             parts.push(GOAL_TOOLS_GUIDELINE.to_string());
         }
+        if let Some(catalog_block) = diff_catalog_instruction(None, &tool_guides.code_mode_catalog)
+        {
+            parts.push(catalog_block);
+        }
+        if tool_guides.code_mode_catalog.active {
+            baseline.code_mode_catalog = Some(tool_guides.code_mode_catalog);
+        }
         if check_disk_changes {
             append_disk_context_deltas(
                 baseline,
@@ -248,6 +260,16 @@ pub fn diff_runtime_context_message_with_options(
     if tool_guides.goal_tools_exposed && !baseline.goal_tools_announced {
         baseline.goal_tools_announced = true;
         updates.push(GOAL_TOOLS_GUIDELINE.to_string());
+    }
+    if let Some(catalog_delta) =
+        diff_catalog_instruction(baseline.code_mode_catalog.as_ref(), &tool_guides.code_mode_catalog)
+    {
+        updates.push(catalog_delta);
+        baseline.code_mode_catalog = if tool_guides.code_mode_catalog.active {
+            Some(tool_guides.code_mode_catalog)
+        } else {
+            None
+        };
     }
     if check_disk_changes {
         append_disk_context_deltas(

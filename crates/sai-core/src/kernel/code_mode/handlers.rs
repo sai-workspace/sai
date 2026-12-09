@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use crate::kernel::tools::exposure::{ToolExposure, ToolSearchMeta};
 use crate::kernel::tools::{BoxFuture, KernelTool, ToolContext, ToolOutput, ToolRisk};
 
+use super::input_blocks::extract_input_blocks;
 use super::ts_schema::{
     DEFAULT_EXEC_YIELD_TIME_MS, DEFAULT_MAX_OUTPUT_TOKENS, DEFAULT_WAIT_YIELD_TIME_MS,
     build_wait_tool_description,
@@ -45,7 +46,7 @@ impl KernelTool for CodeModeExecTool {
             "properties": {
                 "code": {
                     "type": "string",
-                    "description": "JavaScript async module source to execute inside the Code Mode sandbox. Optionally begins with `// @exec: {\"yield_time_ms\": 10000, \"max_output_tokens\": 10000}`."
+                    "description": "JavaScript async module source to execute inside the Code Mode sandbox. Optionally begins with `// @exec: {\"yield_time_ms\": 30000, \"max_output_tokens\": 10000}` and supports `// @input: <name> <<'END'` Heredoc blocks."
                 },
                 "yield_time_ms": {
                     "type": "integer",
@@ -80,13 +81,18 @@ impl KernelTool for CodeModeExecTool {
     }
 
     fn title_for_args(&self, args: &Value) -> String {
-        let first = args["code"]
+        let stripped = args["code"]
             .as_str()
-            .and_then(|s| {
-                s.lines()
-                    .map(str::trim)
-                    .find(|l| !l.is_empty() && !l.starts_with("// @exec:"))
+            .map(|raw| {
+                extract_input_blocks(raw)
+                    .map(|p| p.code)
+                    .unwrap_or_else(|_| raw.to_string())
             })
+            .unwrap_or_default();
+        let first = stripped
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty() && !l.starts_with("// @exec:") && !l.starts_with("// @input:"))
             .unwrap_or("exec");
         let brief: String = first.chars().take(48).collect();
         format!("exec: {brief}")

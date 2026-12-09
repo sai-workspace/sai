@@ -11,11 +11,13 @@ use serde_json::Value;
 
 use crate::kernel::ai::ToolSchema;
 use crate::kernel::code_mode::{
-    CodeModeExecTool, CodeModeToolEntry, CodeModeWaitTool, WorkerCatalogEntry,
-    build_exec_tool_description, normalize_js_identifier, render_tool_ts_signature,
+    CODE_MODE_LLM_DESCRIPTION, CODE_MODE_LLM_TOOL_NAME, CodeModeCatalogItem,
+    CodeModeCatalogSnapshot, CodeModeExecTool, CodeModeWaitTool, WorkerCatalogEntry,
+    build_exec_tool_description, code_mode_llm_parameters, normalize_js_identifier,
+    render_tool_ts_signature,
 };
 
-use super::bm25::{Bm25Doc, score_bm25_docs};
+use super::bm25::{WeightedBm25Doc, score_weighted_bm25_docs};
 use super::discovery::{
     INVOKE_TOOL_NAME, InvokeToolGateway, REQUEST_CAPABILITY_NAME, RequestCapabilityTool,
     TOOL_SEARCH_NAME, ToolSearchTool,
@@ -73,8 +75,9 @@ pub struct ToolRouter {
     direct_schemas: Arc<[ToolSchema]>,
     direct_names: Vec<String>,
     deferred_indices: Vec<usize>,
-    deferred_bm25_docs: Vec<Bm25Doc>,
+    deferred_bm25_docs: Vec<WeightedBm25Doc>,
     code_mode_catalog: Vec<WorkerCatalogEntry>,
+    code_mode_catalog_snapshot: CodeModeCatalogSnapshot,
     code_mode_by_js_name: BTreeMap<String, String>,
     default_exec_yield_time_ms: u64,
 }
@@ -211,10 +214,10 @@ impl ToolRouter {
             );
         }
 
-        // 3. 当启用 Code Mode 时构造嵌套工具目录、TypeScript 声明并前置注入 `exec` + `wait`
+        // 3. 当启用 Code Mode 时构造嵌套工具目录、静态 `exec` 描述与独立目录快照（不内联到工具描述，保护 KV Cache）
         let mut code_mode_catalog = Vec::new();
         let mut code_mode_by_js_name = BTreeMap::new();
-        let mut code_mode_entries_for_desc = Vec::new();
+        let mut code_mode_catalog_items = Vec::new();
 
         if mode.uses_code_mode() {
             for entry in &entries {
@@ -229,22 +232,56 @@ impl ToolRouter {
                 code_mode_catalog.push(WorkerCatalogEntry {
                     js_name: js_name.clone(),
                     tool_name: entry.name.clone(),
+                    namespace: entry.namespace.to_string(),
                     description: entry.schema.description.clone(),
                     signature: entry.ts_signature.clone(),
                     parameters: entry.schema.parameters.clone(),
                 });
-                code_mode_entries_for_desc.push(CodeModeToolEntry {
+                code_mode_catalog_items.push(CodeModeCatalogItem {
                     js_name,
                     tool_name: entry.name.clone(),
+                    namespace: entry.namespace.to_string(),
                     description: entry.schema.description.clone(),
                     signature: entry.ts_signature.clone(),
-                    parameters: entry.schema.parameters.clone(),
                     is_deferred: entry.exposure.is_deferred(),
+                    pinned: CodeModeCatalogSnapshot::is_default_pinned(&entry.name),
+                });
+            }
+
+            // 3.1 注入沙箱专属轻量 LLM 助手 `tools.llm`（不被策略显式禁用且无重名时生效）
+            if !policy.deny_tools.iter().any(|d| d == CODE_MODE_LLM_TOOL_NAME)
+                && !code_mode_by_js_name.contains_key(CODE_MODE_LLM_TOOL_NAME)
+            {
+                let llm_schema = ToolSchema {
+                    name: CODE_MODE_LLM_TOOL_NAME.into(),
+                    description: CODE_MODE_LLM_DESCRIPTION.into(),
+                    parameters: code_mode_llm_parameters(),
+                };
+                let llm_sig = render_tool_ts_signature(CODE_MODE_LLM_TOOL_NAME, &llm_schema);
+                code_mode_by_js_name.insert(
+                    CODE_MODE_LLM_TOOL_NAME.into(),
+                    CODE_MODE_LLM_TOOL_NAME.into(),
+                );
+                code_mode_catalog.push(WorkerCatalogEntry {
+                    js_name: CODE_MODE_LLM_TOOL_NAME.into(),
+                    tool_name: CODE_MODE_LLM_TOOL_NAME.into(),
+                    namespace: "code_mode".into(),
+                    description: llm_schema.description.clone(),
+                    signature: llm_sig.clone(),
+                    parameters: llm_schema.parameters.clone(),
+                });
+                code_mode_catalog_items.push(CodeModeCatalogItem {
+                    js_name: CODE_MODE_LLM_TOOL_NAME.into(),
+                    tool_name: CODE_MODE_LLM_TOOL_NAME.into(),
+                    namespace: "code_mode".into(),
+                    description: llm_schema.description,
+                    signature: llm_sig,
+                    is_deferred: false,
+                    pinned: true,
                 });
             }
 
             let exec_desc = build_exec_tool_description(
-                &code_mode_entries_for_desc,
                 policy.effective_exec_yield_time_ms(),
                 mode == ToolMode::CodeModeOnly,
                 include_tool_search,
@@ -255,6 +292,8 @@ impl ToolRouter {
             prepend_gateway_entry(&mut entries, &mut by_name, wait_tool, ToolExposure::DirectModelOnly);
             prepend_gateway_entry(&mut entries, &mut by_name, exec_tool, ToolExposure::DirectModelOnly);
         }
+        let code_mode_catalog_snapshot =
+            CodeModeCatalogSnapshot::from_items(mode.uses_code_mode(), code_mode_catalog_items);
 
         // 4. 投影固定有序的顶层模型可见 Schema 列表（保证整会话前缀稳定）
         let mut direct_schemas_vec = Vec::new();
@@ -270,7 +309,7 @@ impl ToolRouter {
             }
         }
 
-        // 5. 为全部延迟工具构建本地 BM25 索引（含工具名、分组、简介与参数字段名）
+        // 5. 为全部延迟工具构建字段加权 BM25 索引（名称 > 关键词 > 命名空间 > 描述 > 参数名）
         let mut deferred_indices = Vec::new();
         let mut deferred_bm25_docs = Vec::new();
         for (idx, entry) in entries.iter().enumerate() {
@@ -279,16 +318,14 @@ impl ToolRouter {
             }
             let meta = entry.tool.search_meta();
             let param_keys = extract_param_keys(&entry.schema.parameters);
-            let text = format!(
-                "{} {} {} {} {}",
-                entry.name,
-                meta.namespace,
-                meta.keywords.join(" "),
-                entry.schema.description,
-                param_keys
-            );
             deferred_indices.push(idx);
-            deferred_bm25_docs.push(Bm25Doc::new(text));
+            deferred_bm25_docs.push(WeightedBm25Doc::for_tool(
+                &entry.name,
+                meta.namespace,
+                meta.keywords,
+                &entry.schema.description,
+                &param_keys,
+            ));
         }
 
         Self {
@@ -301,6 +338,7 @@ impl ToolRouter {
             deferred_indices,
             deferred_bm25_docs,
             code_mode_catalog,
+            code_mode_catalog_snapshot,
             code_mode_by_js_name,
             default_exec_yield_time_ms: policy.effective_exec_yield_time_ms(),
         }
@@ -369,16 +407,39 @@ impl ToolRouter {
         self.code_mode_catalog.clone()
     }
 
-    /// 在全部延迟工具上执行纯 Rust BM25 相关性检索。
+    /// 返回当前路由器的 Code Mode 预算化目录快照（用于 `<runtime-context>` 增量注入与保前缀缓存）。
+    pub fn code_mode_catalog_snapshot(&self) -> &CodeModeCatalogSnapshot {
+        &self.code_mode_catalog_snapshot
+    }
+
+    /// 判断沙箱内是否允许调用内置轻量 LLM 助手 `tools.llm`。
+    pub fn allows_code_mode_llm(&self) -> bool {
+        self.code_mode_by_js_name
+            .get(CODE_MODE_LLM_TOOL_NAME)
+            .is_some_and(|name| name == CODE_MODE_LLM_TOOL_NAME)
+    }
+
+    /// 在全部延迟工具上执行字段加权 BM25 相关性检索（兼容无命名空间过滤调用）。
+    pub fn search_deferred_tools(&self, query: &str, limit: usize) -> Vec<DeferredToolHit> {
+        self.search_deferred_tools_filtered(query, None, limit)
+    }
+
+    /// 【内置内核】【按命名空间与加权 BM25 检索延迟工具】按字段权重、词干展开与前缀匹配排序返回延迟工具清单。
     ///
     /// 参数:
     /// - `query`: 自然语言或关键词查询
+    /// - `namespace`: 可选命名空间前缀过滤
     /// - `limit`: 返回条数上限
     ///
     /// 返回:
-    /// - 按 BM25 得分降序排列的 `DeferredToolHit` 列表
-    pub fn search_deferred_tools(&self, query: &str, limit: usize) -> Vec<DeferredToolHit> {
-        score_bm25_docs(&self.deferred_bm25_docs, query, limit)
+    /// - 按加权 BM25 得分降序排列的 `DeferredToolHit` 列表
+    pub fn search_deferred_tools_filtered(
+        &self,
+        query: &str,
+        namespace: Option<&str>,
+        limit: usize,
+    ) -> Vec<DeferredToolHit> {
+        score_weighted_bm25_docs(&self.deferred_bm25_docs, query, namespace, limit)
             .into_iter()
             .map(|(doc_idx, score)| {
                 let entry = &self.entries[self.deferred_indices[doc_idx]];

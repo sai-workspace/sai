@@ -3,39 +3,30 @@
 //! 2. 解析并严格校验首行 `// @exec: {"yield_time_ms": ..., "max_output_tokens": ...}` 指令；
 //! 3. 构造 `exec` 与 `wait` 两个元工具的规范化说明文本。
 
+use std::collections::BTreeMap;
+
 use serde_json::Value;
 
 use crate::kernel::ai::ToolSchema;
 
+use super::input_blocks::extract_input_blocks;
+
 /// Codex 风格的首行 Pragma 前缀。
 pub const CODE_MODE_PRAGMA_PREFIX: &str = "// @exec:";
-/// 默认 `exec` 首次等待时长（毫秒）。
-pub const DEFAULT_EXEC_YIELD_TIME_MS: u64 = 10_000;
+/// 默认 `exec` 首次等待时长（毫秒，30s 减少常规批处理/测试脚本的无谓 `wait` 轮次）。
+pub const DEFAULT_EXEC_YIELD_TIME_MS: u64 = 30_000;
 /// 默认 `wait` 单次等待时长（毫秒）。
-pub const DEFAULT_WAIT_YIELD_TIME_MS: u64 = 10_000;
+pub const DEFAULT_WAIT_YIELD_TIME_MS: u64 = 30_000;
 /// 默认单次 `exec` / `wait` 输出最大近似 Token 预算。
 pub const DEFAULT_MAX_OUTPUT_TOKENS: usize = 10_000;
-/// `exec` 工具描述内联工具声明的总字节上限（防止膨胀前缀）。
-const MAX_INLINE_DECLARATION_BYTES: usize = 28_000;
 
-/// 解析后的 `exec` 脚本与执行选项。
+/// 解析后的 `exec` 脚本、Heredoc 只读输入块与执行选项。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedExecSource {
     pub code: String,
+    pub inputs: BTreeMap<String, String>,
     pub yield_time_ms: Option<u64>,
     pub max_output_tokens: Option<usize>,
-}
-
-/// 渲染给 Code Mode 沙箱与 `exec` 描述的单条嵌套工具定义。
-#[derive(Debug, Clone)]
-#[allow(dead_code)]
-pub struct CodeModeToolEntry {
-    pub js_name: String,
-    pub tool_name: String,
-    pub description: String,
-    pub signature: String,
-    pub parameters: Value,
-    pub is_deferred: bool,
 }
 
 /// 将任意工具名归一化为合法的 JavaScript 标识符（对标 Codex `normalize_code_mode_identifier`）。
@@ -77,6 +68,7 @@ pub fn parse_exec_source(input: &str) -> Result<ParsedExecSource, String> {
 
     let mut parsed = ParsedExecSource {
         code: input.to_string(),
+        inputs: BTreeMap::new(),
         yield_time_ms: None,
         max_output_tokens: None,
     };
@@ -84,50 +76,58 @@ pub fn parse_exec_source(input: &str) -> Result<ParsedExecSource, String> {
     let mut lines = input.splitn(2, '\n');
     let first_line = lines.next().unwrap_or_default();
     let rest = lines.next().unwrap_or_default();
-    let Some(pragma_raw) = first_line.trim_start().strip_prefix(CODE_MODE_PRAGMA_PREFIX) else {
-        return Ok(parsed);
-    };
+    let raw_body = if let Some(pragma_raw) = first_line.trim_start().strip_prefix(CODE_MODE_PRAGMA_PREFIX) {
+        if rest.trim().is_empty() {
+            return Err("`// @exec:` 指令后必须紧跟 JavaScript 执行代码".into());
+        }
+        let directive = pragma_raw.trim();
+        if directive.is_empty() {
+            return Err(
+                "`// @exec:` 指令必须为包含 `yield_time_ms` / `max_output_tokens` 的 JSON 对象".into(),
+            );
+        }
 
-    if rest.trim().is_empty() {
-        return Err("`// @exec:` 指令后必须紧跟 JavaScript 执行代码".into());
-    }
-    let directive = pragma_raw.trim();
-    if directive.is_empty() {
-        return Err(
-            "`// @exec:` 指令必须为包含 `yield_time_ms` / `max_output_tokens` 的 JSON 对象".into(),
-        );
-    }
-
-    let value: Value = serde_json::from_str(directive)
-        .map_err(|e| format!("`// @exec:` JSON 解析失败: {e}"))?;
-    let Some(obj) = value.as_object() else {
-        return Err("`// @exec:` 必须是 JSON 对象".into());
-    };
-    for (k, v) in obj {
-        match k.as_str() {
-            "yield_time_ms" => {
-                let Some(ms) = v.as_u64() else {
-                    return Err("`yield_time_ms` 必须为非负整数".into());
-                };
-                parsed.yield_time_ms = Some(ms.clamp(50, 600_000));
-            }
-            "max_output_tokens" => {
-                let Some(tok) = v.as_u64() else {
-                    return Err("`max_output_tokens` 必须为正整数".into());
-                };
-                if tok == 0 {
-                    return Err("`max_output_tokens` 必须大于 0".into());
+        let value: Value = serde_json::from_str(directive)
+            .map_err(|e| format!("`// @exec:` JSON 解析失败: {e}"))?;
+        let Some(obj) = value.as_object() else {
+            return Err("`// @exec:` 必须是 JSON 对象".into());
+        };
+        for (k, v) in obj {
+            match k.as_str() {
+                "yield_time_ms" => {
+                    let Some(ms) = v.as_u64() else {
+                        return Err("`yield_time_ms` 必须为非负整数".into());
+                    };
+                    parsed.yield_time_ms = Some(ms.clamp(50, 600_000));
                 }
-                parsed.max_output_tokens = Some((tok as usize).clamp(64, 100_000));
-            }
-            other => {
-                return Err(format!(
-                    "`// @exec:` 仅支持 `yield_time_ms` 与 `max_output_tokens`，收到未知字段 `{other}`"
-                ));
+                "max_output_tokens" => {
+                    let Some(tok) = v.as_u64() else {
+                        return Err("`max_output_tokens` 必须为正整数".into());
+                    };
+                    if tok == 0 {
+                        return Err("`max_output_tokens` 必须大于 0".into());
+                    }
+                    parsed.max_output_tokens = Some((tok as usize).clamp(64, 100_000));
+                }
+                other => {
+                    return Err(format!(
+                        "`// @exec:` 仅支持 `yield_time_ms` 与 `max_output_tokens`，收到未知字段 `{other}`"
+                    ));
+                }
             }
         }
+        rest
+    } else {
+        input
+    };
+
+    // 1. 剥离所有 `// @input: name <<'END'` Heredoc 输入块，保持剩余源码行号对齐
+    let extracted = extract_input_blocks(raw_body)?;
+    if extracted.code.trim().is_empty() {
+        return Err("`exec` 脚本在剥离 `// @input:` 块后缺少可执行的 JavaScript 代码".into());
     }
-    parsed.code = rest.to_string();
+    parsed.code = extracted.code;
+    parsed.inputs = extracted.inputs;
     Ok(parsed)
 }
 
@@ -144,19 +144,18 @@ pub fn render_tool_ts_signature(js_name: &str, schema: &ToolSchema) -> String {
     format!("tools.{js_name}(args?: {ts_arg}): Promise<any>")
 }
 
-/// 组装 `exec` 工具面向模型的完整说明（对标 Codex `build_exec_tool_description`）。
+/// 组装 `exec` 工具面向模型的静态不变说明（动态工具目录通过 `<runtime-context>` 的
+/// `<code-mode-catalog>` / `<code-mode-catalog-delta>` 增量下发以保护前缀 KV Cache）。
 ///
 /// 参数:
-/// - `entries`: 可在 Code Mode 内调用的全部工具条目
 /// - `default_yield_ms`: 默认 yield 等待时长
 /// - `code_mode_only`: 是否处于纯 Code Mode
 /// - `has_tool_search`: 沙箱内是否提供 `tools.tool_search`
 /// - `has_request_capability`: 沙箱内是否提供 `tools.request_capability`
 ///
 /// 返回:
-/// - 组装完成的 `exec` 描述文本
+/// - 静态组装完成的 `exec` 描述文本
 pub fn build_exec_tool_description(
-    entries: &[CodeModeToolEntry],
     default_yield_ms: u64,
     code_mode_only: bool,
     has_tool_search: bool,
@@ -164,19 +163,22 @@ pub fn build_exec_tool_description(
 ) -> String {
     let mut out = format!(
         "Run JavaScript code in a sandboxed async cell to orchestrate and compose tool calls.\n\
-         - All enabled tools are exposed on the global `tools` object (e.g., `await tools.read({{ path: \"README.md\" }})`), and support true concurrency via `await Promise.all([...])`.\n\
+         - Enabled tools are listed in `<code-mode-catalog>` / `<code-mode-catalog-delta>` runtime instructions and exposed on `tools.<name>(args)` (and `tools.<namespace>.<name>(args)`).\n\
+         - Batch independent calls in one script via `await Promise.all([...])` or `Promise.allSettled([...])`. Avoid busy-polling loops with `setTimeout`.\n\
          - No Node/FS/network APIs exist directly in JS; perform all side effects through `tools.*`.\n\
+         - Put multi-line text, patches, or shell commands in a zero-escaping Heredoc input block and read via `inputs.<name>`:\n\
+           // @input: readme <<'END'\n\
+           Raw text with `backticks`, ${{vars}}, and C:\\paths\n\
+           END\n\
+           await tools.write({{ path: \"README.md\", content: inputs.readme }});\n\
          - Optional first-line pragma inside `code`: `// @exec: {{\"yield_time_ms\": {default_yield_ms}, \"max_output_tokens\": 10000}}` (or pass top-level `yield_time_ms` / `max_output_tokens`).\n\
          - If a script takes longer than `yield_time_ms` or calls `yield_control()`, `exec` returns `Script running with cell ID <id>` with buffered output; resume or terminate it with `wait`.\n\
          - Global helpers:\n\
-           - `text(value)`: append text output (objects are JSON-stringified).\n\
-           - `image(dataUrlOrBlock)`: append a base64 `data:image/...` attachment.\n\
-           - `notify(value)`: stream an immediate incremental progress line to the user.\n\
-           - `yield_control()`: flush buffered output back to the model while the cell keeps running.\n\
+           - `text(value)` / `image(dataUrlOrBlock)` / `notify(value)` / `yield_control()` / `exit()`\n\
            - `store(key, value)` / `load(key)`: persist JSON values across `exec` cells in this session.\n\
-           - `setTimeout(cb, delayMs)` / `clearTimeout(id)`: schedule async timers inside the cell.\n\
-           - `exit()`: end the current cell immediately with success.\n\
-           - `ALL_TOOLS`: array of `{{ name, description, signature }}` for enabled tools; `describeTool(name)` returns full JSON parameters."
+           - `inputs`: frozen object populated from `// @input:` Heredoc blocks.\n\
+           - `tools.llm({{ prompt, system?, schema?, model?, max_tokens? }})`: fast zero-tool single-shot LLM call (supports JSON Schema validation and `Promise.all` parallelism; use `model: \"fast\"` for lightweight model).\n\
+           - `ALL_TOOLS`: array of `{{ name, namespace, description, signature }}`; `describeTool(name)` returns full JSON parameters."
     );
 
     if code_mode_only {
@@ -186,40 +188,13 @@ pub fn build_exec_tool_description(
     }
     if has_tool_search {
         out.push_str(
-            "\n- Deferred tools discovery: call `await tools.tool_search({ query: \"...\", limit: 6 })` for BM25-ranked deferred tools and TypeScript signatures, or inspect `ALL_TOOLS`.",
+            "\n- Deferred tools discovery: call `await tools.tool_search({ query: \"...\", namespace?: \"...\", limit: 6 })` for weighted BM25 search, or inspect `ALL_TOOLS`.",
         );
     }
     if has_request_capability {
         out.push_str(
             "\n- Jev semantic discovery: call `await tools.request_capability({ need: \"...\" })` to surface relevant deferred tools, skills, and memories.",
         );
-    }
-
-    // 1. 仅内联非延迟工具的 TypeScript 声明（严格控制字节预算，避免膨胀固定前缀）
-    let mut inline_block = String::new();
-    let mut omitted = 0usize;
-    for entry in entries.iter().filter(|e| !e.is_deferred) {
-        let first_sentence = entry
-            .description
-            .split(['\n', '.'])
-            .next()
-            .unwrap_or("")
-            .trim();
-        let line = format!("\n- `{}` — {first_sentence}", entry.signature);
-        if inline_block.len() + line.len() > MAX_INLINE_DECLARATION_BYTES {
-            omitted += 1;
-            continue;
-        }
-        inline_block.push_str(&line);
-    }
-    if !inline_block.is_empty() {
-        out.push_str("\n\nEnabled `tools.*` declarations:");
-        out.push_str(&inline_block);
-    }
-    if omitted > 0 {
-        out.push_str(&format!(
-            "\n({omitted} additional tools omitted from description; inspect `ALL_TOOLS` or `describeTool(name)`.)"
-        ));
     }
     out
 }

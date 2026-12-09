@@ -133,6 +133,28 @@ pub struct DynamicToolGates {
     pub has_goal: bool,
 }
 
+/// 本身已是 Code Mode 封装形态的外部 MCP 工具默认直调前缀（保持 `DirectModelOnly`，避免 Code Mode 套娃转义）。
+pub const DEFAULT_DIRECT_ONLY_MCP_PREFIXES: &[&str] = &[
+    "mcp__posthog__",
+    "mcp__executor__",
+    "mcp__codemode__",
+    "mcp__code_mode__",
+];
+
+/// 判断工具名是否命中内置反套娃 MCP 直调前缀（不区分大小写）。
+///
+/// 参数:
+/// - `name`: 完整工具名称
+///
+/// 返回:
+/// - 命中已知自封装 Code Mode MCP 前缀时返回 `true`
+pub fn is_default_direct_only_mcp_tool(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    DEFAULT_DIRECT_ONLY_MCP_PREFIXES
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+}
+
 /// 元调度与发现网关工具名集合（由 `ToolRouter` 按策略自动装配，不可作为业务工具嵌套递归）。
 pub const GATEWAY_TOOL_NAMES: &[&str] = &[
     "tool_search",
@@ -161,6 +183,13 @@ pub struct ToolPolicyConfig {
     /// 强制改为 `Direct` 暴露的工具名列表
     #[serde(default, alias = "force_direct", skip_serializing_if = "Vec::is_empty")]
     pub force_direct: Vec<String>,
+    /// 强制改为 `DirectModelOnly` 的工具名列表（保持顶层直调且禁止套进 Code Mode `tools.*`，如外部 Code Mode MCP）
+    #[serde(
+        default,
+        alias = "direct_only_tools",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub direct_only_tools: Vec<String>,
     /// 强制改为 `Deferred` 暴露的工具名列表
     #[serde(
         default,
@@ -168,7 +197,7 @@ pub struct ToolPolicyConfig {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub force_deferred: Vec<String>,
-    /// Code Mode 默认单次 `exec` yield 等待时长（毫秒，默认 10000）
+    /// Code Mode 默认单次 `exec` yield 等待时长（毫秒，默认 30000）
     #[serde(
         default = "default_exec_yield_time_ms",
         alias = "default_exec_yield_time_ms"
@@ -184,14 +213,15 @@ impl Default for ToolPolicyConfig {
             allow_tools: Vec::new(),
             deny_tools: Vec::new(),
             force_direct: Vec::new(),
+            direct_only_tools: Vec::new(),
             force_deferred: Vec::new(),
             default_exec_yield_time_ms: default_exec_yield_time_ms(),
         }
     }
 }
 
-/// Code Mode `exec` 默认单次 yield 等待时长（毫秒）。
-pub const DEFAULT_CODE_MODE_YIELD_MS: u64 = 10_000;
+/// Code Mode `exec` 默认单次 yield 等待时长（毫秒，30s 减少常规测试/构建脚本的无谓 `wait` 往返）。
+pub const DEFAULT_CODE_MODE_YIELD_MS: u64 = 30_000;
 /// Code Mode `exec` yield 时长最小合法值（毫秒）。
 pub const MIN_CODE_MODE_YIELD_MS: u64 = 500;
 /// Code Mode `exec` yield 时长最大合法值（毫秒）。
@@ -308,7 +338,7 @@ impl ToolPolicyConfig {
         jev_routing_enabled: bool,
         gates: DynamicToolGates,
     ) -> ToolExposure {
-        // 1. 最高优先级：用户显式黑名单、白名单与强制直连配置
+        // 1. 最高优先级：用户显式黑名单、白名单、反套娃直调名单与强制直连配置
         if self.deny_tools.iter().any(|d| d == name) {
             return ToolExposure::Hidden;
         }
@@ -318,12 +348,18 @@ impl ToolPolicyConfig {
         {
             return ToolExposure::Hidden;
         }
+        if self.direct_only_tools.iter().any(|d| d == name) {
+            return ToolExposure::DirectModelOnly;
+        }
         if self.force_direct.iter().any(|f| f == name) {
             return if default_exposure == ToolExposure::DirectModelOnly {
                 ToolExposure::DirectModelOnly
             } else {
                 ToolExposure::Direct
             };
+        }
+        if is_default_direct_only_mcp_tool(name) {
+            return ToolExposure::DirectModelOnly;
         }
 
         // 2. 动态门控工具：压缩回查工具与 Goal 工具仅在满足触发条件或 Jev 路由时暴露

@@ -65,6 +65,7 @@ pub(super) fn build_system_prompt_snapshot(
         let tool_guides = RuntimeToolGuides {
             history_recall_exposed: session.has_exposed_history_recall_tools(),
             goal_tools_exposed: session.has_exposed_goal_tools(),
+            code_mode_catalog: session.tool_router.code_mode_catalog_snapshot().clone(),
         };
         if let Some(msg) = diff_runtime_context_message_with_options(
             &mut preview_baseline,

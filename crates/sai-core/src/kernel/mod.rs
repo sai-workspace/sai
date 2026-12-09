@@ -29,6 +29,8 @@ mod tests_builtin_skills;
 #[cfg(test)]
 mod tests_code_mode;
 #[cfg(test)]
+mod tests_code_mode_upgrades;
+#[cfg(test)]
 mod tests_codex_tools;
 #[cfg(test)]
 mod tests_compaction_tools;

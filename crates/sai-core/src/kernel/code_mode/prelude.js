@@ -98,8 +98,9 @@
         });
     }
 
-    // 1. 组装全局 `tools` 代理对象（同时保留归一化 JS 标识符与原始工具名）
+    // 1. 组装全局 `tools` 代理对象（保留扁平标识符与原始名，并挂载树形命名空间别名 `tools.<ns>.<name>`）
     const toolsObj = Object.create(null);
+    const nsNodes = new WeakSet();
     for (const entry of seed.catalog) {
         const invoker = (args) => callNestedTool(entry.tool_name, args);
         toolsObj[entry.js_name] = invoker;
@@ -107,13 +108,60 @@
             toolsObj[entry.tool_name] = invoker;
         }
     }
+    for (const entry of seed.catalog) {
+        const rawNs = typeof entry.namespace === "string" ? entry.namespace.trim() : "";
+        if (!rawNs) continue;
+        const segments = rawNs
+            .split(".")
+            .map((seg) => seg.trim().replace(/[^A-Za-z0-9_$]/g, "_"))
+            .filter(Boolean);
+        if (segments.length === 0) continue;
+
+        let cursor = toolsObj;
+        let canMount = true;
+        for (const seg of segments) {
+            if (seg in cursor) {
+                if (!nsNodes.has(cursor[seg])) {
+                    canMount = false;
+                    break;
+                }
+            } else {
+                const sub = Object.create(null);
+                nsNodes.add(sub);
+                cursor[seg] = sub;
+            }
+            cursor = cursor[seg];
+        }
+        if (!canMount) continue;
+
+        const invoker = toolsObj[entry.js_name];
+        if (!(entry.js_name in cursor)) {
+            cursor[entry.js_name] = invoker;
+        }
+        if (!(entry.tool_name in cursor)) {
+            cursor[entry.tool_name] = invoker;
+        }
+        const leafNs = segments[segments.length - 1];
+        const prefix = leafNs + "_";
+        if (entry.js_name.startsWith(prefix) && entry.js_name.length > prefix.length) {
+            const shortName = entry.js_name.slice(prefix.length);
+            if (!(shortName in cursor)) {
+                cursor[shortName] = invoker;
+            }
+        }
+    }
     exposeGlobal("tools", toolsObj);
 
-    // 2. 暴露对标 Codex 的 `ALL_TOOLS` 与 `describeTool` 辅助函数
+    // 1.1 暴露只读 Heredoc 输入块映射（`// @input: name <<'END'` -> `inputs.<name>`）
+    const inputsObj = Object.assign(Object.create(null), seed.inputs || {});
+    exposeGlobal("inputs", inputsObj);
+
+    // 2. 暴露对标 Codex 的 `ALL_TOOLS` 与 `describeTool` 辅助函数（含 namespace 元数据）
     exposeGlobal(
         "ALL_TOOLS",
-        seed.catalog.map(({ js_name, description, signature }) => ({
+        seed.catalog.map(({ js_name, namespace, description, signature }) => ({
             name: js_name,
+            namespace: namespace || "",
             description,
             signature
         }))
@@ -124,6 +172,7 @@
         return {
             name: found.js_name,
             tool_name: found.tool_name,
+            namespace: found.namespace || "",
             description: found.description,
             signature: found.signature,
             parameters: found.parameters

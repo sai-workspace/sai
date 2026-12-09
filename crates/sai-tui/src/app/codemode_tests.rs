@@ -93,7 +93,7 @@ fn codemode_panel_roundtrip_persists_and_renders_bilingual() {
     app.handle_key(key(KeyCode::Right));
     assert_eq!(
         load_tool_policy(Some(&models_path)).effective_exec_yield_time_ms(),
-        DEFAULT_CODE_MODE_YIELD_MS + 1_000
+        DEFAULT_CODE_MODE_YIELD_MS + 5_000
     );
     app.handle_key(key(KeyCode::Enter));
     assert!(
