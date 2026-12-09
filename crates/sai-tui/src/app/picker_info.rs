@@ -203,7 +203,7 @@ impl App {
         ));
     }
 
-    /// 打开界面语言与工具描述风格选择弹窗（中文 vs English）。
+    /// 打开语言选择弹窗（统一控制界面文案与工具调用标签的中英文切换）。
     pub(super) fn open_tool_labels_picker(&mut self) {
         let lang = self.tool_labels;
         let items = vec![
@@ -212,22 +212,22 @@ impl App {
                 ToolLabelStyle::Zh.label_styled(lang),
                 t(
                     lang,
-                    "中文界面与工具标签（执行 · 读取 · 编辑 · 搜索 · 探索）",
-                    "Chinese UI & tool labels (执行 · 读取 · 编辑 · 搜索 · 探索)",
+                    "中文界面与中文工具标签（执行 · 读取 · 编辑 · 搜索 · 探索）",
+                    "Chinese UI and tool labels (执行 · 读取 · 编辑 · 搜索 · 探索)",
                 ),
                 self.tool_labels == ToolLabelStyle::Zh,
             ),
             PickerItem::simple(
                 ToolLabelStyle::Semantic.id(),
                 ToolLabelStyle::Semantic.label_styled(lang),
-                "English UI & semantic verbs (Ran · Read · Edited · Explored)",
+                "English UI and tool labels (Ran · Read · Edited · Explored)",
                 self.tool_labels == ToolLabelStyle::Semantic,
             ),
         ];
         let selected = items.iter().position(|i| i.active).unwrap_or(0);
         self.picker = Some(PickerState::new(
             PickerKind::ToolLabels,
-            t(lang, "界面语言与工具风格 (/lang · /tools)", "UI Language & Tool Style (/lang · /tools)"),
+            t(lang, "切换语言 (/lang)", "Language (/lang)"),
             items,
             selected,
         ));

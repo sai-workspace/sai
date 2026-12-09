@@ -92,7 +92,8 @@ pub struct AgentPrefs {
     pub show_sidebar: bool,
     #[serde(default)]
     pub queued_mode: QueuedMode,
-    #[serde(default, alias = "lang", alias = "language")]
+    /// 界面语言与工具标签统一开关（序列化为 `"lang": "zh" | "en"`，兼容读取旧 `"tool_labels"` / `"language"`）
+    #[serde(default, rename = "lang", alias = "language", alias = "tool_labels")]
     pub tool_labels: ToolLabelStyle,
     /// 是否将思考块默认收起为单行（默认 `false`，即展示末尾 3 行预览）
     #[serde(default)]

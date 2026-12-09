@@ -30,7 +30,7 @@ impl ToolLabelStyle {
     pub const fn label_styled(self, ui_lang: Self) -> &'static str {
         match (ui_lang, self) {
             (Self::Zh, Self::Zh) => "中文 (zh)",
-            (Self::Zh, Self::Semantic) => "英文 / 语义动词 (en)",
+            (Self::Zh, Self::Semantic) => "English (en)",
             (Self::Semantic, Self::Zh) => "Chinese (zh)",
             (Self::Semantic, Self::Semantic) => "English (en)",
         }
@@ -39,11 +39,11 @@ impl ToolLabelStyle {
     /// 返回用于在选择器与提示中展示的完整名称。
     ///
     /// 返回:
-    /// - 当前风格的中文展示名称与标识
+    /// - 当前风格的展示名称与标识
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Zh => "中文标签 (zh)",
-            Self::Semantic => "语义英文 (en)",
+            Self::Zh => "中文 (zh)",
+            Self::Semantic => "English (en)",
         }
     }
 

@@ -144,8 +144,8 @@ fn switching_tool_labels_updates_thought_bottom_pulse_and_tasks_live() {
         "expected zh sidebar todos:\n{zh}"
     );
 
-    // 2. 切换 /tools en 后，思考块、底部流光动效、时间线待办卡与侧边栏同步切换为英文 Todos
-    app.submit_text("/tools en".into());
+    // 2. 切换 /lang en 后，思考块、底部流光动效、时间线待办卡与侧边栏同步切换为英文 Todos
+    app.submit_text("/lang en".into());
     term.draw(|f| app.render(f)).unwrap();
     let en = screen_text(&term);
     assert!(en.contains("Thinking"), "expected en Thinking thought & pulse:\n{en}");
@@ -250,8 +250,8 @@ fn switching_tool_labels_command_and_picker_updates_rendered_rows_live() {
     assert!(zh.contains("执行 · $ cargo test"), "expected zh execute row:\n{zh}");
     assert!(zh.contains("编辑 · src/a.rs"), "expected zh edit row:\n{zh}");
 
-    // 3. 通过 /tools en 实时切换为语义英文风格
-    app.submit_text("/tools en".into());
+    // 3. 通过统一开关 /lang en 实时切换为英文界面与语义英文工具标签
+    app.submit_text("/lang en".into());
     assert_eq!(app.tool_labels, ToolLabelStyle::Semantic);
     term.draw(|f| app.render(f)).unwrap();
     let en = screen_text(&term);
@@ -262,8 +262,8 @@ fn switching_tool_labels_command_and_picker_updates_rendered_rows_live() {
     assert!(en.contains("Ran · $ cargo test"), "expected en ran row:\n{en}");
     assert!(en.contains("Edited · src/a.rs"), "expected en edited row:\n{en}");
 
-    // 4. 通过无参 /tools 打开选择器并回车切回中文
-    app.submit_text("/tools".into());
+    // 4. 通过无参 /lang 打开统一语言选择器并回车切回中文
+    app.submit_text("/lang".into());
     assert!(
         app.picker
             .as_ref()
@@ -274,10 +274,25 @@ fn switching_tool_labels_command_and_picker_updates_rendered_rows_live() {
     assert!(app.picker.is_none());
     assert_eq!(app.tool_labels, ToolLabelStyle::Zh);
 
-    // 5. 旧版缺少 tool_labels 字段的 prefs.json 反序列化应平滑回退默认值 Zh
+    // 5. `/tools` 不再被本地语言开关劫持（留给内置内核展示工具暴露状态）
+    app.submit_text("/tools".into());
+    assert!(
+        app.picker.is_none(),
+        "/tools must not open language picker after unifying on /lang"
+    );
+
+    // 6. prefs.json 统一序列化为 "lang"，同时向后兼容读取旧版 "tool_labels" / "language" 与缺省回退
     let legacy: UserPrefs = serde_json::from_str(r#"{"theme":"nord"}"#).unwrap();
     assert_eq!(legacy.tool_labels, ToolLabelStyle::Zh);
-    let semantic: UserPrefs =
+    let legacy_key: UserPrefs =
         serde_json::from_str(r#"{"theme":"nord","tool_labels":"en"}"#).unwrap();
-    assert_eq!(semantic.tool_labels, ToolLabelStyle::Semantic);
+    assert_eq!(legacy_key.tool_labels, ToolLabelStyle::Semantic);
+    let serialized = serde_json::to_value(&legacy_key).unwrap();
+    assert_eq!(serialized["lang"], "en");
+    assert!(
+        serialized.get("tool_labels").is_none(),
+        "prefs.json should serialize unified `lang` key instead of `tool_labels`"
+    );
+    let roundtrip: UserPrefs = serde_json::from_value(serialized).unwrap();
+    assert_eq!(roundtrip.tool_labels, ToolLabelStyle::Semantic);
 }

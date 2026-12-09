@@ -1,4 +1,4 @@
-//! 【TUI】【偏好设置与展示类斜杠命令】处理 `/theme`、`/lang`（及 `/tools`）、`/sidebar`、
+//! 【TUI】【偏好设置与展示类斜杠命令】处理 `/theme`、`/lang`、`/sidebar`、
 //! `/thought`、`/todos` 与 `/wechat` 命令及其持久化同步，全部反馈按当前界面语言输出。
 
 use crate::clipboard;
@@ -97,10 +97,10 @@ impl App {
         }
     }
 
-    /// 处理 `/lang`（及 `/tools`）及其子参数，在中英文界面与工具动词风格之间切换并持久化。
+    /// 处理 `/lang` 及其子参数，在中英文界面与工具标签之间统一切换并持久化。
     ///
     /// 参数:
-    /// - `arg`: 可选子参数（空参数打开选择器，支持 `zh` / `en` / `semantic` / `toggle`）
+    /// - `arg`: 可选子参数（空参数打开选择器，支持 `zh` / `en` / `toggle`）
     pub(super) fn handle_tool_labels_command(&mut self, arg: &str) {
         let trimmed = arg.trim();
         if trimmed.is_empty() {
@@ -118,8 +118,8 @@ impl App {
             self.toast(
                 t(
                     self.tool_labels,
-                    "用法: /lang [zh|en|toggle]（兼容 /tools）",
-                    "Usage: /lang [zh|en|toggle] (or /tools)",
+                    "用法: /lang [zh|en|toggle]",
+                    "Usage: /lang [zh|en|toggle]",
                 ),
                 true,
             );
@@ -149,9 +149,9 @@ impl App {
         self.tool_labels = style;
         self.save_prefs();
         let msg = if is_en(style) {
-            format!("UI language switched to: {}", style.label_styled(style))
+            format!("Language switched to: {}", style.label_styled(style))
         } else {
-            format!("界面语言与工具风格已切换为：{}", style.label_styled(style))
+            format!("语言已切换为：{}", style.label_styled(style))
         };
         self.toast(msg, false);
     }

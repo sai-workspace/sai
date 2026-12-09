@@ -230,7 +230,7 @@ impl App {
                 self.handle_theme_command(arg);
                 true
             }
-            "tools" | "tool-labels" | "lang" | "language" => {
+            "lang" | "language" => {
                 self.handle_tool_labels_command(arg);
                 true
             }

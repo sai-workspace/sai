@@ -61,6 +61,15 @@ fn builtin_choice_descriptions_and_command_lists_have_no_cjk_in_english() {
             .any(|(cmd, _)| *cmd == "lang"),
         "expected /lang in LOCAL_COMMANDS_EN"
     );
+    assert!(
+        !local_commands(UiLang::Zh)
+            .iter()
+            .any(|(cmd, _)| *cmd == "tools")
+            && !local_commands(UiLang::Semantic)
+                .iter()
+                .any(|(cmd, _)| *cmd == "tools"),
+        "language toggle should be unified on /lang without duplicate local /tools entry"
+    );
 
     for (key, desc) in help_rows(UiLang::Semantic) {
         assert!(!contains_cjk(key), "unexpected CJK in help key `{key}`");

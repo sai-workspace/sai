@@ -133,13 +133,9 @@ struct Cli {
     #[arg(long)]
     no_sidebar: bool,
 
-    /// 界面语言与工具调用描述风格（zh 中文 / en English）
+    /// 界面语言与工具标签统一开关（zh 中文 / en English）
     #[arg(long = "lang", alias = "language")]
     lang: Option<String>,
-
-    /// 工具调用描述风格（兼容参数，等价于 --lang：zh 中文标签 / en 语义英文）
-    #[arg(long = "tool-labels")]
-    tool_labels: Option<String>,
 
     /// 启动时强制启用微信接入异步守护（覆盖配置）
     #[arg(long, conflicts_with = "no_wechat")]
@@ -309,7 +305,6 @@ async fn main() -> Result<()> {
     app.tool_labels = cli
         .lang
         .as_deref()
-        .or(cli.tool_labels.as_deref())
         .and_then(ToolLabelStyle::parse)
         .unwrap_or(prefs.tool_labels);
     app.apply_display_prefs(prefs.thought_compact, prefs.todos_compact);

@@ -66,7 +66,6 @@ const KNOWN_COMMAND_ALIASES: &[&str] = &[
     "code-mode",
     "img",
     "paste",
-    "tool-labels",
     "language",
     "thinking",
     "tasks",
@@ -299,7 +298,6 @@ pub fn canonical_command_name(cmd_lower: &str) -> &str {
         "todo" | "tasks" => "todos",
         "thinking" => "thought",
         "language" => "lang",
-        "tool-labels" => "tools",
         "img" | "paste" => "image",
         "quota" => "usage",
         "exit" | "q" => "quit",
@@ -332,7 +330,7 @@ pub fn command_subcommands(cmd: &str) -> &'static [SlashArgSpec] {
         "plan" => PLAN_ARGS,
         "queue" => QUEUE_ARGS,
         "theme" => THEME_ARGS,
-        "lang" | "tools" => LANG_ARGS,
+        "lang" => LANG_ARGS,
         "thought" => THOUGHT_ARGS,
         "todos" => TODOS_ARGS,
         "wechat" => WECHAT_ARGS,
@@ -397,10 +395,10 @@ pub fn command_category_badge(cmd: &str, lang: UiLang) -> Option<&'static str> {
             t(lang, "会话", "session")
         }
         "connect" | "acp" | "model" | "effort" => t(lang, "模型", "model"),
-        "mode" | "yolo" | "plan" | "queue" | "codemode" => t(lang, "模式", "mode"),
+        "mode" | "yolo" | "plan" | "queue" | "codemode" | "tools" => t(lang, "模式", "mode"),
         "worker" | "goal" | "skills" | "memory" => t(lang, "任务", "agent"),
-        "context" | "system-prompt" | "image" | "theme" | "lang" | "tools" | "thought"
-        | "todos" | "bg" | "sidebar" | "copy" => t(lang, "视图", "view"),
+        "context" | "system-prompt" | "image" | "theme" | "lang" | "thought" | "todos" | "bg"
+        | "sidebar" | "copy" => t(lang, "视图", "view"),
         "acp-config" | "prompt-config" | "jev" | "wechat" | "mouse" | "usage" | "status"
         | "help" | "quit" => t(lang, "系统", "system"),
         _ => return None,
@@ -438,7 +436,6 @@ pub const ALL_SUBCOMMAND_OWNERS: &[&str] = &[
     "queue",
     "theme",
     "lang",
-    "tools",
     "thought",
     "todos",
     "wechat",
