@@ -604,7 +604,7 @@ fn top_right_more_modal_hover_scrollbar_sidebar_i18n_and_partial_read_failure() 
     assert!(!app.auto_follow);
     assert_eq!(app.scroll, 0, "jumping to first user prompt should scroll to top");
 
-    // 4. 连续读取组部分失败：仅失败文件名标红，前缀与成功文件保持克制 dim，图标为 warn `△`
+    // 4. 连续读取组部分失败：仅失败文件名标红，前缀与成功文件保持克制 dim，图标为橙色对勾 `✓`（theme::warn()）
     let mut tr = crate::transcript::Transcript::new();
     for (id, file, status) in [
         ("r1", "src/ok_a.rs", "completed"),
@@ -626,7 +626,15 @@ fn top_right_more_modal_hover_scrollbar_sidebar_i18n_and_partial_read_failure() 
     let built = build_body(&tr, &[], 90, false, 0, ToolLabelStyle::Semantic, &mut cache);
     let row = built.rows.first().expect("read group row");
     let full_text: String = row.spans.iter().map(|s| s.content.as_ref()).collect();
-    assert!(full_text.starts_with("△ "), "partial failure should use warn △ icon: {full_text}");
+    assert!(
+        full_text.starts_with("✓ "),
+        "partial failure should use orange ✓ icon: {full_text}"
+    );
+    assert_eq!(
+        row.spans[0].style,
+        theme::warn(),
+        "partial failure checkmark should use theme::warn() orange style"
+    );
     assert!(full_text.contains("1 failed"), "partial failure should show count: {full_text}");
     let ok_span = row.spans.iter().find(|s| s.content.as_ref() == "ok_a.rs").expect("ok_a span");
     let err_span = row.spans.iter().find(|s| s.content.as_ref() == "missing.rs").expect("missing span");

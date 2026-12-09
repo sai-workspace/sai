@@ -64,7 +64,7 @@ fn is_entry_failed(entry: &Entry) -> bool {
 
 /// 聚合连续读取组的状态图标、样式、失败条数与运行态标志。
 ///
-/// 视觉策略：全部成功打绿勾，部分失败使用琥珀色警告 `△` 避免整行变红，全部失败才使用红色 `✕`。
+/// 视觉策略：全部成功打绿勾，部分失败使用橙色（`theme::warn()`）对勾 `✓` 替代警告三角，全部失败才使用红色 `✕`。
 fn aggregate_status(
     entries: &[Entry],
     busy: bool,
@@ -94,7 +94,7 @@ fn aggregate_status(
     } else if all_failed {
         ("✕", theme::error(), failed_count, false)
     } else if failed_count > 0 {
-        ("△", theme::warn(), failed_count, false)
+        ("✓", theme::warn(), failed_count, false)
     } else if any_pending {
         ("◌", theme::warn(), 0, true)
     } else {
