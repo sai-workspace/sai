@@ -4,6 +4,8 @@ mod acp_config_modal;
 pub mod activity;
 mod codemode_config_panel;
 mod connect_modal;
+mod connect_modal_catalog;
+mod connect_modal_form;
 mod connect_modal_models;
 mod elicitation;
 mod elicitation_layout;

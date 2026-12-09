@@ -336,3 +336,207 @@ fn upsert_and_registry_preserve_per_model_api_and_base_url_overrides() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn builtin_backend_remembers_last_selected_model_across_new_sessions_and_restart() {
+    let dir = temp_test_dir("remember-model");
+    let models_path = dir.join("models.json");
+    let sessions_dir = dir.join("sessions");
+
+    let seed = serde_json::json!({
+        "defaultProvider": "relay",
+        "defaultModel": "model-a",
+        "basePrompt": "custom base prompt",
+        "contextLimits": { "relay/model-a": 120000 },
+        "providers": {
+            "relay": {
+                "baseUrl": "https://relay.example.test/v1",
+                "apiKey": "sk-demo",
+                "api": "openai-completions",
+                "models": [
+                    { "id": "model-a", "name": "Model A", "contextWindow": 200000, "maxTokens": 8192 },
+                    { "id": "model-b", "name": "Model B", "contextWindow": 256000, "maxTokens": 16384 }
+                ]
+            }
+        }
+    });
+    std::fs::write(&models_path, serde_json::to_string_pretty(&seed).unwrap()).unwrap();
+
+    // 1. 启动内置内核并新建会话，验证初始模型为 model-a
+    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<AcpEvent>();
+    let backend = BuiltinBackend::spawn(
+        dir.to_string_lossy().into_owned(),
+        Vec::new(),
+        BuiltinLaunchConfig {
+            models_path: Some(models_path.clone()),
+            sessions_dir: Some(sessions_dir.clone()),
+            ..BuiltinLaunchConfig::default()
+        },
+        ev_tx,
+    )
+    .expect("应启动内置内核");
+
+    async fn wait_ready(rx: &mut mpsc::UnboundedReceiver<AcpEvent>) -> (String, String) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline {
+            if let Ok(Some(AcpEvent::SessionReady {
+                session_id,
+                config_options,
+                ..
+            })) = tokio::time::timeout(Duration::from_millis(500), rx.recv()).await
+            {
+                let cur_model = config_options
+                    .iter()
+                    .find(|c| c.id == "model")
+                    .map(|c| c.current_value.clone())
+                    .unwrap_or_default();
+                return (session_id, cur_model);
+            }
+        }
+        panic!("等待 SessionReady 超时");
+    }
+
+    backend.send(AcpCommand::NewSession {
+        cwd: dir.to_string_lossy().into_owned(),
+    });
+    let (sid1, initial_model) = wait_ready(&mut ev_rx).await;
+    assert_eq!(initial_model, "relay/model-a");
+
+    // 2. 通过 SetConfigOption 切换为 relay/model-b，验证写回 models.json 且保留其余配置段
+    backend.send(AcpCommand::SetConfigOption {
+        session_id: sid1,
+        config_id: "model".into(),
+        value: "relay/model-b".into(),
+    });
+    let mut switched = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(Some(AcpEvent::ConfigUpdated(opts))) =
+            tokio::time::timeout(Duration::from_millis(500), ev_rx.recv()).await
+            && opts
+                .iter()
+                .any(|c| c.id == "model" && c.current_value == "relay/model-b")
+        {
+            switched = true;
+            break;
+        }
+    }
+    assert!(switched, "切模型后应回推更新后的 model 配置");
+
+    let doc = read_models_file(&models_path).expect("models.json 应可读");
+    assert_eq!(doc.default_provider.as_deref(), Some("relay"));
+    assert_eq!(doc.default_model.as_deref(), Some("model-b"));
+    assert_eq!(doc.base_prompt.as_deref(), Some("custom base prompt"));
+    assert_eq!(doc.context_limits.get("relay/model-a"), Some(&120_000));
+
+    // 3. 同进程内新建会话 `/new` 应直接沿用刚刚切换的 relay/model-b
+    backend.send(AcpCommand::NewSession {
+        cwd: dir.to_string_lossy().into_owned(),
+    });
+    let (_sid2, second_session_model) = wait_ready(&mut ev_rx).await;
+    assert_eq!(
+        second_session_model, "relay/model-b",
+        "同进程新建会话应记住上次切换的模型"
+    );
+    backend.shutdown().await;
+
+    // 4. 重启内置内核后，新建会话应自动从 models.json 恢复 relay/model-b
+    let (ev_tx2, mut ev_rx2) = mpsc::unbounded_channel::<AcpEvent>();
+    let backend2 = BuiltinBackend::spawn(
+        dir.to_string_lossy().into_owned(),
+        Vec::new(),
+        BuiltinLaunchConfig {
+            models_path: Some(models_path),
+            sessions_dir: Some(sessions_dir),
+            ..BuiltinLaunchConfig::default()
+        },
+        ev_tx2,
+    )
+    .expect("应重启内置内核");
+    backend2.send(AcpCommand::NewSession {
+        cwd: dir.to_string_lossy().into_owned(),
+    });
+    let (_sid3, restarted_model) = wait_ready(&mut ev_rx2).await;
+    assert_eq!(
+        restarted_model, "relay/model-b",
+        "重启内置内核后应自动恢复上次使用的模型"
+    );
+    backend2.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn delete_provider_and_onboard_catalog_helpers_work_cleanly() {
+    use crate::kernel::config_store::delete_provider;
+    use crate::kernel::discovery::{
+        is_valid_provider_id, parse_models_dev_providers, suggest_unique_provider_id,
+    };
+
+    let dir = temp_test_dir("delete-and-onboard");
+    let path = dir.join("models.json");
+    let seed = serde_json::json!({
+        "defaultProvider": "relay-a",
+        "defaultModel": "m1",
+        "providers": {
+            "relay-a": { "baseUrl": "https://a.example.com/v1", "models": [{ "id": "m1" }] },
+            "relay-b": { "baseUrl": "https://b.example.com/v1", "models": [{ "id": "m2" }] }
+        }
+    });
+    std::fs::write(&path, serde_json::to_string_pretty(&seed).unwrap()).unwrap();
+
+    // 1. 删除默认供应商应同时清理 defaultProvider/defaultModel 且保留其余供应商
+    assert!(delete_provider(&path, "relay-a").unwrap());
+    assert!(!delete_provider(&path, "non-existent").unwrap());
+    let doc = read_models_file(&path).unwrap();
+    assert!(!doc.providers.contains_key("relay-a"));
+    assert!(doc.providers.contains_key("relay-b"));
+    assert!(doc.default_provider.is_none());
+    assert!(doc.default_model.is_none());
+
+    // 2. 不冲突 ID 推导与合法性校验
+    assert!(is_valid_provider_id("my-relay_2"));
+    assert!(!is_valid_provider_id("-bad"));
+    assert!(!is_valid_provider_id("bad/id"));
+    let taken = vec!["myrelay".to_string(), "myrelay-2".to_string()];
+    assert_eq!(
+        suggest_unique_provider_id("https://api.myrelay.dev/v1", &taken),
+        "myrelay-3"
+    );
+    assert_eq!(
+        suggest_unique_provider_id("http://127.0.0.1:11434/v1", &[]),
+        "local"
+    );
+
+    // 3. models.dev 供应商目录解析与双语元信息摘要无中文泄漏
+    let sample_cat = serde_json::json!({
+        "customcloud": {
+            "name": "Custom Cloud",
+            "api": "https://api.customcloud.ai/v1",
+            "env": ["CUSTOMCLOUD_API_KEY"],
+            "models": { "m-1": {}, "m-2": {} }
+        }
+    });
+    let entries = parse_models_dev_providers(&sample_cat);
+    let found = entries
+        .iter()
+        .find(|e| e.id == "customcloud")
+        .expect("应解析出 models.dev 供应商");
+    assert_eq!(found.model_count, 2);
+    assert_eq!(found.env_var.as_deref(), Some("CUSTOMCLOUD_API_KEY"));
+
+    let model = DiscoveredModel {
+        id: "demo-r1".into(),
+        context_window: 128_000,
+        max_tokens: 16_384,
+        reasoning: true,
+        thinking_levels: vec![ThinkingLevel::Off, ThinkingLevel::High],
+        supports_images: true,
+        ..DiscoveredModel::default()
+    };
+    let en_badge = model.metadata_badge_for_lang(true);
+    assert!(
+        !en_badge.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)),
+        "英文元信息徽章不得包含中文: {en_badge}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

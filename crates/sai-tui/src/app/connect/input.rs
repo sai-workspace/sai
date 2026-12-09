@@ -1,14 +1,13 @@
-//! 【供应商接入】【键盘与粘贴交互】处理 `/connect` 弹窗四个阶段的键盘导航、
-//! 表单编辑、剪贴板粘贴、搜索过滤以及单模型上下文/思考变体快捷微调。
+//! 【供应商接入】【顶层键盘、粘贴与滚轮分发】处理剪贴板粘贴、滚轮滚动、第 1 步供应商分组浏览、
+//! 全目录搜索浮层与探测取消按键，表单与模型列表按键委派给 `input_form.rs`。
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::clipboard::{self, ClipboardContent};
-use crate::kernel::ai::ThinkingLevel;
-use crate::kernel::discovery::match_score::derive_provider_id_from_url;
-use crate::kernel::discovery::{DiscoveredModel, ProtocolChoice};
+use crate::i18n::t;
 
-use super::{ConnectModalState, ConnectStep, build_connect_presets};
+use super::catalog_overlay::CatalogKeyOutcome;
+use super::{ConnectModalState, ConnectRow, ConnectStep, EditFormState, FormSlot};
 use crate::app::App;
 
 impl App {
@@ -28,31 +27,34 @@ impl App {
             return true;
         }
         match &mut modal.step {
-            ConnectStep::EditForm {
-                focused,
-                provider_id,
-                base_url,
-                api_key,
-                manual_mode,
-                manual_model_id,
-                error,
+            ConnectStep::ChoosePreset {
+                filter,
+                filtering,
+                selected,
                 ..
             } => {
-                *error = None;
-                if *manual_mode {
-                    manual_model_id.push_str(&cleaned);
-                    return true;
-                }
-                match *focused {
-                    0 => provider_id.push_str(&cleaned),
-                    2 => {
-                        base_url.push_str(&cleaned);
-                        if provider_id.trim().is_empty() {
-                            *provider_id = derive_provider_id_from_url(base_url);
+                *filtering = true;
+                filter.push_str(&cleaned);
+                *selected = 0;
+            }
+            ConnectStep::CatalogOverlay(overlay) => {
+                overlay.query.push_str(&cleaned);
+                overlay.selected = 0;
+            }
+            ConnectStep::EditForm(form) => {
+                form.error = None;
+                form.warning = None;
+                match form.focus {
+                    FormSlot::ProviderId => form.provider_id.push_str(&cleaned),
+                    FormSlot::BaseUrl => form.base_url.push_str(&cleaned),
+                    FormSlot::ApiKey => form.api_key.push_str(&cleaned),
+                    FormSlot::ModelId => form.model_id.push_str(&cleaned),
+                    _ => {
+                        if !form.is_local {
+                            form.focus = FormSlot::ApiKey;
+                            form.api_key.push_str(&cleaned);
                         }
                     }
-                    3 => api_key.push_str(&cleaned),
-                    _ => {}
                 }
             }
             ConnectStep::SelectModels {
@@ -65,50 +67,56 @@ impl App {
                 filter.push_str(&cleaned);
                 *selected_row = 0;
             }
-            _ => {}
+            ConnectStep::Fetching { .. } => {}
         }
         true
     }
 
-    /// 处理 `/connect` 弹窗的鼠标滚轮事件，用于上下移动预设或模型高亮行。
-    ///
-    /// 参数:
-    /// - `up`: `true` 为向上滚动，`false` 为向下滚动
-    ///
-    /// 返回:
-    /// - 产生选中行变更时返回 `true`
+    /// 处理 `/connect` 弹窗的鼠标滚轮事件，用于上下移动高亮行。
     pub(crate) fn scroll_connect_modal(&mut self, up: bool) -> bool {
-        let filtered_len = self
+        let filtered_preset = self
             .connect_modal
             .as_ref()
-            .map(|m| m.filtered_model_indices().len())
-            .unwrap_or(0);
+            .map(ConnectModalState::filtered_preset_row_indices)
+            .unwrap_or_default();
+        let filtered_models = self
+            .connect_modal
+            .as_ref()
+            .map(ConnectModalState::filtered_model_indices)
+            .unwrap_or_default();
         let Some(modal) = &mut self.connect_modal else {
             return false;
         };
         match &mut modal.step {
-            ConnectStep::ChoosePreset { presets, selected } if !presets.is_empty() => {
-                *selected = if up {
-                    if *selected == 0 {
-                        presets.len() - 1
-                    } else {
-                        *selected - 1
-                    }
+            ConnectStep::ChoosePreset {
+                rows,
+                selected,
+                filter,
+                ..
+            } => {
+                if filter.trim().is_empty() {
+                    step_selectable_row(rows, selected, !up)
+                } else if !filtered_preset.is_empty() {
+                    *selected = wrap_step(*selected, filtered_preset.len(), !up);
+                    true
                 } else {
-                    (*selected + 1) % presets.len()
-                };
+                    false
+                }
+            }
+            ConnectStep::CatalogOverlay(overlay) => {
+                let len = overlay.filtered_indices().len();
+                if len == 0 {
+                    return false;
+                }
+                if up {
+                    overlay.move_up(len);
+                } else {
+                    overlay.move_down(len);
+                }
                 true
             }
-            ConnectStep::SelectModels { selected_row, .. } if filtered_len > 0 => {
-                *selected_row = if up {
-                    if *selected_row == 0 {
-                        filtered_len - 1
-                    } else {
-                        *selected_row - 1
-                    }
-                } else {
-                    (*selected_row + 1) % filtered_len
-                };
+            ConnectStep::SelectModels { selected_row, .. } if !filtered_models.is_empty() => {
+                *selected_row = wrap_step(*selected_row, filtered_models.len(), !up);
                 true
             }
             _ => false,
@@ -116,15 +124,12 @@ impl App {
     }
 
     /// 处理 `/connect` 向导模态弹窗内的全部键盘交互。
-    ///
-    /// 参数:
-    /// - `key`: 终端按键事件
     pub(crate) fn handle_connect_key(&mut self, key: KeyEvent) {
-        let Some(modal) = &mut self.connect_modal else {
+        if self.connect_modal.is_none() {
             return;
-        };
+        }
 
-        // 1. Ctrl+V 直接从系统剪贴板粘贴到当前表单输入框或模型过滤框
+        // 1. Ctrl+V 直接从系统剪贴板粘贴到当前活跃文本槽位或筛选框
         if key.modifiers.contains(KeyModifiers::CONTROL)
             && matches!(key.code, KeyCode::Char('v' | 'V'))
         {
@@ -135,374 +140,284 @@ impl App {
         }
 
         // 2. 按向导所处阶段分发按键
-        match &mut modal.step {
-            ConnectStep::ChoosePreset { presets, selected } => match key.code {
-                KeyCode::Esc => {
-                    self.connect_modal = None;
-                }
-                KeyCode::Up => {
-                    if !presets.is_empty() {
-                        *selected = if *selected == 0 {
-                            presets.len() - 1
-                        } else {
-                            *selected - 1
-                        };
-                    }
-                }
-                KeyCode::Down => {
-                    if !presets.is_empty() {
-                        *selected = (*selected + 1) % presets.len();
-                    }
-                }
-                KeyCode::Enter => {
-                    if let Some(p) = presets.get(*selected).cloned() {
-                        let initial_focus = if p.base_url.is_empty() { 2 } else { 3 };
-                        modal.step = ConnectStep::EditForm {
-                            focused: initial_focus,
-                            provider_id: p.provider_id,
-                            protocol: p.protocol,
-                            base_url: p.base_url,
-                            api_key: p.api_key,
-                            show_key: false,
-                            error: None,
-                            manual_mode: false,
-                            manual_model_id: String::new(),
-                        };
-                    }
-                }
-                _ => {}
-            },
-            ConnectStep::EditForm {
-                focused,
-                provider_id,
-                protocol,
-                base_url,
-                api_key,
-                show_key,
-                error,
-                manual_mode,
-                manual_model_id,
-            } => {
-                if key.modifiers.contains(KeyModifiers::CONTROL) {
-                    match key.code {
-                        KeyCode::Char('r' | 'R') => {
-                            *show_key = !*show_key;
-                            return;
-                        }
-                        KeyCode::Char('m' | 'M') => {
-                            *manual_mode = !*manual_mode;
-                            *error = None;
-                            return;
-                        }
-                        KeyCode::Char('u' | 'U') => {
-                            if *manual_mode {
-                                manual_model_id.clear();
-                            } else {
-                                match *focused {
-                                    0 => provider_id.clear(),
-                                    2 => base_url.clear(),
-                                    3 => api_key.clear(),
-                                    _ => {}
-                                }
-                            }
-                            return;
-                        }
-                        KeyCode::Char('s' | 'S') => {
-                            self.trigger_connect_fetch();
-                            return;
-                        }
-                        _ => {}
-                    }
-                }
-
-                if *manual_mode {
-                    match key.code {
-                        KeyCode::Esc => {
-                            *manual_mode = false;
-                        }
-                        KeyCode::Backspace => {
-                            manual_model_id.pop();
-                        }
-                        KeyCode::Enter => {
-                            self.trigger_manual_model_enrich();
-                        }
-                        KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::ALT) => {
-                            manual_model_id.push(ch);
-                        }
-                        _ => {}
-                    }
-                    return;
-                }
-
-                match key.code {
-                    KeyCode::Esc => {
-                        let presets = build_connect_presets(self.tool_labels);
-                        modal.step = ConnectStep::ChoosePreset {
-                            presets,
-                            selected: 0,
-                        };
-                    }
-                    KeyCode::Up | KeyCode::BackTab => {
-                        *focused = if *focused == 0 { 3 } else { *focused - 1 };
-                    }
-                    KeyCode::Down | KeyCode::Tab => {
-                        *focused = (*focused + 1) % 4;
-                    }
-                    KeyCode::Left if *focused == 1 => {
-                        *protocol = cycle_protocol(*protocol, false);
-                    }
-                    KeyCode::Right | KeyCode::Char(' ') if *focused == 1 => {
-                        *protocol = cycle_protocol(*protocol, true);
-                    }
-                    KeyCode::F(2) => {
-                        self.trigger_connect_fetch();
-                    }
-                    KeyCode::Enter => {
-                        if *focused < 3 {
-                            *focused += 1;
-                        } else {
-                            self.trigger_connect_fetch();
-                        }
-                    }
-                    KeyCode::Backspace => {
-                        *error = None;
-                        match *focused {
-                            0 => {
-                                provider_id.pop();
-                            }
-                            2 => {
-                                base_url.pop();
-                            }
-                            3 => {
-                                api_key.pop();
-                            }
-                            _ => {}
-                        }
-                    }
-                    KeyCode::Char(ch)
-                        if !key.modifiers.contains(KeyModifiers::CONTROL)
-                            && !key.modifiers.contains(KeyModifiers::ALT) =>
-                    {
-                        *error = None;
-                        match *focused {
-                            0 => provider_id.push(ch),
-                            2 => base_url.push(ch),
-                            3 => api_key.push(ch),
-                            _ => {}
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            ConnectStep::Fetching {
-                provider_id,
-                protocol,
-                base_url,
-                api_key,
-                ..
-            } => {
-                if key.code == KeyCode::Esc {
-                    let prev_prov = provider_id.clone();
-                    let prev_proto = *protocol;
-                    let prev_url = base_url.clone();
-                    let prev_key = api_key.clone();
-                    modal.step = ConnectStep::EditForm {
-                        focused: 2,
-                        provider_id: prev_prov,
-                        protocol: prev_proto,
-                        base_url: prev_url,
-                        api_key: prev_key,
-                        show_key: false,
-                        error: Some(
-                            crate::i18n::t(
-                                self.tool_labels,
-                                "已取消拉取，可修改参数后重新发起",
-                                "Fetch cancelled; edit parameters and retry",
-                            )
-                            .into(),
-                        ),
-                        manual_mode: false,
-                        manual_model_id: String::new(),
-                    };
-                }
-            }
-            ConnectStep::SelectModels { .. } => {
-                self.handle_select_models_key(key);
-            }
+        let stage = self.connect_modal.as_ref().map(|m| match &m.step {
+            ConnectStep::ChoosePreset { .. } => 0u8,
+            ConnectStep::CatalogOverlay(_) => 1,
+            ConnectStep::EditForm(_) => 2,
+            ConnectStep::Fetching { .. } => 3,
+            ConnectStep::SelectModels { .. } => 4,
+        });
+        match stage {
+            Some(0) => self.handle_choose_preset_key(key),
+            Some(1) => self.handle_catalog_overlay_key(key),
+            Some(2) => self.handle_edit_form_key(key),
+            Some(3) => self.handle_fetching_key(key),
+            Some(4) => self.handle_select_models_key(key),
+            _ => {}
         }
     }
 
-    fn handle_select_models_key(&mut self, key: KeyEvent) {
+    fn handle_choose_preset_key(&mut self, key: KeyEvent) {
         let filtered = self
             .connect_modal
             .as_ref()
-            .map(ConnectModalState::filtered_model_indices)
+            .map(ConnectModalState::filtered_preset_row_indices)
             .unwrap_or_default();
+        let existing_ids: Vec<String> = self
+            .connect_configured_providers()
+            .into_iter()
+            .map(|p| p.id)
+            .collect();
+        let lang = self.tool_labels;
+
+        // 1. 若处于删除供应商确认态，仅消费 Y / Enter / N / Esc
+        let pending_delete = self.connect_modal.as_ref().and_then(|m| {
+            if let ConnectStep::ChoosePreset { confirm_delete, .. } = &m.step {
+                confirm_delete.clone()
+            } else {
+                None
+            }
+        });
+        if let Some(target_id) = pending_delete {
+            match key.code {
+                KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
+                    self.execute_delete_provider(&target_id);
+                }
+                KeyCode::Char('n' | 'N') | KeyCode::Esc => {
+                    if let Some(modal) = &mut self.connect_modal
+                        && let ConnectStep::ChoosePreset { confirm_delete, .. } = &mut modal.step
+                    {
+                        *confirm_delete = None;
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+
         let Some(modal) = &mut self.connect_modal else {
             return;
         };
-        let ConnectStep::SelectModels {
-            provider_id,
-            base_url,
-            api,
-            api_key,
-            models,
-            selected_row,
+        let ConnectStep::ChoosePreset {
+            rows,
+            selected,
             filter,
             filtering,
+            confirm_delete,
             ..
         } = &mut modal.step
         else {
             return;
         };
 
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        // 2. 筛选输入态：支持打字过滤的同时使用 ↑↓ / Ctrl+J/K/N/P 移动选中行
         if *filtering {
             match key.code {
-                KeyCode::Esc | KeyCode::Enter => {
+                KeyCode::Esc => {
                     *filtering = false;
+                    filter.clear();
+                    *selected = rows.iter().position(ConnectRow::selectable).unwrap_or(0);
+                }
+                KeyCode::Enter => {
+                    *filtering = false;
+                }
+                KeyCode::Up => {
+                    if !filtered.is_empty() {
+                        *selected = wrap_step(*selected, filtered.len(), false);
+                    }
+                }
+                KeyCode::Down => {
+                    if !filtered.is_empty() {
+                        *selected = wrap_step(*selected, filtered.len(), true);
+                    }
+                }
+                KeyCode::Char('k' | 'K' | 'p' | 'P') if ctrl => {
+                    if !filtered.is_empty() {
+                        *selected = wrap_step(*selected, filtered.len(), false);
+                    }
+                }
+                KeyCode::Char('j' | 'J' | 'n' | 'N') if ctrl => {
+                    if !filtered.is_empty() {
+                        *selected = wrap_step(*selected, filtered.len(), true);
+                    }
+                }
+                KeyCode::Char('u' | 'U') if ctrl => {
+                    filter.clear();
+                    *selected = 0;
                 }
                 KeyCode::Backspace => {
                     filter.pop();
-                    *selected_row = 0;
+                    *selected = if filter.trim().is_empty() {
+                        rows.iter().position(ConnectRow::selectable).unwrap_or(0)
+                    } else {
+                        0
+                    };
                 }
-                KeyCode::Char(ch)
-                    if !key.modifiers.contains(KeyModifiers::CONTROL)
-                        && !key.modifiers.contains(KeyModifiers::ALT) =>
-                {
+                KeyCode::Char(ch) if !ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
                     filter.push(ch);
-                    *selected_row = 0;
+                    *selected = 0;
                 }
                 _ => {}
             }
             return;
         }
 
+        let is_filtered = !filter.trim().is_empty();
+        let active_row = if is_filtered {
+            filtered.get(*selected).and_then(|&idx| rows.get(idx)).cloned()
+        } else {
+            rows.get(*selected).cloned()
+        };
+
         match key.code {
             KeyCode::Esc => {
-                let prev_prov = provider_id.clone();
-                let prev_url = base_url.clone();
-                let prev_key = api_key.clone();
-                let prev_proto = ProtocolChoice::from_wire_api(*api);
-                modal.step = ConnectStep::EditForm {
-                    focused: 2,
-                    provider_id: prev_prov,
-                    protocol: prev_proto,
-                    base_url: prev_url,
-                    api_key: prev_key,
-                    show_key: false,
-                    error: None,
-                    manual_mode: false,
-                    manual_model_id: String::new(),
-                };
+                if is_filtered {
+                    filter.clear();
+                    *selected = rows.iter().position(ConnectRow::selectable).unwrap_or(0);
+                } else {
+                    self.connect_modal = None;
+                }
             }
             KeyCode::Char('/') => {
                 *filtering = true;
+                filter.clear();
+                *selected = 0;
             }
-            KeyCode::Up => {
-                if !filtered.is_empty() {
-                    *selected_row = if *selected_row == 0 {
-                        filtered.len() - 1
-                    } else {
-                        *selected_row - 1
-                    };
-                }
-            }
-            KeyCode::Down => {
-                if !filtered.is_empty() {
-                    *selected_row = (*selected_row + 1) % filtered.len();
-                }
-            }
-            KeyCode::PageUp => {
-                *selected_row = selected_row.saturating_sub(8);
-            }
-            KeyCode::PageDown => {
-                if !filtered.is_empty() {
-                    *selected_row = (*selected_row + 8).min(filtered.len() - 1);
-                }
-            }
-            KeyCode::Char(' ') => {
-                if let Some(&idx) = filtered.get(*selected_row)
-                    && let Some(m) = models.get_mut(idx)
-                {
-                    m.selected = !m.selected;
-                }
-            }
-            KeyCode::Char('a' | 'A') => {
-                let any_unchecked = filtered
-                    .iter()
-                    .filter_map(|&i| models.get(i))
-                    .any(|m| !m.is_non_chat && !m.selected);
-                for &i in &filtered {
-                    if let Some(m) = models.get_mut(i)
-                        && !m.is_non_chat
-                    {
-                        m.selected = any_unchecked;
+            KeyCode::Up | KeyCode::Char('k') => {
+                if is_filtered {
+                    if !filtered.is_empty() {
+                        *selected = wrap_step(*selected, filtered.len(), false);
                     }
+                } else {
+                    step_selectable_row(rows, selected, false);
                 }
             }
-            KeyCode::Char('c' | 'C') => {
-                if let Some(&idx) = filtered.get(*selected_row)
-                    && let Some(m) = models.get_mut(idx)
+            KeyCode::Down | KeyCode::Char('j') => {
+                if is_filtered {
+                    if !filtered.is_empty() {
+                        *selected = wrap_step(*selected, filtered.len(), true);
+                    }
+                } else {
+                    step_selectable_row(rows, selected, true);
+                }
+            }
+            KeyCode::Char('r' | 'R') => {
+                if let Some(ConnectRow::Provider(preset)) = active_row
+                    && (preset.is_existing || preset.is_local || preset.detected_env.is_some())
                 {
-                    m.context_window = next_context_preset(m.context_window);
+                    self.quick_probe_preset(preset);
                 }
             }
-            KeyCode::Char('t' | 'T') => {
-                if let Some(&idx) = filtered.get(*selected_row)
-                    && let Some(m) = models.get_mut(idx)
+            KeyCode::Char('d' | 'D') | KeyCode::Delete => {
+                if let Some(ConnectRow::Provider(preset)) = active_row
+                    && preset.is_existing
                 {
-                    cycle_model_thinking_preset(m);
+                    *confirm_delete = Some(preset.provider_id);
                 }
             }
-            KeyCode::Enter => {
-                self.confirm_connect_save();
-            }
+            KeyCode::Enter => match active_row {
+                Some(ConnectRow::Provider(preset)) => {
+                    let form = EditFormState::from_preset(preset, existing_ids);
+                    modal.step = ConnectStep::EditForm(Box::new(form));
+                }
+                Some(ConnectRow::MoreCatalog) => {
+                    self.open_connect_catalog_overlay();
+                }
+                Some(ConnectRow::Custom) => {
+                    let form = EditFormState::new_custom(existing_ids, lang);
+                    modal.step = ConnectStep::EditForm(Box::new(form));
+                }
+                _ => {}
+            },
             _ => {}
+        }
+    }
+
+    fn handle_catalog_overlay_key(&mut self, key: KeyEvent) {
+        let outcome = match self.connect_modal.as_mut().map(|m| &mut m.step) {
+            Some(ConnectStep::CatalogOverlay(overlay)) => overlay.handle_key(key),
+            _ => return,
+        };
+        match outcome {
+            CatalogKeyOutcome::Stay => {}
+            CatalogKeyOutcome::Close => {
+                let locals = self
+                    .connect_modal
+                    .as_ref()
+                    .map(|m| m.local_services.clone())
+                    .unwrap_or_default();
+                let next_step = self.build_choose_preset_step(&locals, false);
+                if let Some(modal) = &mut self.connect_modal {
+                    modal.step = next_step;
+                }
+            }
+            CatalogKeyOutcome::Picked(preset) => {
+                let existing_ids: Vec<String> = self
+                    .connect_configured_providers()
+                    .into_iter()
+                    .map(|p| p.id)
+                    .collect();
+                let form = EditFormState::from_preset(preset, existing_ids);
+                if let Some(modal) = &mut self.connect_modal {
+                    modal.step = ConnectStep::EditForm(Box::new(form));
+                }
+            }
+        }
+    }
+
+    fn handle_fetching_key(&mut self, key: KeyEvent) {
+        if key.code != KeyCode::Esc {
+            return;
+        }
+        let lang = self.tool_labels;
+        let Some(modal) = &mut self.connect_modal else {
+            return;
+        };
+        if let ConnectStep::Fetching { mut form, .. } = modal.step.clone() {
+            form.warning = Some(
+                t(
+                    lang,
+                    "已取消探测，可修改参数后重新测试",
+                    "Probe cancelled; edit parameters and retry",
+                )
+                .into(),
+            );
+            form.clamp_focus();
+            modal.step = ConnectStep::EditForm(form);
         }
     }
 }
 
-fn cycle_protocol(current: ProtocolChoice, forward: bool) -> ProtocolChoice {
-    let all = ProtocolChoice::all();
-    let idx = all.iter().position(|x| *x == current).unwrap_or(0);
-    let next = if forward {
-        (idx + 1) % all.len()
-    } else if idx == 0 {
-        all.len() - 1
-    } else {
-        idx - 1
-    };
-    all[next]
-}
-
-fn next_context_preset(cur: u64) -> u64 {
-    const PRESETS: &[u64] = &[32_000, 64_000, 128_000, 200_000, 256_000, 1_000_000];
-    PRESETS
+/// 在带分组标题的行列表中上下移动并自动跳过不可选的 `Section` 行（支持首尾回绕）。
+fn step_selectable_row(rows: &[ConnectRow], selected: &mut usize, down: bool) -> bool {
+    let selectable: Vec<usize> = rows
         .iter()
-        .copied()
-        .find(|&p| p > cur)
-        .unwrap_or(PRESETS[0])
+        .enumerate()
+        .filter_map(|(idx, r)| r.selectable().then_some(idx))
+        .collect();
+    if selectable.is_empty() {
+        return false;
+    }
+    let pos = selectable.iter().position(|&i| i == *selected);
+    let next_idx = match pos {
+        Some(p) => selectable[wrap_step(p, selectable.len(), down)],
+        None => selectable[0],
+    };
+    let changed = next_idx != *selected;
+    *selected = next_idx;
+    changed
 }
 
-fn cycle_model_thinking_preset(m: &mut DiscoveredModel) {
-    if !m.reasoning {
-        m.reasoning = true;
-        m.thinking_levels = vec![
-            ThinkingLevel::Off,
-            ThinkingLevel::Low,
-            ThinkingLevel::Medium,
-            ThinkingLevel::High,
-        ];
-    } else if !m.thinking_levels.contains(&ThinkingLevel::Max) {
-        m.thinking_levels = vec![
-            ThinkingLevel::Off,
-            ThinkingLevel::Low,
-            ThinkingLevel::Medium,
-            ThinkingLevel::High,
-            ThinkingLevel::Max,
-        ];
+pub(super) fn wrap_step(cur: usize, len: usize, down: bool) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    if down {
+        (cur + 1) % len
+    } else if cur == 0 {
+        len - 1
     } else {
-        m.reasoning = false;
-        m.thinking_levels.clear();
+        cur - 1
     }
 }

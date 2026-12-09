@@ -3,8 +3,9 @@
 
 use std::path::Path;
 
-use crate::acp::{SystemPromptSnapshot, ToolDefinitionSnapshot};
+use crate::acp::{AcpEvent, SessionUpdate, SystemPromptSnapshot, ToolDefinitionSnapshot};
 use crate::completion::discover_kernel_skills;
+use tokio::sync::mpsc;
 
 use super::agent::BuiltinSession;
 use super::agent::loop_runner::LoopRuntime;
@@ -13,8 +14,10 @@ use super::agent::runtime_context::{
     RuntimeContextBaseline, RuntimeToolGuides, capture_frozen_system_prompt_with_options,
     diff_runtime_context_message_with_options, is_internal_context_message,
 };
-use super::ai::{ContentBlock, LlmMessage, ToolSchema};
-use super::session::estimate_fixed_prefix_tokens;
+use super::ai::{ContentBlock, LlmMessage, ModelSpec, ToolSchema};
+use super::config_store::save_default_model;
+use super::session::jsonl_store::JsonlSessionStore;
+use super::session::{SessionEntryKind, estimate_fixed_prefix_tokens};
 
 /// 【内置内核】【导出系统提示词快照】以严格只读、零副作用方式收集当前会话实际载入的系统提示词与工具定义。
 /// 若会话尚未进入首轮对话，实时计算预览快照但不提前冻结或写入会话树，避免影响首轮前的配置修改。
@@ -238,5 +241,71 @@ pub(super) fn apply_runtime_reload_option(
             true
         }
         _ => false,
+    }
+}
+
+/// 解析内置内核运行期写回 `models.json` 的目标路径（遵循显式 `models_path` 与临时模式隔离）。
+///
+/// 参数:
+/// - `runtime`: 内核共享运行时依赖
+///
+/// 返回:
+/// - 允许持久化写回时返回 `Some(PathBuf)`，否则返回 `None`
+pub(super) fn resolve_models_save_path(runtime: &LoopRuntime) -> Option<std::path::PathBuf> {
+    let launch_ref = runtime.config.launch();
+    launch_ref.models_path.clone().or_else(|| {
+        (!launch_ref.ephemeral && !cfg!(test))
+            .then(crate::paths::kernel_models_path)
+            .flatten()
+    })
+}
+
+/// 【内置内核】【切换并持久化会话模型】统一更新当前会话激活模型、收敛思考等级、同步内存默认模型、
+/// 增量写回 `models.json`、记录会话树并回推上下文容量更新。
+///
+/// 参数:
+/// - `runtime`: 内核共享运行时依赖
+/// - `store`: 可选会话存储句柄
+/// - `event_tx`: ACP 事件回传通道
+/// - `session_id`: 当前会话 ID
+/// - `session`: 当前会话可变引用
+/// - `target`: 目标模型规格
+/// - `persist_disk`: 为 `true` 时增量写回 `models.json` 的 `defaultProvider` / `defaultModel`
+pub(super) fn apply_session_model_switch(
+    runtime: &LoopRuntime,
+    store: &Option<JsonlSessionStore>,
+    event_tx: &mpsc::UnboundedSender<AcpEvent>,
+    session_id: &str,
+    session: &mut BuiltinSession,
+    target: ModelSpec,
+    persist_disk: bool,
+) {
+    // 1. 切换当前会话模型并按新模型能力收敛思考等级
+    session.model = target.clone();
+    session.thinking = session.model.clamp_thinking(session.thinking);
+    // 2. 同步更新内存注册表默认键并按需写回 `models.json`，确保 `/new` 与重启后恢复该模型
+    runtime.config.with_registry_mut(|reg| {
+        reg.set_default_model(&target);
+    });
+    if persist_disk && let Some(path) = resolve_models_save_path(runtime) {
+        let _ = save_default_model(&path, &target.provider, &target.id);
+    }
+    // 3. 追加会话树模型变更节点并刷新当前上下文容量估计
+    let entry = session.tree.append(SessionEntryKind::ModelChange {
+        provider: target.provider,
+        model_id: target.id,
+    });
+    if let (Some(st), Some(path)) = (store.as_ref(), session.file_path.as_deref()) {
+        let _ = st.append(path, &entry);
+    }
+    let est = session.tree.estimate_context_tokens();
+    if est > 0 {
+        let _ = event_tx.send(AcpEvent::Update {
+            session_id: session_id.to_string(),
+            update: SessionUpdate::Usage {
+                used: est,
+                size: session.model.effective_context_window(),
+            },
+        });
     }
 }

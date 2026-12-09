@@ -40,7 +40,9 @@ pub(super) fn draw_blocking_modal(
     let modal_cursor = if let Some(wx) = view.wechat_login {
         wechat_qr::draw(frame, full, wx, lang)
     } else if let Some(cm) = view.connect_modal {
-        connect_modal::draw(frame, full, cm, lang)
+        let (cm_hits, cur) = connect_modal::draw(frame, full, cm, view.hover, lang);
+        overlay_hits.connect_modal = cm_hits;
+        cur
     } else if let Some(gm) = view.goal_modal {
         let (gm_hits, cur) = goal_modal::draw(
             frame,

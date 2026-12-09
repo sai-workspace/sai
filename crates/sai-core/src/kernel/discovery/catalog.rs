@@ -122,7 +122,7 @@ pub fn merge_metadata_patch(
     }
 }
 
-async fn get_models_dev_catalog(http: &reqwest::Client) -> Option<&'static Value> {
+pub(super) async fn get_models_dev_catalog(http: &reqwest::Client) -> Option<&'static Value> {
     MODELS_DEV_CACHE
         .get_or_init(|| async {
             fetch_json_with_timeout(http, "https://models.dev/api.json", Duration::from_secs(6))

@@ -172,6 +172,18 @@ impl ModelRegistry {
         self.default_thinking
     }
 
+    /// 运行期更新内存目录中的默认模型键，使后续 `/new` 新会话沿用最近一次切换的模型。
+    ///
+    /// 参数:
+    /// - `model`: 目标模型规格
+    pub fn set_default_model(&mut self, model: &ModelSpec) {
+        let full_key = model.full_key();
+        if self.find(&full_key).is_none() {
+            self.models.push(model.clone());
+        }
+        self.default_model_key = full_key;
+    }
+
     /// 运行期更新指定模型在内存目录中的上下文窗口甜点上限（切换模型来回切时保持一致）。
     ///
     /// 参数:

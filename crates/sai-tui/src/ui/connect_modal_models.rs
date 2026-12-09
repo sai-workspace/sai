@@ -1,20 +1,23 @@
-//! 【供应商接入】【/connect 模型勾选表格】独立承载接入向导第 3/3 步的模型筛选、勾选与元信息展示。
+//! 【供应商接入】【/connect 模型勾选表格】独立承载接入向导第 3/3 步的模型模糊筛选、
+//! 勾选、默认模型固定、上下溢出提示、双语元信息列与鼠标点击热区。
 
 use ratatui::Frame;
-use ratatui::layout::{Alignment, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::ConnectModalState;
+use crate::app::{ConnectModalState, ProbeSuccessKind};
 use crate::i18n::{UiLang, is_en, t};
 use crate::linebreak;
 use crate::theme;
 
-use super::connect_modal::{centered_popup, tail_clip};
+use super::HoverTarget;
+use super::connect_modal::{centered_popup, compute_window, tail_clip};
+use super::overlay_hits::{ConnectModalHits, OverlayFooterAction, build_right_hint_line};
 
-/// 渲染 `/connect` 3/3 步的模型多选确认表格，处于筛选输入态时返回硬件光标位置。
+/// 渲染 `/connect` 3/3 步的模型多选确认表格，返回鼠标热区与筛选输入态硬件光标位置。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_select_models(
     frame: &mut Frame,
@@ -24,22 +27,26 @@ pub(super) fn draw_select_models(
     base_url: &str,
     api_label: &str,
     models: &[crate::kernel::discovery::DiscoveredModel],
+    default_model_id: Option<&str>,
     selected_row: usize,
     filter: &str,
     filtering: bool,
     catalog_enriched_count: usize,
+    probe_kind: &ProbeSuccessKind,
+    hover: &HoverTarget,
     lang: UiLang,
-) -> Option<(u16, u16)> {
+) -> (ConnectModalHits, Option<(u16, u16)>) {
     let p = theme::palette();
+    let en = is_en(lang);
     let filtered = modal.filtered_model_indices();
-    let want_h = (filtered.len().clamp(6, 16) as u16) + 8;
-    let popup = centered_popup(full, 96, want_h);
+    let want_h = (filtered.len().clamp(6, 16) as u16) + 9;
+    let popup = centered_popup(full, 98, want_h);
     frame.render_widget(Clear, popup);
 
     let checked_count = models.iter().filter(|m| m.selected).count();
     let title = Line::from(vec![
         Span::styled(
-            if is_en(lang) {
+            if en {
                 format!(" Connect {provider_id} ")
             } else {
                 format!(" 接入 {provider_id} ")
@@ -47,7 +54,7 @@ pub(super) fn draw_select_models(
             theme::accent_bold(),
         ),
         Span::styled(
-            if is_en(lang) {
+            if en {
                 format!("· 3/3 Select Models ({checked_count}/{}) ", models.len())
             } else {
                 format!("· 3/3 确认模型（已选 {checked_count}/{}） ", models.len())
@@ -55,51 +62,97 @@ pub(super) fn draw_select_models(
             theme::good(),
         ),
     ]);
-    let footer = if filtering {
-        t(lang, " 输入关键词实时筛选 · Enter/Esc 结束筛选 ", " Type to filter live · Enter/Esc Done ")
+    let footer_segments: &[(&str, Option<OverlayFooterAction>)] = if filtering {
+        &[
+            (t(lang, "输入模糊筛选 · ↑↓ 移动 · ", "Type fuzzy filter · ↑↓ Move · "), None),
+            (t(lang, "Enter/Esc 结束筛选", "Enter/Esc Done"), Some(OverlayFooterAction::Confirm)),
+        ]
     } else {
-        t(
-            lang,
-            " Space 勾选 · A 全选对话 · C 调上下文 · T 调思考 · / 筛选 · Enter 保存启用 ",
-            " Space Toggle · A Select Chat · C Context · T Effort · / Filter · Enter Save ",
-        )
+        &[
+            (
+                t(
+                    lang,
+                    "Space 勾选 · D 设默认 · A 全选 · C 上下文 · T 思考 · / 筛选 · ",
+                    "Space Toggle · D Default · A Chat · C Ctx · T Effort · / Filter · ",
+                ),
+                None,
+            ),
+            (t(lang, "Enter 保存", "Enter Save"), Some(OverlayFooterAction::Confirm)),
+            (" · ", None),
+            (t(lang, "Esc 返回", "Esc Back"), Some(OverlayFooterAction::Close)),
+        ]
     };
+    let (footer_line, footer_hits) = build_right_hint_line(
+        popup,
+        popup.bottom().saturating_sub(1),
+        footer_segments,
+        hover,
+    );
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(theme::accent())
         .title_top(title)
-        .title_bottom(Line::from(Span::styled(footer, theme::faint())).alignment(Alignment::Right))
+        .title_bottom(footer_line)
         .style(Style::new().bg(p.panel_bg).fg(p.text));
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
 
-    if inner.height < 5 || inner.width < 28 {
-        return None;
+    let mut hits = ConnectModalHits {
+        popup,
+        footer_actions: footer_hits,
+        ..ConnectModalHits::default()
+    };
+    if inner.height < 6 || inner.width < 28 {
+        return (hits, None);
     }
 
     let mut lines: Vec<Line<'static>> = Vec::new();
-    // 1. 头部摘要：连接地址、协议与自动补全统计
-    let enriched_line = if is_en(lang) {
-        format!("  {base_url}  [{api_label}]  ·  Enriched {catalog_enriched_count} models from catalog")
-    } else {
-        format!("  {base_url}  [{api_label}]  ·  公开目录自动补全 {catalog_enriched_count} 个模型")
+    // 1. 顶部连接成功绿字摘要 + 接口地址与目录补全统计
+    let status_banner = match probe_kind {
+        ProbeSuccessKind::Listed { total } => {
+            if en {
+                format!("  ✓ Connected · {total} model(s) listed · {catalog_enriched_count} enriched")
+            } else {
+                format!("  ✓ 连接成功 · 发现 {total} 个模型（公开目录补全 {catalog_enriched_count} 个）")
+            }
+        }
+        ProbeSuccessKind::SingleRequest { latency_ms } => {
+            if en {
+                format!("  ✓ Probe passed · latency {latency_ms}ms · metadata enriched")
+            } else {
+                format!("  ✓ 单模型连通性验证通过 · 延迟 {latency_ms}ms · 已自动补全元信息")
+            }
+        }
+        ProbeSuccessKind::SavedAnyway => {
+            t(
+                lang,
+                "  ✓ 已跳过在线探测（仍然保存），确认后写入 models.json",
+                "  ✓ Skipped live probe (Save Anyway); press Enter to write models.json",
+            )
+            .to_string()
+        }
     };
     lines.push(Line::styled(
-        linebreak::clip(&enriched_line, inner.width.saturating_sub(2)),
+        linebreak::clip(&status_banner, inner.width.saturating_sub(1)),
+        theme::good(),
+    ));
+    let endpoint_line = format!("  {base_url}  [{api_label}]");
+    lines.push(Line::styled(
+        linebreak::clip(&endpoint_line, inner.width.saturating_sub(1)),
         theme::dim(),
     ));
 
-    // 2. 筛选栏
+    // 2. 顶部固定筛选栏
     let transparent = p.row_focus_bg == ratatui::style::Color::Reset;
     let filter_bg = if filtering { p.row_focus_bg } else { p.panel_bg };
-    let filter_y = inner.y + 1;
+    let filter_y = inner.y.saturating_add(lines.len() as u16);
     let filter_label = t(lang, "  筛选: ", "  Filter: ");
     let filter_label_w = filter_label.width();
     let filter_room = usize::from(inner.width).saturating_sub(filter_label_w + 2).max(6);
     let filter_display = if filter.is_empty() && !filtering {
         linebreak::clip(
-            t(lang, "按 / 键输入关键词筛选模型…", "Press / to filter models…"),
+            t(lang, "按 / 模糊搜索模型…", "Press / to fuzzy-filter models…"),
             filter_room as u16,
         )
     } else {
@@ -128,18 +181,33 @@ pub(super) fn draw_select_models(
     ]));
     lines.push(Line::styled("─".repeat(usize::from(inner.width)), theme::faint()));
 
-    // 3. 模型勾选清单与自动补全元信息列（头部占 3 行，剩余行全用于列表）
-    let list_rows = usize::from(inner.height.saturating_sub(3)).max(1);
+    // 3. 模型勾选清单、默认标签、双语元信息列与上下溢出计数
+    let list_budget = usize::from(inner.height).saturating_sub(4).max(1);
     if filtered.is_empty() {
         lines.push(Line::styled(
-            t(lang, "  未找到匹配模型，请清空筛选关键词", "  No matching models; clear filter keyword"),
+            t(
+                lang,
+                "  未找到匹配模型，按 Esc 清空筛选关键词",
+                "  No matching models; press Esc to clear filter",
+            ),
             theme::faint(),
         ));
     } else {
         let clamped_sel = selected_row.min(filtered.len().saturating_sub(1));
-        let scroll = if clamped_sel >= list_rows { clamped_sel + 1 - list_rows } else { 0 };
-        let end = (scroll + list_rows).min(filtered.len());
-        let id_col_w = (usize::from(inner.width) * 42 / 100).clamp(18, 38);
+        let (scroll, visible_cap, above_hint, below_hint) =
+            compute_window(filtered.len(), clamped_sel, list_budget);
+        if above_hint > 0 {
+            lines.push(Line::styled(
+                if en {
+                    format!("  ↑ {above_hint} more above")
+                } else {
+                    format!("  ↑ 上方还有 {above_hint} 项")
+                },
+                theme::faint(),
+            ));
+        }
+        let end = (scroll + visible_cap).min(filtered.len());
+        let id_col_w = (usize::from(inner.width) * 40 / 100).clamp(18, 36);
 
         for (offset, &model_idx) in filtered[scroll..end].iter().enumerate() {
             let row_idx = scroll + offset;
@@ -148,13 +216,26 @@ pub(super) fn draw_select_models(
             };
             let is_sel = row_idx == clamped_sel;
             let bg = if is_sel { p.row_focus_bg } else { p.panel_bg };
+            let screen_y = inner.y.saturating_add(lines.len() as u16);
+            if screen_y < inner.bottom() {
+                hits.list_items
+                    .push((Rect::new(inner.x, screen_y, inner.width, 1), row_idx));
+            }
             let marker = if is_sel { "▸" } else { " " };
             let check = if m.selected { "[x]" } else { "[ ]" };
-            let id_clipped = linebreak::clip(&m.id, id_col_w as u16);
-            let id_pad = " ".repeat(id_col_w.saturating_sub(id_clipped.width()));
+            let is_default = default_model_id.is_some_and(|d| d == m.id);
+            let default_tag = if is_default {
+                if en { " [Default]" } else { " [默认]" }
+            } else {
+                ""
+            };
+            let id_budget = id_col_w.saturating_sub(default_tag.width()).max(8);
+            let id_clipped = linebreak::clip(&m.id, id_budget as u16);
+            let id_pad =
+                " ".repeat(id_col_w.saturating_sub(id_clipped.width() + default_tag.width()));
             let badge_room = usize::from(inner.width).saturating_sub(id_col_w + 9);
-            let badge = linebreak::clip(&m.metadata_badge(), badge_room as u16);
-            let used = 7 + id_clipped.width() + id_pad.width() + badge.width();
+            let badge = linebreak::clip(&m.metadata_badge_for_lang(en), badge_room as u16);
+            let used = 7 + id_clipped.width() + default_tag.width() + id_pad.width() + badge.width();
             let trail = " ".repeat(usize::from(inner.width).saturating_sub(used));
 
             let check_style = Style::new().fg(if m.selected { p.good } else { p.faint }).bg(bg);
@@ -171,13 +252,24 @@ pub(super) fn draw_select_models(
                 Span::styled(format!(" {marker} "), Style::new().fg(p.accent).bg(bg)),
                 Span::styled(format!("{check} "), check_style),
                 Span::styled(id_clipped, id_style),
+                Span::styled(default_tag, Style::new().fg(p.good).bg(bg)),
                 Span::styled(id_pad, Style::new().bg(bg)),
                 Span::styled(badge, badge_style),
                 Span::styled(trail, Style::new().bg(bg)),
             ]));
         }
+        if below_hint > 0 {
+            lines.push(Line::styled(
+                if en {
+                    format!("  ↓ {below_hint} more below")
+                } else {
+                    format!("  ↓ 下方还有 {below_hint} 项")
+                },
+                theme::faint(),
+            ));
+        }
     }
 
     frame.render_widget(Paragraph::new(lines), inner);
-    cursor_pos
+    (hits, cursor_pos)
 }

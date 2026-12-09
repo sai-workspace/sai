@@ -87,7 +87,10 @@ mod workers_tests;
 pub use acp_config_modal::AcpConfigModalState;
 pub use acp_pool::WorkerManager;
 pub use backend_switch::PrimaryBackendHost;
-pub use connect::{ConnectEvent, ConnectModalState, ConnectPreset, ConnectStep};
+pub use connect::{
+    CatalogOverlayState, ConnectEvent, ConnectModalState, ConnectRow, ConnectStep, EditFormState,
+    FormSlot, ProbeSuccessKind,
+};
 pub use elicitation::ElicitationState;
 pub use goal::{GoalBadgeTone, GoalModalState, GoalViewState};
 pub use knowledge_manager::KnowledgeManagerState;

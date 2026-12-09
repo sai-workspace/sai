@@ -12,10 +12,12 @@ use crate::acp::AcpEvent;
 use crate::kernel::BuiltinLaunchConfig;
 use crate::kernel::ai::{ModelCost, ThinkingLevel, WireApi};
 use crate::kernel::config_store::read_models_file;
-use crate::kernel::discovery::{DiscoveredModel, DiscoveredProviderResult, ProtocolChoice};
+use crate::kernel::discovery::{
+    DiscoveredModel, DiscoveredProviderResult, ProbeFailure, ProbeFailureStage,
+};
 use crate::ui::overlay::PickerKind;
 
-use super::{App, ConnectEvent, ConnectStep};
+use super::{App, ConnectEvent, ConnectRow, ConnectStep, FormSlot, ProbeSuccessKind};
 
 fn render_to_text(app: &mut App, width: u16, height: u16) -> String {
     use unicode_width::UnicodeWidthStr;
@@ -92,7 +94,7 @@ fn connect_modal_full_flow_paste_tweak_save_and_render() {
     app.configure_connect_channel(connect_tx);
     app.primary_host.builtin_launch.models_path = Some(models_path.clone());
 
-    // 1. `/connect` 打开第 1 步预设选择器并渲染无崩溃
+    // 1. `/connect` 打开第 1 步分组供应商列表并渲染无崩溃
     app.submit_text("/connect".into());
     assert!(matches!(
         app.connect_modal.as_ref().map(|m| &m.step),
@@ -100,16 +102,28 @@ fn connect_modal_full_flow_paste_tweak_save_and_render() {
     ));
     let frame1 = render_to_text(&mut app, 110, 32);
     assert!(frame1.contains("接入模型供应商"));
+    assert!(frame1.contains("常用供应商"));
 
-    // 2. 回车进入第 2 步表单（首项为自定义中转站，焦点自动落在 Base URL）
+    // 2. 选中末尾「自定义」入口并回车进入完整表单（焦点自动落在 Base URL）
+    if let Some(modal) = &mut app.connect_modal
+        && let ConnectStep::ChoosePreset { rows, selected, .. } = &mut modal.step
+    {
+        *selected = rows
+            .iter()
+            .position(|r| matches!(r, ConnectRow::Custom))
+            .expect("列表应包含自定义入口");
+    }
     app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     assert!(matches!(
         app.connect_modal.as_ref().map(|m| &m.step),
-        Some(ConnectStep::EditForm { focused: 2, .. })
+        Some(ConnectStep::EditForm(form)) if !form.concise && form.focus == FormSlot::BaseUrl
     ));
 
-    // 3. 粘贴 Base URL 自动推导供应商 ID，Tab 切到 API Key 粘贴密钥并测试 Ctrl+R 显隐
+    // 3. 粘贴 Base URL 实时推导建议 ID，Tab 切到 API Key 粘贴密钥并测试 Ctrl+R 显隐
     app.handle_paste("https://api.myrelay.dev/v1/chat/completions".into());
+    if let Some(ConnectStep::EditForm(form)) = app.connect_modal.as_ref().map(|m| &m.step) {
+        assert_eq!(form.auto_id().as_deref(), Some("myrelay"));
+    }
     app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
     app.handle_paste("sk-secret-123456".into());
     let frame2_masked = render_to_text(&mut app, 110, 32);
@@ -121,12 +135,14 @@ fn connect_modal_full_flow_paste_tweak_save_and_render() {
 
     // 4. 模拟进入 Fetching 阶段并验证渲染 + 过期 request_id 忽略
     if let Some(modal) = &mut app.connect_modal {
+        let ConnectStep::EditForm(mut form) = modal.step.clone() else {
+            panic!("预期处于 EditForm");
+        };
+        form.provider_id = "myrelay".into();
+        form.base_url = "https://api.myrelay.dev/v1".into();
         modal.step = ConnectStep::Fetching {
             request_id: 7,
-            provider_id: "myrelay".into(),
-            protocol: ProtocolChoice::Auto,
-            base_url: "https://api.myrelay.dev/v1".into(),
-            api_key: "sk-secret-123456".into(),
+            form,
             started_at: Instant::now(),
             status_text: "正在拉取模型并补全元数据…".into(),
         };
@@ -138,7 +154,11 @@ fn connect_modal_full_flow_paste_tweak_save_and_render() {
     // 过期 request_id 不应改变状态
     app.handle_connect_event(ConnectEvent::Fetched {
         request_id: 6,
-        result: Err("stale".into()),
+        result: Err(ProbeFailure {
+            stage: ProbeFailureStage::Network,
+            message: "stale".into(),
+            need_model: false,
+        }),
     });
     assert!(app.is_connect_fetching());
 
@@ -187,12 +207,14 @@ fn connect_modal_full_flow_paste_tweak_save_and_render() {
     });
     assert!(!app.is_connect_fetching());
 
-    // 6. 使用 c 调整上下文（128k -> 200k）与 t 扩展思考变体（加入 Max），并验证小终端渲染无崩溃
+    // 6. 使用 c 调整上下文（128k -> 200k）、t 扩展思考变体（加入 Max）、d 固定默认模型并渲染验证
     app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE));
     app.handle_key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE));
-    let frame3_compact = render_to_text(&mut app, 76, 22);
+    app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
+    let frame3_compact = render_to_text(&mut app, 82, 24);
     assert!(frame3_compact.contains("deepseek-r1"));
     assert!(frame3_compact.contains("200k ctx"));
+    assert!(frame3_compact.contains("[默认]"));
 
     // 7. 回车保存写盘并关闭弹窗
     app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
@@ -205,6 +227,152 @@ fn connect_modal_full_flow_paste_tweak_save_and_render() {
     assert_eq!(prov.models.len(), 1, "未勾选的非对话模型不应写入");
     assert_eq!(prov.models[0].context_window, Some(200_000));
     assert!(prov.models[0].thinking_levels.contains(&ThinkingLevel::Max));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn connect_modal_miyu_flow_concise_need_model_save_anyway_catalog_and_delete() {
+    let dir = std::env::temp_dir().join(format!(
+        "sai-tui-connect-miyu-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let _ = std::fs::create_dir_all(&dir);
+    let models_path = dir.join("models.json");
+
+    let mut app = App::new(None, dir.to_string_lossy().into_owned(), None, true, true);
+    let (connect_tx, _connect_rx) = mpsc::unbounded_channel();
+    app.configure_connect_channel(connect_tx);
+    app.primary_host.builtin_launch.models_path = Some(models_path.clone());
+
+    // 1. 选中精选预设进入简洁表单（默认只露 API Key 与展开高级项按钮）
+    app.submit_text("/connect".into());
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    match app.connect_modal.as_ref().map(|m| &m.step) {
+        Some(ConnectStep::EditForm(form)) => {
+            assert!(form.concise, "精选预设应默认进入简洁表单");
+            assert!(form.is_preset);
+        }
+        other => panic!("预期简洁 EditForm，实际: {other:?}"),
+    }
+
+    // 2. 模拟 `/models` 返回 NeedModel（如中转站禁用 `/models`）：自动展开 ModelId 与「仍然保存」按钮
+    if let Some(modal) = &mut app.connect_modal
+        && let ConnectStep::EditForm(mut form) = modal.step.clone()
+    {
+        form.api_key = "sk-relay-only".into();
+        modal.step = ConnectStep::Fetching {
+            request_id: 21,
+            form,
+            started_at: Instant::now(),
+            status_text: "probing".into(),
+        };
+    }
+    app.handle_connect_event(ConnectEvent::Fetched {
+        request_id: 21,
+        result: Err(ProbeFailure {
+            stage: ProbeFailureStage::NeedModel,
+            message: "HTTP 404".into(),
+            need_model: true,
+        }),
+    });
+    match app.connect_modal.as_ref().map(|m| &m.step) {
+        Some(ConnectStep::EditForm(form)) => {
+            assert!(form.needs_model, "NeedModel 后应自动展开模型 ID 槽位");
+            assert!(form.probe_failed, "失败后应暴露仍然保存按钮");
+            assert_eq!(form.focus, FormSlot::ModelId);
+            assert!(form.slots().contains(&FormSlot::ActionSaveAnyway));
+        }
+        other => panic!("预期带 ModelId 的 EditForm，实际: {other:?}"),
+    }
+    let failed_frame = render_to_text(&mut app, 100, 30);
+    assert!(failed_frame.contains("仍然保存"));
+    assert!(failed_frame.contains("模型 ID"));
+
+    // 3. 填入模型 ID 后通过 ManualEnriched (saved_anyway) 完成保存，再验证已配置列表与删除确认
+    if let Some(modal) = &mut app.connect_modal
+        && let ConnectStep::EditForm(mut form) = modal.step.clone()
+    {
+        form.model_id = "gpt-5-mini".into();
+        modal.step = ConnectStep::Fetching {
+            request_id: 22,
+            form,
+            started_at: Instant::now(),
+            status_text: "enriching".into(),
+        };
+    }
+    app.handle_connect_event(ConnectEvent::ManualEnriched {
+        request_id: 22,
+        provider_id: "openai".into(),
+        base_url: "https://api.openai.com/v1".into(),
+        api: WireApi::OpenAiResponses,
+        model: DiscoveredModel {
+            id: "gpt-5-mini".into(),
+            name: "GPT-5 Mini".into(),
+            context_window: 128_000,
+            max_tokens: 16_384,
+            selected: true,
+            ..DiscoveredModel::default()
+        },
+        saved_anyway: true,
+    });
+    assert!(matches!(
+        app.connect_modal.as_ref().map(|m| &m.step),
+        Some(ConnectStep::SelectModels {
+            probe_kind: ProbeSuccessKind::SavedAnyway,
+            ..
+        })
+    ));
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(read_models_file(&models_path).unwrap().providers.contains_key("openai"));
+
+    // 4. 重开 `/connect` 应置顶展示已配置的 `openai`，按 `d` -> `y` 可内联确认删除
+    app.submit_text("/connect".into());
+    let reopened_frame = render_to_text(&mut app, 100, 30);
+    assert!(reopened_frame.contains("已配置"));
+    app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
+    let confirm_frame = render_to_text(&mut app, 100, 30);
+    assert!(confirm_frame.contains("确认删除"));
+    app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+    assert!(
+        !read_models_file(&models_path)
+            .unwrap()
+            .providers
+            .contains_key("openai"),
+        "确认删除后应从 models.json 移除该供应商"
+    );
+
+    // 5. 打开「更多供应商…」全目录浮层并实时搜索 `groq`
+    if let Some(modal) = &mut app.connect_modal
+        && let ConnectStep::ChoosePreset { rows, selected, .. } = &mut modal.step
+    {
+        *selected = rows
+            .iter()
+            .position(|r| matches!(r, ConnectRow::MoreCatalog))
+            .expect("应包含更多供应商入口");
+    }
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(matches!(
+        app.connect_modal.as_ref().map(|m| &m.step),
+        Some(ConnectStep::CatalogOverlay(_))
+    ));
+    for ch in "groq".chars() {
+        app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    let catalog_frame = render_to_text(&mut app, 100, 30);
+    assert!(catalog_frame.contains("Groq"));
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    match app.connect_modal.as_ref().map(|m| &m.step) {
+        Some(ConnectStep::EditForm(form)) => {
+            assert_eq!(form.provider_id, "groq");
+            assert!(form.concise);
+        }
+        other => panic!("选完目录应进入简洁表单，实际: {other:?}"),
+    }
 
     let _ = std::fs::remove_dir_all(&dir);
 }

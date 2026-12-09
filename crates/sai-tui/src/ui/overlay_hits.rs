@@ -4,6 +4,7 @@ use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 
+use crate::app::FormSlot;
 use crate::app::acp_config_modal::AcpConfigFocus;
 use crate::app::knowledge_manager::{KnowledgeTab, SkillFilter};
 use crate::app::prompt_config_modal::PromptConfigAction;
@@ -318,10 +319,24 @@ pub struct UsageModalHits {
     pub max_scroll: usize,
 }
 
+/// `/connect` 供应商接入向导弹窗鼠标热区。
+#[derive(Default, Debug, Clone)]
+pub struct ConnectModalHits {
+    /// 弹窗外框整体区域（点击外框之外关闭非探测态弹窗）
+    pub popup: Rect,
+    /// 可点击列表行热区（第 1 步供应商、全目录条目或第 3 步模型行）：`(行区域, 列表下标)`
+    pub list_items: Vec<(Rect, usize)>,
+    /// 第 2 步表单可点击槽位热区：`(行区域, FormSlot)`
+    pub form_slots: Vec<(Rect, FormSlot)>,
+    /// 底部边框动作按钮热区（确认 / 返回关闭）
+    pub footer_actions: Vec<(Rect, OverlayFooterAction)>,
+}
+
 /// 单帧内所有活跃浮层与抽屉的鼠标命中热区汇总。
 #[derive(Default, Debug, Clone)]
 pub struct OverlayHits {
     pub picker: PickerHits,
+    pub connect_modal: ConnectModalHits,
     pub model_config: ModelConfigHits,
     pub acp_config: AcpConfigHits,
     pub prompt_config: PromptConfigHits,

@@ -1,155 +1,355 @@
-//! 【供应商接入】【异步探测与配置保存】触发后台 `/models` 拉取、单模型手工补全
-//! 以及勾选结果持久化到 `models.json` 并热重载激活。
+//! 【供应商接入】【异步探测、仍然保存与配置写回】执行 `/models` 拉取、单模型连通性实测、
+//! 「仍然保存」兜底路径、配置写入与已配置供应商删除并触发内置内核热重载。
 
+use std::collections::HashSet;
 use std::time::Instant;
 
-use crate::kernel::config_store::upsert_provider_models;
-use crate::kernel::discovery::match_score::derive_provider_id_from_url;
+use crate::acp::AcpCommand;
+use crate::i18n::{is_en, t};
+use crate::kernel::config_store::{delete_provider, upsert_provider_models};
 use crate::kernel::discovery::{
-    DiscoveredModel, build_manual_model_entry, fetch_provider_models, normalize_base_url,
+    DiscoveredModel, build_manual_model_entry, fetch_provider_models_detailed,
+    fetch_public_provider_catalog, is_valid_provider_id, normalize_base_url, probe_single_model,
+    suggest_unique_provider_id,
 };
 
-use super::{ConnectEvent, ConnectModalState, ConnectStep};
+use super::catalog_overlay::CatalogOverlayState;
+use super::{
+    ConnectEvent, ConnectModalState, ConnectPreset, ConnectStep, EditFormState, FormSlot,
+};
 use crate::app::App;
 
 impl App {
-    /// 【供应商接入】【触发模型拉取】校验表单后发起后台异步 `/models` 请求与公开目录补全。
-    pub(super) fn trigger_connect_fetch(&mut self) {
+    /// 【供应商接入】【打开全目录浮层】切入「更多供应商…」搜索页并按需异步拉取 `models.dev` 全目录。
+    pub(super) fn open_connect_catalog_overlay(&mut self) {
+        let configured_ids: HashSet<String> = self
+            .connect_configured_providers()
+            .into_iter()
+            .map(|p| p.id.to_ascii_lowercase())
+            .collect();
         let Some(modal) = &mut self.connect_modal else {
             return;
         };
-        let ConnectStep::EditForm {
-            provider_id,
-            protocol,
-            base_url,
-            api_key,
-            error,
-            ..
-        } = &mut modal.step
-        else {
-            return;
-        };
-
-        // 1. 校验 Base URL 并自动推导供应商 ID
-        let en = crate::i18n::is_en(self.tool_labels);
-        let norm_url = normalize_base_url(base_url);
-        if !norm_url.starts_with("http://") && !norm_url.starts_with("https://") {
-            *error = Some(if en {
-                "Please enter a valid Base URL starting with http:// or https://".into()
-            } else {
-                "请输入以 http:// 或 https:// 开头的有效 Base URL".into()
-            });
-            return;
+        let cached = modal.catalog_cache.clone();
+        let need_fetch = cached.is_none() && self.connect_tx.is_some() && !cfg!(test);
+        let mut overlay = CatalogOverlayState::open(cached, configured_ids);
+        if !need_fetch {
+            overlay.loading_remote = false;
         }
-        if provider_id.trim().is_empty() {
-            *provider_id = derive_provider_id_from_url(&norm_url);
+        modal.step = ConnectStep::CatalogOverlay(overlay);
+
+        if need_fetch && let Some(tx) = self.connect_tx.clone() {
+            tokio::spawn(async move {
+                let entries = fetch_public_provider_catalog().await;
+                let _ = tx.send(ConnectEvent::CatalogLoaded { entries });
+            });
         }
-        let prov = provider_id.trim().to_string();
-        let proto = *protocol;
-        let key = api_key.trim().to_string();
-
-        // 2. 切换为拉取进度态并派发异步探测任务
-        let Some(tx) = self.connect_tx.clone() else {
-            *error = Some(if en {
-                "Async provider discovery channel is unavailable".into()
-            } else {
-                "当前运行环境未挂载异步接入通道".into()
-            });
-            return;
-        };
-        let req_id = modal.next_request_id;
-        modal.next_request_id = modal.next_request_id.saturating_add(1);
-        modal.step = ConnectStep::Fetching {
-            request_id: req_id,
-            provider_id: prov.clone(),
-            protocol: proto,
-            base_url: norm_url.clone(),
-            api_key: key.clone(),
-            started_at: Instant::now(),
-            status_text: if en {
-                format!("Connecting to {norm_url} to fetch models and enrich metadata…")
-            } else {
-                format!("正在连接 {norm_url} 拉取模型并自动补全上下文与思考变体…")
-            },
-        };
-
-        tokio::spawn(async move {
-            let result = fetch_provider_models(&prov, &norm_url, &key, proto)
-                .await
-                .map_err(|e| format!("{e:#}"));
-            let _ = tx.send(ConnectEvent::Fetched {
-                request_id: req_id,
-                result,
-            });
-        });
     }
 
-    /// 【供应商接入】【手工模型目录补全】当供应商关闭 `/models` 时，按指定 ID 自动补全元信息。
-    pub(super) fn trigger_manual_model_enrich(&mut self) {
+    /// 【供应商接入】【快捷刷新已配置供应商】在第 1 步按 `r` 时直接发起该供应商的 `/models` 探测。
+    pub(super) fn quick_probe_preset(&mut self, preset: ConnectPreset) {
+        let existing_ids: Vec<String> = self
+            .connect_configured_providers()
+            .into_iter()
+            .map(|p| p.id)
+            .collect();
+        let form = EditFormState::from_preset(preset, existing_ids);
+        if let Some(modal) = &mut self.connect_modal {
+            modal.step = ConnectStep::EditForm(Box::new(form));
+        }
+        self.trigger_connect_fetch();
+    }
+
+    /// 【供应商接入】【删除已配置供应商】从 `models.json` 删除目标供应商并刷新列表与内核目录。
+    pub(super) fn execute_delete_provider(&mut self, provider_id: &str) {
+        let lang = self.tool_labels;
+        let Some(path) = self.connect_models_path() else {
+            self.toast(
+                t(
+                    lang,
+                    "无法解析 models.json 配置目录",
+                    "Failed to resolve models.json config path",
+                ),
+                true,
+            );
+            return;
+        };
+        match delete_provider(&path, provider_id) {
+            Ok(true) => {
+                // 1. 刷新内置内核模型注册表，避免已删除供应商残留在 `/model` 列表
+                if self.primary_host.is_builtin
+                    && let (Some(client), Some(sid)) =
+                        (self.client.as_ref(), self.transcript.session_id.clone())
+                {
+                    client.send(AcpCommand::SetConfigOption {
+                        session_id: sid,
+                        config_id: "__reload_models__".into(),
+                        value: String::new(),
+                    });
+                }
+                let locals = self
+                    .connect_modal
+                    .as_ref()
+                    .map(|m| m.local_services.clone())
+                    .unwrap_or_default();
+                let next_step = self.build_choose_preset_step(&locals, false);
+                if let Some(modal) = &mut self.connect_modal {
+                    modal.step = next_step;
+                }
+                let msg = if is_en(lang) {
+                    format!("Removed provider: {provider_id}")
+                } else {
+                    format!("已删除供应商：{provider_id}")
+                };
+                self.toast(msg, false);
+            }
+            Ok(false) => {
+                self.toast(
+                    t(lang, "未找到该已配置供应商", "Configured provider not found"),
+                    true,
+                );
+            }
+            Err(err) => {
+                let msg = if is_en(lang) {
+                    format!("Failed to delete provider: {err:#}")
+                } else {
+                    format!("删除供应商失败：{err:#}")
+                };
+                self.toast(msg, true);
+            }
+        }
+    }
+
+    /// 校验表单关键字段（URL 合法性、供应商 ID 合法性与新增防重名），出错时自动定位问题字段。
+    fn validate_form_before_probe(&self, form: &mut EditFormState) -> Option<(String, String)> {
+        let lang = self.tool_labels;
+        let en = is_en(lang);
+        let norm_url = normalize_base_url(&form.base_url);
+        if !norm_url.starts_with("http://") && !norm_url.starts_with("https://") {
+            form.concise = false;
+            form.error = Some(
+                t(
+                    lang,
+                    "请输入以 http:// 或 https:// 开头的有效 Base URL",
+                    "Please enter a valid Base URL starting with http:// or https://",
+                )
+                .into(),
+            );
+            form.focus = FormSlot::BaseUrl;
+            return None;
+        }
+        let raw_id = form.provider_id.trim();
+        let prov = if raw_id.is_empty() {
+            suggest_unique_provider_id(&norm_url, &form.existing_ids)
+        } else {
+            if !is_valid_provider_id(raw_id) {
+                form.concise = false;
+                form.error = Some(if en {
+                    format!("Invalid Provider ID `{raw_id}` (use letters, digits, '-' or '_')")
+                } else {
+                    format!("供应商 ID `{raw_id}` 格式不合法（请使用字母、数字、- 或 _）")
+                });
+                form.focus = FormSlot::ProviderId;
+                return None;
+            }
+            if !form.is_existing
+                && form
+                    .existing_ids
+                    .iter()
+                    .any(|e| e.eq_ignore_ascii_case(raw_id))
+            {
+                form.concise = false;
+                form.error = Some(if en {
+                    format!("Provider ID `{raw_id}` already exists; pick another ID or edit it from list")
+                } else {
+                    format!("供应商 ID `{raw_id}` 已存在，请更换编号或在列表直接编辑它")
+                });
+                form.focus = FormSlot::ProviderId;
+                return None;
+            }
+            raw_id.to_string()
+        };
+        form.provider_id = prov.clone();
+        form.base_url = norm_url.clone();
+        Some((prov, norm_url))
+    }
+
+    /// 【供应商接入】【触发连接测试与模型发现】优先调用免费 `/models`；若处于需要指定模型态且已填模型 ID，
+    /// 则发一次最小单模型探测请求实测连通性与延迟。
+    pub(super) fn trigger_connect_fetch(&mut self) {
+        let lang = self.tool_labels;
+        let en = is_en(lang);
+        let Some(tx) = self.connect_tx.clone() else {
+            if let Some(modal) = &mut self.connect_modal
+                && let ConnectStep::EditForm(form) = &mut modal.step
+            {
+                form.error = Some(
+                    t(
+                        lang,
+                        "当前运行环境未挂载异步接入通道",
+                        "Async provider discovery channel is unavailable",
+                    )
+                    .into(),
+                );
+            }
+            return;
+        };
+
+        let Some(mut form) = self.connect_modal.as_mut().and_then(|modal| {
+            if let ConnectStep::EditForm(f) = &mut modal.step {
+                Some((**f).clone())
+            } else {
+                None
+            }
+        }) else {
+            return;
+        };
+
+        // 1. 校验 Base URL 与供应商 ID，若预设非本机且未填密钥则给出明确引导
+        let Some((prov, norm_url)) = self.validate_form_before_probe(&mut form) else {
+            if let Some(modal) = &mut self.connect_modal {
+                modal.step = ConnectStep::EditForm(Box::new(form));
+            }
+            return;
+        };
+        if form.is_preset && !form.is_local && form.api_key.trim().is_empty() {
+            form.error = Some(
+                t(
+                    lang,
+                    "请先填入 API Key（或 $ENV_VAR）再测试连接",
+                    "Please enter an API Key (or $ENV_VAR) before testing",
+                )
+                .into(),
+            );
+            form.focus = FormSlot::ApiKey;
+            if let Some(modal) = &mut self.connect_modal {
+                modal.step = ConnectStep::EditForm(Box::new(form));
+            }
+            return;
+        }
+
+        let proto = form.protocol;
+        let key = form.api_key.trim().to_string();
+        let manual_model = form.model_id.trim().to_string();
+        let use_single_probe = form.needs_model && !manual_model.is_empty();
+        form.error = None;
+        form.warning = None;
+
+        // 2. 切换为探测进度态并派发对应异步探测任务
         let Some(modal) = &mut self.connect_modal else {
             return;
         };
-        let ConnectStep::EditForm {
-            provider_id,
-            protocol,
-            base_url,
-            api_key,
-            manual_model_id,
-            error,
-            ..
-        } = &mut modal.step
-        else {
-            return;
-        };
-        let en = crate::i18n::is_en(self.tool_labels);
-        let model_id = manual_model_id.trim().to_string();
-        if model_id.is_empty() {
-            *error = Some(if en {
-                "Please enter a model ID to connect".into()
+        let req_id = modal.next_request_id;
+        modal.next_request_id = modal.next_request_id.saturating_add(1);
+        let status_text = if use_single_probe {
+            if en {
+                format!("Probing model `{manual_model}` at {norm_url}…")
             } else {
-                "请输入要接入的模型 ID".into()
-            });
-            return;
-        }
-        let norm_url = normalize_base_url(base_url);
-        if !norm_url.starts_with("http://") && !norm_url.starts_with("https://") {
-            *error = Some(if en {
-                "Base URL must start with http:// or https://".into()
-            } else {
-                "Base URL 必须以 http:// 或 https:// 开头".into()
-            });
-            return;
-        }
-        let prov = if provider_id.trim().is_empty() {
-            derive_provider_id_from_url(&norm_url)
+                format!("正在向 {norm_url} 实测模型 `{manual_model}` 连通性…")
+            }
+        } else if en {
+            format!("Connecting to {norm_url} to fetch /models and enrich metadata…")
         } else {
-            provider_id.trim().to_string()
+            format!("正在连接 {norm_url} 拉取模型并自动补全上下文与思考变体…")
         };
-        let api = protocol.resolve(&norm_url, &prov);
-        let key = api_key.trim().to_string();
-        let proto = *protocol;
+        modal.step = ConnectStep::Fetching {
+            request_id: req_id,
+            form: Box::new(form),
+            started_at: Instant::now(),
+            status_text,
+        };
+
+        if use_single_probe {
+            tokio::spawn(async move {
+                let result = probe_single_model(&prov, &norm_url, &key, proto, &manual_model).await;
+                let _ = tx.send(ConnectEvent::SingleProbed {
+                    request_id: req_id,
+                    result,
+                });
+            });
+        } else {
+            tokio::spawn(async move {
+                let result = fetch_provider_models_detailed(&prov, &norm_url, &key, proto).await;
+                let _ = tx.send(ConnectEvent::Fetched {
+                    request_id: req_id,
+                    result,
+                });
+            });
+        }
+    }
+
+    /// 【供应商接入】【仍然保存（跳过在线探测）】借鉴 `miyu` `save_anyway`：
+    /// 若尚未填写模型 ID，自动展开并聚焦「模型 ID」行提示补填；填好后直接补全元信息进入保存确认。
+    pub(super) fn trigger_save_anyway(&mut self) {
+        let lang = self.tool_labels;
+        let en = is_en(lang);
+        let Some(mut form) = self.connect_modal.as_mut().and_then(|modal| {
+            if let ConnectStep::EditForm(f) = &mut modal.step {
+                Some((**f).clone())
+            } else {
+                None
+            }
+        }) else {
+            return;
+        };
+
+        let Some((prov, norm_url)) = self.validate_form_before_probe(&mut form) else {
+            if let Some(modal) = &mut self.connect_modal {
+                modal.step = ConnectStep::EditForm(Box::new(form));
+            }
+            return;
+        };
+
+        let model_id = form.model_id.trim().to_string();
+        if model_id.is_empty() {
+            form.needs_model = true;
+            form.error = None;
+            form.warning = Some(
+                t(
+                    lang,
+                    "「仍然保存」需要先填写一个模型 ID（如 claude-sonnet-4-6 或 gpt-5）",
+                    "Save Anyway requires a Model ID first (e.g. claude-sonnet-4-6 or gpt-5)",
+                )
+                .into(),
+            );
+            form.focus = FormSlot::ModelId;
+            if let Some(modal) = &mut self.connect_modal {
+                modal.step = ConnectStep::EditForm(Box::new(form));
+            }
+            return;
+        }
 
         let Some(tx) = self.connect_tx.clone() else {
-            *error = Some(if en {
-                "Async provider discovery channel is unavailable".into()
-            } else {
-                "当前运行环境未挂载异步接入通道".into()
-            });
+            form.error = Some(
+                t(
+                    lang,
+                    "当前运行环境未挂载异步接入通道",
+                    "Async provider discovery channel is unavailable",
+                )
+                .into(),
+            );
+            if let Some(modal) = &mut self.connect_modal {
+                modal.step = ConnectStep::EditForm(Box::new(form));
+            }
+            return;
+        };
+
+        let api = form.protocol.resolve(&norm_url, &prov);
+        form.error = None;
+        form.warning = None;
+        let Some(modal) = &mut self.connect_modal else {
             return;
         };
         let req_id = modal.next_request_id;
         modal.next_request_id = modal.next_request_id.saturating_add(1);
         modal.step = ConnectStep::Fetching {
             request_id: req_id,
-            provider_id: prov.clone(),
-            protocol: proto,
-            base_url: norm_url.clone(),
-            api_key: key,
+            form: Box::new(form),
             started_at: Instant::now(),
             status_text: if en {
-                format!("Enriching context & reasoning metadata for {model_id}…")
+                format!("Enriching metadata for `{model_id}` before saving…")
             } else {
-                format!("正在为 {model_id} 自动补全上下文与思考变体…")
+                format!("正在为 `{model_id}` 自动补全上下文与思考变体…")
             },
         };
 
@@ -161,6 +361,7 @@ impl App {
                 base_url: norm_url,
                 api,
                 model,
+                saved_anyway: true,
             });
         });
     }
@@ -181,6 +382,7 @@ impl App {
             api,
             api_key,
             models,
+            default_model_id: pinned_default,
             selected_row,
             ..
         } = modal.step
@@ -202,27 +404,29 @@ impl App {
         }
         if chosen.is_empty() {
             self.toast(
-                crate::i18n::t(self.tool_labels, "未勾选任何模型，已取消保存", "No models selected; save cancelled"),
+                t(
+                    self.tool_labels,
+                    "未勾选任何模型，已取消保存",
+                    "No models selected; save cancelled",
+                ),
                 true,
             );
             return;
         }
-        let default_model_id = highlighted
-            .as_ref()
-            .filter(|h| chosen.iter().any(|c| c.id == h.id))
-            .map(|h| h.id.clone())
+        let default_model_id = pinned_default
+            .filter(|pin| chosen.iter().any(|c| c.id == *pin))
+            .or_else(|| {
+                highlighted
+                    .as_ref()
+                    .filter(|h| chosen.iter().any(|c| c.id == h.id))
+                    .map(|h| h.id.clone())
+            })
             .unwrap_or_else(|| chosen[0].id.clone());
 
         // 2. 写入 models.json 并通知内置内核原地热重载模型列表
-        let Some(models_path) = self
-            .primary_host
-            .builtin_launch
-            .models_path
-            .clone()
-            .or_else(crate::paths::kernel_models_path)
-        else {
+        let Some(models_path) = self.connect_models_path() else {
             self.toast(
-                crate::i18n::t(
+                t(
                     self.tool_labels,
                     "无法解析 models.json 配置目录",
                     "Failed to resolve models.json config path",
@@ -245,7 +449,7 @@ impl App {
                 self.apply_connected_models(&provider_id, &default_model_id, chosen.len());
             }
             Err(err) => {
-                let msg = if crate::i18n::is_en(self.tool_labels) {
+                let msg = if is_en(self.tool_labels) {
                     format!("Failed to save provider config: {err:#}")
                 } else {
                     format!("保存供应商配置失败：{err:#}")

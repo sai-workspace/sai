@@ -384,6 +384,16 @@ impl App {
             self.last_auto_applied_thought = self.current_session_model_key();
             self.save_prefs();
         }
+        // 3. 主后端为内置内核且显式切换模型时，清空旧的启动覆盖项，避免重新切回内置内核时覆盖持久化模型
+        let is_model = config_id == "model"
+            || self
+                .config_options
+                .iter()
+                .any(|c| (c.id == config_id || c.category == config_id) && (c.id == "model" || c.category == "model"));
+        if is_model && self.active_backend_id == 0 && self.primary_host.is_builtin {
+            self.primary_host.builtin_launch.provider = None;
+            self.primary_host.builtin_launch.model = None;
+        }
         let Some(sid) = self.transcript.session_id.clone() else {
             return;
         };

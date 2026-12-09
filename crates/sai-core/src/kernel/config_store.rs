@@ -138,6 +138,120 @@ pub fn parse_models_file_strict(path: &Path) -> std::result::Result<ModelsFile, 
         .map_err(|e| format!("解析配置文件 {} 失败: {e}", path.display()))
 }
 
+/// 读取 `models.json` 用于增量写回；目标文件尚未创建且为默认主路径时，
+/// 先只读回退旧版路径（`agy-tui` / `litemiyu-acp`），避免新建空文件遮蔽既有供应商配置。
+fn load_models_file_for_update(path: &Path) -> ModelsFile {
+    if let Some(doc) = read_models_file(path) {
+        return doc;
+    }
+    if crate::paths::kernel_models_path().as_deref() == Some(path) {
+        for legacy in crate::paths::legacy_kernel_models_paths() {
+            if let Some(doc) = read_models_file(&legacy) {
+                return doc;
+            }
+        }
+    }
+    ModelsFile::default()
+}
+
+/// 将 `ModelsFile` 格式化写回磁盘（自动创建父目录）。
+fn write_models_file(path: &Path, doc: &ModelsFile) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("无法创建配置目录 {}", parent.display()))?;
+    }
+    let json_text = serde_json::to_string_pretty(doc)?;
+    std::fs::write(path, json_text)
+        .with_context(|| format!("写入配置文件失败 {}", path.display()))?;
+    Ok(())
+}
+
+/// 读取指定已配置供应商下已启用的模型 ID 列表（用于 `/connect` 重新编辑时保留原勾选态）。
+///
+/// 参数:
+/// - `path`: 可选显式 `models.json` 路径；为空时自动定位默认配置路径
+/// - `provider_id`: 目标供应商 ID（忽略大小写匹配）
+///
+/// 返回:
+/// - 该供应商已保存的模型 ID 列表
+pub fn list_configured_provider_models(path: Option<&Path>, provider_id: &str) -> Vec<String> {
+    let resolved = path
+        .map(Path::to_path_buf)
+        .or_else(crate::paths::kernel_models_path);
+    let Some(file_path) = resolved else {
+        return Vec::new();
+    };
+    let doc = load_models_file_for_update(&file_path);
+    doc.providers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(provider_id.trim()))
+        .map(|(_, entry)| entry.models.iter().map(|m| m.id.clone()).collect())
+        .unwrap_or_default()
+}
+
+/// 【内置内核】【持久化默认激活模型】仅增量更新 `models.json` 中的 `defaultProvider` 与 `defaultModel`，
+/// 完整保留所有既有供应商、模型、上下文上限与其余配置段。
+///
+/// 参数:
+/// - `path`: 目标 `models.json` 路径
+/// - `provider_id`: 选中的供应商 ID
+/// - `model_id`: 选中的模型 ID
+///
+/// 返回:
+/// - 写盘成功返回 `Ok(())`
+pub fn save_default_model(path: &Path, provider_id: &str, model_id: &str) -> Result<()> {
+    let provider_id = provider_id.trim();
+    let model_id = model_id.trim();
+    if provider_id.is_empty() || model_id.is_empty() {
+        return Ok(());
+    }
+    let mut doc = load_models_file_for_update(path);
+    if doc.default_provider.as_deref() == Some(provider_id)
+        && doc.default_model.as_deref() == Some(model_id)
+        && path.is_file()
+    {
+        return Ok(());
+    }
+    doc.default_provider = Some(provider_id.to_string());
+    doc.default_model = Some(model_id.to_string());
+    write_models_file(path, &doc)
+}
+
+/// 【供应商接入】【删除已配置供应商】从 `models.json` 移除指定供应商；若默认激活模型属于该供应商则同步清空默认指向。
+///
+/// 参数:
+/// - `path`: 目标 `models.json` 路径
+/// - `provider_id`: 待删除的供应商 ID（忽略大小写匹配）
+///
+/// 返回:
+/// - 实际删除了条目返回 `Ok(true)`，未找到对应供应商返回 `Ok(false)`
+pub fn delete_provider(path: &Path, provider_id: &str) -> Result<bool> {
+    let target = provider_id.trim();
+    if target.is_empty() {
+        return Ok(false);
+    }
+    let mut doc = load_models_file_for_update(path);
+    let matched_key = doc
+        .providers
+        .keys()
+        .find(|k| k.eq_ignore_ascii_case(target))
+        .cloned();
+    let Some(key) = matched_key else {
+        return Ok(false);
+    };
+    doc.providers.remove(&key);
+    if doc
+        .default_provider
+        .as_deref()
+        .is_some_and(|p| p.eq_ignore_ascii_case(&key))
+    {
+        doc.default_provider = None;
+        doc.default_model = None;
+    }
+    write_models_file(path, &doc)?;
+    Ok(true)
+}
+
 /// 列出 `models.json` 中已保存的全部自定义供应商摘要（按名称排序）。
 pub fn list_configured_providers(path: Option<&Path>) -> Vec<ConfiguredProviderSummary> {
     let resolved = path
@@ -146,9 +260,7 @@ pub fn list_configured_providers(path: Option<&Path>) -> Vec<ConfiguredProviderS
     let Some(file_path) = resolved else {
         return Vec::new();
     };
-    let Some(doc) = read_models_file(&file_path) else {
-        return Vec::new();
-    };
+    let doc = load_models_file_for_update(&file_path);
     let mut rows: Vec<ConfiguredProviderSummary> = doc
         .providers
         .into_iter()
@@ -186,12 +298,16 @@ pub fn upsert_provider_models(
     selected_models: &[DiscoveredModel],
     default_model_id: Option<&str>,
 ) -> Result<PathBuf> {
-    let mut doc = read_models_file(path).unwrap_or_default();
+    let mut doc = load_models_file_for_update(path);
     let existing_headers = doc
         .providers
         .get(provider_id)
         .map(|p| p.headers.clone())
         .unwrap_or_default();
+    let existing_cache_retention = doc
+        .providers
+        .get(provider_id)
+        .and_then(|p| p.cache_retention);
     let existing_limits: HashMap<String, u64> = doc
         .providers
         .get(provider_id)
@@ -257,7 +373,7 @@ pub fn upsert_provider_models(
             api_key: api_key.filter(|k| !k.trim().is_empty()),
             api: Some(api),
             headers: existing_headers,
-            cache_retention: None,
+            cache_retention: existing_cache_retention,
             models: model_entries,
         },
     );
@@ -267,13 +383,7 @@ pub fn upsert_provider_models(
         doc.default_model = Some(def_id.to_string());
     }
 
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("无法创建配置目录 {}", parent.display()))?;
-    }
-    let json_text = serde_json::to_string_pretty(&doc)?;
-    std::fs::write(path, json_text)
-        .with_context(|| format!("写入配置文件失败 {}", path.display()))?;
+    write_models_file(path, &doc)?;
     Ok(path.to_path_buf())
 }
 
@@ -299,7 +409,7 @@ pub fn save_model_context_limit(
         return Ok(());
     }
     let normalized = limit.filter(|&v| v > 0);
-    let mut doc = read_models_file(path).unwrap_or_default();
+    let mut doc = load_models_file_for_update(path);
     let full_key = format!("{provider_id}/{model_id}");
 
     // 1. 优先写回对应 provider.models 条目中的 contextLimit，避免重复存储

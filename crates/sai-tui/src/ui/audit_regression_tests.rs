@@ -18,7 +18,6 @@ use crate::app::model_config::{ContextDraft, ModelConfigColumn, ModelConfigModal
 use crate::app::{
     App, ConnectModalState, ConnectStep, ElicitationState, PendingImage, QueuedMessage, QueuedMode,
 };
-use crate::kernel::discovery::ProtocolChoice;
 use crate::theme::{self, ThemePreset};
 use crate::ui::footer_hits::FooterChip;
 use crate::ui::overlay::{PickerItem, PickerKind, PickerState};
@@ -161,22 +160,23 @@ fn narrow_and_short_modals_keep_cursor_within_terminal_bounds() {
         }
     }
 
-    // 2. 极矮终端 connect_modal 开启手工模式，光标保持在可视边界内
+    // 2. 极矮终端 connect_modal 开启模型 ID 输入与错误提示，光标保持在可视边界内
     {
         let mut app = App::new(None, "/tmp".into(), None, false, true);
+        let mut form = crate::app::EditFormState::new_custom(Vec::new(), crate::i18n::UiLang::Zh);
+        form.provider_id = "demo".into();
+        form.base_url = "https://api.example.com/v1".into();
+        form.api_key = "sk-test".into();
+        form.needs_model = true;
+        form.model_id = "gpt-5".into();
+        form.probe_failed = true;
+        form.error = Some("示例错误".into());
+        form.focus = crate::app::FormSlot::ModelId;
         app.connect_modal = Some(ConnectModalState {
             next_request_id: 1,
-            step: ConnectStep::EditForm {
-                focused: 3,
-                provider_id: "demo".into(),
-                protocol: ProtocolChoice::Auto,
-                base_url: "https://api.example.com/v1".into(),
-                api_key: "sk-test".into(),
-                show_key: false,
-                error: Some("示例错误".into()),
-                manual_mode: true,
-                manual_model_id: "gpt-5".into(),
-            },
+            step: ConnectStep::EditForm(Box::new(form)),
+            local_services: Vec::new(),
+            catalog_cache: None,
         });
         let mut term = Terminal::new(TestBackend::new(50, 10)).unwrap();
         term.draw(|f| app.render(f)).unwrap();

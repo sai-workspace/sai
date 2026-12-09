@@ -542,23 +542,15 @@ pub async fn run_builtin_kernel_with_clients(
                             .flatten()
                             .unwrap_or_else(|| reg.default_model())
                     });
-                    guard.model = target.clone();
-                    guard.thinking = guard.model.clamp_thinking(guard.thinking);
-                    let entry = guard.tree.append(SessionEntryKind::ModelChange {
-                        provider: target.provider,
-                        model_id: target.id,
-                    });
-                    persist_entry_best_effort(&store, guard.file_path.as_deref(), &entry);
-                    let est = guard.tree.estimate_context_tokens();
-                    if est > 0 {
-                        let _ = event_tx.send(AcpEvent::Update {
-                            session_id: session_id.clone(),
-                            update: SessionUpdate::Usage {
-                                used: est,
-                                size: guard.model.effective_context_window(),
-                            },
-                        });
-                    }
+                    super::adapter_prompt_inspect::apply_session_model_switch(
+                        &runtime,
+                        &store,
+                        &event_tx,
+                        &session_id,
+                        &mut guard,
+                        target,
+                        !value.trim().is_empty(),
+                    );
                     updated = true;
                 } else if super::adapter_prompt_inspect::apply_runtime_reload_option(
                     &config_id,
@@ -577,23 +569,15 @@ pub async fn run_builtin_kernel_with_clients(
                 } else if config_id == "model" {
                     let found = runtime.config.with_registry(|reg| reg.find_or_derive(&value));
                     if let Some(new_model) = found {
-                        guard.model = new_model.clone();
-                        guard.thinking = guard.model.clamp_thinking(guard.thinking);
-                        let entry = guard.tree.append(SessionEntryKind::ModelChange {
-                            provider: new_model.provider,
-                            model_id: new_model.id,
-                        });
-                        persist_entry_best_effort(&store, guard.file_path.as_deref(), &entry);
-                        let est = guard.tree.estimate_context_tokens();
-                        if est > 0 {
-                            let _ = event_tx.send(AcpEvent::Update {
-                                session_id: session_id.clone(),
-                                update: SessionUpdate::Usage {
-                                    used: est,
-                                    size: guard.model.effective_context_window(),
-                                },
-                            });
-                        }
+                        super::adapter_prompt_inspect::apply_session_model_switch(
+                            &runtime,
+                            &store,
+                            &event_tx,
+                            &session_id,
+                            &mut guard,
+                            new_model,
+                            true,
+                        );
                         updated = true;
                     } else {
                         let _ = event_tx.send(AcpEvent::Error(format!(
@@ -618,13 +602,9 @@ pub async fn run_builtin_kernel_with_clients(
                             runtime.config.with_registry_mut(|reg| {
                                 reg.set_context_limit(&full_key, limit);
                             });
-                            let launch_ref = runtime.config.launch();
-                            let save_path = launch_ref.models_path.clone().or_else(|| {
-                                (!launch_ref.ephemeral)
-                                    .then(crate::paths::kernel_models_path)
-                                    .flatten()
-                            });
-                            if let Some(path) = save_path {
+                            if let Some(path) =
+                                super::adapter_prompt_inspect::resolve_models_save_path(&runtime)
+                            {
                                 let _ = save_model_context_limit(
                                     &path,
                                     &guard.model.provider,

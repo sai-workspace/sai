@@ -234,7 +234,17 @@ impl SharedRuntimeConfig {
         };
 
         // 3. 构造新的 ModelRegistry 与派生策略快照
-        let new_registry = ModelRegistry::load(&self.launch);
+        let prev_default = self.with_registry(|reg| reg.default_model());
+        let mut new_registry = ModelRegistry::load(&self.launch);
+        // 临时模式且未指定磁盘路径时保留运行期切换过的默认模型，避免热重载回退为初始默认值
+        if self.launch.ephemeral
+            && self.launch.models_path.is_none()
+            && self.launch.provider.is_none()
+            && self.launch.model.is_none()
+            && new_registry.find(&prev_default.full_key()).is_some()
+        {
+            new_registry.set_default_model(&prev_default);
+        }
         let new_instruction_file = resolve_effective_instruction_file(
             &self.launch,
             &new_registry,

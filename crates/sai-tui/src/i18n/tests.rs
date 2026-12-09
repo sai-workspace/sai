@@ -292,7 +292,7 @@ fn english_pickers_modals_and_viewers_render_without_cjk_leaks() {
         ));
     }
 
-    // 2. `/connect` 向导第 1 步与第 2 步
+    // 2. `/connect` 向导第 1 步、全目录浮层、第 2 步简洁/失败态与第 3 步模型列表
     submit_line(&mut app, "/connect");
     let conn_step1 = render_app_text(&mut app, 110, 34);
     assert!(
@@ -307,6 +307,53 @@ fn english_pickers_modals_and_viewers_render_without_cjk_leaks() {
     assert!(
         !contains_cjk(&conn_step2),
         "CJK leaked in English /connect step 2:\n{conn_step2}"
+    );
+    app.handle_key(crossterm::event::KeyEvent::new(
+        crossterm::event::KeyCode::Char('e'),
+        crossterm::event::KeyModifiers::CONTROL,
+    ));
+    app.handle_key(crossterm::event::KeyEvent::new(
+        crossterm::event::KeyCode::Char('m'),
+        crossterm::event::KeyModifiers::CONTROL,
+    ));
+    let conn_step2_adv = render_app_text(&mut app, 110, 34);
+    assert!(
+        !contains_cjk(&conn_step2_adv),
+        "CJK leaked in English /connect step 2 advanced:\n{conn_step2_adv}"
+    );
+    if let Some(modal) = &mut app.connect_modal {
+        modal.step = crate::app::ConnectStep::SelectModels {
+            origin_form: None,
+            provider_id: "openai".into(),
+            base_url: "https://api.openai.com/v1".into(),
+            api: crate::kernel::ai::WireApi::OpenAiResponses,
+            api_key: "sk-demo".into(),
+            models: vec![crate::kernel::discovery::DiscoveredModel {
+                id: "gpt-5".into(),
+                name: "GPT-5".into(),
+                context_window: 256_000,
+                max_tokens: 16_384,
+                reasoning: true,
+                thinking_levels: vec![
+                    crate::kernel::ai::ThinkingLevel::Off,
+                    crate::kernel::ai::ThinkingLevel::High,
+                ],
+                supports_images: true,
+                selected: true,
+                ..crate::kernel::discovery::DiscoveredModel::default()
+            }],
+            default_model_id: Some("gpt-5".into()),
+            selected_row: 0,
+            filter: String::new(),
+            filtering: false,
+            catalog_enriched_count: 1,
+            probe_kind: crate::app::ProbeSuccessKind::Listed { total: 1 },
+        };
+    }
+    let conn_step3 = render_app_text(&mut app, 110, 34);
+    assert!(
+        !contains_cjk(&conn_step3),
+        "CJK leaked in English /connect step 3:\n{conn_step3}"
     );
     app.connect_modal = None;
 

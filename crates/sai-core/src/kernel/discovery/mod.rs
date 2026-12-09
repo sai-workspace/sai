@@ -4,13 +4,25 @@
 
 pub mod catalog;
 pub mod match_score;
+pub mod onboard;
+pub mod onboard_probe;
 pub mod response;
 #[cfg(test)]
 mod tests;
 
+pub use onboard::{
+    DetectedLocalService, FeaturedProviderSpec, detect_env_key, detect_local_services,
+    featured_providers, is_valid_provider_id, sanitize_provider_slug, suggest_unique_provider_id,
+};
+pub use onboard_probe::{
+    CatalogProviderEntry, ProbeFailure, ProbeFailureStage, SingleModelProbeResult,
+    fetch_public_provider_catalog, offline_provider_catalog, parse_models_dev_providers,
+    probe_single_model,
+};
+
 use std::time::Duration;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 
 use crate::kernel::ai::{ModelCost, ThinkingLevel, WireApi};
 
@@ -96,8 +108,19 @@ pub struct DiscoveredModel {
 }
 
 impl DiscoveredModel {
-    /// 生成紧凑元信息摘要（用于 `/connect` 模型预览列表）。
+    /// 生成紧凑元信息摘要（默认中文，用于 `/connect` 模型预览列表）。
     pub fn metadata_badge(&self) -> String {
+        self.metadata_badge_for_lang(false)
+    }
+
+    /// 按界面语言生成紧凑元信息摘要（避免英文模式下出现中文标签残留）。
+    ///
+    /// 参数:
+    /// - `en`: 为 `true` 时输出纯英文标签，为 `false` 时输出中文标签
+    ///
+    /// 返回:
+    /// - 拼接后的元信息摘要字符串
+    pub fn metadata_badge_for_lang(&self, en: bool) -> String {
         let mut parts = vec![
             format!("{}k ctx", self.context_window / 1000),
             format!("{}k out", self.max_tokens / 1000),
@@ -109,13 +132,17 @@ impl DiscoveredModel {
                     .iter()
                     .map(|t| t.as_str())
                     .collect();
-                parts.push(format!("思考({})", list.join("/")));
+                parts.push(if en {
+                    format!("reason({})", list.join("/"))
+                } else {
+                    format!("思考({})", list.join("/"))
+                });
             } else {
-                parts.push("思考".into());
+                parts.push(if en { "reason".into() } else { "思考".into() });
             }
         }
         if self.supports_images {
-            parts.push("图片".into());
+            parts.push(if en { "vision".into() } else { "图片".into() });
         }
         if let Some(api) = self.api {
             let tag = match api {
@@ -127,7 +154,7 @@ impl DiscoveredModel {
             parts.push(tag.into());
         }
         if self.is_non_chat {
-            parts.push("非对话".into());
+            parts.push(if en { "non-chat".into() } else { "非对话".into() });
         }
         parts.join(" · ")
     }
@@ -209,9 +236,35 @@ pub async fn fetch_provider_models(
     api_key: &str,
     protocol: ProtocolChoice,
 ) -> Result<DiscoveredProviderResult> {
+    fetch_provider_models_detailed(provider_id, base_url, api_key, protocol)
+        .await
+        .map_err(|failure| anyhow::anyhow!("{}", failure.message))
+}
+
+/// 【供应商接入】【带结构化失败分类的模型拉取】除完整补全模型列表外，区分认证/网络/需手工填模型 ID 阶段，
+/// 便于 TUI 在目标中转站关闭 `/models` 时自动展开模型 ID 输入框并提供「仍然保存」兜底路径。
+///
+/// 参数:
+/// - `provider_id`: 用户填写的供应商 ID（为空时按 Base URL 自动推导）
+/// - `base_url`: 用户填写的 Base URL
+/// - `api_key`: 用户填写的 API Key（支持 `$ENV_VAR`）
+/// - `protocol`: 协议模式（支持 `Auto` 自动识别）
+///
+/// 返回:
+/// - 成功返回 [`DiscoveredProviderResult`]；失败返回带阶段的 [`ProbeFailure`]
+pub async fn fetch_provider_models_detailed(
+    provider_id: &str,
+    base_url: &str,
+    api_key: &str,
+    protocol: ProtocolChoice,
+) -> std::result::Result<DiscoveredProviderResult, ProbeFailure> {
     let norm_url = normalize_base_url(base_url);
     if !norm_url.starts_with("http://") && !norm_url.starts_with("https://") {
-        bail!("Base URL 必须以 http:// 或 https:// 开头");
+        return Err(ProbeFailure {
+            stage: ProbeFailureStage::Config,
+            message: "Base URL must start with http:// or https://".into(),
+            need_model: false,
+        });
     }
     let eff_provider_id = if provider_id.trim().is_empty() {
         derive_provider_id_from_url(&norm_url)
@@ -224,11 +277,16 @@ pub async fn fetch_provider_models(
     let http = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(18))
-        .build()?;
+        .build()
+        .map_err(|e| ProbeFailure {
+            stage: ProbeFailureStage::Network,
+            message: format!("HTTP client error: {e}"),
+            need_model: false,
+        })?;
 
-    // 1. 依次探测目标供应商候选模型列表接口
+    // 1. 依次探测目标供应商候选模型列表接口并记录精确失败阶段
     let mut parsed = None;
-    let mut last_err = None;
+    let mut last_failure: Option<ProbeFailure> = None;
     for url in candidate_model_urls(&norm_url, resolved_api) {
         let mut req = http
             .get(&url)
@@ -261,22 +319,45 @@ pub async fn fetch_provider_models(
                             break;
                         }
                         Ok(_) => {
-                            last_err = Some(format!("{url} 返回了空模型列表"));
+                            last_failure = Some(ProbeFailure {
+                                stage: ProbeFailureStage::NeedModel,
+                                message: format!("{url} returned an empty model list"),
+                                need_model: true,
+                            });
                         }
                         Err(err) => {
-                            last_err = Some(format!("解析 {url} 响应失败: {err}"));
+                            last_failure = Some(ProbeFailure {
+                                stage: ProbeFailureStage::NeedModel,
+                                message: format!("Failed to parse {url}: {err}"),
+                                need_model: true,
+                            });
                         }
                     }
                 } else {
+                    let code = status.as_u16();
                     let brief: String = body.trim().chars().take(180).collect();
-                    last_err = Some(format!("HTTP {} ({url}): {brief}", status.as_u16()));
-                    if status.as_u16() != 404 {
+                    let (stage, need_model) = match code {
+                        401 => (ProbeFailureStage::Auth, false),
+                        403 => (ProbeFailureStage::Auth, false),
+                        404 | 405 | 501 => (ProbeFailureStage::NeedModel, true),
+                        _ => (ProbeFailureStage::Http, false),
+                    };
+                    last_failure = Some(ProbeFailure {
+                        stage,
+                        message: format!("HTTP {code} ({url}): {brief}"),
+                        need_model,
+                    });
+                    if code != 404 {
                         break;
                     }
                 }
             }
             Err(err) => {
-                last_err = Some(format!("连接 {url} 失败: {err}"));
+                last_failure = Some(ProbeFailure {
+                    stage: ProbeFailureStage::Network,
+                    message: format!("Connection to {url} failed: {err}"),
+                    need_model: false,
+                });
                 break;
             }
         }
@@ -284,10 +365,13 @@ pub async fn fetch_provider_models(
 
     let mut raw = match parsed {
         Some(r) => r,
-        None => bail!(
-            "{}",
-            last_err.unwrap_or_else(|| "未能从供应商拉取模型列表".into())
-        ),
+        None => {
+            return Err(last_failure.unwrap_or_else(|| ProbeFailure {
+                stage: ProbeFailureStage::NeedModel,
+                message: "Could not fetch model list from provider".into(),
+                need_model: true,
+            }));
+        }
     };
 
     // 2. 并发从 models.dev / OpenRouter / LiteLLM 公开目录补全缺失上下文、最大输出、思考变体与单价
