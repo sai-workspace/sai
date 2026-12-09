@@ -167,6 +167,9 @@ impl JsonlSessionStore {
                 let Ok(tree) = read_jsonl_tree(&path) else {
                     continue;
                 };
+                if !tree.has_substantive_content() {
+                    continue;
+                }
                 let mtime_dt = entry
                     .metadata()
                     .ok()

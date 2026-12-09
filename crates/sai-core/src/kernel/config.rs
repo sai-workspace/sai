@@ -12,6 +12,7 @@ use super::config_catalog::{builtin_catalog, default_base_url_for};
 use super::config_store::{ProviderFileEntry, read_models_file};
 use super::context_budget::{CONTEXT_PRESETS, effective_context_tokens, format_context_tokens};
 use super::jev::JevConfig;
+use super::session::title_config::SessionTitleConfig;
 use super::tools::exposure::ToolPolicyConfig;
 use super::tools::skill_policy::SkillPolicyConfig;
 
@@ -26,6 +27,7 @@ pub struct ModelRegistry {
     jev: JevConfig,
     tool_policy: ToolPolicyConfig,
     skill_policy: SkillPolicyConfig,
+    session_title: SessionTitleConfig,
 }
 
 impl ModelRegistry {
@@ -45,6 +47,7 @@ impl ModelRegistry {
         let mut file_jev = JevConfig::default();
         let mut file_tool_policy = ToolPolicyConfig::default();
         let mut file_skill_policy = SkillPolicyConfig::default();
+        let mut file_session_title = SessionTitleConfig::default();
 
         // 1. 叠加读取用户 `models.json`，支持新增供应商、覆写默认地址/凭据与可选单文件指令路径
         let config_path = launch
@@ -79,6 +82,9 @@ impl ModelRegistry {
             }
             if let Some(skills_cfg) = parsed.skills {
                 file_skill_policy = skills_cfg;
+            }
+            if let Some(title_cfg) = parsed.title {
+                file_session_title = title_cfg.normalized();
             }
             if let Some(root_ret) = parsed.cache_retention {
                 for m in &mut models {
@@ -127,6 +133,7 @@ impl ModelRegistry {
             jev: file_jev,
             tool_policy: file_tool_policy,
             skill_policy: file_skill_policy,
+            session_title: file_session_title,
         }
     }
 
@@ -153,6 +160,26 @@ impl ModelRegistry {
     /// 返回从 `models.json` 读取的技能暴露与路由策略配置。
     pub fn skill_policy(&self) -> &SkillPolicyConfig {
         &self.skill_policy
+    }
+
+    /// 返回从 `models.json` 读取的会话自动命名与标题模型配置。
+    pub fn session_title(&self) -> &SessionTitleConfig {
+        &self.session_title
+    }
+
+    /// 列出全部已注册模型（按凭据就绪优先排序，供标题模型选择器与配置项复用）。
+    ///
+    /// 返回:
+    /// - 按可用性排序的模型规格列表
+    pub fn sorted_models(&self) -> Vec<&ModelSpec> {
+        let mut sorted: Vec<&ModelSpec> = self.models.iter().collect();
+        sorted.sort_by_key(|m| {
+            let authed = m.resolve_api_key().is_some()
+                || m.base_url.contains("127.0.0.1")
+                || m.base_url.contains("localhost");
+            !authed
+        });
+        sorted
     }
 
     /// 返回当前已注册的可用模型总数（含内置目录与 `models.json` 自定义模型）。

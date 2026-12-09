@@ -469,7 +469,7 @@ fn describe_entry(
             let detail = format!("## 思考等级切换\n\n{header_meta}\n目标等级：`{}`", level.as_str());
             (SessionTreeNodeKind::ThinkingChange, line, detail)
         }
-        SessionEntryKind::SessionInfo { title } => (
+        SessionEntryKind::SessionInfo { title, .. } => (
             SessionTreeNodeKind::Root,
             title.clone(),
             format!("## 会话标题\n\n{header_meta}\n{title}"),

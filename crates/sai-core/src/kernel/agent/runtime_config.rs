@@ -10,6 +10,7 @@ use crate::kernel::BuiltinLaunchConfig;
 use crate::kernel::config::ModelRegistry;
 use crate::kernel::config_store::parse_models_file_strict;
 use crate::kernel::jev::JevConfig;
+use crate::kernel::session::title_config::SessionTitleConfig;
 use crate::kernel::tools::exposure::ToolPolicyConfig;
 use crate::kernel::tools::skill_policy::SkillPolicyConfig;
 use crate::prefs::WorkerRolePreset;
@@ -23,6 +24,7 @@ pub struct RuntimeConfigState {
     pub jev_config: JevConfig,
     pub tool_policy: ToolPolicyConfig,
     pub skill_policy: SkillPolicyConfig,
+    pub session_title: SessionTitleConfig,
 }
 
 /// 单次配置校验/热重载执行后的结构化结果摘要。
@@ -67,6 +69,11 @@ impl RuntimeConfigState {
             .skill_policy
             .clone()
             .unwrap_or_else(|| registry.skill_policy().clone());
+        let session_title = launch
+            .session_title
+            .clone()
+            .map(|c| c.normalized())
+            .unwrap_or_else(|| registry.session_title().clone());
         Self {
             registry,
             instruction_file,
@@ -74,6 +81,7 @@ impl RuntimeConfigState {
             jev_config,
             tool_policy,
             skill_policy,
+            session_title,
         }
     }
 }
@@ -167,6 +175,27 @@ impl SharedRuntimeConfig {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .skill_policy
             .clone()
+    }
+
+    /// 获取当前生效的 `SessionTitleConfig` 快照。
+    pub fn session_title(&self) -> SessionTitleConfig {
+        self.state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .session_title
+            .clone()
+    }
+
+    /// 运行期原地更新内存中的 `SessionTitleConfig`（供 `SetConfigOption` 实时生效）。
+    ///
+    /// 参数:
+    /// - `cfg`: 最新规范化后的标题配置
+    pub fn set_session_title(&self, cfg: SessionTitleConfig) {
+        let mut guard = self
+            .state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.session_title = cfg.normalized();
     }
 
     /// 【内置内核】【校验并热重载磁盘配置】先严格校验 `models.json`、`prefs.json` 与
@@ -267,6 +296,12 @@ impl SharedRuntimeConfig {
             .skill_policy
             .clone()
             .unwrap_or_else(|| new_registry.skill_policy().clone());
+        let new_session_title = self
+            .launch
+            .session_title
+            .clone()
+            .map(|c| c.normalized())
+            .unwrap_or_else(|| new_registry.session_title().clone());
 
         let report = ReloadConfigReport {
             models_path,
@@ -293,6 +328,7 @@ impl SharedRuntimeConfig {
             jev_config: new_jev,
             tool_policy: new_tool_policy,
             skill_policy: new_skill_policy,
+            session_title: new_session_title,
         };
 
         // 4. 非只校验模式下原子写入共享运行状态

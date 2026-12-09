@@ -120,6 +120,11 @@ impl App {
                 self.handle_context_command(arg);
                 true
             }
+            "title" | "title-config" | "auto-title" => {
+                self.handle_title_command(arg);
+                true
+            }
+            "rename" => self.handle_rename_command(arg),
             "system-prompt" | "sysprompt" => {
                 self.handle_system_prompt_command();
                 true

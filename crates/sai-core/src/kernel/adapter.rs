@@ -166,9 +166,10 @@ pub async fn run_builtin_kernel_with_clients(
             AcpCommand::Shutdown => {
                 for sess in sessions.values() {
                     let (sid, cm) = {
-                        let guard = sess.lock().await;
+                        let mut guard = sess.lock().await;
                         let sid = guard.tree.header.id.clone();
                         guard.cancel_active_turn();
+                        guard.cancel_pending_title();
                         (sid, guard.code_mode.clone())
                     };
                     host.cancel_session_waiters(&sid);
@@ -184,7 +185,8 @@ pub async fn run_builtin_kernel_with_clients(
                 };
                 let tree = SessionTree::new(eff_cwd.clone(), None);
                 let sid = tree.header.id.clone();
-                let file_path = store.as_ref().and_then(|s| s.create(&tree).ok());
+                // 延迟至首条实质消息或目标写入时再创建 JSONL 文件，避免空会话污染磁盘与历史列表
+                let file_path = None;
                 let (model, thinking) = runtime.config.with_registry(|reg| {
                     let m = reg.default_model();
                     let t = m.clamp_thinking(reg.default_thinking());
@@ -626,6 +628,13 @@ pub async fn run_builtin_kernel_with_clients(
                             let _ = event_tx.send(AcpEvent::Error(err));
                         }
                     }
+                } else if super::adapter_prompt_inspect::apply_session_title_option(
+                    &config_id,
+                    &value,
+                    &runtime,
+                    &event_tx,
+                ) {
+                    // `auto_title` / `title_model` 已在辅助函数内更新内存配置并持久化至 `models.json`
                 } else if config_id == "mode"
                     && let Some(m) = ExecutionMode::parse(&value)
                 {

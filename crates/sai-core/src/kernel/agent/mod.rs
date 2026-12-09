@@ -11,6 +11,7 @@ mod runtime_bridge;
 pub mod runtime_config;
 pub mod runtime_context;
 mod streamed_tools;
+pub mod title_driver;
 mod tool_events;
 mod tool_executor;
 
@@ -183,6 +184,10 @@ pub struct BuiltinSession {
     pub has_goal: bool,
     /// `reload_config` 触发后的待刷新标记：通知下一次内层 LLM 步立即检测指令文件与技能盘面变化
     pub pending_disk_context_refresh: bool,
+    /// 当前会话是否已尝试过自动标题命名（新建默认 `false`，恢复已有 `Auto`/`Manual` 标题时为 `true`）
+    pub auto_title_attempted: bool,
+    /// 在途旁路标题请求的取消信号发送端（用户手动 `/rename` 或关闭内核时立即取消防竞态）
+    pub title_cancel: Option<watch::Sender<bool>>,
 }
 
 impl BuiltinSession {
@@ -234,6 +239,7 @@ impl BuiltinSession {
         let tool_visibility = jev_bridge::restore_tool_visibility(&path);
         let has_compacted = tree.has_compaction_history();
         let has_goal = tree.build_context().goal.is_some();
+        let auto_title_attempted = tree.has_ai_or_manual_title();
         let tool_router = Arc::new(ToolRouter::build_with_gates(
             tools,
             &tool_policy,
@@ -269,6 +275,8 @@ impl BuiltinSession {
             has_compacted,
             has_goal,
             pending_disk_context_refresh: false,
+            auto_title_attempted,
+            title_cancel: None,
         }
     }
 
@@ -360,6 +368,13 @@ impl BuiltinSession {
     pub fn cancel_active_turn(&self) {
         if let Some(turn) = &self.active_turn {
             let _ = turn.cancel_tx.send(true);
+        }
+    }
+
+    /// 取消当前在途的旁路会话标题生成任务（如存在）。
+    pub fn cancel_pending_title(&mut self) {
+        if let Some(tx) = self.title_cancel.take() {
+            let _ = tx.send(true);
         }
     }
 }

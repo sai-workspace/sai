@@ -546,6 +546,9 @@ impl App {
             }
             SessionUpdate::SessionTitle(title) => {
                 if !title.trim().is_empty() {
+                    if let Some(sid) = self.transcript.session_id.clone() {
+                        self.sync_session_title_in_recent(&sid, &title);
+                    }
                     self.transcript.title = Some(title);
                     self.sync_wechat_state();
                 }

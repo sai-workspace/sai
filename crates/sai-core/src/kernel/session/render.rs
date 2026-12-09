@@ -10,7 +10,7 @@ use crate::kernel::agent::runtime_context::is_internal_context_message;
 use crate::kernel::ai::{ContentBlock, LlmMessage};
 use crate::kernel::goal::steering::{is_goal_continuation_context, parse_continuation_turn_meta};
 
-use super::{SessionEntry, SessionEntryKind, SessionTree};
+use super::{SessionEntry, SessionEntryKind, SessionTitleSource, SessionTree};
 
 /// 压缩检查点文本的固定开头前缀（供 Anthropic / OpenRouter 线协议精确定位检查点缓存断点）。
 pub const COMPACTION_CHECKPOINT_PREFIX: &str =
@@ -294,7 +294,13 @@ impl SessionTree {
         };
         let path_str = file_path
             .map(|p| p.display().to_string())
-            .unwrap_or_else(|| "(内存临时会话，未落盘)".into());
+            .unwrap_or_else(|| {
+                if self.has_substantive_content() {
+                    "(内存临时会话，未落盘)".into()
+                } else {
+                    "(未发送消息，待首条消息时落盘)".into()
+                }
+            });
         format!(
             "会话 ID: {}\n工作目录: {}\n持久化路径: {}\n树节点总数: {}（当前分支消息: {}）\n估算上下文占用: ~{} tokens\n压缩统计: L1 微压缩 {} 次（累计省 ~{} tok）· L2 检查点 {} 次（增量 {} 次）· KV 缓存命中率 {}\n累计估算费用: ${:.4}",
             self.header.id,
@@ -312,14 +318,111 @@ impl SessionTree {
         )
     }
 
-    /// 提取用于会话列表展示的首选标题（优先显式标题，其次首条真实用户消息摘要，跳过内部上下文消息）。
-    pub fn derived_title(&self) -> String {
+    /// 判断会话树是否已包含至少一条实质内容（真实用户/助手消息、压缩检查点或长程目标），
+    /// 用于避免仅初始化或仅切换配置项的空草稿会话被当作历史会话展示。
+    ///
+    /// 返回:
+    /// - 包含实质对话或目标内容返回 `true`，否则返回 `false`
+    pub fn has_substantive_content(&self) -> bool {
+        self.entries.iter().any(|entry| match &entry.kind {
+            SessionEntryKind::Message { message } => match message {
+                LlmMessage::User { content, .. } => {
+                    let has_image = content
+                        .iter()
+                        .any(|b| matches!(b, ContentBlock::Image { .. }));
+                    if has_image {
+                        return true;
+                    }
+                    let text = content
+                        .iter()
+                        .filter_map(|b| match b {
+                            ContentBlock::Text { text } => Some(text.as_str()),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    !text.trim().is_empty() && !is_internal_context_message(&text)
+                }
+                LlmMessage::Assistant(_) | LlmMessage::ToolResult { .. } => true,
+            },
+            SessionEntryKind::Compaction { .. }
+            | SessionEntryKind::GoalSnapshot { goal: Some(_) } => true,
+            SessionEntryKind::SessionInfo { title, .. } if !title.trim().is_empty() => true,
+            _ => false,
+        })
+    }
+
+    /// 判断会话树是否已经存在用户手动命名或确认重起的标题（`Manual`）。
+    ///
+    /// 返回:
+    /// - 存在非空手动标题返回 `true`
+    pub fn has_manual_title(&self) -> bool {
+        self.entries.iter().any(|entry| {
+            matches!(
+                &entry.kind,
+                SessionEntryKind::SessionInfo {
+                    title,
+                    source: Some(SessionTitleSource::Manual),
+                } if !title.trim().is_empty()
+            )
+        })
+    }
+
+    /// 判断会话树是否已拥有模型自动命名或用户手动命名的稳定标题（用于决定是否跳过自动命名）。
+    ///
+    /// 返回:
+    /// - 存在 `Auto` 或 `Manual` 来源的非空标题返回 `true`
+    pub fn has_ai_or_manual_title(&self) -> bool {
+        self.entries.iter().any(|entry| {
+            matches!(
+                &entry.kind,
+                SessionEntryKind::SessionInfo {
+                    title,
+                    source: Some(SessionTitleSource::Auto | SessionTitleSource::Manual),
+                } if !title.trim().is_empty()
+            )
+        })
+    }
+
+    /// 按 `Manual > Auto > Fallback/旧版无来源` 的严格优先级提取已记录的显式会话标题。
+    ///
+    /// 返回:
+    /// - 命中非空标题返回 `Some(String)`，否则返回 `None`
+    pub fn explicit_title(&self) -> Option<String> {
         for entry in self.entries.iter().rev() {
-            if let SessionEntryKind::SessionInfo { title } = &entry.kind
+            if let SessionEntryKind::SessionInfo {
+                title,
+                source: Some(SessionTitleSource::Manual),
+            } = &entry.kind
                 && !title.trim().is_empty()
             {
-                return title.trim().to_string();
+                return Some(title.trim().to_string());
             }
+        }
+        for entry in self.entries.iter().rev() {
+            if let SessionEntryKind::SessionInfo {
+                title,
+                source: Some(SessionTitleSource::Auto),
+            } = &entry.kind
+                && !title.trim().is_empty()
+            {
+                return Some(title.trim().to_string());
+            }
+        }
+        for entry in self.entries.iter().rev() {
+            if let SessionEntryKind::SessionInfo { title, .. } = &entry.kind
+                && !title.trim().is_empty()
+            {
+                return Some(title.trim().to_string());
+            }
+        }
+        None
+    }
+
+    /// 提取用于会话列表展示的首选标题（优先级：手动标题 > 模型自动标题 > 兜底占位 > 首条真实用户消息摘要）。
+    pub fn derived_title(&self) -> String {
+        if let Some(explicit) = self.explicit_title() {
+            return explicit;
         }
         for entry in &self.entries {
             if let SessionEntryKind::Message {
@@ -331,13 +434,9 @@ impl SessionTree {
                         if is_internal_context_message(text) {
                             continue;
                         }
-                        let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-                        if !line.is_empty() {
-                            let mut s: String = line.chars().take(48).collect();
-                            if line.chars().count() > 48 {
-                                s.push('…');
-                            }
-                            return s;
+                        let fallback = super::title::build_fallback_title(text);
+                        if !fallback.is_empty() {
+                            return fallback;
                         }
                     }
                 }
@@ -469,7 +568,7 @@ fn summarize_entry_label(entry: &SessionEntry) -> String {
         SessionEntryKind::ThinkingLevelChange { level } => {
             format!("[thinking -> {}]", level.as_str())
         }
-        SessionEntryKind::SessionInfo { title } => format!("[title: {title}]"),
+        SessionEntryKind::SessionInfo { title, .. } => format!("[title: {title}]"),
         SessionEntryKind::SystemPromptSnapshot { .. } => "[system_prompt frozen]".into(),
         SessionEntryKind::ToolVisibility { visibility } => format!(
             "[tool_visibility tools={} skills={}]",

@@ -195,6 +195,18 @@ impl App {
             self.status_usage_detail(),
             false,
         ));
+        if self.active_backend_is_builtin() {
+            items.push(PickerItem::simple(
+                "title",
+                t(
+                    lang,
+                    "会话自动命名与标题模型 (/title)",
+                    "Session Auto-Naming & Title Model (/title)",
+                ),
+                self.title_status_picker_detail(),
+                false,
+            ));
+        }
         self.picker = Some(PickerState::new(
             PickerKind::Status,
             t(lang, "上下文与会话状态", "Context & Session Status"),

@@ -60,6 +60,8 @@ const KNOWN_COMMAND_ALIASES: &[&str] = &[
     "exit",
     "q",
     "ctx",
+    "title-config",
+    "auto-title",
     "sysprompt",
     "prompt",
     "memories",
@@ -280,6 +282,22 @@ const USAGE_ARGS: &[SlashArgSpec] = &[
     SlashArgSpec::leaf("copy", "复制当前额度摘要到剪贴板", "Copy quota summary to clipboard"),
 ];
 
+const TITLE_ARGS: &[SlashArgSpec] = &[
+    SlashArgSpec::leaf("on", "开启首轮后自动命名会话标题", "Enable auto session naming"),
+    SlashArgSpec::leaf("off", "关闭自动命名（仅用首句占位或手动改名）", "Disable auto session naming"),
+    SlashArgSpec::leaf("toggle", "切换会话自动命名开关", "Toggle auto session naming"),
+    SlashArgSpec::leaf("model", "打开标题模型选择器", "Open title model picker"),
+    SlashArgSpec::leaf("model auto", "标题模型恢复为跟随当前会话模型", "Follow active session model for titles"),
+    SlashArgSpec::leaf("status", "查看自动命名与标题模型配置", "Show title config status"),
+    SlashArgSpec::leaf("reset", "重置标题配置为默认", "Reset title config to defaults"),
+];
+
+const RENAME_ARGS: &[SlashArgSpec] = &[SlashArgSpec::leaf(
+    "--auto",
+    "按最近 3 轮对话重新生成会话标题",
+    "Regenerate title from last 3 turns",
+)];
+
 /// 将命令别名归一化为规范命令名（不含前导 `/`）。
 ///
 /// 参数:
@@ -290,6 +308,7 @@ const USAGE_ARGS: &[SlashArgSpec] = &[
 pub fn canonical_command_name(cmd_lower: &str) -> &str {
     match cmd_lower {
         "ctx" => "context",
+        "title-config" | "auto-title" => "title",
         "prompt" => "prompt-config",
         "sysprompt" => "system-prompt",
         "memories" => "memory",
@@ -337,6 +356,8 @@ pub fn command_subcommands(cmd: &str) -> &'static [SlashArgSpec] {
         "copy" => COPY_ARGS,
         "codemode" => CODEMODE_ARGS,
         "usage" => USAGE_ARGS,
+        "title" => TITLE_ARGS,
+        "rename" => RENAME_ARGS,
         _ => &[],
     }
 }
@@ -391,10 +412,10 @@ pub fn is_known_command(
 pub fn command_category_badge(cmd: &str, lang: UiLang) -> Option<&'static str> {
     let lower = cmd.to_ascii_lowercase();
     let label = match canonical_command_name(&lower) {
-        "new" | "clear" | "resume" | "tree" | "compact" | "fork" | "session" => {
+        "new" | "clear" | "resume" | "tree" | "compact" | "fork" | "session" | "rename" => {
             t(lang, "会话", "session")
         }
-        "connect" | "acp" | "model" | "effort" => t(lang, "模型", "model"),
+        "connect" | "acp" | "model" | "effort" | "title" => t(lang, "模型", "model"),
         "mode" | "yolo" | "plan" | "queue" | "codemode" | "tools" => t(lang, "模式", "mode"),
         "worker" | "goal" | "skills" | "memory" => t(lang, "任务", "agent"),
         "context" | "system-prompt" | "image" | "theme" | "lang" | "thought" | "todos" | "bg"
@@ -442,4 +463,6 @@ pub const ALL_SUBCOMMAND_OWNERS: &[&str] = &[
     "copy",
     "codemode",
     "usage",
+    "title",
+    "rename",
 ];

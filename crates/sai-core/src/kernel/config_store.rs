@@ -14,6 +14,7 @@ use super::ai::{CacheRetention, ModelCost, ThinkingLevel, WireApi};
 use super::context_budget::deserialize_optional_context_tokens;
 use super::discovery::DiscoveredModel;
 use super::jev::JevConfig;
+use super::session::title_config::SessionTitleConfig;
 use super::tools::exposure::ToolPolicyConfig;
 use super::tools::skill_policy::SkillPolicyConfig;
 
@@ -49,6 +50,9 @@ pub struct ModelsFile {
     /// 可选共享 ACP 后端配置（入口命令、启动命令、自定义后端与默认启动后端）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acp: Option<AcpConfig>,
+    /// 可选会话自动命名与独立标题模型配置（`autoEnabled` / `model`）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<SessionTitleConfig>,
     #[serde(default)]
     pub providers: HashMap<String, ProviderFileEntry>,
 }
@@ -140,7 +144,7 @@ pub fn parse_models_file_strict(path: &Path) -> std::result::Result<ModelsFile, 
 
 /// 读取 `models.json` 用于增量写回；目标文件尚未创建且为默认主路径时，
 /// 先只读回退旧版路径（`agy-tui` / `litemiyu-acp`），避免新建空文件遮蔽既有供应商配置。
-fn load_models_file_for_update(path: &Path) -> ModelsFile {
+pub(crate) fn load_models_file_for_update(path: &Path) -> ModelsFile {
     if let Some(doc) = read_models_file(path) {
         return doc;
     }
@@ -155,7 +159,7 @@ fn load_models_file_for_update(path: &Path) -> ModelsFile {
 }
 
 /// 将 `ModelsFile` 格式化写回磁盘（自动创建父目录）。
-fn write_models_file(path: &Path, doc: &ModelsFile) -> Result<()> {
+pub(crate) fn write_models_file(path: &Path, doc: &ModelsFile) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("无法创建配置目录 {}", parent.display()))?;

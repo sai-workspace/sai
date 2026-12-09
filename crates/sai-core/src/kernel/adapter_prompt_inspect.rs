@@ -14,9 +14,14 @@ use super::agent::runtime_context::{
     RuntimeContextBaseline, RuntimeToolGuides, capture_frozen_system_prompt_with_options,
     diff_runtime_context_message_with_options, is_internal_context_message,
 };
+use super::agent::title_driver::format_title_config_summary;
 use super::ai::{ContentBlock, LlmMessage, ModelSpec, ToolSchema};
 use super::config_store::save_default_model;
+use super::context_budget::format_context_tokens;
 use super::session::jsonl_store::JsonlSessionStore;
+use super::session::title_config::{
+    is_follow_current_keyword, parse_auto_title_toggle, save_session_title_config,
+};
 use super::session::{SessionEntryKind, estimate_fixed_prefix_tokens};
 
 /// 【内置内核】【导出系统提示词快照】以严格只读、零副作用方式收集当前会话实际载入的系统提示词与工具定义。
@@ -240,6 +245,11 @@ pub(super) fn apply_runtime_reload_option(
             session.pending_disk_context_refresh = true;
             true
         }
+        "__reload_title__" => {
+            // 5. `/title` 更新 `models.json -> title` 后原地热重载标题开关与模型配置（不扰动主会话缓存）
+            let _ = runtime.config.reload_from_disk(false);
+            true
+        }
         _ => false,
     }
 }
@@ -308,4 +318,148 @@ pub(super) fn apply_session_model_switch(
             },
         });
     }
+}
+
+/// 【内置内核】【标题配置选项应用】处理 `SetConfigOption` 中的 `auto_title` 与 `title_model` 变更，
+/// 更新运行期共享配置并增量持久化至 `models.json -> title`。
+///
+/// 参数:
+/// - `config_id`: 配置项标识
+/// - `value`: 目标配置值
+/// - `runtime`: 内核共享运行时依赖
+/// - `event_tx`: 异常回传事件通道
+///
+/// 返回:
+/// - 命中标题配置项返回 `true`，否则返回 `false`
+pub(super) fn apply_session_title_option(
+    config_id: &str,
+    value: &str,
+    runtime: &LoopRuntime,
+    event_tx: &mpsc::UnboundedSender<AcpEvent>,
+) -> bool {
+    match config_id {
+        "auto_title" => {
+            let Some(enabled) = parse_auto_title_toggle(value) else {
+                let _ = event_tx.send(AcpEvent::Error(format!(
+                    "无效的自动命名开关值 `{value}`，可选 on / off"
+                )));
+                return true;
+            };
+            let mut next = runtime.session_title_config();
+            next.auto_enabled = enabled;
+            runtime.config.set_session_title(next.clone());
+            if let Some(path) = resolve_models_save_path(runtime) {
+                let _ = save_session_title_config(&path, &next);
+            }
+            true
+        }
+        "title_model" => {
+            let mut next = runtime.session_title_config();
+            if is_follow_current_keyword(value) {
+                next.model = None;
+            } else {
+                let found = runtime.config.with_registry(|reg| reg.find_or_derive(value));
+                let Some(spec) = found else {
+                    let _ = event_tx.send(AcpEvent::Error(format!(
+                        "内置内核未找到标题模型: {value}"
+                    )));
+                    return true;
+                };
+                next.model = Some(spec.full_key());
+            }
+            runtime.config.set_session_title(next.clone());
+            if let Some(path) = resolve_models_save_path(runtime) {
+                let _ = save_session_title_config(&path, &next);
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+/// 【内置内核】【格式化 `/session` 会话概览】汇总会话持久化路径、模型、思考、上下文、
+/// 自动命名与标题模型配置、工具暴露及后台任务状态。
+///
+/// 参数:
+/// - `guard`: 目标会话只读引用
+/// - `runtime`: 内核共享运行时依赖
+/// - `session_id`: 当前会话 ID
+///
+/// 返回:
+/// - 格式化后的 Markdown 摘要文本
+pub(super) fn format_session_slash_summary(
+    guard: &BuiltinSession,
+    runtime: &LoopRuntime,
+    session_id: &str,
+) -> String {
+    let base = guard.tree.stats_summary(guard.file_path.as_deref());
+    let eff_thinking = guard.model.clamp_thinking(guard.thinking);
+    let wire_preview = guard.model.thinking_wire_preview(eff_thinking);
+    let base_prompt_summary = match runtime.base_prompt() {
+        Some(custom) => format!("已自定义（{} 字符）", custom.chars().count()),
+        None => "默认内置提示词".to_string(),
+    };
+    let instr_path = runtime.instruction_file();
+    let instr = match instr_path.as_deref() {
+        Some(cfg_path) => {
+            match load_configured_instruction_file(cfg_path, Path::new(&guard.cwd)) {
+                Some((resolved, text)) => {
+                    format!("`{}`（{} 字符）", resolved.display(), text.chars().count())
+                }
+                None => format!("`{}`（文件不存在或为空）", cfg_path.display()),
+            }
+        }
+        None => "未配置".to_string(),
+    };
+    let bg_summary = runtime.background_tasks.running_summary_for_session(session_id);
+    let goal_summary = match guard.tree.build_context().goal {
+        Some(g) => {
+            let budget_s = g
+                .token_budget
+                .map(|b| format!(" / {}", format_context_tokens(b)))
+                .unwrap_or_default();
+            let preview: String = g
+                .objective
+                .lines()
+                .next()
+                .unwrap_or("")
+                .chars()
+                .take(48)
+                .collect();
+            format!(
+                "`{}`（{} tokens{budget_s} · {}s）· {preview}",
+                g.status.display_label(),
+                format_context_tokens(g.tokens_used),
+                g.time_used_seconds
+            )
+        }
+        None => "无".to_string(),
+    };
+    let eff_ctx = guard.model.effective_context_window();
+    let ctx_summary = match guard.model.context_limit.filter(|&v| v > 0) {
+        Some(_) if eff_ctx < guard.model.context_window => format!(
+            "`{}`（上限覆盖 · 模型容量 `{}`）",
+            format_context_tokens(eff_ctx),
+            format_context_tokens(guard.model.context_window)
+        ),
+        _ => format!("`{}`（模型最大容量）", format_context_tokens(eff_ctx)),
+    };
+    let title_summary = format_title_config_summary(runtime, &guard.model);
+    let direct_cnt = guard.tool_router.direct_names().len();
+    let deferred_cnt = guard.tool_router.deferred_entries().len();
+    let loaded_cnt = guard.tool_visibility.loaded_tools.len();
+    format!(
+        "{base}\n- 激活模型：`{}`（协议 `{}` · reasoning={}）\n- 思考等级：`{}`（请求字段：{wire_preview}）\n- 上下文窗口：{ctx_summary}\n- 自动命名：{title_summary}\n- 当前目标：{goal_summary}\n- 执行模式：`{}`\n- 工具暴露：`{}`（顶层 {} · 延迟 {} · 已解锁 {}）\n- Jev System One：routing={} · audit={}\n- 后台任务：{bg_summary}\n- 开头内置提示词：{base_prompt_summary}\n- 指令注入文件：{instr}",
+        guard.model.full_key(),
+        guard.model.api.as_str(),
+        guard.model.reasoning,
+        eff_thinking.as_str(),
+        guard.mode.as_str(),
+        guard.tool_router.mode().as_str(),
+        direct_cnt,
+        deferred_cnt,
+        loaded_cnt,
+        guard.jev_routing_enabled,
+        guard.jev_audit_enabled,
+    )
 }

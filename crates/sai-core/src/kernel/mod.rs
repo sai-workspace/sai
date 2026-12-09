@@ -61,6 +61,8 @@ mod tests_prefix_wire;
 #[cfg(test)]
 mod tests_reload_config;
 #[cfg(test)]
+mod tests_session_title;
+#[cfg(test)]
 mod tests_skill_policy;
 #[cfg(test)]
 mod tests_steer;
@@ -125,6 +127,8 @@ pub struct BuiltinLaunchConfig {
     pub tool_policy: Option<tools::exposure::ToolPolicyConfig>,
     /// 可选技能暴露与 Jev 路由策略覆盖
     pub skill_policy: Option<tools::skill_policy::SkillPolicyConfig>,
+    /// 可选会话自动命名与标题模型配置覆盖
+    pub session_title: Option<session::title_config::SessionTitleConfig>,
     /// 可选跨会话记忆存储根目录覆盖（便于测试隔离）
     pub memories_dir: Option<PathBuf>,
     /// 从 Winc `ai.*` 设置桥接注入的供应商/模型配置
@@ -149,6 +153,7 @@ impl std::fmt::Debug for BuiltinLaunchConfig {
             .field("jev", &self.jev)
             .field("tool_policy", &self.tool_policy)
             .field("skill_policy", &self.skill_policy)
+            .field("session_title", &self.session_title)
             .field("memories_dir", &self.memories_dir)
             .field("winc_bridge", &self.winc_bridge)
             .field("worker_bridge", &self.worker_bridge.is_some())
@@ -181,7 +186,7 @@ impl BuiltinBackend {
         event_tx: mpsc::UnboundedSender<AcpEvent>,
     ) -> Result<Self> {
         let llm: Arc<dyn LlmClient> = Arc::new(HttpLlmClient::new());
-        Ok(Self::spawn_with_clients(cwd, extra_env, launch, llm, None, event_tx))
+        Ok(Self::spawn_inner(cwd, extra_env, launch, llm, None, event_tx))
     }
 
     /// 使用指定 `LlmClient` 实现启动内置内核（便于端到端单测注入确定性模拟模型）。
@@ -189,11 +194,23 @@ impl BuiltinBackend {
     pub fn spawn_with_client(
         cwd: String,
         extra_env: Vec<(String, String)>,
-        mut launch: BuiltinLaunchConfig,
+        launch: BuiltinLaunchConfig,
         llm: Arc<dyn LlmClient>,
         event_tx: mpsc::UnboundedSender<AcpEvent>,
     ) -> Self {
-        // 离线模拟测试未显式指定配置文件时隔离宿主 ~/.config/sai/models.json，避免误触发线上 Jev 或全局 CodeModeOnly
+        Self::spawn_with_clients(cwd, extra_env, launch, llm, None, event_tx)
+    }
+
+    /// 使用指定 `LlmClient` 与可选 `JevEvaluator` 桩客户端启动内置内核（便于 Jev 路由/审计端到端测试）。
+    pub fn spawn_with_clients(
+        cwd: String,
+        extra_env: Vec<(String, String)>,
+        mut launch: BuiltinLaunchConfig,
+        llm: Arc<dyn LlmClient>,
+        jev_evaluator: Option<Arc<dyn jev::JevEvaluator>>,
+        event_tx: mpsc::UnboundedSender<AcpEvent>,
+    ) -> Self {
+        // 离线模拟测试隔离宿主 ~/.config/sai/models.json，避免误触发线上 Jev、CodeModeOnly 或意外旁路标题调用
         if launch.models_path.is_none() {
             if launch.jev.is_none() {
                 launch.jev = Some(jev::JevConfig::default());
@@ -202,11 +219,21 @@ impl BuiltinBackend {
                 launch.tool_policy = Some(tools::exposure::ToolPolicyConfig::default());
             }
         }
-        Self::spawn_with_clients(cwd, extra_env, launch, llm, None, event_tx)
+        if launch.session_title.is_none() {
+            let explicit_file_title = launch
+                .models_path
+                .as_deref()
+                .and_then(config_store::read_models_file)
+                .and_then(|doc| doc.title)
+                .is_some();
+            if !explicit_file_title {
+                launch.session_title = Some(session::title_config::SessionTitleConfig::disabled());
+            }
+        }
+        Self::spawn_inner(cwd, extra_env, launch, llm, jev_evaluator, event_tx)
     }
 
-    /// 使用指定 `LlmClient` 与可选 `JevEvaluator` 桩客户端启动内置内核（便于 Jev 路由/审计端到端测试）。
-    pub fn spawn_with_clients(
+    fn spawn_inner(
         cwd: String,
         extra_env: Vec<(String, String)>,
         launch: BuiltinLaunchConfig,

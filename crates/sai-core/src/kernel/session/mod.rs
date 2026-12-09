@@ -8,6 +8,8 @@ pub mod jsonl_store;
 pub mod microcompact;
 pub mod render;
 pub mod snip;
+pub mod title;
+pub mod title_config;
 pub mod tool_preview;
 
 #[cfg(test)]
@@ -48,6 +50,19 @@ pub struct SessionEntry {
     pub timestamp: String,
     #[serde(flatten)]
     pub kind: SessionEntryKind,
+}
+
+/// 会话标题来源分类（保证手动命名优先级严格高于兜底占位与模型自动命名，杜绝异步竞态覆盖）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionTitleSource {
+    /// 首条消息或目标文本的确定性占位截取（可被首轮模型自动命名升级替换）
+    #[default]
+    Fallback,
+    /// 模型独立旁路请求自动生成的语义标题（永不覆盖 `Manual`）
+    Auto,
+    /// 用户通过 `/rename` 主动指定或确认重起的标题（最高优先级）
+    Manual,
 }
 
 /// 会话节点具体负载类型。
@@ -111,6 +126,9 @@ pub enum SessionEntryKind {
     },
     SessionInfo {
         title: String,
+        /// 标题来源标记（兼容旧版 JSONL：缺失时按兼容历史标题处理）
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<SessionTitleSource>,
     },
     Leaf {
         #[serde(rename = "targetId")]
@@ -349,7 +367,7 @@ impl SessionTree {
                 | SessionEntryKind::SystemPromptSnapshot { .. }
                 | SessionEntryKind::ToolVisibility { .. }
                 | SessionEntryKind::Leaf { .. } => {}
-                SessionEntryKind::SessionInfo { title: t } => {
+                SessionEntryKind::SessionInfo { title: t, .. } => {
                     if !t.trim().is_empty() {
                         title = Some(t.trim().to_string());
                     }
@@ -359,15 +377,10 @@ impl SessionTree {
                 }
             }
         }
-        if title.is_none() {
-            for entry in self.entries.iter().rev() {
-                if let SessionEntryKind::SessionInfo { title: t } = &entry.kind
-                    && !t.trim().is_empty()
-                {
-                    title = Some(t.trim().to_string());
-                    break;
-                }
-            }
+        // 统一按 Manual > Auto > Fallback 优先级回填最终展示标题，避免异步回写顺序影响结果
+        let resolved_title = self.explicit_title();
+        if resolved_title.is_some() {
+            title = resolved_title;
         }
 
         // 2. 从与 microcompact 完全一致的活跃起点收集叠加层，防止压缩保留段内的折叠/图片卸载失效复活

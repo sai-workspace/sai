@@ -313,8 +313,15 @@ impl App {
         {
             self.record_worker_update_telemetry(session_id, false, &update);
         }
+        let maybe_title = match &update {
+            SessionUpdate::SessionTitle(t) => Some(t.clone()),
+            _ => None,
+        };
         if let Some(slot) = self.parallel_sessions.get_mut(session_id) {
             slot.apply_update(update);
+            if let Some(title) = maybe_title {
+                self.sync_session_title_in_recent(session_id, &title);
+            }
             return true;
         }
         false
@@ -607,44 +614,58 @@ impl App {
         let mut seen: HashSet<String> = HashSet::new();
         let mut live: Vec<(u8, bool, Instant, SidebarSessionItem)> = Vec::new();
 
-        // 1. 合入当前前台会话（Worker 由独立分区展示，不混入普通会话列表）
+        // 1. 合入当前前台会话（Worker 由独立分区展示，尚未发送实质消息的空白草稿会话不提前占行）
         if self.active_worker.is_none()
             && let Some(cur_sid) = self.transcript.session_id.as_deref()
         {
-            let title = self
-                .transcript
-                .title
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned)
-                .or_else(|| {
-                    self.recent_sessions
-                        .iter()
-                        .find(|s| s.session_id == cur_sid && !s.title.trim().is_empty())
-                        .map(|s| s.title.clone())
-                })
-                .unwrap_or_else(|| format!("#{}", short_id(cur_sid)));
-            let updated_at = self
-                .recent_sessions
-                .iter()
-                .find(|s| s.session_id == cur_sid)
-                .map(|s| s.updated_at.clone())
-                .unwrap_or_default();
-            let status = self.current_session_live_status();
-            seen.insert(cur_sid.to_string());
-            live.push((
-                status.sort_rank(),
-                true,
-                Instant::now(),
-                SidebarSessionItem {
-                    session_id: cur_sid.to_string(),
-                    title,
-                    updated_at,
-                    is_current: true,
-                    status,
-                },
-            ));
+            let fg_materialized = !self.transcript.entries.is_empty()
+                || self
+                    .transcript
+                    .title
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty())
+                || self.is_generating()
+                || self.current_goal.is_some()
+                || self.permission.is_some()
+                || self.elicitation.is_some()
+                || self.background.has_running()
+                || self.recent_sessions.iter().any(|s| s.session_id == cur_sid);
+            if fg_materialized {
+                let title = self
+                    .transcript
+                    .title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .or_else(|| {
+                        self.recent_sessions
+                            .iter()
+                            .find(|s| s.session_id == cur_sid && !s.title.trim().is_empty())
+                            .map(|s| s.title.clone())
+                    })
+                    .unwrap_or_else(|| format!("#{}", short_id(cur_sid)));
+                let updated_at = self
+                    .recent_sessions
+                    .iter()
+                    .find(|s| s.session_id == cur_sid)
+                    .map(|s| s.updated_at.clone())
+                    .unwrap_or_default();
+                let status = self.current_session_live_status();
+                seen.insert(cur_sid.to_string());
+                live.push((
+                    status.sort_rank(),
+                    true,
+                    Instant::now(),
+                    SidebarSessionItem {
+                        session_id: cur_sid.to_string(),
+                        title,
+                        updated_at,
+                        is_current: true,
+                        status,
+                    },
+                ));
+            }
         }
 
         // 2. 合入全部后台并行活跃会话（排除由独立分区展示的 Worker）

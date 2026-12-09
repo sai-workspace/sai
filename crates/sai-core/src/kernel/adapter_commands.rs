@@ -13,7 +13,7 @@ use super::agent::compaction_driver::{
 };
 use super::agent::jev_bridge::persist_tool_visibility;
 use super::agent::loop_runner::{LoopRuntime, persist_entry_best_effort};
-use super::agent::prompt::load_configured_instruction_file;
+use super::agent::title_driver::handle_rename_slash;
 use super::context_budget::format_context_tokens;
 use super::goal::split_goal_objective_and_budget;
 use super::session::compaction::{CompactionRunContext, run_compaction_with_context};
@@ -44,6 +44,10 @@ pub(super) fn kernel_slash_commands() -> Vec<SlashCommandInfo> {
         SlashCommandInfo {
             name: "session".into(),
             description: "查看当前内置会话统计、持久化路径与累计费用".into(),
+        },
+        SlashCommandInfo {
+            name: "rename".into(),
+            description: "修改当前会话标题或用标题模型重起 (/rename [新标题|--auto])".into(),
         },
         SlashCommandInfo {
             name: "tools".into(),
@@ -84,6 +88,7 @@ pub(super) fn is_kernel_slash_command(text: &str) -> bool {
             | "tree"
             | "fork"
             | "session"
+            | "rename"
             | "tools"
             | "jev"
             | "codemode"
@@ -109,70 +114,13 @@ pub(super) async fn handle_kernel_slash_command(
     let reply = match cmd {
         "/session" => {
             let guard = session.lock().await;
-            let base = guard.tree.stats_summary(guard.file_path.as_deref());
-            let eff_thinking = guard.model.clamp_thinking(guard.thinking);
-            let wire_preview = guard.model.thinking_wire_preview(eff_thinking);
-            let base_prompt_summary = match runtime.base_prompt() {
-                Some(custom) => format!("已自定义（{} 字符）", custom.chars().count()),
-                None => "默认内置提示词".to_string(),
-            };
-            let instr_path = runtime.instruction_file();
-            let instr = match instr_path.as_deref() {
-                Some(cfg_path) => match load_configured_instruction_file(
-                    cfg_path,
-                    std::path::Path::new(&guard.cwd),
-                ) {
-                    Some((resolved, text)) => {
-                        format!("`{}`（{} 字符）", resolved.display(), text.chars().count())
-                    }
-                    None => format!("`{}`（文件不存在或为空）", cfg_path.display()),
-                },
-                None => "未配置".to_string(),
-            };
-            let bg_summary = runtime.background_tasks.running_summary_for_session(&session_id);
-            let goal_summary = match guard.tree.build_context().goal {
-                Some(g) => {
-                    let budget_s = g
-                        .token_budget
-                        .map(|b| format!(" / {}", format_context_tokens(b)))
-                        .unwrap_or_default();
-                    let preview: String = g.objective.lines().next().unwrap_or("").chars().take(48).collect();
-                    format!(
-                        "`{}`（{} tokens{budget_s} · {}s）· {preview}",
-                        g.status.display_label(),
-                        format_context_tokens(g.tokens_used),
-                        g.time_used_seconds
-                    )
-                }
-                None => "无".to_string(),
-            };
-            let eff_ctx = guard.model.effective_context_window();
-            let ctx_summary = match guard.model.context_limit.filter(|&v| v > 0) {
-                Some(_) if eff_ctx < guard.model.context_window => format!(
-                    "`{}`（上限覆盖 · 模型容量 `{}`）",
-                    format_context_tokens(eff_ctx),
-                    format_context_tokens(guard.model.context_window)
-                ),
-                _ => format!("`{}`（模型最大容量）", format_context_tokens(eff_ctx)),
-            };
-            let direct_cnt = guard.tool_router.direct_names().len();
-            let deferred_cnt = guard.tool_router.deferred_entries().len();
-            let loaded_cnt = guard.tool_visibility.loaded_tools.len();
-            format!(
-                "{base}\n- 激活模型：`{}`（协议 `{}` · reasoning={}）\n- 思考等级：`{}`（请求字段：{wire_preview}）\n- 上下文窗口：{ctx_summary}\n- 当前目标：{goal_summary}\n- 执行模式：`{}`\n- 工具暴露：`{}`（顶层 {} · 延迟 {} · 已解锁 {}）\n- Jev System One：routing={} · audit={}\n- 后台任务：{bg_summary}\n- 开头内置提示词：{base_prompt_summary}\n- 指令注入文件：{instr}",
-                guard.model.full_key(),
-                guard.model.api.as_str(),
-                guard.model.reasoning,
-                eff_thinking.as_str(),
-                guard.mode.as_str(),
-                guard.tool_router.mode().as_str(),
-                direct_cnt,
-                deferred_cnt,
-                loaded_cnt,
-                guard.jev_routing_enabled,
-                guard.jev_audit_enabled,
+            super::adapter_prompt_inspect::format_session_slash_summary(
+                &guard,
+                &runtime,
+                &session_id,
             )
         }
+        "/rename" => handle_rename_slash(&runtime, &session, &store, &session_id, arg).await,
         "/tools" => handle_tools_slash(&session).await,
         "/jev" => handle_jev_slash(&runtime, &session, arg).await,
         "/codemode" => handle_codemode_slash(&runtime, &session, arg).await,

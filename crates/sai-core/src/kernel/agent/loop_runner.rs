@@ -18,8 +18,11 @@ use crate::kernel::jev::{HttpJevClient, JevConfig, JevEvaluator};
 use crate::kernel::session::compaction::{CompactionSettings, is_context_overflow_error};
 use crate::kernel::session::jsonl_store::JsonlSessionStore;
 use crate::kernel::session::microcompact::is_image_request_error;
+use crate::kernel::session::title::build_fallback_title;
+use crate::kernel::session::title_config::SessionTitleConfig;
 use crate::kernel::session::{
-    SessionEntry, SessionEntryKind, estimate_fixed_prefix_tokens, generate_entry_id,
+    SessionEntry, SessionEntryKind, SessionTitleSource, estimate_fixed_prefix_tokens,
+    generate_entry_id,
 };
 use crate::kernel::tools::background::BackgroundTaskManager;
 use crate::kernel::tools::exposure::ToolPolicyConfig;
@@ -35,6 +38,7 @@ use super::jev_bridge::run_turn_jev_preselect;
 use super::runtime_config::SharedRuntimeConfig;
 use super::runtime_context::{RuntimeToolGuides, diff_runtime_context_message_with_options};
 use super::streamed_tools::StreamedReadPrefetcher;
+use super::title_driver::maybe_spawn_auto_title;
 use super::tool_executor::{execute_tool_batch, fail_truncated_tool_calls};
 use super::{BuiltinSession, QueuedPromptEntry, TurnQueues};
 
@@ -86,6 +90,11 @@ impl LoopRuntime {
     /// 获取当前最新生效的技能 4 态暴露与路由策略配置。
     pub fn skill_policy(&self) -> SkillPolicyConfig {
         self.config.skill_policy()
+    }
+
+    /// 获取当前最新生效的会话自动命名与标题模型配置。
+    pub fn session_title_config(&self) -> SessionTitleConfig {
+        self.config.session_title()
     }
 
     /// 解析当前可用的 Jev System One 评估器（优先使用显式注入实例，其次按最新配置自动构建 HTTP 客户端）。
@@ -196,12 +205,18 @@ pub async fn run_agent_turn_with_options(
         let entry = guard.tree.append(SessionEntryKind::Message {
             message: initial_prompt.message,
         });
-        persist_entry_best_effort(&runtime.store, guard.file_path.as_deref(), &entry);
+        let just_materialized = persist_substantive_entry(&runtime.store, &mut guard, &entry);
         if !had_title && !is_auto_goal_turn {
-            let derived = guard.tree.derived_title();
+            let fallback = build_fallback_title(&initial_user_text);
+            let derived = if fallback.is_empty() {
+                guard.tree.derived_title()
+            } else {
+                fallback
+            };
             if !derived.is_empty() {
                 let info_entry = guard.tree.append(SessionEntryKind::SessionInfo {
                     title: derived.clone(),
+                    source: Some(SessionTitleSource::Fallback),
                 });
                 persist_entry_best_effort(&runtime.store, guard.file_path.as_deref(), &info_entry);
                 let _ = runtime.event_tx.send(AcpEvent::Update {
@@ -209,6 +224,9 @@ pub async fn run_agent_turn_with_options(
                     update: SessionUpdate::SessionTitle(derived),
                 });
             }
+        }
+        if just_materialized && let Some(st) = &runtime.store {
+            let _ = runtime.event_tx.send(AcpEvent::SessionsListed(st.list(None)));
         }
         let goal_snap = guard.tree.build_context().goal;
         // 1.1 若本回合为 Goal 自动续跑，立即向前端广播带轮次号与进度的起点标记，避免多轮执行混成一团
@@ -641,6 +659,15 @@ pub async fn run_agent_turn_with_options(
             },
         });
     }
+
+    // 7. 首轮正常结束且存在非空助手正文时，在后台独立旁路任务中异步生成语义会话标题（零污染主 KV Cache）
+    if !is_auto_goal_turn
+        && final_stop_reason != "cancelled"
+        && final_stop_reason != "error"
+        && !*cancel.borrow()
+    {
+        maybe_spawn_auto_title(runtime, session, session_id).await;
+    }
 }
 
 /// 提取 `LlmMessage::User` 中的纯文本段落，供回合起点 Jev 路由使用。
@@ -658,7 +685,36 @@ fn extract_user_message_text(msg: &LlmMessage) -> String {
     }
 }
 
-/// 尽最大努力追加持久化节点（内存临时会话无文件路径时静默跳过）。
+/// 【内置内核】【实质内容延迟落盘】当会话尚未在磁盘建档（`file_path` 为空）且收到首条实质消息
+/// 或目标时，一次性将完整会话头与前期累积的配置节点写入新 JSONL 文件；若已落盘则按常规增量追加。
+///
+/// 参数:
+/// - `store`: 可选持久化会话仓库（临时模式为 `None`）
+/// - `session`: 目标内置会话可变引用
+/// - `entry`: 刚刚追加进 `session.tree` 的实质节点
+///
+/// 返回:
+/// - 若本次调用首次在磁盘创建了会话文件返回 `true`，其余情况返回 `false`
+pub fn persist_substantive_entry(
+    store: &Option<JsonlSessionStore>,
+    session: &mut BuiltinSession,
+    entry: &SessionEntry,
+) -> bool {
+    let Some(st) = store else {
+        return false;
+    };
+    if let Some(path) = session.file_path.as_deref() {
+        let _ = st.append(path, entry);
+        return false;
+    }
+    if let Ok(path) = st.create(&session.tree) {
+        session.file_path = Some(path);
+        return true;
+    }
+    false
+}
+
+/// 尽最大努力追加持久化节点（内存临时会话或尚未发送首条消息的草稿会话无文件路径时静默跳过）。
 pub fn persist_entry_best_effort(
     store: &Option<JsonlSessionStore>,
     file_path: Option<&std::path::Path>,

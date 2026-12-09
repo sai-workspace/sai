@@ -3,9 +3,10 @@
 
 use crate::acp::{AcpEvent, GoalCommandOp, SessionUpdate, ThreadGoal, ThreadGoalStatus};
 use crate::kernel::agent::BuiltinSession;
-use crate::kernel::agent::loop_runner::persist_entry_best_effort;
+use crate::kernel::agent::loop_runner::{persist_entry_best_effort, persist_substantive_entry};
 use crate::kernel::session::jsonl_store::JsonlSessionStore;
-use crate::kernel::session::{SessionEntryKind, generate_entry_id};
+use crate::kernel::session::title::build_fallback_title;
+use crate::kernel::session::{SessionEntryKind, SessionTitleSource, generate_entry_id};
 use crate::kernel::tools::exposure::GOAL_TOOLS;
 
 use super::accounting::BudgetLimitedGoalDisposition;
@@ -27,7 +28,7 @@ impl GoalRuntimeHandle {
 
         let _permit = self.goal_state_permit().await?;
         let now = chrono::Utc::now().timestamp();
-        let (goal, maybe_title) = {
+        let (goal, maybe_title, just_materialized) = {
             let mut guard = self.session_lock().await;
             if let Some(existing) = guard.tree.build_context().goal
                 && !existing.status.is_terminal()
@@ -50,10 +51,10 @@ impl GoalRuntimeHandle {
             let entry = guard.tree.append(SessionEntryKind::GoalSnapshot {
                 goal: Some(goal.clone()),
             });
-            persist_entry_best_effort(self.store(), guard.file_path.as_deref(), &entry);
+            let materialized = persist_substantive_entry(self.store(), &mut guard, &entry);
             guard.sync_goal_state(self.tools());
             let title = fill_empty_session_title(&mut guard, self.store(), &objective);
-            (goal, title)
+            (goal, title, materialized)
         };
 
         self.accounting().set_continuation_deferred(false);
@@ -70,6 +71,9 @@ impl GoalRuntimeHandle {
                 session_id: self.session_id().to_string(),
                 update: SessionUpdate::SessionTitle(title),
             });
+        }
+        if just_materialized && let Some(st) = self.store() {
+            let _ = self.event_tx().send(AcpEvent::SessionsListed(st.list(None)));
         }
         self.emit_goal_updated(Some(goal.clone()));
         Ok(goal)
@@ -158,7 +162,7 @@ impl GoalRuntimeHandle {
                 if let Some(0) = token_budget {
                     return Err("目标 Token 预算必须为正整数".into());
                 }
-                let (goal, maybe_title, has_active_turn) = {
+                let (goal, maybe_title, has_active_turn, just_materialized) = {
                     let mut guard = self.session_lock().await;
                     let goal = ThreadGoal {
                         goal_id: format!("goal-{}", generate_entry_id()),
@@ -173,7 +177,7 @@ impl GoalRuntimeHandle {
                     let snap = guard.tree.append(SessionEntryKind::GoalSnapshot {
                         goal: Some(goal.clone()),
                     });
-                    persist_entry_best_effort(self.store(), guard.file_path.as_deref(), &snap);
+                    let materialized = persist_substantive_entry(self.store(), &mut guard, &snap);
                     guard.sync_goal_state(self.tools());
                     let running = guard.active_turn.is_some();
                     if !running {
@@ -187,7 +191,7 @@ impl GoalRuntimeHandle {
                         );
                     }
                     let title = fill_empty_session_title(&mut guard, self.store(), &objective);
-                    (goal, title, running)
+                    (goal, title, running, materialized)
                 };
                 self.accounting().set_continuation_deferred(false);
                 if has_active_turn {
@@ -204,6 +208,9 @@ impl GoalRuntimeHandle {
                         session_id: self.session_id().to_string(),
                         update: SessionUpdate::SessionTitle(title),
                     });
+                }
+                if just_materialized && let Some(st) = self.store() {
+                    let _ = self.event_tx().send(AcpEvent::SessionsListed(st.list(None)));
                 }
                 self.emit_goal_updated(Some(goal.clone()));
                 if !has_active_turn {
@@ -419,20 +426,13 @@ fn fill_empty_session_title(
     if !guard.tree.derived_title().is_empty() {
         return None;
     }
-    let first_line = objective
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty())
-        .unwrap_or("");
-    if first_line.is_empty() {
+    let title = build_fallback_title(objective);
+    if title.is_empty() {
         return None;
-    }
-    let mut title: String = first_line.chars().take(48).collect();
-    if first_line.chars().count() > 48 {
-        title.push('…');
     }
     let info = guard.tree.append(SessionEntryKind::SessionInfo {
         title: title.clone(),
+        source: Some(SessionTitleSource::Fallback),
     });
     persist_entry_best_effort(store, guard.file_path.as_deref(), &info);
     Some(title)

@@ -144,6 +144,7 @@ impl App {
                         | PickerKind::ToolLabels
                         | PickerKind::ThoughtDisplay
                         | PickerKind::TodosDisplay
+                        | PickerKind::TitleConfig
                         | PickerKind::Wechat
                         | PickerKind::YoloConfirm
                 ) =>
@@ -161,6 +162,7 @@ impl App {
                         | PickerKind::ToolLabels
                         | PickerKind::ThoughtDisplay
                         | PickerKind::TodosDisplay
+                        | PickerKind::TitleConfig
                         | PickerKind::Wechat
                         | PickerKind::YoloConfirm
                 )
@@ -320,6 +322,7 @@ impl App {
                     self.open_config_picker("model", title, PickerKind::Model);
                 }
                 "context" => self.open_context_modal(),
+                "title" => self.open_title_config_picker(),
                 "usage" => self.open_usage_modal(false),
                 _ => {}
             },
@@ -372,6 +375,8 @@ impl App {
                 "expand" => self.set_todos_compact(false),
                 _ => {}
             },
+            PickerKind::TitleConfig => self.apply_title_config_choice(&item.id),
+            PickerKind::TitleModel => self.apply_title_model_choice(item),
             PickerKind::Wechat => match item.id.as_str() {
                 "session_toggle" => self.set_wechat_session_enabled(!self.wechat.enabled),
                 "default_toggle" => self.set_wechat_default_enabled(!self.wechat.persisted_enabled),

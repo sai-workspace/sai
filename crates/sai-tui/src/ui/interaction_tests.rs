@@ -565,7 +565,7 @@ fn overlay_popups_and_drawers_support_mouse_hover_click_and_dismiss() {
     assert!(app.picker.as_ref().is_some_and(|p| p.kind == PickerKind::Status));
     term.draw(|f| app.render(f)).unwrap();
     let status_items = app.last_hits.overlay.picker.items.clone();
-    assert_eq!(status_items.len(), 4, "status picker should expose 4 clickable rows");
+    assert_eq!(status_items.len(), 5, "status picker should expose 5 clickable rows");
     let third_row = status_items[2].0;
     assert!(mouse(&mut app, MouseEventKind::Moved, third_row.x + 2, third_row.y));
     assert_eq!(app.picker.as_ref().unwrap().selected, 2);

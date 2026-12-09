@@ -61,6 +61,8 @@ pub enum PickerKind {
     ToolLabels,
     ThoughtDisplay,
     TodosDisplay,
+    TitleConfig,
+    TitleModel,
     Wechat,
     Resume,
     UserMessages,
@@ -275,6 +277,7 @@ pub fn draw_picker(
             | PickerKind::ToolLabels
             | PickerKind::ThoughtDisplay
             | PickerKind::TodosDisplay
+            | PickerKind::TitleConfig
             | PickerKind::Wechat
             | PickerKind::YoloConfirm
     );

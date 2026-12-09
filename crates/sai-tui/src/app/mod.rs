@@ -53,6 +53,7 @@ mod sessions;
 #[cfg(test)]
 mod sessions_tests;
 mod slash_completion;
+mod title_commands;
 pub mod tree_viewer;
 mod tree_viewer_input;
 #[cfg(test)]
