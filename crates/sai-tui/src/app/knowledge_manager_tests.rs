@@ -334,7 +334,15 @@ fn tui_dual_mode_offscreen_manager_interactive_flows_and_wide_narrow_render() {
     // 1. 带参子命令直接执行（不弹出离屏视图）
     app.submit_text("/memory add team-rule 使用 pnpm 管理前端依赖".into());
     assert!(app.knowledge_manager.is_none());
-    assert!(read_memory_by_name(&mem_dir, "team-rule").is_ok());
+    assert!(
+        crate::kernel::tools::memory::read_scoped_memory(
+            &mem_dir,
+            Some(&ws.to_string_lossy()),
+            "team-rule",
+            None
+        )
+        .is_ok()
+    );
 
     app.submit_text("/skills set alpha-guide name_only".into());
     assert!(app.knowledge_manager.is_none());
@@ -432,10 +440,11 @@ fn tui_dual_mode_offscreen_manager_interactive_flows_and_wide_narrow_render() {
 
     app.handle_key(ctrl_key('s'));
     assert!(app.knowledge_manager.as_ref().unwrap().editor.is_none());
-    assert_eq!(
-        read_memory_by_name(&mem_dir, "new-note").unwrap(),
-        "hello memory"
-    );
+    let ws_str = ws.to_string_lossy().into_owned();
+    let (_, _, saved_body) =
+        crate::kernel::tools::memory::read_scoped_memory(&mem_dir, Some(&ws_str), "new-note", None)
+            .unwrap();
+    assert_eq!(saved_body, "hello memory");
 
     // 内联二次删除确认
     app.handle_key(key(KeyCode::Char('d')));
@@ -444,13 +453,17 @@ fn tui_dual_mode_offscreen_manager_interactive_flows_and_wide_narrow_render() {
             .as_ref()
             .unwrap()
             .confirm_delete
-            .as_deref(),
+            .as_ref()
+            .map(|(_, n)| n.as_str()),
         Some("new-note")
     );
     wide_term.draw(|f| app.render(f)).unwrap();
-    assert!(screen_text(&wide_term).contains("确认删除记忆"));
+    assert!(screen_text(&wide_term).contains("确认删除"));
     app.handle_key(key(KeyCode::Char('y')));
-    assert!(read_memory_by_name(&mem_dir, "new-note").is_err());
+    assert!(
+        crate::kernel::tools::memory::read_scoped_memory(&mem_dir, Some(&ws_str), "new-note", None)
+            .is_err()
+    );
 
     // 窄屏渲染（72x24）列表与预览切换不崩溃
     let mut narrow_term = Terminal::new(TestBackend::new(72, 24)).unwrap();
@@ -584,4 +597,102 @@ fn mode_persistence_roundtrips_prefs_and_restores_on_session_ready() {
         Some(crate::ui::overlay::PickerKind::YoloConfirm)
     );
     assert_eq!(app.current_mode, "accept-edits");
+}
+
+#[test]
+fn tui_memory_dual_scope_filter_rescope_auto_distill_and_english_ui() {
+    use crate::kernel::config_store::load_memory_distill_config;
+    use crate::kernel::tools::memory::{read_scoped_memory, write_scoped_memory};
+    use crate::kernel::tools::memory_scope::MemoryScope;
+
+    use super::knowledge_manager::MemoryScopeFilter;
+
+    let root = temp_dir("dual-scope-tui");
+    let ws = root.join("demo-ws");
+    let mem_dir = root.join("memories");
+    let models_path = root.join("models.json");
+    std::fs::create_dir_all(ws.join(".git")).unwrap();
+    let cwd_s = ws.to_string_lossy().into_owned();
+
+    write_scoped_memory(
+        &mem_dir,
+        Some(&cwd_s),
+        MemoryScope::Project,
+        "repo-build",
+        "# Repo Build\n- Run cargo test",
+        false,
+    )
+    .unwrap();
+    write_scoped_memory(
+        &mem_dir,
+        Some(&cwd_s),
+        MemoryScope::Global,
+        "global-style",
+        "# Style\n- Concise output",
+        false,
+    )
+    .unwrap();
+
+    let mut app = App::new(None, cwd_s.clone(), None, true, false);
+    app.primary_host.is_builtin = false;
+    app.primary_host.builtin_launch.models_path = Some(models_path.clone());
+    app.primary_host.builtin_launch.memories_dir = Some(mem_dir.clone());
+    app.open_knowledge_manager(KnowledgeTab::Memory, None);
+
+    // 1. 校验双作用域列表与 1/2/3 筛选快捷键
+    assert_eq!(app.knowledge_manager.as_ref().unwrap().memories.len(), 2);
+    app.handle_key(key(KeyCode::Char('2')));
+    {
+        let mgr = app.knowledge_manager.as_ref().unwrap();
+        assert_eq!(mgr.memory_scope_filter, MemoryScopeFilter::Project);
+        assert_eq!(mgr.visible_count(), 1);
+        assert_eq!(mgr.selected_memory().unwrap().summary.name, "repo-build");
+    }
+    app.handle_key(key(KeyCode::Char('3')));
+    {
+        let mgr = app.knowledge_manager.as_ref().unwrap();
+        assert_eq!(mgr.memory_scope_filter, MemoryScopeFilter::Global);
+        assert_eq!(mgr.visible_count(), 1);
+        assert_eq!(mgr.selected_memory().unwrap().summary.name, "global-style");
+    }
+    app.handle_key(key(KeyCode::Char('1')));
+
+    // 2. 编辑 `repo-build` 并按 Ctrl+T 切换作用域为 Global，保存后旧项目文件已迁移删除
+    app.knowledge_manager
+        .as_mut()
+        .unwrap()
+        .focus_memory_by_key("project:repo-build");
+    app.handle_key(key(KeyCode::Char('e')));
+    app.handle_key(ctrl_key('t'));
+    app.handle_key(ctrl_key('s'));
+    assert!(read_scoped_memory(&mem_dir, Some(&cwd_s), "repo-build", Some(MemoryScope::Project)).is_err());
+    assert!(read_scoped_memory(&mem_dir, Some(&cwd_s), "repo-build", Some(MemoryScope::Global)).is_ok());
+
+    // 3. 按 `a` 翻转压缩后自动记忆提炼开关并验证持久化至 models.json
+    assert!(
+        app.knowledge_manager
+            .as_ref()
+            .unwrap()
+            .memory_distill
+            .auto_distill_on_compaction
+    );
+    app.handle_key(key(KeyCode::Char('a')));
+    assert!(
+        !app.knowledge_manager
+            .as_ref()
+            .unwrap()
+            .memory_distill
+            .auto_distill_on_compaction
+    );
+    assert!(!load_memory_distill_config(Some(&models_path)).auto_distill_on_compaction);
+
+    // 4. 英文界面渲染宽屏 Memory 标签页，确认无中文泄露且显示 Project/Global/Auto-Distill
+    app.tool_labels = crate::i18n::UiLang::Semantic;
+    let mut term = Terminal::new(TestBackend::new(130, 26)).unwrap();
+    term.draw(|f| app.render(f)).unwrap();
+    let frame = screen_text(&term);
+    assert!(frame.contains("[Project]") && frame.contains("[Global]"));
+    assert!(frame.contains("Auto-Distill:Off"));
+
+    let _ = std::fs::remove_dir_all(&root);
 }

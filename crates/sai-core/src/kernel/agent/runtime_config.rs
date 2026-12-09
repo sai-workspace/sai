@@ -10,6 +10,7 @@ use crate::kernel::BuiltinLaunchConfig;
 use crate::kernel::config::ModelRegistry;
 use crate::kernel::config_store::parse_models_file_strict;
 use crate::kernel::jev::JevConfig;
+use crate::kernel::session::memory_distill_config::MemoryDistillConfig;
 use crate::kernel::session::title_config::SessionTitleConfig;
 use crate::kernel::tools::exposure::ToolPolicyConfig;
 use crate::kernel::tools::skill_policy::SkillPolicyConfig;
@@ -26,6 +27,7 @@ pub struct RuntimeConfigState {
     pub tool_policy: ToolPolicyConfig,
     pub skill_policy: SkillPolicyConfig,
     pub session_title: SessionTitleConfig,
+    pub memory_distill: MemoryDistillConfig,
     pub web_config: WebConfig,
 }
 
@@ -76,6 +78,11 @@ impl RuntimeConfigState {
             .clone()
             .map(|c| c.normalized())
             .unwrap_or_else(|| registry.session_title().clone());
+        let memory_distill = launch
+            .memory_distill
+            .clone()
+            .map(|c| c.normalized())
+            .unwrap_or_else(|| registry.memory_distill().clone());
         let web_config = launch
             .web
             .clone()
@@ -88,6 +95,7 @@ impl RuntimeConfigState {
             tool_policy,
             skill_policy,
             session_title,
+            memory_distill,
             web_config,
         }
     }
@@ -191,6 +199,27 @@ impl SharedRuntimeConfig {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .session_title
             .clone()
+    }
+
+    /// 获取当前生效的 `MemoryDistillConfig` 快照。
+    pub fn memory_distill(&self) -> MemoryDistillConfig {
+        self.state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .memory_distill
+            .clone()
+    }
+
+    /// 运行期原地更新内存中的 `MemoryDistillConfig`（供 `/memory distill` 实时生效）。
+    ///
+    /// 参数:
+    /// - `cfg`: 最新规范化后的记忆提炼配置
+    pub fn set_memory_distill(&self, cfg: MemoryDistillConfig) {
+        let mut guard = self
+            .state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.memory_distill = cfg.normalized();
     }
 
     /// 获取当前生效的多供应商网络搜索与抓取配置 `WebConfig` 快照。
@@ -318,6 +347,12 @@ impl SharedRuntimeConfig {
             .clone()
             .map(|c| c.normalized())
             .unwrap_or_else(|| new_registry.session_title().clone());
+        let new_memory_distill = self
+            .launch
+            .memory_distill
+            .clone()
+            .map(|c| c.normalized())
+            .unwrap_or_else(|| new_registry.memory_distill().clone());
         let new_web_config = self
             .launch
             .web
@@ -351,6 +386,7 @@ impl SharedRuntimeConfig {
             tool_policy: new_tool_policy,
             skill_policy: new_skill_policy,
             session_title: new_session_title,
+            memory_distill: new_memory_distill,
             web_config: new_web_config,
         };
 

@@ -24,6 +24,9 @@ use super::codemode_config_panel::{
 };
 use super::jev_config_panel::{draw_jev_field_editor_pane, render_jev_list_row};
 use super::knowledge_manager_detail::{draw_memory_editor_pane, draw_preview_pane};
+use super::memory_manager_bar::{
+    memory_header_stats, push_memory_controls_chips, render_memory_list_row,
+};
 use super::overlay_hits::{KnowledgeManagerAction, KnowledgeManagerHits};
 use super::pulse_line::draw_scrollbar_styled;
 
@@ -267,15 +270,7 @@ fn draw_header_row(
                 format!("索引 {} · 仅名 {} · Jev {} · 隐藏 {}", c.index, c.name_only, c.jev_route, c.hidden)
             }
         }
-        KnowledgeTab::Memory => {
-            let dir_s = mgr.memories_dir.display().to_string();
-            let short = clip_tail(&dir_s, 38);
-            if is_en(lang) {
-                format!("{} items · {short}", mgr.memories.len())
-            } else {
-                format!("共 {} 条 · {short}", mgr.memories.len())
-            }
-        }
+        KnowledgeTab::Memory => memory_header_stats(mgr, lang),
         KnowledgeTab::Jev => {
             let info = mgr.jev.config.connection_info();
             let on = t(lang, "开", "On");
@@ -370,21 +365,7 @@ fn draw_controls_row(
             }
         }
         KnowledgeTab::Memory => {
-            for (label, act) in [
-                (t(lang, "[+新建 n]", "[+New n]"), KnowledgeManagerAction::NewMemory),
-                (t(lang, "[编辑 e]", "[Edit e]"), KnowledgeManagerAction::EditMemory),
-                (t(lang, "[删除 d]", "[Delete d]"), KnowledgeManagerAction::RequestDeleteMemory),
-                (t(lang, "[复制路径 y]", "[Copy Path y]"), KnowledgeManagerAction::CopyPath),
-            ] {
-                let w = UnicodeWidthStr::width(label) as u16;
-                if cur_x.saturating_add(w + 16) > area.right() {
-                    break;
-                }
-                actions.push((Rect::new(cur_x, area.y, w, 1), act));
-                spans.push(Span::styled(label, chip_style(false, hover, act)));
-                spans.push(Span::raw(" "));
-                cur_x = cur_x.saturating_add(w + 1);
-            }
+            push_memory_controls_chips(area, mgr, hover, &mut spans, &mut cur_x, actions, lang);
         }
         KnowledgeTab::Jev | KnowledgeTab::CodeMode => {
             let is_cm = mgr.tab == KnowledgeTab::CodeMode;
@@ -506,29 +487,7 @@ fn draw_list_pane(
                 let row_y = area.y.saturating_add((vis_idx - scroll) as u16);
                 hits.list_items
                     .push((Rect::new(area.x, row_y, area.width, 1), vis_idx));
-                let marker = if selected { "› " } else { "  " };
-                let name_style = if selected {
-                    theme::accent_bold()
-                } else {
-                    theme::text()
-                };
-                let date_s = item
-                    .summary
-                    .updated_at
-                    .split_whitespace()
-                    .next()
-                    .unwrap_or("");
-                let date_w = UnicodeWidthStr::width(date_s) as u16;
-                let avail_name = usize::from(text_w.saturating_sub(date_w + 4));
-                let title = clip_head(&item.summary.name, avail_name.max(8));
-                let title_w = UnicodeWidthStr::width(title.as_str()) as u16;
-                let pad = text_w.saturating_sub(2 + title_w + date_w);
-                rows.push(Line::from(vec![
-                    Span::styled(marker, name_style),
-                    Span::styled(title, name_style),
-                    Span::raw(" ".repeat(usize::from(pad))),
-                    Span::styled(date_s.to_string(), theme::dim()),
-                ]));
+                rows.push(render_memory_list_row(item, selected, text_w, lang));
             }
         }
         KnowledgeTab::Jev => {
@@ -624,11 +583,16 @@ fn draw_footer_row(
 ) {
     use crate::i18n::{is_en, t};
     // 1. 内联删除二次确认条具有最高优先级
-    if let Some(target) = &mgr.confirm_delete {
-        let prefix = if is_en(lang) {
-            format!(" Delete memory `{target}`? ")
+    if let Some((scope, target)) = &mgr.confirm_delete {
+        let scope_lbl = if is_en(lang) {
+            scope.label_en()
         } else {
-            format!(" 确认删除记忆 `{target}` ？ ")
+            scope.label_zh()
+        };
+        let prefix = if is_en(lang) {
+            format!(" Delete [{scope_lbl}] memory `{target}`? ")
+        } else {
+            format!(" 确认删除[{scope_lbl}]记忆 `{target}` ？ ")
         };
         let mut cur_x = area.x;
         let mut spans = vec![Span::styled(
@@ -665,7 +629,11 @@ fn draw_footer_row(
 
     // 3. 常规快捷键提示
     let hint = if mgr.editor.is_some() {
-        t(lang, " Tab 切字段 · Ctrl+S 保存记忆 · Esc 取消返回 ", " Tab Field · Ctrl+S Save · Esc Cancel ")
+        t(
+            lang,
+            " Tab 切字段 · Ctrl+T 切项目/全局 · Ctrl+S 保存记忆 · Esc 取消返回 ",
+            " Tab Field · Ctrl+T Scope · Ctrl+S Save · Esc Cancel ",
+        )
     } else if mgr.jev.editor.is_some() || mgr.codemode.editor.is_some() {
         t(lang, " Enter/Ctrl+S 校验并保存 · Esc 取消返回 ", " Enter/Ctrl+S Save · Esc Cancel ")
     } else {
@@ -677,8 +645,8 @@ fn draw_footer_row(
             ),
             KnowledgeTab::Memory => t(
                 lang,
-                " ↑↓ 选择 · n 新建 · e 编辑 · d 删除 · / 检索 · y 复制路径 · j/k 滚预览 · Tab 切标签 · q/Esc 返回 ",
-                " ↑↓ Select · n New · e Edit · d Delete · / Search · y Copy Path · j/k Scroll · Tab Tabs · q/Esc Back ",
+                " ↑↓ 选择 · 1/2/3 切作用域 · n 新建 · e 编辑 · d 删除 · a 自动提炼 · / 检索 · y 复制路径 · Tab 切标签 · q/Esc 返回 ",
+                " ↑↓ Select · 1/2/3 Scope · n New · e Edit · d Delete · a Distill · / Search · y Copy Path · Tab Tabs · q/Esc Back ",
             ),
             KnowledgeTab::Jev | KnowledgeTab::CodeMode => t(
                 lang,

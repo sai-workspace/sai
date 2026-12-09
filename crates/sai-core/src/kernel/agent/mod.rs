@@ -6,6 +6,7 @@ pub mod hooks;
 pub mod jev_bridge;
 pub(crate) mod jev_events;
 pub mod loop_runner;
+pub mod memory_distill_driver;
 pub mod prompt;
 mod runtime_bridge;
 pub mod runtime_config;

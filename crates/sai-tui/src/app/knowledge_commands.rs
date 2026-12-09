@@ -7,12 +7,18 @@ use std::path::PathBuf;
 use crate::acp::AcpCommand;
 use crate::clipboard;
 use crate::kernel::adapter_knowledge_cmds::{
-    render_memory_list_markdown, render_memory_search_markdown, render_skill_detail_markdown,
-    render_skills_summary_markdown,
+    render_scoped_memory_list_markdown, render_scoped_memory_search_markdown,
+    render_skill_detail_markdown, render_skills_summary_markdown,
 };
-use crate::kernel::config_store::{read_models_file, save_jev_config, save_skill_policy};
+use crate::kernel::config_store::{
+    load_memory_distill_config, read_models_file, save_jev_config, save_memory_distill_config,
+    save_skill_policy,
+};
 use crate::kernel::tools::memory::{
-    delete_memory_by_name, read_memory_by_name, write_memory_by_name,
+    delete_scoped_memory, read_scoped_memory, write_scoped_memory,
+};
+use crate::kernel::tools::memory_scope::{
+    MemoryScope, resolve_project_memory_dir, split_scoped_name,
 };
 use crate::kernel::tools::skill_policy::{SkillExposure, SkillPolicyConfig};
 
@@ -102,6 +108,20 @@ impl App {
             client.send(AcpCommand::SetConfigOption {
                 session_id: sid,
                 config_id: "__reload_jev__".into(),
+                value: String::new(),
+            });
+        }
+    }
+
+    /// 通知内置内核热重载 `models.json -> memory` 中的压缩后记忆提炼开关与模型配置。
+    pub(super) fn notify_kernel_memory_reloaded(&mut self) {
+        if self.active_backend_is_builtin()
+            && let (Some(client), Some(sid)) =
+                (self.active_client(), self.transcript.session_id.clone())
+        {
+            client.send(AcpCommand::SetConfigOption {
+                session_id: sid,
+                config_id: "__reload_memory__".into(),
                 value: String::new(),
             });
         }
@@ -425,11 +445,27 @@ impl App {
 
     fn execute_memory_subcommand_locally(&mut self, arg: &str) {
         let dir = self.effective_memories_dir();
+        let cwd_opt = (!self.cwd.trim().is_empty()).then_some(self.cwd.as_str());
+        let models_path = self.effective_models_path();
         let (sub, rest) = split_first_word(arg);
         let empty = BTreeSet::new();
 
-        if sub.eq_ignore_ascii_case("list") || sub.eq_ignore_ascii_case("ls") {
-            let md = render_memory_list_markdown(&dir, &empty);
+        if sub.eq_ignore_ascii_case("list")
+            || sub.eq_ignore_ascii_case("ls")
+            || MemoryScope::parse(sub).is_some()
+        {
+            let filter = MemoryScope::parse(sub).or_else(|| {
+                let (tok, _) = split_first_word(rest);
+                MemoryScope::parse(tok.trim_start_matches('-'))
+            });
+            let distill_cfg = load_memory_distill_config(models_path.as_deref());
+            let md = render_scoped_memory_list_markdown(
+                &dir,
+                cwd_opt,
+                filter,
+                &empty,
+                Some(&distill_cfg),
+            );
             self.transcript.push_notice(md, false);
             self.toast("已输出跨会话记忆列表", false);
             return;
@@ -438,33 +474,102 @@ impl App {
             let _ = std::fs::create_dir_all(&dir);
             let display = dir.display().to_string();
             clipboard::copy_text(&display);
-            self.transcript
-                .push_notice(format!("跨会话记忆目录：`{display}`"), false);
+            let mut notice = format!("- 全局记忆目录：`{display}`");
+            if let Some((id, pdir)) = cwd_opt.and_then(|c| resolve_project_memory_dir(&dir, c)) {
+                notice.push_str(&format!(
+                    "\n- 项目记忆目录（{}）：`{}`",
+                    id.label,
+                    pdir.display()
+                ));
+            }
+            self.transcript.push_notice(notice, false);
             self.toast(format!("记忆目录（已复制）：{display}"), false);
+            return;
+        }
+        if sub.eq_ignore_ascii_case("distill") {
+            let (act, val) = split_first_word(rest);
+            let mut cfg = load_memory_distill_config(models_path.as_deref());
+            if rest.trim().is_empty() || act.eq_ignore_ascii_case("status") {
+                let st = if cfg.auto_distill_on_compaction {
+                    "开启"
+                } else {
+                    "关闭"
+                };
+                let mdl = cfg
+                    .model
+                    .as_deref()
+                    .unwrap_or("跟随标题模型 / 当前会话模型");
+                let msg = format!("压缩后自动记忆提炼：`{st}`（模型：`{mdl}`）");
+                self.transcript.push_notice(msg.clone(), false);
+                self.toast(msg, false);
+                return;
+            }
+            let summary = if matches!(act.to_ascii_lowercase().as_str(), "on" | "true" | "1" | "开")
+            {
+                cfg.auto_distill_on_compaction = true;
+                "已开启压缩后自动记忆提炼".to_string()
+            } else if matches!(
+                act.to_ascii_lowercase().as_str(),
+                "off" | "false" | "0" | "关"
+            ) {
+                cfg.auto_distill_on_compaction = false;
+                "已关闭压缩后自动记忆提炼".to_string()
+            } else if act.eq_ignore_ascii_case("model") && !val.trim().is_empty() {
+                let v = val.trim();
+                if matches!(
+                    v.to_ascii_lowercase().as_str(),
+                    "default" | "auto" | "clear" | "none" | "reset"
+                ) {
+                    cfg.model = None;
+                    "已重置记忆提炼模型为跟随标题/当前模型".to_string()
+                } else {
+                    cfg.model = Some(v.to_string());
+                    format!("已将记忆提炼模型设为 `{v}`")
+                }
+            } else {
+                self.toast("用法: /memory distill [on|off|model <键|default>|status]", true);
+                return;
+            };
+            if let Some(p) = models_path.as_deref() {
+                match save_memory_distill_config(p, &cfg) {
+                    Ok(_) => {
+                        self.notify_kernel_memory_reloaded();
+                        self.transcript.push_notice(summary.clone(), false);
+                        self.toast(summary, false);
+                    }
+                    Err(err) => self.toast(format!("保存记忆提炼配置失败: {err}"), true),
+                }
+            } else {
+                self.toast("无法解析 models.json 路径", true);
+            }
             return;
         }
         if sub.eq_ignore_ascii_case("show")
             || sub.eq_ignore_ascii_case("read")
             || sub.eq_ignore_ascii_case("cat")
         {
-            match read_memory_by_name(&dir, rest) {
-                Ok(body) => {
-                    self.transcript
-                        .push_notice(format!("### Memory: `{}`\n\n{body}", rest.trim()), false);
-                    self.toast(format!("已读取记忆 `{}`", rest.trim()), false);
+            let (scope_opt, name_rest) = parse_local_scope_flag(rest);
+            match read_scoped_memory(&dir, cwd_opt, name_rest, scope_opt) {
+                Ok((scope, key, body)) => {
+                    self.transcript.push_notice(
+                        format!("### Memory [{}]: `{key}`\n\n{body}", scope.label_zh()),
+                        false,
+                    );
+                    self.toast(format!("已读取{}记忆 `{key}`", scope.label_zh()), false);
                 }
                 Err(err) => self.toast(err, true),
             }
             return;
         }
         if sub.eq_ignore_ascii_case("search") || sub.eq_ignore_ascii_case("find") {
-            if rest.trim().is_empty() {
-                self.toast("用法: /memory search <关键词>", true);
+            let (scope_opt, query_rest) = parse_local_scope_flag(rest);
+            if query_rest.trim().is_empty() {
+                self.toast("用法: /memory search [project|global] <关键词>", true);
                 return;
             }
-            let md = render_memory_search_markdown(&dir, rest.trim());
+            let md = render_scoped_memory_search_markdown(&dir, cwd_opt, scope_opt, query_rest.trim());
             self.transcript.push_notice(md, false);
-            self.toast(format!("已检索记忆：`{}`", rest.trim()), false);
+            self.toast(format!("已检索记忆：`{}`", query_rest.trim()), false);
             return;
         }
         if sub.eq_ignore_ascii_case("add")
@@ -473,15 +578,28 @@ impl App {
             || sub.eq_ignore_ascii_case("append")
         {
             let append = sub.eq_ignore_ascii_case("append");
-            let (name, content) = split_first_word(rest);
-            if name.is_empty() || content.is_empty() {
-                self.toast("用法: /memory add|append <名称> <内容>", true);
+            let (flag_scope, after_flag) = parse_local_scope_flag(rest);
+            let (raw_name, content) = split_first_word(after_flag);
+            if raw_name.is_empty() || content.is_empty() {
+                self.toast("用法: /memory add|append [--project|--global] <名称> <内容>", true);
                 return;
             }
-            match write_memory_by_name(&dir, name, content, append) {
-                Ok((key, path)) => {
+            let (prefix_scope, pure_name) = split_scoped_name(raw_name);
+            let target_scope = flag_scope.or(prefix_scope).unwrap_or_else(|| {
+                if cwd_opt.is_some() {
+                    MemoryScope::Project
+                } else {
+                    MemoryScope::Global
+                }
+            });
+            match write_scoped_memory(&dir, cwd_opt, target_scope, pure_name, content, append) {
+                Ok((scope, key, path)) => {
                     let verb = if append { "追加" } else { "保存" };
-                    let msg = format!("已{verb}跨会话记忆 `{key}`（`{}`）", path.display());
+                    let msg = format!(
+                        "已{verb}{}记忆 `{key}`（`{}`）",
+                        scope.label_zh(),
+                        path.display()
+                    );
                     self.transcript.push_notice(msg.clone(), false);
                     self.toast(msg, false);
                 }
@@ -493,9 +611,10 @@ impl App {
             || sub.eq_ignore_ascii_case("del")
             || sub.eq_ignore_ascii_case("rm")
         {
-            match delete_memory_by_name(&dir, rest) {
-                Ok(key) => {
-                    let msg = format!("已删除跨会话记忆 `{key}`");
+            let (scope_opt, name_rest) = parse_local_scope_flag(rest);
+            match delete_scoped_memory(&dir, cwd_opt, scope_opt, name_rest) {
+                Ok((scope, key)) => {
+                    let msg = format!("已删除{}记忆 `{key}`", scope.label_zh());
                     self.transcript.push_notice(msg.clone(), false);
                     self.toast(msg, false);
                 }
@@ -505,10 +624,28 @@ impl App {
         }
 
         self.toast(
-            "用法: /memory [ui|list|show <名>|search <词>|add <名> <正文>|append <名> <正文>|delete <名>|dir]",
+            "用法: /memory [ui|list [project|global]|show [project:|global:]<名>|search <词>|add|append [--project|--global] <名> <正文>|delete <名>|distill [on|off|status]|dir]",
             true,
         );
     }
+}
+
+fn parse_local_scope_flag(input: &str) -> (Option<MemoryScope>, &str) {
+    let (first, rest) = split_first_word(input);
+    if first.is_empty() {
+        return (None, input);
+    }
+    if let Some(stripped) = first.strip_prefix("--").or_else(|| first.strip_prefix('-'))
+        && let Some(scope) = MemoryScope::parse(stripped)
+    {
+        return (Some(scope), rest);
+    }
+    if !rest.is_empty()
+        && let Some(scope) = MemoryScope::parse(first)
+    {
+        return (Some(scope), rest);
+    }
+    (None, input)
 }
 
 fn split_first_word(input: &str) -> (&str, &str) {

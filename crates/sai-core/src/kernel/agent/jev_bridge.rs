@@ -19,8 +19,9 @@ use crate::kernel::session::{SessionEntry, SessionEntryKind, SessionTree, genera
 use crate::kernel::tools::bm25::{Bm25Doc, score_bm25_docs};
 use crate::kernel::tools::exposure::{SessionToolVisibility, ToolMode};
 use crate::kernel::tools::memory::{
-    list_memory_summaries, read_memory_by_name, search_memories_bm25,
+    list_scoped_memory_summaries, read_scoped_memory, search_scoped_memories_bm25,
 };
+use crate::kernel::tools::memory_scope::{MemoryScope, split_scoped_name};
 use crate::kernel::tools::router::ToolRouter;
 use crate::kernel::tools::skill_policy::SkillPolicyConfig;
 use crate::kernel::tools::skills::read_skill_document_with_policy;
@@ -375,12 +376,15 @@ pub async fn execute_request_capability(
             }
         }
         for mem_name in &selection.memories {
-            if let Ok(doc) = read_memory_by_name(&runtime.memories_dir, mem_name) {
+            if let Ok((scope, key, doc)) =
+                read_candidate_memory(&runtime.memories_dir, &cwd, mem_name)
+            {
                 if guard.tool_visibility.mark_memory_announced(mem_name.clone()) {
                     changed = true;
                 }
                 memories_json.push(json!({
-                    "name": mem_name,
+                    "scope": scope.as_str(),
+                    "name": key,
                     "content": doc,
                 }));
             }
@@ -497,12 +501,10 @@ fn collect_unexposed_candidates(
         };
         all.push(Candidate::new(CandidateKind::Skill, skill.name, &desc));
     }
-    for mem in list_memory_summaries(memories_dir) {
-        all.push(Candidate::new(
-            CandidateKind::Memory,
-            mem.name,
-            &mem.summary,
-        ));
+    for mem in list_scoped_memory_summaries(memories_dir, Some(cwd), None) {
+        let cand_name = memory_candidate_key(mem.scope, &mem.name);
+        let desc = format!("[{}] {}", mem.scope.as_str(), mem.summary);
+        all.push(Candidate::new(CandidateKind::Memory, cand_name, &desc));
     }
     pending_candidates(all, |cand| match cand.kind {
         CandidateKind::Tool => visibility.is_tool_loaded(&cand.name),
@@ -580,11 +582,12 @@ fn render_preselect_block(
         if visibility.announced_memories.contains(name) {
             continue;
         }
-        if let Ok(doc) = read_memory_by_name(memories_dir, name) {
+        if let Ok((scope, key, doc)) = read_candidate_memory(memories_dir, cwd, name) {
             visibility.mark_memory_announced(name.clone());
             let excerpt: String = doc.chars().take(800).collect();
             memories_json.push(json!({
-                "name": name,
+                "scope": scope.as_str(),
+                "name": key,
                 "excerpt": excerpt,
             }));
         }
@@ -644,15 +647,37 @@ fn bm25_fallback_selection(
         .into_iter()
         .map(|(i, _)| skills_all[i].name.clone())
         .collect();
-    let memories = search_memories_bm25(memories_dir, query, 2)
+    let memories = search_scoped_memories_bm25(memories_dir, Some(cwd), None, query, 2)
         .into_iter()
-        .map(|(m, _, _)| m.name)
+        .map(|(m, _, _)| memory_candidate_key(m.scope, &m.name))
         .collect();
     Selection {
         tools,
         skills,
         memories,
     }
+}
+
+/// 生成 Jev 记忆候选键：项目记忆带 `project:` 前缀隔离，全局记忆保持裸名以向后兼容。
+fn memory_candidate_key(scope: MemoryScope, name: &str) -> String {
+    match scope {
+        MemoryScope::Project => scope.scoped_key(name),
+        MemoryScope::Global => name.to_string(),
+    }
+}
+
+/// 按候选键精准读取对应作用域记忆（未带前缀时优先读全局并兼容回退项目记忆）。
+fn read_candidate_memory(
+    memories_dir: &std::path::Path,
+    cwd: &str,
+    cand_key: &str,
+) -> Result<(MemoryScope, String, String), String> {
+    let (prefix_scope, pure) = split_scoped_name(cand_key);
+    if let Some(scope) = prefix_scope {
+        return read_scoped_memory(memories_dir, Some(cwd), pure, Some(scope));
+    }
+    read_scoped_memory(memories_dir, Some(cwd), pure, Some(MemoryScope::Global))
+        .or_else(|_| read_scoped_memory(memories_dir, Some(cwd), pure, None))
 }
 
 fn call_instruction_for_mode(mode: ToolMode) -> &'static str {

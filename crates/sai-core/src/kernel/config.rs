@@ -12,6 +12,7 @@ use super::config_catalog::{builtin_catalog, default_base_url_for};
 use super::config_store::{ProviderFileEntry, read_models_file};
 use super::context_budget::{CONTEXT_PRESETS, effective_context_tokens, format_context_tokens};
 use super::jev::JevConfig;
+use super::session::memory_distill_config::MemoryDistillConfig;
 use super::session::title_config::SessionTitleConfig;
 use super::tools::exposure::ToolPolicyConfig;
 use super::tools::skill_policy::SkillPolicyConfig;
@@ -29,6 +30,7 @@ pub struct ModelRegistry {
     tool_policy: ToolPolicyConfig,
     skill_policy: SkillPolicyConfig,
     session_title: SessionTitleConfig,
+    memory_distill: MemoryDistillConfig,
     web_config: WebConfig,
 }
 
@@ -50,6 +52,7 @@ impl ModelRegistry {
         let mut file_tool_policy = ToolPolicyConfig::default();
         let mut file_skill_policy = SkillPolicyConfig::default();
         let mut file_session_title = SessionTitleConfig::default();
+        let mut file_memory_distill = MemoryDistillConfig::default();
         let mut file_web_config = WebConfig::default();
 
         // 1. 叠加读取用户 `models.json`，支持新增供应商、覆写默认地址/凭据与可选单文件指令路径
@@ -88,6 +91,9 @@ impl ModelRegistry {
             }
             if let Some(title_cfg) = parsed.title {
                 file_session_title = title_cfg.normalized();
+            }
+            if let Some(mem_cfg) = parsed.memory {
+                file_memory_distill = mem_cfg.normalized();
             }
             if let Some(web_cfg) = parsed.web {
                 file_web_config = web_cfg;
@@ -140,6 +146,7 @@ impl ModelRegistry {
             tool_policy: file_tool_policy,
             skill_policy: file_skill_policy,
             session_title: file_session_title,
+            memory_distill: file_memory_distill,
             web_config: file_web_config,
         }
     }
@@ -172,6 +179,11 @@ impl ModelRegistry {
     /// 返回从 `models.json` 读取的会话自动命名与标题模型配置。
     pub fn session_title(&self) -> &SessionTitleConfig {
         &self.session_title
+    }
+
+    /// 返回从 `models.json` 读取的压缩后跨会话记忆提炼配置。
+    pub fn memory_distill(&self) -> &MemoryDistillConfig {
+        &self.memory_distill
     }
 
     /// 返回从 `models.json` 读取的多供应商网络搜索与抓取配置。

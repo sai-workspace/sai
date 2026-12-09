@@ -19,6 +19,7 @@ mod input_box;
 mod jev_config_panel;
 pub mod knowledge_manager;
 mod knowledge_manager_detail;
+mod memory_manager_bar;
 mod modals;
 mod model_config_modal;
 pub mod motion;

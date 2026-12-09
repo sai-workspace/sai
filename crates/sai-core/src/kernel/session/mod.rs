@@ -5,6 +5,8 @@ pub mod audit;
 pub mod compaction;
 pub mod compaction_prompt;
 pub mod jsonl_store;
+pub mod memory_distill;
+pub mod memory_distill_config;
 pub mod microcompact;
 pub mod render;
 pub mod snip;

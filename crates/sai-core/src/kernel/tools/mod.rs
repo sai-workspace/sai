@@ -15,6 +15,8 @@ pub mod image_norm;
 pub mod interactive;
 pub mod manage_task;
 pub mod memory;
+pub mod memory_scope;
+pub mod memory_store;
 pub mod path_guard;
 pub mod read;
 pub mod reload_config;

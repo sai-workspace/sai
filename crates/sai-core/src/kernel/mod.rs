@@ -51,6 +51,8 @@ mod tests_jev_audit;
 #[cfg(test)]
 mod tests_jev_helpers;
 #[cfg(test)]
+mod tests_memory_distill;
+#[cfg(test)]
 mod tests_parallel_tools;
 #[cfg(test)]
 mod tests_prefix_cache;
@@ -133,6 +135,8 @@ pub struct BuiltinLaunchConfig {
     pub skill_policy: Option<tools::skill_policy::SkillPolicyConfig>,
     /// 可选会话自动命名与标题模型配置覆盖
     pub session_title: Option<session::title_config::SessionTitleConfig>,
+    /// 可选压缩后跨会话记忆提炼配置覆盖
+    pub memory_distill: Option<session::memory_distill_config::MemoryDistillConfig>,
     /// 可选多供应商网络搜索与抓取配置覆盖
     pub web: Option<tools::web::WebConfig>,
     /// 可选自定义网络搜索/抓取运行时覆盖（用于宿主插件注入自定义搜索供应商或测试 Mock）
@@ -162,6 +166,7 @@ impl std::fmt::Debug for BuiltinLaunchConfig {
             .field("tool_policy", &self.tool_policy)
             .field("skill_policy", &self.skill_policy)
             .field("session_title", &self.session_title)
+            .field("memory_distill", &self.memory_distill)
             .field("web", &self.web)
             .field("web_runtime", &self.web_runtime.is_some())
             .field("memories_dir", &self.memories_dir)
@@ -238,6 +243,18 @@ impl BuiltinBackend {
                 .is_some();
             if !explicit_file_title {
                 launch.session_title = Some(session::title_config::SessionTitleConfig::disabled());
+            }
+        }
+        if launch.memory_distill.is_none() {
+            let explicit_file_mem = launch
+                .models_path
+                .as_deref()
+                .and_then(config_store::read_models_file)
+                .and_then(|doc| doc.memory)
+                .is_some();
+            if !explicit_file_mem {
+                launch.memory_distill =
+                    Some(session::memory_distill_config::MemoryDistillConfig::disabled());
             }
         }
         Self::spawn_inner(cwd, extra_env, launch, llm, jev_evaluator, event_tx)

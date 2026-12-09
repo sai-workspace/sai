@@ -14,6 +14,7 @@ use super::ai::{CacheRetention, ModelCost, ThinkingLevel, WireApi};
 use super::context_budget::deserialize_optional_context_tokens;
 use super::discovery::DiscoveredModel;
 use super::jev::JevConfig;
+use super::session::memory_distill_config::MemoryDistillConfig;
 use super::session::title_config::SessionTitleConfig;
 use super::tools::exposure::ToolPolicyConfig;
 use super::tools::skill_policy::SkillPolicyConfig;
@@ -54,6 +55,9 @@ pub struct ModelsFile {
     /// 可选会话自动命名与独立标题模型配置（`autoEnabled` / `model`）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<SessionTitleConfig>,
+    /// 可选压缩后跨会话记忆提炼配置（`autoDistillOnCompaction` / `model`）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<MemoryDistillConfig>,
     /// 可选多供应商网络搜索与网页抓取配置（默认对接 DeepSeek Search & Fetch API）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web: Option<WebConfig>,
@@ -659,6 +663,52 @@ pub fn save_tool_policy(path: &Path, policy: &ToolPolicyConfig) -> Result<ToolPo
     let normalized = policy.normalized();
     let mut doc = read_models_file(path).unwrap_or_default();
     doc.tools = (normalized != ToolPolicyConfig::default()).then(|| normalized.clone());
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("无法创建配置目录 {}", parent.display()))?;
+    }
+    let json_text = serde_json::to_string_pretty(&doc)?;
+    std::fs::write(path, json_text)
+        .with_context(|| format!("写入配置文件失败 {}", path.display()))?;
+    Ok(normalized)
+}
+
+/// 【记忆提炼】【加载压缩后记忆提炼配置】从指定或默认 `models.json` 读取 `memory` 配置段。
+///
+/// 参数:
+/// - `path`: 可选显式 `models.json` 路径；为空时自动定位 `sai-agent/models.json`
+///
+/// 返回:
+/// - 规范化后的 [`MemoryDistillConfig`]；文件缺失或未配置时返回默认值（自动提炼默认开启）
+pub fn load_memory_distill_config(path: Option<&Path>) -> MemoryDistillConfig {
+    let resolved = path
+        .map(Path::to_path_buf)
+        .or_else(crate::paths::kernel_models_path);
+    let Some(file_path) = resolved else {
+        return MemoryDistillConfig::default();
+    };
+    read_models_file(&file_path)
+        .and_then(|doc| doc.memory)
+        .unwrap_or_default()
+        .normalized()
+}
+
+/// 【记忆提炼】【持久化压缩后记忆提炼配置】将 `MemoryDistillConfig` 增量写回 `models.json`，
+/// 完整保留既有供应商、模型、标题、工具、技能、Jev 与 ACP 配置；恢复全默认时自动清理 `memory` 键。
+///
+/// 参数:
+/// - `path`: `models.json` 目标路径
+/// - `cfg`: 待持久化的 [`MemoryDistillConfig`]
+///
+/// 返回:
+/// - 写盘成功返回规范化后的 [`MemoryDistillConfig`]
+pub fn save_memory_distill_config(
+    path: &Path,
+    cfg: &MemoryDistillConfig,
+) -> Result<MemoryDistillConfig> {
+    let normalized = cfg.normalized();
+    let mut doc = load_models_file_for_update(path);
+    doc.memory = (!normalized.is_default()).then(|| normalized.clone());
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("无法创建配置目录 {}", parent.display()))?;

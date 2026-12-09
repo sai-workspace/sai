@@ -17,6 +17,7 @@ use crate::kernel::goal::accounting::{
 use crate::kernel::jev::{HttpJevClient, JevConfig, JevEvaluator};
 use crate::kernel::session::compaction::{CompactionSettings, is_context_overflow_error};
 use crate::kernel::session::jsonl_store::JsonlSessionStore;
+use crate::kernel::session::memory_distill_config::MemoryDistillConfig;
 use crate::kernel::session::microcompact::is_image_request_error;
 use crate::kernel::session::title::build_fallback_title;
 use crate::kernel::session::title_config::SessionTitleConfig;
@@ -98,6 +99,11 @@ impl LoopRuntime {
     /// 获取当前最新生效的会话自动命名与标题模型配置。
     pub fn session_title_config(&self) -> SessionTitleConfig {
         self.config.session_title()
+    }
+
+    /// 获取当前最新生效的压缩后跨会话记忆提炼配置。
+    pub fn memory_distill_config(&self) -> MemoryDistillConfig {
+        self.config.memory_distill()
     }
 
     /// 解析当前可用的 Jev System One 评估器（优先使用显式注入实例，其次按最新配置自动构建 HTTP 客户端）。

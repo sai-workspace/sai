@@ -6,7 +6,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::app::FormSlot;
 use crate::app::acp_config_modal::AcpConfigFocus;
-use crate::app::knowledge_manager::{KnowledgeTab, SkillFilter};
+use crate::app::knowledge_manager::{KnowledgeTab, MemoryScopeFilter, SkillFilter};
 use crate::app::prompt_config_modal::PromptConfigAction;
 use crate::app::prompt_viewer::PromptViewerTab;
 use crate::app::tree_viewer::TreeFilterMode;
@@ -202,6 +202,12 @@ pub enum KnowledgeManagerAction {
     ResetSkillExposure,
     /// 循环切换内置/外部默认暴露档位
     CycleSourceDefault { builtin: bool },
+    /// 在 Memory 标签页切换双作用域筛选器（全部 / 项目 / 全局）
+    SetMemoryScopeFilter(MemoryScopeFilter),
+    /// 翻转压缩后自动记忆提炼开关并持久化至 `models.json`
+    ToggleMemoryAutoDistill,
+    /// 在 Memory 内联编辑表单中切换目标作用域（项目 / 全局）
+    ToggleMemoryEditorScope,
     /// 在 Memory 标签页打开新建表单
     NewMemory,
     /// 编辑当前选中记忆

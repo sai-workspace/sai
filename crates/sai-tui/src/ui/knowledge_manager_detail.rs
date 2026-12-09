@@ -13,6 +13,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::app::knowledge_manager::{
     KnowledgeManagerState, KnowledgeTab, MemoryEditorState, SkillRowItem,
 };
+use crate::kernel::tools::memory_scope::MemoryScope;
 use crate::kernel::tools::skill_policy::SkillExposure;
 use crate::term_image::{self, ImagePlacement};
 use crate::theme;
@@ -87,14 +88,34 @@ pub(super) fn draw_preview_pane(
         }
         KnowledgeTab::Memory => {
             if let Some(item) = mgr.selected_memory() {
+                let en = crate::i18n::is_en(lang);
+                let scope_tag = if en {
+                    format!("[{}] ", item.summary.scope.label_en())
+                } else {
+                    format!("[{}] ", item.summary.scope.label_zh())
+                };
+                let scope_style = match item.summary.scope {
+                    MemoryScope::Project => theme::accent_bold(),
+                    MemoryScope::Global => theme::good(),
+                };
+                let proj_suffix = item
+                    .summary
+                    .project_label
+                    .as_deref()
+                    .map(|p| format!(" ({p})"))
+                    .unwrap_or_default();
                 frame.render_widget(
                     Paragraph::new(Line::from(vec![
+                        Span::styled(scope_tag, scope_style),
                         Span::styled(
                             item.summary.name.clone(),
                             theme::text().add_modifier(Modifier::BOLD),
                         ),
                         Span::styled(
-                            format!("  {} · {} B", item.summary.updated_at, item.size_bytes),
+                            format!(
+                                "{proj_suffix}  {} · {} B",
+                                item.summary.updated_at, item.size_bytes
+                            ),
                             theme::dim(),
                         ),
                     ])),
@@ -341,30 +362,37 @@ pub(super) fn draw_memory_editor_pane(
         area.height.saturating_sub(4),
     );
 
-    // 1. 表单标题与保存/取消按钮
+    // 1. 表单标题、作用域切换芯片与保存/取消按钮
+    let en = crate::i18n::is_en(lang);
     let title_text = if ed.creating {
         t(lang, "新建跨会话记忆", "New Memory")
     } else {
         t(lang, "编辑跨会话记忆", "Edit Memory")
     };
+    let scope_chip = if en {
+        format!("[Scope:{} Ctrl+T]", ed.scope.label_en())
+    } else {
+        format!("[作用域:{} Ctrl+T]", ed.scope.label_zh())
+    };
     let mut header_spans = vec![Span::styled(title_text, theme::accent_bold())];
-    let btns = [
-        (t(lang, "[保存 Ctrl+S]", "[Save Ctrl+S]"), KnowledgeManagerAction::SaveMemory),
-        (t(lang, "[取消 Esc]", "[Cancel Esc]"), KnowledgeManagerAction::CancelEditor),
+    let btns: [(&str, KnowledgeManagerAction, bool); 3] = [
+        (scope_chip.as_str(), KnowledgeManagerAction::ToggleMemoryEditorScope, true),
+        (t(lang, "[保存 Ctrl+S]", "[Save Ctrl+S]"), KnowledgeManagerAction::SaveMemory, false),
+        (t(lang, "[取消 Esc]", "[Cancel Esc]"), KnowledgeManagerAction::CancelEditor, false),
     ];
     let btns_w: u16 = btns
         .iter()
-        .map(|(l, _)| UnicodeWidthStr::width(*l) as u16 + 1)
+        .map(|(l, _, _)| UnicodeWidthStr::width(*l) as u16 + 1)
         .sum();
     let title_w = UnicodeWidthStr::width(title_text) as u16;
     if title_row.width > title_w + btns_w + 1 {
         let gap = title_row.width.saturating_sub(title_w + btns_w);
         header_spans.push(Span::raw(" ".repeat(usize::from(gap))));
         let mut bx = title_row.right().saturating_sub(btns_w);
-        for (lbl, act) in btns {
+        for (lbl, act, active) in btns {
             let w = UnicodeWidthStr::width(lbl) as u16;
             actions.push((Rect::new(bx, title_row.y, w, 1), act));
-            header_spans.push(Span::styled(lbl, chip_style(false, hover, act)));
+            header_spans.push(Span::styled(lbl.to_string(), chip_style(active, hover, act)));
             header_spans.push(Span::raw(" "));
             bx = bx.saturating_add(w + 1);
         }

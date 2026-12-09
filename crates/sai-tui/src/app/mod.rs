@@ -31,6 +31,7 @@ mod knowledge_manager_input;
 #[cfg(test)]
 mod knowledge_manager_tests;
 mod local_commands;
+pub mod memory_manager_ops;
 mod mode_commands;
 pub mod model_config;
 mod mouse;

@@ -24,6 +24,7 @@ use crate::kernel::session::{SessionEntryKind, estimate_fixed_prefix_tokens};
 use super::BuiltinSession;
 use super::jev_bridge::persist_tool_visibility;
 use super::loop_runner::{LoopRuntime, persist_entry_best_effort};
+use super::memory_distill_driver::maybe_spawn_compaction_memory_distill;
 use super::runtime_context::capture_frozen_system_prompt_with_options;
 
 /// 根据模型缓存保留档位返回闲置 0-LLM 微压缩的安全触发阈值（确保仅在缓存已冷时折叠）。
@@ -393,40 +394,60 @@ pub async fn commit_compaction_output(
     output: CompactionOutput,
     fixed_prefix_tokens: u64,
 ) {
-    let mut guard = session.lock().await;
-    let is_full_compaction = !output.incremental;
-    let entry = guard.tree.append(SessionEntryKind::Compaction {
-        summary: output.summary,
-        first_kept_entry_id: output.first_kept_entry_id,
-        tokens_before: output.tokens_before,
-        read_files: output.read_files,
-        modified_files: output.modified_files,
-        incremental: output.incremental,
-        archived_from_id: output.archived_from_id,
-        archived_to_id: output.archived_to_id,
-        is_snip: output.is_snip,
-    });
-    persist_entry_best_effort(&runtime.store, guard.file_path.as_deref(), &entry);
-    // 首轮压缩落盘后自动注入上下文回查工具（history_search / history_read）
-    let router_changed = guard.sync_compaction_state(&runtime.tools);
-    if is_full_compaction {
-        guard.runtime_context.initialized = false;
-        guard.tool_visibility.reset_after_full_compaction();
-        persist_tool_visibility(&mut guard, runtime);
-    }
-    let effective_prefix = if router_changed {
-        current_fixed_prefix_tokens(&guard, runtime)
-    } else {
-        fixed_prefix_tokens
+    let distill_summary = output.summary.clone();
+    let distill_read_files = output.read_files.clone();
+    let distill_modified_files = output.modified_files.clone();
+    let distill_is_snip = output.is_snip;
+
+    let (cwd, model) = {
+        let mut guard = session.lock().await;
+        let is_full_compaction = !output.incremental;
+        let entry = guard.tree.append(SessionEntryKind::Compaction {
+            summary: output.summary,
+            first_kept_entry_id: output.first_kept_entry_id,
+            tokens_before: output.tokens_before,
+            read_files: output.read_files,
+            modified_files: output.modified_files,
+            incremental: output.incremental,
+            archived_from_id: output.archived_from_id,
+            archived_to_id: output.archived_to_id,
+            is_snip: output.is_snip,
+        });
+        persist_entry_best_effort(&runtime.store, guard.file_path.as_deref(), &entry);
+        // 首轮压缩落盘后自动注入上下文回查工具（history_search / history_read）
+        let router_changed = guard.sync_compaction_state(&runtime.tools);
+        if is_full_compaction {
+            guard.runtime_context.initialized = false;
+            guard.tool_visibility.reset_after_full_compaction();
+            persist_tool_visibility(&mut guard, runtime);
+        }
+        let effective_prefix = if router_changed {
+            current_fixed_prefix_tokens(&guard, runtime)
+        } else {
+            fixed_prefix_tokens
+        };
+        let new_est = guard
+            .tree
+            .estimate_context_tokens_with_overhead(effective_prefix);
+        let _ = runtime.event_tx.send(AcpEvent::Update {
+            session_id: session_id.to_string(),
+            update: SessionUpdate::Usage {
+                used: new_est,
+                size: guard.model.effective_context_window(),
+            },
+        });
+        (guard.cwd.clone(), guard.model.clone())
     };
-    let new_est = guard
-        .tree
-        .estimate_context_tokens_with_overhead(effective_prefix);
-    let _ = runtime.event_tx.send(AcpEvent::Update {
-        session_id: session_id.to_string(),
-        update: SessionUpdate::Usage {
-            used: new_est,
-            size: guard.model.effective_context_window(),
-        },
-    });
+
+    // 常规 L2 压缩落盘释放会话锁后，异步旁路提炼项目与全局记忆（L4 Snip 自动跳过）
+    maybe_spawn_compaction_memory_distill(
+        runtime.clone(),
+        session_id.to_string(),
+        cwd,
+        model,
+        distill_summary,
+        distill_read_files,
+        distill_modified_files,
+        distill_is_snip,
+    );
 }

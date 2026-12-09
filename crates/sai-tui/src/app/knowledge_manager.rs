@@ -9,15 +9,17 @@ use std::path::PathBuf;
 use crate::completion::{SkillEntry, discover_kernel_skills};
 use crate::input::InputEditor;
 use crate::kernel::config_store::{read_models_file, save_skill_policy};
+use crate::kernel::session::memory_distill_config::MemoryDistillConfig;
 use crate::kernel::tools::memory::{
-    MemoryEntrySummary, delete_memory_by_name, list_memory_summaries, read_memory_by_name,
-    search_memories_bm25, write_memory_by_name,
+    MemoryEntrySummary, list_scoped_memory_summaries, read_scoped_memory,
 };
+use crate::kernel::tools::memory_scope::MemoryScope;
 use crate::kernel::tools::skill_policy::{SkillExposure, SkillExposureCounts, SkillPolicyConfig};
 use crate::ui::prompt_viewer::{RenderedPromptDoc, render_markdown_document};
 
 use super::codemode_config_ui::{CodeModeConfigPanelState, CodeModeSettingField};
 use super::jev_config_ui::{JevConfigPanelState, JevSettingField};
+pub use super::memory_manager_ops::MemoryScopeFilter;
 
 /// 全屏离屏知识与能力管理视图顶部标签页。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -145,6 +147,10 @@ pub struct MemoryRowItem {
 pub struct MemoryEditorState {
     /// `true` 表示新建记忆，`false` 表示编辑已有记忆
     pub creating: bool,
+    /// 当前目标作用域（`Project` 项目级 / `Global` 全局级）
+    pub scope: MemoryScope,
+    /// 编辑已有记忆时记录原始作用域（变更作用域保存后自动清理旧文件）
+    pub original_scope: Option<MemoryScope>,
     /// 编辑已有记忆时记录原始名称（改名保存后自动移除旧文件）
     pub original_name: Option<String>,
     /// `false` 聚焦名称栏，`true` 聚焦 Markdown 正文栏
@@ -164,6 +170,10 @@ pub struct KnowledgeManagerState {
     pub skills: Vec<SkillRowItem>,
     pub memories: Vec<MemoryRowItem>,
     pub skill_filter: SkillFilter,
+    /// Memory 标签页双作用域筛选器（全部 / 项目 / 全局）
+    pub memory_scope_filter: MemoryScopeFilter,
+    /// 压缩后跨会话自动记忆提炼配置快照（持久化于 `models.json -> memory`）
+    pub memory_distill: MemoryDistillConfig,
     pub search_mode: bool,
     pub search_query: String,
     /// 当前筛选结果列表中的选中行下标
@@ -184,8 +194,8 @@ pub struct KnowledgeManagerState {
     pub jev: JevConfigPanelState,
     /// Code Mode 持久 JS 沙箱配置面板状态与字段内联编辑表单
     pub codemode: CodeModeConfigPanelState,
-    /// 待二次确认删除的记忆名（内联横条，禁止原生对话框）
-    pub confirm_delete: Option<String>,
+    /// 待二次确认删除的记忆（作用域 + 名称，内联横条，禁止原生对话框）
+    pub confirm_delete: Option<(MemoryScope, String)>,
     /// 右侧预览区渲染缓存（仅在选中项、列宽、主题、图形协议、语言或内容修订号变化时重算）
     pub cached_doc: RenderedPromptDoc,
     pub lang: crate::i18n::UiLang,
@@ -220,6 +230,8 @@ impl KnowledgeManagerState {
             skills: Vec::new(),
             memories: Vec::new(),
             skill_filter: SkillFilter::All,
+            memory_scope_filter: MemoryScopeFilter::All,
+            memory_distill: MemoryDistillConfig::default(),
             search_mode: false,
             search_query: String::new(),
             selected: 0,
@@ -249,8 +261,8 @@ impl KnowledgeManagerState {
     pub fn refresh(&mut self) {
         let prev_name = self.selected_item_name();
 
-        // 1. 读取 models.json 中的最新 skills 策略与 jev 路由开关
-        let (policy, jev_enabled) = self
+        // 1. 读取 models.json 中的最新 skills 策略、jev 路由开关与压缩记忆提炼配置
+        let (policy, jev_enabled, distill_cfg) = self
             .models_path
             .as_deref()
             .and_then(read_models_file)
@@ -258,11 +270,19 @@ impl KnowledgeManagerState {
                 (
                     doc.skills.unwrap_or_default(),
                     doc.jev.is_some_and(|j| j.routing.enabled),
+                    doc.memory.unwrap_or_default().normalized(),
                 )
             })
-            .unwrap_or_default();
+            .unwrap_or_else(|| {
+                (
+                    SkillPolicyConfig::default(),
+                    false,
+                    MemoryDistillConfig::default(),
+                )
+            });
         self.skill_policy = policy;
         self.jev_routing_enabled = jev_enabled;
+        self.memory_distill = distill_cfg;
 
         // 2. 扫描内置与外部技能并计算生效暴露档位
         self.skills = discover_kernel_skills(&self.cwd)
@@ -280,8 +300,9 @@ impl KnowledgeManagerState {
             })
             .collect();
 
-        // 3. 扫描跨会话持久记忆并统计文件字节大小
-        self.memories = list_memory_summaries(&self.memories_dir)
+        // 3. 扫描当前项目与全局跨会话持久记忆并统计文件字节大小
+        let cwd_opt = (!self.cwd.trim().is_empty()).then_some(self.cwd.as_str());
+        self.memories = list_scoped_memory_summaries(&self.memories_dir, cwd_opt, None)
             .into_iter()
             .map(|summary| {
                 let size_bytes = std::fs::metadata(&summary.path)
@@ -344,37 +365,6 @@ impl KnowledgeManagerState {
             .collect()
     }
 
-    /// 返回当前搜索词命中后的 Memory 原数组下标列表（非空搜索词优先按 BM25 相关性排序）。
-    pub fn filtered_memory_indices(&self) -> Vec<usize> {
-        let q = self.search_query.trim();
-        if q.is_empty() {
-            return (0..self.memories.len()).collect();
-        }
-        let bm25_hits = search_memories_bm25(&self.memories_dir, q, self.memories.len().max(1));
-        let mut indices = Vec::new();
-        for (meta, _, _) in bm25_hits {
-            if let Some(pos) = self
-                .memories
-                .iter()
-                .position(|m| m.summary.name == meta.name)
-                && !indices.contains(&pos)
-            {
-                indices.push(pos);
-            }
-        }
-        // 补充子串兜底匹配（便于用户输入单个前缀字符时即时命中）
-        let needle = q.to_ascii_lowercase();
-        for (idx, item) in self.memories.iter().enumerate() {
-            if !indices.contains(&idx)
-                && (item.summary.name.to_ascii_lowercase().contains(&needle)
-                    || item.summary.summary.to_ascii_lowercase().contains(&needle))
-            {
-                indices.push(idx);
-            }
-        }
-        indices
-    }
-
     /// 返回当前标签页下筛选后的可见条目总数。
     pub fn visible_count(&self) -> usize {
         match self.tab {
@@ -420,11 +410,13 @@ impl KnowledgeManagerState {
         self.memories.get(raw_idx)
     }
 
-    /// 返回当前选中条目的名称。
+    /// 返回当前选中条目的唯一键名（Memory 返回带作用域前缀的键，杜绝项目与全局同名冲突）。
     pub fn selected_item_name(&self) -> Option<String> {
         match self.tab {
             KnowledgeTab::Skills => self.selected_skill().map(|s| s.entry.name.clone()),
-            KnowledgeTab::Memory => self.selected_memory().map(|m| m.summary.name.clone()),
+            KnowledgeTab::Memory => self
+                .selected_memory()
+                .map(|m| m.summary.scope.scoped_key(&m.summary.name)),
             KnowledgeTab::Jev => self
                 .selected_jev_field()
                 .map(|f| f.json_path().to_string()),
@@ -434,17 +426,17 @@ impl KnowledgeManagerState {
         }
     }
 
-    /// 定位选中到指定名称的条目（大小写不敏感）。
+    /// 定位选中到指定名称或带作用域键名的条目（大小写不敏感）。
     pub fn focus_item_by_name(&mut self, name: &str) -> bool {
+        if self.tab == KnowledgeTab::Memory {
+            return self.focus_memory_by_key(name);
+        }
         let found = match self.tab {
             KnowledgeTab::Skills => self
                 .filtered_skill_indices()
                 .iter()
                 .position(|&idx| self.skills[idx].entry.name.eq_ignore_ascii_case(name)),
-            KnowledgeTab::Memory => self
-                .filtered_memory_indices()
-                .iter()
-                .position(|&idx| self.memories[idx].summary.name.eq_ignore_ascii_case(name)),
+            KnowledgeTab::Memory => None,
             KnowledgeTab::Jev => self
                 .jev
                 .filtered_fields(&self.search_query)
@@ -554,15 +546,23 @@ impl KnowledgeManagerState {
                 None => "当前筛选条件下暂无匹配的 Skill。".into(),
             },
             KnowledgeTab::Memory => match self.selected_memory() {
-                Some(item) => match read_memory_by_name(&self.memories_dir, &item.summary.name) {
-                    Ok(body) if !body.trim().is_empty() => body,
-                    Ok(_) if en => "(This memory file is empty; press `e` to edit)".into(),
-                    Ok(_) => "（该记忆文件正文为空，按 `e` 编辑内容）".into(),
-                    Err(err) if en => format!("Failed to read memory: {err}"),
-                    Err(err) => format!("读取记忆失败：{err}"),
-                },
-                None if en => "No cross-session memories yet.\n\nPress `n` to create your first persistent memory (preferences, project conventions, release checklists).".into(),
-                None => "当前尚无跨会话记忆条目。\n\n按 `n` 新建第一条持久记忆（如偏好、项目约定、发布清单）。".into(),
+                Some(item) => {
+                    let cwd_opt = (!self.cwd.trim().is_empty()).then_some(self.cwd.as_str());
+                    match read_scoped_memory(
+                        &self.memories_dir,
+                        cwd_opt,
+                        &item.summary.name,
+                        Some(item.summary.scope),
+                    ) {
+                        Ok((_, _, body)) if !body.trim().is_empty() => body,
+                        Ok(_) if en => "(This memory file is empty; press `e` to edit)".into(),
+                        Ok(_) => "（该记忆文件正文为空，按 `e` 编辑内容）".into(),
+                        Err(err) if en => format!("Failed to read memory: {err}"),
+                        Err(err) => format!("读取记忆失败：{err}"),
+                    }
+                }
+                None if en => "No cross-session memories match the current scope.\n\nPress `n` to create a project or global memory (conventions, build steps, preferences).".into(),
+                None => "当前作用域下暂无跨会话记忆条目。\n\n按 `n` 新建项目或全局持久记忆（如仓库约定、构建命令、跨项目偏好）。".into(),
             },
             KnowledgeTab::Jev => self
                 .jev
@@ -645,87 +645,5 @@ impl KnowledgeManagerState {
         self.skill_policy = next;
         self.refresh();
         Ok(())
-    }
-
-    /// 在 Memory 标签页打开空白新建表单。
-    pub fn open_new_memory_editor(&mut self) {
-        self.tab = KnowledgeTab::Memory;
-        self.search_mode = false;
-        self.confirm_delete = None;
-        self.editor = Some(MemoryEditorState {
-            creating: true,
-            original_name: None,
-            focus_body: false,
-            name: InputEditor::new(),
-            body: InputEditor::new(),
-        });
-    }
-
-    /// 在 Memory 标签页打开当前选中记忆的内联编辑表单。
-    pub fn open_edit_memory_editor(&mut self) -> Result<(), String> {
-        let Some(item) = self.selected_memory().cloned() else {
-            return Err("当前没有可编辑的记忆条目".into());
-        };
-        let raw_body = read_memory_by_name(&self.memories_dir, &item.summary.name)?;
-        let mut name_ed = InputEditor::new();
-        name_ed.insert_str(&item.summary.name);
-        let mut body_ed = InputEditor::new();
-        body_ed.insert_str(&raw_body);
-        self.search_mode = false;
-        self.confirm_delete = None;
-        self.editor = Some(MemoryEditorState {
-            creating: false,
-            original_name: Some(item.summary.name),
-            focus_body: true,
-            name: name_ed,
-            body: body_ed,
-        });
-        Ok(())
-    }
-
-    /// 保存当前 Memory 内联编辑表单（新建、覆写或重命名）。
-    pub fn save_memory_editor(&mut self) -> Result<String, String> {
-        let Some(ed) = self.editor.as_ref() else {
-            return Err("当前未处于编辑模式".into());
-        };
-        let raw_name = ed.name.text().trim().to_string();
-        let body = ed.body.text().to_string();
-        if raw_name.is_empty() {
-            return Err("记忆名称不能为空".into());
-        }
-        let original = ed.original_name.clone();
-        let creating = ed.creating;
-        let (key, _) = write_memory_by_name(&self.memories_dir, &raw_name, &body, false)?;
-        if let Some(old_name) = original
-            && old_name != key
-        {
-            let _ = delete_memory_by_name(&self.memories_dir, &old_name);
-        }
-        self.editor = None;
-        self.refresh();
-        self.focus_item_by_name(&key);
-        Ok(format!(
-            "已{}跨会话记忆 `{key}`",
-            if creating { "创建" } else { "更新" }
-        ))
-    }
-
-    /// 请求删除当前选中记忆（弹出内联确认条，不直接删盘）。
-    pub fn request_delete_selected_memory(&mut self) -> Result<(), String> {
-        let Some(item) = self.selected_memory() else {
-            return Err("当前没有可删除的记忆条目".into());
-        };
-        self.confirm_delete = Some(item.summary.name.clone());
-        Ok(())
-    }
-
-    /// 确认删除待删记忆并刷新列表。
-    pub fn confirm_delete_memory(&mut self) -> Result<String, String> {
-        let Some(name) = self.confirm_delete.take() else {
-            return Err("没有待确认删除的记忆".into());
-        };
-        let key = delete_memory_by_name(&self.memories_dir, &name)?;
-        self.refresh();
-        Ok(format!("已删除跨会话记忆 `{key}`"))
     }
 }

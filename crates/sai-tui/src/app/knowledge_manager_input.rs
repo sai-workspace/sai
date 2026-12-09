@@ -11,7 +11,7 @@ use crate::ui::HoverTarget;
 use crate::ui::overlay_hits::KnowledgeManagerAction;
 
 use super::App;
-use super::knowledge_manager::KnowledgeTab;
+use super::knowledge_manager::{KnowledgeTab, MemoryScopeFilter};
 use super::mouse::rect_contains;
 
 impl App {
@@ -246,6 +246,7 @@ impl App {
                 self.notify_kernel_skills_reloaded();
                 self.notify_kernel_jev_reloaded();
                 self.notify_kernel_tools_reloaded();
+                self.notify_kernel_memory_reloaded();
                 self.toast("已重新扫描 Skills、Memory、Jev 与 Code Mode 配置", false);
             }
             KeyCode::Char('y' | 'Y') => {
@@ -284,7 +285,25 @@ impl App {
             KeyCode::Char('x' | 'X') if cur_tab == KnowledgeTab::Skills => {
                 self.apply_skill_action(|mgr| mgr.cycle_source_default(false));
             }
-            // Memory 专属快捷键：n 新建、e 编辑、d/Delete 删除
+            // Memory 专属快捷键：1/2/3 切作用域、n 新建、e 编辑、d/Delete 删除、a 切换自动提炼
+            KeyCode::Char('1') if cur_tab == KnowledgeTab::Memory => {
+                if let Some(mgr) = &mut self.knowledge_manager {
+                    mgr.set_memory_scope_filter(MemoryScopeFilter::All);
+                }
+            }
+            KeyCode::Char('2') if cur_tab == KnowledgeTab::Memory => {
+                if let Some(mgr) = &mut self.knowledge_manager {
+                    mgr.set_memory_scope_filter(MemoryScopeFilter::Project);
+                }
+            }
+            KeyCode::Char('3') if cur_tab == KnowledgeTab::Memory => {
+                if let Some(mgr) = &mut self.knowledge_manager {
+                    mgr.set_memory_scope_filter(MemoryScopeFilter::Global);
+                }
+            }
+            KeyCode::Char('a' | 'A') if cur_tab == KnowledgeTab::Memory => {
+                self.toggle_knowledge_memory_auto_distill();
+            }
             KeyCode::Char('n' | 'N') if cur_tab == KnowledgeTab::Memory => {
                 if let Some(mgr) = &mut self.knowledge_manager {
                     mgr.open_new_memory_editor();
@@ -326,80 +345,6 @@ impl App {
             }
             other if cur_tab == KnowledgeTab::CodeMode => {
                 let _ = self.handle_codemode_tab_key(other);
-            }
-            _ => {}
-        }
-    }
-
-    fn handle_memory_editor_key(&mut self, key: KeyEvent) {
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let alt = key.modifiers.contains(KeyModifiers::ALT);
-        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
-
-        // 1. Ctrl+S 保存落盘，Esc 取消编辑
-        if ctrl && matches!(key.code, KeyCode::Char('s' | 'S')) {
-            if let Some(mgr) = &mut self.knowledge_manager {
-                match mgr.save_memory_editor() {
-                    Ok(msg) => self.toast(msg, false),
-                    Err(err) => self.toast(err, true),
-                }
-            }
-            return;
-        }
-        if key.code == KeyCode::Esc {
-            if let Some(mgr) = &mut self.knowledge_manager {
-                mgr.editor = None;
-            }
-            return;
-        }
-
-        let Some(mgr) = &mut self.knowledge_manager else {
-            return;
-        };
-        let Some(ed) = &mut mgr.editor else {
-            return;
-        };
-
-        // 2. Tab / BackTab 在名称与正文之间切换焦点
-        if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
-            ed.focus_body = !ed.focus_body;
-            return;
-        }
-
-        // 3. 名称栏按 Enter 直接跳入正文编辑；正文栏支持换行与常规光标编辑
-        if !ed.focus_body && key.code == KeyCode::Enter {
-            ed.focus_body = true;
-            return;
-        }
-
-        let target = if ed.focus_body {
-            &mut ed.body
-        } else {
-            &mut ed.name
-        };
-        match key.code {
-            KeyCode::Enter if ed.focus_body => target.insert_char('\n'),
-            KeyCode::Backspace => {
-                let _ = target.backspace();
-            }
-            KeyCode::Delete => {
-                let _ = target.delete();
-            }
-            KeyCode::Left => target.move_left(),
-            KeyCode::Right => target.move_right(),
-            KeyCode::Home => target.move_to_start(),
-            KeyCode::End => target.move_to_end(),
-            KeyCode::Up if ed.focus_body => {
-                let _ = target.move_up(60);
-            }
-            KeyCode::Down if ed.focus_body => {
-                let _ = target.move_down(60);
-            }
-            KeyCode::Char('a') if ctrl => target.move_to_start(),
-            KeyCode::Char('e') if ctrl => target.move_to_end(),
-            KeyCode::Char('u') if ctrl => target.clear(),
-            KeyCode::Char(c) if !ctrl && !alt && (!shift || !c.is_control()) => {
-                target.insert_char(c);
             }
             _ => {}
         }
@@ -624,6 +569,22 @@ impl App {
             KnowledgeManagerAction::CycleSourceDefault { builtin } => {
                 self.apply_skill_action(|mgr| mgr.cycle_source_default(builtin));
             }
+            KnowledgeManagerAction::SetMemoryScopeFilter(filter) => {
+                if let Some(mgr) = &mut self.knowledge_manager {
+                    mgr.set_memory_scope_filter(filter);
+                }
+            }
+            KnowledgeManagerAction::ToggleMemoryAutoDistill => {
+                self.toggle_knowledge_memory_auto_distill();
+            }
+            KnowledgeManagerAction::ToggleMemoryEditorScope => {
+                if let Some(mgr) = &mut self.knowledge_manager {
+                    match mgr.toggle_memory_editor_scope() {
+                        Ok(msg) => self.toast(msg, false),
+                        Err(err) => self.toast(err, true),
+                    }
+                }
+            }
             KnowledgeManagerAction::NewMemory => {
                 if let Some(mgr) = &mut self.knowledge_manager {
                     mgr.open_new_memory_editor();
@@ -725,6 +686,7 @@ impl App {
                 self.notify_kernel_skills_reloaded();
                 self.notify_kernel_jev_reloaded();
                 self.notify_kernel_tools_reloaded();
+                self.notify_kernel_memory_reloaded();
                 self.toast("已刷新 Skills、Memory、Jev 与 Code Mode 配置", false);
             }
             KnowledgeManagerAction::Close => {

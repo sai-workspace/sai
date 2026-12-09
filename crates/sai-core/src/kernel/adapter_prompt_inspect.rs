@@ -251,6 +251,11 @@ pub(super) fn apply_runtime_reload_option(
             let _ = runtime.config.reload_from_disk(false);
             true
         }
+        "__reload_memory__" => {
+            // 6. `/memory` 更新 `models.json -> memory` 后原地热重载压缩后记忆提炼开关与模型配置
+            let _ = runtime.config.reload_from_disk(false);
+            true
+        }
         _ => false,
     }
 }
