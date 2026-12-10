@@ -52,6 +52,15 @@ pub(super) struct ReplyRoute {
 pub(super) enum ActorCmd {
     Inbound(BotInboundMessage),
     WorkerEvent(WorkerRuntimeEvent),
+    /// 外部 ACP（如 agy/codex/claude）或已纳管会话在轮次未结束时通过 `sai bot report` 发来的实时汇报
+    WorkerMidTurnReport {
+        worker_id: String,
+        worker_name: String,
+        kind: String,
+        message: String,
+        changed_files: Vec<String>,
+        artifact_path: Option<String>,
+    },
     HubCmd(ClientSessionCommand),
     AnswerApproval {
         worker_id: String,
@@ -156,6 +165,24 @@ pub(super) async fn run_actor_loop(
                     }
                     ActorCmd::WorkerEvent(ev) => {
                         st.handle_worker_event(ev).await;
+                    }
+                    ActorCmd::WorkerMidTurnReport {
+                        worker_id,
+                        worker_name,
+                        kind,
+                        message,
+                        changed_files,
+                        artifact_path,
+                    } => {
+                        st.handle_worker_mid_turn_report(
+                            worker_id,
+                            worker_name,
+                            kind,
+                            message,
+                            changed_files,
+                            artifact_path,
+                        )
+                        .await;
                     }
                     ActorCmd::AnswerApproval { worker_id, allow, option_id } => {
                         st.resolve_worker_approval(&worker_id, allow, option_id);
@@ -467,6 +494,64 @@ impl BotActorLoopState {
             }
             WorkerRuntimeEvent::SnapshotsChanged(_) => {}
         }
+    }
+
+    /// 【Personal Agent】【轮次中实时汇报交付】接收外部 ACP/纳管 Worker 经 `sai bot report` 发来的
+    /// 中途进展、提问或阻塞事件：通过 Commit-Before-LLM 持久入账并实时唤醒/插话父 Bot，不触发失败熔断。
+    async fn handle_worker_mid_turn_report(
+        &mut self,
+        worker_id: String,
+        worker_name: String,
+        kind: String,
+        message: String,
+        changed_files: Vec<String>,
+        artifact_path: Option<String>,
+    ) {
+        let norm_kind = match kind.trim().to_ascii_lowercase().as_str() {
+            "question" | "blocker" | "done" | "error" | "progress" => {
+                kind.trim().to_ascii_lowercase()
+            }
+            _ => "progress".to_owned(),
+        };
+        let rec = DeliveryRecord {
+            id: format!(
+                "rpt-{}-{}",
+                worker_id,
+                Utc::now().timestamp_nanos_opt().unwrap_or(0)
+            ),
+            worker_id: worker_id.clone(),
+            worker_name: worker_name.clone(),
+            kind: norm_kind.clone(),
+            summary: message.clone(),
+            changed_files,
+            diff_stat: None,
+            artifact_path,
+            state: DeliveryState::Pending,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        };
+        let _ = self.ledger.enqueue(rec);
+
+        // 若 Bot 当前处于暂停态但收到阻塞/提问升级，仍直接转发给用户避免遗漏决策
+        if self.paused && matches!(norm_kind.as_str(), "blocker" | "question") {
+            let route = self
+                .route_slot
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            let _ = self.outbound_tx.send(BotOutboundEvent::Reply {
+                bot_id: self.profile.config.id.clone(),
+                channel: route.channel,
+                recipient: route.recipient,
+                context_token: route.context_token,
+                text: format!(
+                    "[Bot:{} · Worker {}] {} ({})：{message}",
+                    self.profile.config.id, norm_kind, worker_name, worker_id
+                ),
+            });
+            return;
+        }
+        self.drain_pending_deliveries().await;
     }
 
     fn handle_worker_permission_request(&mut self, worker_id: String, req: PermissionRequest) {

@@ -43,6 +43,21 @@ pub struct AnswerWorkerPermissionRequest {
     pub option_id: Option<String>,
 }
 
+/// 外部 ACP（如 `agy`/`codex`/`claude`）或纳管会话在轮次中经 `sai bot report` 上报的载荷。
+#[derive(Debug, Deserialize)]
+pub struct WorkerReportRequest {
+    pub worker_id: String,
+    #[serde(default)]
+    pub worker_name: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    pub message: String,
+    #[serde(default)]
+    pub changed_files: Vec<String>,
+    #[serde(default)]
+    pub artifact_path: Option<String>,
+}
+
 /// 查询全部 Bot 的实时在线状态、会话键、活跃 Worker 与挂起审批数（`GET /api/v1/bots/runtime`）。
 pub async fn list_bot_runtimes(
     State(state): State<Arc<ServerAppState>>,
@@ -201,6 +216,38 @@ pub async fn answer_bot_worker_permission(
             "bot_id": id,
             "worker_id": worker_id,
             "allow": req.allow,
+        }))
+        .into_response(),
+        Err(err) => json_error(StatusCode::BAD_REQUEST, &err.to_string()),
+    }
+}
+
+/// 接收外部 ACP/纳管 Worker 在轮次未结束时发来的实时汇报（`POST /api/v1/bots/{id}/workers/report`）。
+pub async fn report_bot_worker_event(
+    State(state): State<Arc<ServerAppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(req): Json<WorkerReportRequest>,
+) -> Response {
+    if let Err(resp) = authenticate_business_request(&state, &headers) {
+        return resp;
+    }
+    let kind = req.kind.unwrap_or_else(|| "progress".to_owned());
+    match state.bot_supervisor.deliver_worker_report(
+        &id,
+        req.worker_id.clone(),
+        req.worker_name,
+        kind.clone(),
+        req.message,
+        req.changed_files,
+        req.artifact_path,
+    ) {
+        Ok(message) => Json(json!({
+            "ok": true,
+            "bot_id": id,
+            "worker_id": req.worker_id,
+            "kind": kind,
+            "message": message,
         }))
         .into_response(),
         Err(err) => json_error(StatusCode::BAD_REQUEST, &err.to_string()),

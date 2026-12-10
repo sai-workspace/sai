@@ -1,16 +1,17 @@
 //! 【Personal Agent】【CLI 子命令】提供 `sai bot`、`sai inbox` 与 `sai schedule` 无头命令行管理，
 //! 支持脚本调用与终端快捷运维（创建/开关/安全导入/记忆回滚/密钥管理/审批裁决/计划查看）。
 
+use std::io::Read;
 use std::path::PathBuf;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use chrono::Utc;
 use clap::{Args, Subcommand};
 
 use sai_core::kernel::personal::{
     BotConfig, BotPermissionMode, BotRuntimeScheduler, ChannelApproveScope, ChannelInboundAction,
-    execute_bot_import, execute_channel_action, format_needs_you_card, plan_bot_import,
-    short_inbox_id,
+    ENV_SAI_BOT_ID, ENV_SAI_WORKER_ID, ENV_SAI_WORKER_NAME, execute_bot_import,
+    execute_channel_action, format_needs_you_card, plan_bot_import, short_inbox_id,
 };
 
 /// `sai bot ...` 命令行参数。
@@ -32,6 +33,24 @@ pub enum BotCliAction {
     Status,
     /// 同屏进入指定常驻 Bot 会话（与微信 / Winc / 手机共享同一长期上下文）
     Chat { id: String },
+    /// Worker 在轮次未结束时向父 Bot 上报实时进展、提问或阻塞（供 agy/codex/claude 等外部 ACP Worker 调用）
+    Report {
+        /// 目标父 Bot ID（缺省读取环境变量 SAI_BOT_ID）
+        #[arg(long)]
+        bot: Option<String>,
+        /// 当前 Worker ID（缺省读取环境变量 SAI_WORKER_ID）
+        #[arg(long)]
+        worker: Option<String>,
+        /// 可选 Worker 展示名称（缺省读取环境变量 SAI_WORKER_NAME）
+        #[arg(long)]
+        name: Option<String>,
+        /// 上报类别（progress / question / blocker / done / error，默认 progress）
+        #[arg(long, default_value = "progress")]
+        kind: String,
+        /// 汇报正文（支持多词位置参数，或传 `-` 从标准输入读取）
+        #[arg(required = true, num_args = 1..)]
+        message: Vec<String>,
+    },
     /// 创建新 Bot（默认采用安全 Ask 权限模式）
     Create {
         /// 唯一短标识（小写字母、数字、连字符）
@@ -202,6 +221,46 @@ pub async fn run_bot_cli(args: BotCliArgs) -> Result<()> {
         BotCliAction::Chat { id } => {
             return crate::attach_bot::run_bot_attach(&id, None).await;
         }
+        BotCliAction::Report {
+            bot,
+            worker,
+            name,
+            kind,
+            message,
+        } => {
+            let bot_id = bot
+                .or_else(|| std::env::var(ENV_SAI_BOT_ID).ok())
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
+            let Some(bot_id) = bot_id else {
+                bail!("缺少目标 Bot ID，请通过 `--bot <id>` 或环境变量 {ENV_SAI_BOT_ID} 指定");
+            };
+            let worker_id = worker
+                .or_else(|| std::env::var(ENV_SAI_WORKER_ID).ok())
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "external-worker".to_owned());
+            let worker_name = name
+                .or_else(|| std::env::var(ENV_SAI_WORKER_NAME).ok())
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
+            let body = if message.len() == 1 && message[0] == "-" {
+                let mut buf = String::new();
+                std::io::stdin().read_to_string(&mut buf)?;
+                buf.trim().to_owned()
+            } else {
+                message.join(" ").trim().to_owned()
+            };
+            if body.is_empty() {
+                bail!("汇报正文不能为空");
+            }
+            let client = sai_server::ipc::attach::AttachClient::discover(None).await?;
+            let reply = client
+                .report_worker_to_bot(&bot_id, &worker_id, worker_name.as_deref(), &kind, &body)
+                .await?;
+            println!("{reply}");
+            return Ok(());
+        }
         _ => {}
     }
     let scheduler = BotRuntimeScheduler::default_scheduler();
@@ -224,7 +283,8 @@ pub fn execute_bot_cli(scheduler: &BotRuntimeScheduler, args: BotCliArgs) -> Res
         BotCliAction::Start { .. }
         | BotCliAction::Stop { .. }
         | BotCliAction::Status
-        | BotCliAction::Chat { .. } => {
+        | BotCliAction::Chat { .. }
+        | BotCliAction::Report { .. } => {
             anyhow::bail!("该指令需通过异步守护进程客户端执行")
         }
         BotCliAction::Create { id, name, desc } => {

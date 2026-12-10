@@ -286,6 +286,50 @@ impl AttachClient {
         Ok(resp.message)
     }
 
+    /// 由运行中的外部 ACP / 纳管 Worker 在轮次未结束时向指定父 Bot 发送实时进展、提问或阻塞汇报。
+    ///
+    /// 参数:
+    /// - `bot_id`: 目标父 Bot ID
+    /// - `worker_id`: 当前 Worker ID
+    /// - `worker_name`: 可选展示名称
+    /// - `kind`: 上报类别（`progress` / `question` / `blocker` / `done` / `error`）
+    /// - `message`: 汇报正文
+    ///
+    /// 返回:
+    /// - 服务端确认提示文本
+    pub async fn report_worker_to_bot(
+        &self,
+        bot_id: &str,
+        worker_id: &str,
+        worker_name: Option<&str>,
+        kind: &str,
+        message: &str,
+    ) -> Result<String> {
+        let resp: ActionMessageResponse = self
+            .http
+            .post(format!(
+                "{}/api/v1/bots/{}/workers/report",
+                self.gateway_base,
+                urlencoding::encode(bot_id)
+            ))
+            .bearer_auth(&self.token)
+            .json(&serde_json::json!({
+                "worker_id": worker_id,
+                "worker_name": worker_name,
+                "kind": kind,
+                "message": message,
+            }))
+            .send()
+            .await
+            .context("请求上报 Worker 进展失败")?
+            .error_for_status()
+            .context("上报 Worker 进展返回错误")?
+            .json()
+            .await
+            .context("解析 Worker 汇报响应失败")?;
+        Ok(resp.message)
+    }
+
     /// 连接到指定会话的实时 WebSocket 流，返回事件接收端与命令发送端。
     ///
     /// 参数:

@@ -246,6 +246,99 @@ impl BotSupervisor {
         Ok(())
     }
 
+    /// 【Personal Agent】【接收 Worker 轮次中 CLI 汇报】供 `POST /api/v1/bots/{id}/workers/report` 调用：
+    /// 自动脱敏、解析 Worker 展示名、刷新状态快照并立即唤醒/插话目标父 Bot。
+    ///
+    /// 参数:
+    /// - `bot_id`: 目标父 Bot ID
+    /// - `worker_id`: 上报方 Worker ID（如 `wa-1` / `w-1`）
+    /// - `worker_name`: 可选显示名称（缺省自动按 `worker_id` 反查）
+    /// - `kind`: 上报类别（`progress` / `question` / `blocker` / `done` / `error`）
+    /// - `message`: 汇报正文
+    /// - `changed_files`: 可选改动文件列表
+    /// - `artifact_path`: 可选产物路径
+    ///
+    /// 返回:
+    /// - 投递成功返回可读确认提示文本
+    #[allow(clippy::too_many_arguments)]
+    pub fn deliver_worker_report(
+        &self,
+        bot_id: &str,
+        worker_id: String,
+        worker_name: Option<String>,
+        kind: String,
+        message: String,
+        changed_files: Vec<String>,
+        artifact_path: Option<String>,
+    ) -> Result<String> {
+        let clean_bot = bot_id.trim().to_ascii_lowercase();
+        if clean_bot.is_empty() {
+            bail!("缺少目标 Bot ID");
+        }
+        let trimmed_msg = message.trim();
+        if trimmed_msg.is_empty() {
+            bail!("汇报正文不能为空");
+        }
+        let clean_wid = worker_id.trim().to_owned();
+        if clean_wid.is_empty() {
+            bail!("缺少 Worker ID");
+        }
+
+        // 1. 按需拉起或定位在线目标父 Bot
+        let actor = match self.get_actor(&clean_bot) {
+            Some(a) => a,
+            None => {
+                self.start_bot(&clean_bot)?;
+                self.get_actor(&clean_bot)
+                    .ok_or_else(|| anyhow::anyhow!("拉起目标 Bot `{clean_bot}` 失败"))?
+            }
+        };
+
+        // 2. 自动补全 Worker 展示名称并对正文执行凭据脱敏
+        let resolved_name = worker_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .or_else(|| {
+                self.worker_bridge
+                    .list_worker_summaries(None)
+                    .into_iter()
+                    .find(|w| {
+                        w.worker_id.eq_ignore_ascii_case(&clean_wid)
+                            || w.session_id
+                                .as_deref()
+                                .is_some_and(|s| s.eq_ignore_ascii_case(&clean_wid))
+                    })
+                    .map(|w| w.name)
+            })
+            .unwrap_or_else(|| clean_wid.clone());
+        let redacted = self.scheduler.secrets.redact_output(trimmed_msg);
+        let norm_kind = match kind.trim().to_ascii_lowercase().as_str() {
+            "question" | "blocker" | "done" | "error" | "progress" => {
+                kind.trim().to_ascii_lowercase()
+            }
+            _ => "progress".to_owned(),
+        };
+
+        // 3. 同步更新已纳管 Worker 的最新中期汇报预览，随后非阻塞唤醒父 Bot
+        self.worker_bridge
+            .record_mid_turn_report(&clean_wid, &norm_kind, &redacted);
+        if !actor.report_worker_mid_turn(
+            clean_wid.clone(),
+            resolved_name.clone(),
+            norm_kind.clone(),
+            redacted,
+            changed_files,
+            artifact_path,
+        ) {
+            bail!("目标 Bot `{clean_bot}` 信箱已关闭");
+        }
+        Ok(format!(
+            "已向 Bot `{clean_bot}` 上报 Worker `{resolved_name}` ({clean_wid}) 的 {norm_kind} 信息"
+        ))
+    }
+
     /// 订阅全部在线 Bot 产出的出站回复、即时回执与审批卡片事件流。
     pub fn subscribe_outbound(&self) -> broadcast::Receiver<BotOutboundEvent> {
         self.outbound_tx.subscribe()

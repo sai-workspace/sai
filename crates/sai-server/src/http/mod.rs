@@ -166,6 +166,10 @@ pub fn build_gateway_router(state: Arc<ServerAppState>) -> Router {
             post(routes_bot_control::detach_bot_worker),
         )
         .route(
+            "/api/v1/bots/{id}/workers/report",
+            post(routes_bot_control::report_bot_worker_event),
+        )
+        .route(
             "/api/v1/bots/{id}/workers/{worker_id}/permission",
             post(routes_bot_control::answer_bot_worker_permission),
         )

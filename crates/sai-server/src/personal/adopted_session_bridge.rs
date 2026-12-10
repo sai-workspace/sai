@@ -2,11 +2,14 @@
 //! 负责将 `SessionHub` 中任意在线会话（`builtin` / `agy` / `codex` / `claude`，无论运行中、待输入或待审批）
 //! 纳管为受控 Worker（`wa-*`），并监听其回合完成、错误与权限审批事件异步回推父 Bot。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use sai_core::acp::{AcpEvent, PermissionOption, PermissionRequest};
+use sai_core::kernel::personal::{
+    build_worker_protocol_instruction, extract_bot_id_from_session_key,
+};
 use sai_core::worker::runtime::{
     DetachedWorkerTransfer, SessionRegistryBridge, WorkerRuntimeEvent,
 };
@@ -24,6 +27,7 @@ use super::worker_bridge::AdoptedSession;
 pub(super) struct HubSessionBridgeAdapter {
     pub(super) hub: Arc<SessionHub>,
     pub(super) adopted: Arc<Mutex<HashMap<String, AdoptedSession>>>,
+    pub(super) protocol_injected_keys: Arc<Mutex<HashSet<(String, String)>>>,
     pub(super) next_adopted_seq: Arc<AtomicU64>,
     pub(super) events_tx: broadcast::Sender<WorkerRuntimeEvent>,
 }
@@ -124,6 +128,60 @@ impl SessionRegistryBridge for HubSessionBridgeAdapter {
             .map(ToOwned::to_owned)
             .or_else(|| (!title.trim().is_empty()).then_some(title))
             .unwrap_or_else(|| format!("session-{seq}"));
+        let initial_prompt_trimmed = prompt.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let parent_bot_id = extract_bot_id_from_session_key(&parent);
+        let should_inject_protocol = parent_bot_id.as_ref().is_some_and(|bid| {
+            self.protocol_injected_keys
+                .lock()
+                .expect("protocol_injected_keys 锁中毒")
+                .insert((target_sid.clone(), bid.clone()))
+        });
+        let is_running_external = initial_status == "running" && backend != "builtin";
+
+        // 2.5 普通会话转为 Worker 时准备一次性 <worker-protocol> 规范：
+        //     - 若空闲/内置内核或附带初始指令，在 attach 瞬间立刻一次性注入；
+        //     - 若为正在运行中的外部 ACP（如 agy/codex）且无新指令，暂挂待当前回合结束或下次 Send 时自动补发，避免并发拒收。
+        let (immediate_prompt, deferred_protocol) =
+            if should_inject_protocol && let Some(bid) = parent_bot_id.as_deref() {
+                match initial_prompt_trimmed {
+                    Some(p) => {
+                        let proto = build_worker_protocol_instruction(
+                            bid,
+                            &worker_id,
+                            &worker_name,
+                            &backend,
+                            role.as_deref(),
+                            false,
+                        );
+                        (Some(format!("{proto}\n\n{p}")), None)
+                    }
+                    None if is_running_external => {
+                        let proto = build_worker_protocol_instruction(
+                            bid,
+                            &worker_id,
+                            &worker_name,
+                            &backend,
+                            role.as_deref(),
+                            true,
+                        );
+                        (None, Some(proto))
+                    }
+                    None => {
+                        let proto = build_worker_protocol_instruction(
+                            bid,
+                            &worker_id,
+                            &worker_name,
+                            &backend,
+                            role.as_deref(),
+                            true,
+                        );
+                        (Some(proto), None)
+                    }
+                }
+            } else {
+                (initial_prompt_trimmed.map(ToOwned::to_owned), None)
+            };
+
         let entry = AdoptedSession {
             worker_id: worker_id.clone(),
             session_id: target_sid.clone(),
@@ -137,6 +195,7 @@ impl SessionRegistryBridge for HubSessionBridgeAdapter {
             turns_completed: 0,
             last_reply: initial_reply.clone(),
             pending_permission: initial_perm.map(|id| (id, serde_json::Value::Null)),
+            pending_protocol: deferred_protocol,
         };
         guard.insert(worker_id.clone(), entry);
         drop(guard);
@@ -144,8 +203,10 @@ impl SessionRegistryBridge for HubSessionBridgeAdapter {
         // 3. 订阅该活跃会话的事件广播，将后续回合完成与待权限审批异步回调给父 Bot
         if let Some(mut rx) = self.hub.subscribe_session_events(&target_sid) {
             let adopted_ref = Arc::clone(&self.adopted);
+            let hub_ref = Arc::clone(&self.hub);
             let ev_tx = self.events_tx.clone();
             let wid_c = worker_id.clone();
+            let sid_c = target_sid.clone();
             let parent_c = parent.clone();
             let name_c = worker_name.clone();
             tokio::spawn(async move {
@@ -199,12 +260,25 @@ impl SessionRegistryBridge for HubSessionBridgeAdapter {
                         }
                         ServerSessionEvent::PromptFinished { stop_reason, .. } => {
                             let summary = std::mem::take(&mut acc);
-                            if let Ok(mut g) = adopted_ref.lock()
+                            let deferred_proto = if let Ok(mut g) = adopted_ref.lock()
                                 && let Some(a) = g.get_mut(&wid_c)
                             {
                                 a.turns_completed += 1;
                                 a.pending_permission = None;
                                 a.last_reply = Some(summary.clone());
+                                a.pending_protocol.take()
+                            } else {
+                                None
+                            };
+                            if let Some(proto) = deferred_proto {
+                                let _ = hub_ref.dispatch_command(
+                                    &sid_c,
+                                    ClientSessionCommand::Prompt {
+                                        text: proto,
+                                        images: Vec::new(),
+                                        steer: false,
+                                    },
+                                );
                             }
                             let _ = ev_tx.send(WorkerRuntimeEvent::TurnFinished {
                                 worker_id: wid_c.clone(),
@@ -237,13 +311,13 @@ impl SessionRegistryBridge for HubSessionBridgeAdapter {
             });
         }
 
-        // 4. 若附带初始指令，立即非阻塞派发给该会话
+        // 4. 在普通会话转为 Worker 的瞬间，立即派发合并后的初始任务或独立 <worker-protocol> 规范
         let mut final_status = initial_status;
-        if let Some(p) = prompt.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(text) = immediate_prompt {
             let _ = self.hub.dispatch_command(
                 &target_sid,
                 ClientSessionCommand::Prompt {
-                    text: p.to_owned(),
+                    text,
                     images: Vec::new(),
                     steer: true,
                 },

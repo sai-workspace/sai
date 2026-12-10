@@ -394,7 +394,58 @@ async fn host_bridge_mirrors_agy_and_codex_sessions_for_bot_adopt_send_approve_a
     std::fs::create_dir_all(&tmp).unwrap();
     let lock_path = tmp.join("server.lock");
 
-    // 1. 启动带锁文件的测试网关
+    // 1. 先在隔离目录创建一个测试 Bot `dev`，并启动带锁文件的测试网关
+    let personal_root = tmp.join("personal");
+    let bot_store = sai_core::kernel::personal::BotStore::new(personal_root.join("bots"));
+    let bot_cfg = sai_core::kernel::personal::BotConfig::new_safe("dev", "DevBot", "测试父 Bot")
+        .expect("创建测试 BotConfig 失败");
+    bot_store
+        .create_bot(bot_cfg, "# SOUL\n测试", "# MEMORY")
+        .expect("写入测试 Bot 失败");
+
+    struct StubReportLlm {
+        seen_prompts: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl sai_core::kernel::ai::LlmClient for StubReportLlm {
+        fn stream<'a>(
+            &'a self,
+            model: &'a sai_core::kernel::ai::ModelSpec,
+            context: &'a sai_core::kernel::ai::LlmContext,
+            _options: &'a sai_core::kernel::ai::StreamOptions,
+            _delta_tx: Option<tokio::sync::mpsc::UnboundedSender<sai_core::kernel::ai::StreamDelta>>,
+            _cancel: tokio::sync::watch::Receiver<bool>,
+        ) -> sai_core::kernel::ai::StreamFuture<'a> {
+            let mut texts = Vec::new();
+            for m in &context.messages {
+                if let sai_core::kernel::ai::LlmMessage::User { content, .. } = m {
+                    for b in content {
+                        if let sai_core::kernel::ai::ContentBlock::Text { text } = b {
+                            texts.push(text.clone());
+                        }
+                    }
+                }
+            }
+            if let Ok(mut g) = self.seen_prompts.lock() {
+                g.extend(texts);
+            }
+            let msg = sai_core::kernel::ai::AssistantMessage {
+                content: vec![sai_core::kernel::ai::ContentBlock::Text {
+                    text: "收到进展汇报".into(),
+                }],
+                provider: model.provider.clone(),
+                model: model.id.clone(),
+                api: model.api,
+                usage: sai_core::kernel::ai::LlmUsage::default(),
+                stop_reason: sai_core::kernel::ai::StopReason::Stop,
+                error_message: None,
+                timestamp: chrono::Utc::now().timestamp_millis(),
+            };
+            Box::pin(async move { msg })
+        }
+    }
+
+    let seen_prompts = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let server = SaiServerHandle::start(SaiServerConfig {
         bind_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
         port: 0,
@@ -402,7 +453,10 @@ async fn host_bridge_mirrors_agy_and_codex_sessions_for_bot_adopt_send_approve_a
         write_lock_file: true,
         lock_path: Some(lock_path.clone()),
         device_store_path: Some(tmp.join("devices.json")),
-        personal_root: Some(tmp.join("personal")),
+        personal_root: Some(personal_root),
+        llm_override: Some(std::sync::Arc::new(StubReportLlm {
+            seen_prompts: std::sync::Arc::clone(&seen_prompts),
+        })),
         h5_dir: None,
         default_cwd: tmp.clone(),
         ..SaiServerConfig::default()
@@ -466,7 +520,7 @@ async fn host_bridge_mirrors_agy_and_codex_sessions_for_bot_adopt_send_approve_a
         .expect("list_sessions 应包含镜像的 agy 会话");
     assert_eq!(agy_ov.host_kind.as_deref(), Some("winc"));
 
-    // 4. Bot 将 agy 会话纳管为 Worker，并模拟后台宿主响应 Prompt + PermissionRequested + PromptFinished
+    // 4. Bot 将 agy 会话纳管为 Worker：在转为 Worker 的瞬间必须一次性注入 <worker-protocol> 规范
     let attach_resp = bridge
         .dispatch(WorkerRpcRequest::Attach {
             session_id: "agy-live-2".into(),
@@ -494,21 +548,78 @@ async fn host_bridge_mirrors_agy_and_codex_sessions_for_bot_adopt_send_approve_a
         other => panic!("纳管 agy 会话应成功，实际: {other:?}"),
     };
 
-    // 5. 启动模拟外部 agy 宿主处理下行指令：收到 Prompt 后请求权限，批准后返回正文并结束回合
+    // 4.5 验证 agy 宿主立即收到一次性 <worker-protocol> 规范（含 sai bot report CLI 命令）并简短应答结束
+    let init_cmd = tokio::time::timeout(Duration::from_secs(2), down_rx.recv())
+        .await
+        .expect("attach 瞬间应立即向 agy 注入 worker 规范")
+        .expect("宿主指令通道不应关闭");
+    match init_cmd {
+        HostBridgeDownstream::Prompt {
+            session_id,
+            backend,
+            text,
+            ..
+        } => {
+            assert_eq!(session_id, "agy-live-2");
+            assert_eq!(backend, "agy");
+            assert!(
+                text.contains("<worker-protocol ")
+                    && text.contains("sai bot report --bot dev --worker ")
+                    && text.contains("--kind progress")
+                    && text.contains("--kind blocker"),
+                "注入内容应包含完整 sai bot report CLI 通信规范，实际: {text}"
+            );
+        }
+        other => panic!("首个下行指令应为一次性 <worker-protocol> Prompt，实际: {other:?}"),
+    }
+    host_client.mirror_acp_event(
+        "agy-live-2",
+        "agy",
+        &tmp.to_string_lossy(),
+        &AcpEvent::PromptFinished {
+            prompt_id: 0,
+            stop_reason: "end_turn".into(),
+            usage: None,
+        },
+    );
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    // 5. 启动模拟外部 agy 宿主处理下行指令：后续 Send 不得重复注入规范，且在轮次中调用 CLI 汇报接口实时触达 Bot
     let responder_client = host_client.clone();
     let responder_cwd = tmp.to_string_lossy().into_owned();
     let bridge_for_perm = bridge.clone();
     let wid_for_perm = wid.clone();
+    let lock_for_report = lock_path.clone();
     let host_task = tokio::spawn(async move {
         while let Some(cmd) = down_rx.recv().await {
             match cmd {
                 HostBridgeDownstream::Prompt {
                     session_id,
                     backend,
+                    text,
                     ..
                 } => {
                     assert_eq!(session_id, "agy-live-2");
                     assert_eq!(backend, "agy");
+                    assert!(
+                        !text.contains("<worker-protocol "),
+                        "后续 Send 不得重复注入 <worker-protocol>"
+                    );
+                    // 模拟 agy 在轮次未结束时调用 `sai bot report` 上报中期进展，断言服务端成功受理并唤醒父 Bot
+                    let cli = crate::ipc::attach::AttachClient::discover(Some(&lock_for_report))
+                        .await
+                        .expect("发现测试网关 server.lock 失败");
+                    let rpt_msg = cli
+                        .report_worker_to_bot(
+                            "dev",
+                            &wid_for_perm,
+                            None,
+                            "progress",
+                            "已完成第 1 阶段日志排查",
+                        )
+                        .await
+                        .expect("轮次中向父 Bot 上报进展应成功");
+                    assert!(rpt_msg.contains("dev") && rpt_msg.contains("progress"));
                     responder_client.mirror_acp_event(
                         &session_id,
                         &backend,
@@ -586,6 +697,25 @@ async fn host_bridge_mirrors_agy_and_codex_sessions_for_bot_adopt_send_approve_a
         other => panic!("向纳管 agy Worker 发送 wait=true 应返回回复，实际: {other:?}"),
     }
     let _ = tokio::time::timeout(Duration::from_secs(2), host_task).await;
+
+    // 6.5 验证父 Bot 实际在轮次中收到了 <worker-event ... kind="progress"> 中期汇报
+    let mut got_mid_report = false;
+    for _ in 0..30 {
+        if seen_prompts
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p.contains("kind=\"progress\"") && p.contains("已完成第 1 阶段日志排查"))
+        {
+            got_mid_report = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        got_mid_report,
+        "父 Bot 应实时收到来自 agy Worker 的轮次中 progress 汇报"
+    );
 
     // 7. 解除纳管（Worker -> 普通会话）：原 agy 会话仍在线且 is_worker 恢复为 false
     let detach_resp = bridge

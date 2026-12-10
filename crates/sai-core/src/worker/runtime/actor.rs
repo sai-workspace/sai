@@ -11,6 +11,10 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::acp::{AcpEvent, resolve_acp_spec};
 use crate::kernel::BuiltinLaunchConfig;
+use crate::kernel::personal::{
+    ENV_SAI_BOT_ID, ENV_SAI_WORKER_ID, ENV_SAI_WORKER_NAME, build_worker_protocol_instruction,
+    extract_bot_id_from_session_key,
+};
 use crate::worker::artifacts::{WorkerTimelineEvent, append_timeline_event, new_run_id};
 use crate::worker::backends::inspect_capabilities;
 use crate::worker::bridge::WorkerHostBridge;
@@ -583,13 +587,46 @@ impl WorkerActorState {
         {
             child_launch.default_mode = Some(parsed);
         }
-        let extra_env = vec![
+        let parent_sid = args.parent_session_id.clone().unwrap_or_default();
+        let parent_bot_id = extract_bot_id_from_session_key(&parent_sid);
+        let mut extra_env = vec![
             (ENV_WORKER_DEPTH.to_string(), next_depth.to_string()),
-            (
-                ENV_CALLER_SESSION.to_string(),
-                args.parent_session_id.clone().unwrap_or_default(),
-            ),
+            (ENV_CALLER_SESSION.to_string(), parent_sid.clone()),
+            (ENV_SAI_WORKER_ID.to_string(), worker_id.clone()),
+            (ENV_SAI_WORKER_NAME.to_string(), worker_name.clone()),
         ];
+        if let Some(bid) = &parent_bot_id {
+            extra_env.push((ENV_SAI_BOT_ID.to_string(), bid.clone()));
+        }
+
+        // 外部 ACP（如 agy / codex / claude）作为 Bot Worker 启动时一次性注入 sai CLI 通信规范
+        let eff_prompt = if !spec.is_builtin
+            && let Some(bid) = &parent_bot_id
+        {
+            match eff_prompt {
+                Some(p) => {
+                    let proto = build_worker_protocol_instruction(
+                        bid,
+                        &worker_id,
+                        &worker_name,
+                        &spec.label,
+                        args.role.as_deref(),
+                        false,
+                    );
+                    Some(format!("{proto}\n\n{p}"))
+                }
+                None => Some(build_worker_protocol_instruction(
+                    bid,
+                    &worker_id,
+                    &worker_name,
+                    &spec.label,
+                    args.role.as_deref(),
+                    true,
+                )),
+            }
+        } else {
+            eff_prompt
+        };
 
         let (raw_ev_tx, mut raw_ev_rx) = mpsc::unbounded_channel::<AcpEvent>();
         let handle = match (self.backend_factory)(
@@ -621,7 +658,6 @@ impl WorkerActorState {
             }
         });
 
-        let parent_sid = args.parent_session_id.unwrap_or_default();
         let wait_enabled = args.wait && eff_prompt.is_some();
         let managed = ManagedWorker::new_starting(
             worker_id.clone(),

@@ -5,7 +5,7 @@
 //! 3. 支持 `attach` 将活跃普通会话原地纳管为指定父 Bot 的受控 Worker 并监听完工回报；
 //! 4. 支持 `detach` 将已纳管会话恢复自由或将派生 Worker 零拷贝移交 `SessionHub` 为独立可交互会话。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -41,6 +41,8 @@ pub(super) struct AdoptedSession {
     pub(super) last_reply: Option<String>,
     /// 若该已纳管会话当前处于待权限审批态，记录 `(request_id, rpc_id)` 供 `answer_permission` 转发
     pub(super) pending_permission: Option<(String, serde_json::Value)>,
+    /// 若纳管时外部 ACP 正在运行中暂无法并发发消息，暂存待回合结束或下次 `Send` 时一次性注入的 `<worker-protocol>` 规范
+    pub(super) pending_protocol: Option<String>,
 }
 
 /// 统一 `WorkerRuntime + SessionHub` 协调桥接器（作为 `WorkerHostBridge` 注入每个常驻 `BotActor`）。
@@ -49,6 +51,8 @@ pub struct UnifiedWorkerBridge {
     hub: Arc<SessionHub>,
     runtime: WorkerRuntimeHandle,
     adopted: Arc<Mutex<HashMap<String, AdoptedSession>>>,
+    /// 记录已完成一次性 `<worker-protocol>` 注入的 `(session_id, bot_id)` 集合，防止重复注入
+    protocol_injected_keys: Arc<Mutex<HashSet<(String, String)>>>,
     events_tx: broadcast::Sender<WorkerRuntimeEvent>,
 }
 
@@ -63,12 +67,14 @@ impl UnifiedWorkerBridge {
     /// - 可跨线程克隆的 [`UnifiedWorkerBridge`]
     pub fn new(hub: Arc<SessionHub>, launch: BuiltinLaunchConfig) -> Self {
         let adopted = Arc::new(Mutex::new(HashMap::new()));
+        let protocol_injected_keys = Arc::new(Mutex::new(HashSet::new()));
         let next_adopted_seq = Arc::new(AtomicU64::new(1));
         let (events_tx, _) = broadcast::channel::<WorkerRuntimeEvent>(256);
 
         let session_bridge = Arc::new(HubSessionBridgeAdapter {
             hub: Arc::clone(&hub),
             adopted: Arc::clone(&adopted),
+            protocol_injected_keys: Arc::clone(&protocol_injected_keys),
             next_adopted_seq: Arc::clone(&next_adopted_seq),
             events_tx: events_tx.clone(),
         });
@@ -87,6 +93,7 @@ impl UnifiedWorkerBridge {
             hub,
             runtime,
             adopted,
+            protocol_injected_keys,
             events_tx,
         }
     }
@@ -204,6 +211,9 @@ impl UnifiedWorkerBridge {
                 .filter_map(|wid| guard.remove(&wid))
                 .collect()
         };
+        if let Ok(mut keys) = self.protocol_injected_keys.lock() {
+            keys.retain(|(sid, _)| !session_ids.iter().any(|s| s == sid));
+        }
         for a in released {
             let _ = self.events_tx.send(WorkerRuntimeEvent::TurnFinished {
                 worker_id: a.worker_id,
@@ -219,9 +229,23 @@ impl UnifiedWorkerBridge {
         }
     }
 
+    /// 同步记录外部 ACP/纳管 Worker 经 `sai bot report` 发来的最新中期汇报摘要，供 `status` 即时可读。
+    pub fn record_mid_turn_report(&self, worker_id: &str, kind: &str, message: &str) {
+        if let Some(wid) = self.find_adopted_id(worker_id)
+            && let Ok(mut guard) = self.adopted.lock()
+            && let Some(a) = guard.get_mut(&wid)
+        {
+            a.last_reply = Some(format!("[{kind}] {message}"));
+        }
+    }
+
     /// 优雅停机并释放全部托管 Worker。
     pub fn shutdown_all(&self) {
         self.adopted.lock().expect("adopted 锁中毒").clear();
+        self.protocol_injected_keys
+            .lock()
+            .expect("protocol_injected_keys 锁中毒")
+            .clear();
         self.runtime.shutdown_all();
     }
 
@@ -378,14 +402,21 @@ impl WorkerHostBridge for UnifiedWorkerBridge {
                 } => {
                     if let Some(wid) = self.find_adopted_id(target) {
                         let entry = {
-                            let guard = self.adopted.lock().expect("adopted 锁中毒");
-                            guard.get(&wid).cloned()
+                            let mut guard = self.adopted.lock().expect("adopted 锁中毒");
+                            guard.get_mut(&wid).map(|a| {
+                                let pending_proto = a.pending_protocol.take();
+                                (a.clone(), pending_proto)
+                            })
                         };
-                        if let Some(a) = entry {
+                        if let Some((a, pending_proto)) = entry {
+                            let effective_prompt = match pending_proto {
+                                Some(proto) => format!("{proto}\n\n{prompt}"),
+                                None => prompt.clone(),
+                            };
                             if let Err(err) = self.hub.dispatch_command(
                                 &a.session_id,
                                 ClientSessionCommand::Prompt {
-                                    text: prompt.clone(),
+                                    text: effective_prompt,
                                     images: Vec::new(),
                                     steer: true,
                                 },

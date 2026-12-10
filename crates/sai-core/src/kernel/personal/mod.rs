@@ -20,6 +20,7 @@ pub mod runner;
 pub mod scheduler;
 pub mod secrets;
 pub mod session_binding;
+pub mod worker_protocol;
 
 #[cfg(test)]
 mod tests;
@@ -71,4 +72,8 @@ pub use secrets::{SecretsBroker, redact_secrets, redact_with_extra_values};
 pub use session_binding::{
     apply_bot_to_session, apply_bot_to_session_with_tools, build_bot_persona_prompt,
     map_bot_permission_to_execution_mode,
+};
+pub use worker_protocol::{
+    ENV_SAI_BOT_ID, ENV_SAI_WORKER_ID, ENV_SAI_WORKER_NAME, WORKER_PROTOCOL_PREFIX,
+    build_worker_protocol_instruction, extract_bot_id_from_session_key,
 };

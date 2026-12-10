@@ -406,6 +406,39 @@ impl BotActorHandle {
         self.cmd_tx.send(ActorCmd::WorkerEvent(ev)).is_ok()
     }
 
+    /// 【Personal Agent】【轮次中汇报投递】非阻塞向父 Bot 投递来自 `sai bot report` 的实时进展/提问/阻塞。
+    ///
+    /// 参数:
+    /// - `worker_id`: 上报方 Worker ID
+    /// - `worker_name`: 上报方展示名称
+    /// - `kind`: 上报类别（`progress` / `question` / `blocker` / `done` / `error`）
+    /// - `message`: 已脱敏的汇报正文
+    /// - `changed_files`: 可选改动文件列表
+    /// - `artifact_path`: 可选产物路径
+    ///
+    /// 返回:
+    /// - 成功投递返回 `true`
+    pub fn report_worker_mid_turn(
+        &self,
+        worker_id: String,
+        worker_name: String,
+        kind: String,
+        message: String,
+        changed_files: Vec<String>,
+        artifact_path: Option<String>,
+    ) -> bool {
+        self.cmd_tx
+            .send(ActorCmd::WorkerMidTurnReport {
+                worker_id,
+                worker_name,
+                kind,
+                message,
+                changed_files,
+                artifact_path,
+            })
+            .is_ok()
+    }
+
     /// 放行或拒绝指定 Worker 挂起的权限审批。
     pub fn answer_worker_approval(
         &self,
