@@ -202,6 +202,11 @@ impl InboxStore {
         Ok(pending)
     }
 
+    /// 使用当前 UTC 时刻列出全部待处理的 `Needs You` 条目（供不直接依赖 `chrono` 的前端宿主调用）。
+    pub fn list_pending_now(&self, bot_filter: Option<&str>) -> Result<Vec<NeedsYouItem>> {
+        self.list_pending(bot_filter, Utc::now())
+    }
+
     /// 按 `id` 裁决一条待处理条目并写回磁盘。
     ///
     /// 参数:

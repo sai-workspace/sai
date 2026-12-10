@@ -180,6 +180,11 @@ impl BotRuntimeScheduler {
         Ok(list_up_next(&inputs, now))
     }
 
+    /// 使用当前 UTC 时刻计算全机全部已启用 Bot 的 `Up Next` 计划列表（升序）。
+    pub fn list_up_next_now(&self) -> Result<Vec<UpNextItem>> {
+        self.list_up_next(Utc::now())
+    }
+
     /// 筛出在 `now` 时刻已到期（或唤醒补跑到期）的待执行计划条目。
     pub fn collect_due_runs(&self, now: DateTime<Utc>) -> Result<Vec<UpNextItem>> {
         Ok(self
