@@ -128,6 +128,7 @@ impl ElicitationState {
             match &field.kind {
                 ElicitationFieldKind::SingleSelect(opts) => {
                     let custom = ans.text.trim();
+                    let has_custom = field.other_key.is_some() && !custom.is_empty();
                     if let Some(other_key) = &field.other_key
                         && !custom.is_empty()
                     {
@@ -135,7 +136,7 @@ impl ElicitationState {
                     }
                     let chosen_val = if let Some(sel) = ans.selected_idx {
                         opts.get(sel).map(|o| o.value.clone())
-                    } else if !custom.is_empty() && field.other_key.is_some() {
+                    } else if has_custom {
                         opts.iter()
                             .find(|o| o.value.eq_ignore_ascii_case("other"))
                             .map(|o| o.value.clone())
@@ -144,7 +145,7 @@ impl ElicitationState {
                     };
                     if let Some(val) = chosen_val {
                         map.insert(field.key.clone(), Value::String(val));
-                    } else if field.required {
+                    } else if !has_custom && field.required {
                         return Err(format!("第 {} 题尚未选择答案", idx + 1));
                     }
                 }
@@ -478,10 +479,10 @@ impl App {
                 KeyCode::Enter => {
                     if let ElicitationFieldKind::SingleSelect(opts) = &state.req.fields[active].kind
                         && !state.answers[active].text.trim().is_empty()
-                        && let Some(other_idx) =
-                            opts.iter().position(|o| o.value.eq_ignore_ascii_case("other"))
                     {
-                        state.answers[active].selected_idx = Some(other_idx);
+                        state.answers[active].selected_idx = opts
+                            .iter()
+                            .position(|o| o.value.eq_ignore_ascii_case("other"));
                     }
                     if active + 1 < field_count {
                         state.answers[active].editing_text = false;
@@ -495,6 +496,12 @@ impl App {
                         && !key.modifiers.contains(KeyModifiers::ALT) =>
                 {
                     state.answers[active].text.push(c);
+                    if let ElicitationFieldKind::SingleSelect(opts) = &state.req.fields[active].kind
+                    {
+                        state.answers[active].selected_idx = opts
+                            .iter()
+                            .position(|o| o.value.eq_ignore_ascii_case("other"));
+                    }
                     state.answers[active].scroll_pinned_to_cursor = true;
                 }
                 _ => {}

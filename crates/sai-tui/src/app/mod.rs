@@ -18,6 +18,8 @@ mod connect;
 mod connect_tests;
 mod demo;
 mod elicitation;
+#[cfg(test)]
+mod elicitation_tests;
 mod events;
 pub mod git_changes;
 pub mod goal;
