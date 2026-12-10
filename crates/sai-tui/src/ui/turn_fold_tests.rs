@@ -523,3 +523,63 @@ fn async_goal_code_mode_turn_does_not_split_after_slow_exec_and_folds_all_nested
         "nested tool inside Code Mode should be hidden when collapsed:\n{view}"
     );
 }
+
+#[test]
+fn partial_failure_in_turn_fold_uses_yellow_checkmark_instead_of_warning_icon() {
+    use crate::theme;
+    use crate::transcript::{ToolLabelStyle, Transcript};
+    use crate::ui::rows::{MdCache, build_body};
+
+    // 1. 构造含 1 次成功工具与 1 次失败工具的已完成回合（部分失败）
+    let mut tr = Transcript::new();
+    tr.push_user("检查两个文件并给出结论".into(), Vec::new());
+    tr.upsert_tool(
+        "t1".into(),
+        Some("read_file".into()),
+        Some("read_file src/ok.rs".into()),
+        Some("read".into()),
+        Some("completed".into()),
+        None,
+        Some("ok".into()),
+        Vec::new(),
+    );
+    tr.upsert_tool(
+        "t2".into(),
+        Some("bash".into()),
+        Some("cargo check".into()),
+        Some("execute".into()),
+        Some("failed".into()),
+        None,
+        Some("exit 1".into()),
+        Vec::new(),
+    );
+    tr.append_assistant("已完成排查并定位失败原因。");
+    tr.finish_turn("DeepSeek", "end_turn", None);
+
+    let mut cache = MdCache::new();
+    let built = build_body(&tr, &[], 100, false, 0, ToolLabelStyle::default(), &mut cache);
+    let fold_row = built
+        .rows
+        .iter()
+        .find(|r| r.action == crate::ui::rows::RowAction::ToggleTurnFold)
+        .expect("应生成回合过程折叠摘要行");
+
+    let full_text: String = fold_row.spans.iter().map(|s| s.content.as_ref()).collect();
+    assert!(
+        full_text.starts_with("✓ "),
+        "部分失败的回合工作过程折叠条应使用对勾 `✓` 而非警告图标：{full_text}"
+    );
+    assert!(
+        !full_text.starts_with("△ "),
+        "部分失败不应出现警告三角图标：{full_text}"
+    );
+    assert_eq!(
+        fold_row.spans[0].style,
+        theme::warn(),
+        "部分失败对勾应使用黄色/琥珀警告色调 theme::warn()"
+    );
+    assert!(
+        full_text.contains("1 失败") || full_text.contains("1 failed"),
+        "部分失败仍应保留失败计数提示：{full_text}"
+    );
+}

@@ -151,7 +151,7 @@ impl TurnProcessStats {
     }
 }
 
-/// 依据统计结果聚合前导状态图标与样式（全部成功绿勾，部分异常琥珀警告，全失败标红，运行中展示动效）。
+/// 依据统计结果聚合前导状态图标与样式（全部成功绿勾，部分失败使用黄色对勾 `✓` 而非警告三角，全失败标红，运行中展示动效）。
 fn aggregate_status(stats: &TurnProcessStats, busy: bool, elapsed_ms: u64) -> (&'static str, Style) {
     if stats.running_tools > 0 {
         let cell = if busy {
@@ -165,7 +165,7 @@ fn aggregate_status(stats: &TurnProcessStats, busy: bool, elapsed_ms: u64) -> (&
     if all_tools_failed || (stats.tools == 0 && stats.error_notices > 0) {
         ("✕", theme::error())
     } else if stats.failed_tools > 0 || stats.error_notices > 0 {
-        ("△", theme::warn())
+        ("✓", theme::warn())
     } else {
         ("✓", theme::good())
     }
