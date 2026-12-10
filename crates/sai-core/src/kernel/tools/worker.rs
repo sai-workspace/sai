@@ -21,7 +21,7 @@ impl KernelTool for WorkerTool {
     }
 
     fn description(&self) -> &'static str {
-        "Orchestrate parallel or heterogeneous agent workers (builtin kernel, codex, claude, agy) directly through the host WorkerRuntime without spawning shell CLI commands. Supports actions: backends, spawn, send, wait, status, list, merge, cancel, close. Use role presets (researcher, coder, reviewer, qa), optional Git worktree isolation (worktree: true), and group fan-in barriers."
+        "Orchestrate parallel or heterogeneous agent workers (builtin kernel, codex, claude, agy) and switch between live sessions and workers directly through the host WorkerRuntime without spawning shell CLI commands. Supports actions: backends, spawn, send, wait, status, list, sessions, attach, detach, merge, cancel, close. Use role presets (researcher, coder, reviewer, qa), optional Git worktree isolation (worktree: true), wait: false for non-blocking delegation, and sessions/attach/detach to adopt or release live interactive sessions."
     }
 
     fn parameters(&self) -> Value {
@@ -30,8 +30,12 @@ impl KernelTool for WorkerTool {
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["backends", "spawn", "send", "wait", "status", "list", "merge", "cancel", "close"],
+                    "enum": ["backends", "spawn", "send", "wait", "status", "list", "sessions", "attach", "detach", "merge", "cancel", "close"],
                     "description": "Worker orchestration action to execute"
+                },
+                "session_id": {
+                    "type": "string",
+                    "description": "Target live session ID for attach (discovered via action='sessions')"
                 },
                 "acp": {
                     "type": "string",
@@ -215,7 +219,7 @@ impl KernelTool for WorkerTool {
 
             // 4. 格式化结构化响应回传给模型
             match resp {
-                WorkerRpcResponse::Ok { .. } => {
+                WorkerRpcResponse::Ok { .. } | WorkerRpcResponse::Sessions { .. } => {
                     let text = serde_json::to_string_pretty(&resp)
                         .unwrap_or_else(|_| "Worker 操作已完成".into());
                     ToolOutput::ok_text(text)
@@ -238,9 +242,19 @@ fn classify_worker_action_risk(args: &Value) -> ToolRisk {
         .trim()
         .to_ascii_lowercase();
     match action.as_str() {
-        "backends" | "list" | "status" | "wait" => ToolRisk::Read,
+        "backends" | "list" | "status" | "wait" | "sessions" => ToolRisk::Read,
         "merge" => ToolRisk::Write,
-        "cancel" | "close" => ToolRisk::Interactive,
+        "cancel" | "close" | "detach" => ToolRisk::Interactive,
+        "attach" => {
+            let perm = args["permission"]
+                .as_str()
+                .map(|s| s.trim().to_ascii_lowercase());
+            if perm.as_deref() == Some("auto") {
+                ToolRisk::Execute
+            } else {
+                ToolRisk::Interactive
+            }
+        }
         "send" => ToolRisk::Interactive,
         "spawn" => {
             let readonly_flag = args["readonly"].as_bool().unwrap_or(false);
@@ -287,6 +301,31 @@ fn build_worker_request(args: &Value, ctx: &ToolContext) -> Result<WorkerRpcRequ
     match action.as_str() {
         "backends" => Ok(WorkerRpcRequest::Backends),
         "list" => Ok(WorkerRpcRequest::List),
+        "sessions" => Ok(WorkerRpcRequest::Sessions),
+        "detach" => Ok(WorkerRpcRequest::Detach {
+            target: opt_str(args, "target"),
+        }),
+        "attach" => {
+            let session_id = opt_str(args, "session_id")
+                .or_else(|| opt_str(args, "target"))
+                .ok_or_else(|| "缺少必填参数 `session_id`".to_string())?;
+            let permission = parse_worker_permission(opt_str(args, "permission").as_deref())?;
+            Ok(WorkerRpcRequest::Attach {
+                session_id,
+                parent_session_id: Some(ctx.session_id.clone()),
+                name: opt_str(args, "name"),
+                role: opt_str(args, "role"),
+                group: opt_str(args, "group"),
+                prompt: opt_str(args, "prompt"),
+                permission,
+                readonly: args["readonly"].as_bool().unwrap_or(false),
+                scope: opt_str(args, "scope"),
+                timeout_secs: args["timeout_secs"].as_u64(),
+                oneshot: args["oneshot"].as_bool().unwrap_or(false),
+                wait: args["wait"].as_bool().unwrap_or(false),
+                depth: ctx.worker_depth,
+            })
+        }
         "status" => {
             let target = req_str(args, "target")?;
             let include_last = args["include_last"].as_bool().unwrap_or(true);
@@ -346,18 +385,7 @@ fn build_worker_request(args: &Value, ctx: &ToolContext) -> Result<WorkerRpcRequ
         "spawn" => {
             let cwd = opt_str(args, "cwd")
                 .unwrap_or_else(|| ctx.cwd.to_string_lossy().into_owned());
-            let permission = match opt_str(args, "permission").as_deref() {
-                Some("ask") => Some(WorkerPermissionPolicy::Ask),
-                Some("readonly") => Some(WorkerPermissionPolicy::Readonly),
-                Some("auto") => Some(WorkerPermissionPolicy::Auto),
-                Some("deny") => Some(WorkerPermissionPolicy::Deny),
-                Some(other) => {
-                    return Err(format!(
-                        "无效的 permission 值 `{other}`（可选: ask / readonly / auto / deny）"
-                    ));
-                }
-                None => None,
-            };
+            let permission = parse_worker_permission(opt_str(args, "permission").as_deref())?;
             Ok(WorkerRpcRequest::Spawn {
                 cwd,
                 acp: opt_str(args, "acp"),
@@ -380,8 +408,21 @@ fn build_worker_request(args: &Value, ctx: &ToolContext) -> Result<WorkerRpcRequ
             })
         }
         other => Err(format!(
-            "不支持的 worker action `{other}`（可选: backends / spawn / send / wait / status / list / merge / cancel / close）"
+            "不支持的 worker action `{other}`（可选: backends / spawn / send / wait / status / list / sessions / attach / detach / merge / cancel / close）"
         )),
+    }
+}
+
+fn parse_worker_permission(raw: Option<&str>) -> Result<Option<WorkerPermissionPolicy>, String> {
+    match raw {
+        Some("ask") => Ok(Some(WorkerPermissionPolicy::Ask)),
+        Some("readonly") => Ok(Some(WorkerPermissionPolicy::Readonly)),
+        Some("auto") => Ok(Some(WorkerPermissionPolicy::Auto)),
+        Some("deny") => Ok(Some(WorkerPermissionPolicy::Deny)),
+        Some(other) => Err(format!(
+            "无效的 permission 值 `{other}`（可选: ask / readonly / auto / deny）"
+        )),
+        None => Ok(None),
     }
 }
 

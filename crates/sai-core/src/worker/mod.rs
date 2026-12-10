@@ -183,6 +183,28 @@ pub enum WorkerRpcRequest {
         #[serde(default)]
         target: Option<String>,
     },
+    /// 列出宿主当前在线且可纳管为 Worker 的活跃普通会话
+    Sessions,
+}
+
+/// 宿主在线普通会话的轻量摘要（供 Bot/协调器发现并执行 `attach` 切换为 Worker）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveSessionBrief {
+    /// 会话唯一 ID
+    pub session_id: String,
+    /// 所属后端标识（如 `builtin` / `codex` / `claude`）
+    pub backend: String,
+    /// 工作目录绝对路径
+    pub cwd: String,
+    /// 会话标题
+    pub title: String,
+    /// 当前是否正在生成/执行回合
+    pub running: bool,
+    /// 会话来源（`managed` / `desktop` / `tui` / `bot`）
+    pub source: String,
+    /// 当前是否已被纳管为某个 Worker
+    #[serde(default)]
+    pub is_worker: bool,
 }
 
 /// 带鉴权令牌的本地 TCP 控制请求外层包。
@@ -252,6 +274,12 @@ pub enum WorkerRpcResponse {
         reply: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         capabilities: Option<WorkerCapabilitiesSnapshot>,
+    },
+    /// 活跃会话发现列表响应（对应 `WorkerRpcRequest::Sessions`）
+    Sessions {
+        message: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sessions: Vec<LiveSessionBrief>,
     },
     Err {
         message: String,

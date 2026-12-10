@@ -172,6 +172,8 @@ pub struct BuiltinSession {
     pub tool_router: Arc<ToolRouter>,
     /// 当前会话生效的工具暴露面与 Code Mode 策略配置
     pub tool_policy: ToolPolicyConfig,
+    /// 绑定 Personal Bot 前的基础工具策略快照（解绑 Bot 时原样恢复）
+    pub base_tool_policy: Option<ToolPolicyConfig>,
     /// 当前会话生效的技能 4 态暴露与 Jev 路由策略配置
     pub skill_policy: SkillPolicyConfig,
     /// 本会话是否启用 Jev System One 语义前导路由（开启时静态前缀不倾倒全量 Skills XML）
@@ -278,6 +280,7 @@ impl BuiltinSession {
             tool_visibility,
             tool_router,
             tool_policy,
+            base_tool_policy: None,
             skill_policy,
             jev_routing_enabled,
             jev_audit_enabled,

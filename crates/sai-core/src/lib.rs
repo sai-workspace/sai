@@ -33,11 +33,11 @@ pub use session_discovery::{
 pub use transcript::{ToolLabelStyle, Transcript};
 pub use worker::bridge::WorkerHostBridge;
 pub use worker::runtime::{
-    WorkerBackendFactory, WorkerDetailSnapshot, WorkerRuntimeConfig, WorkerRuntimeEvent,
-    WorkerRuntimeHandle, WorkerTranscriptLine,
+    DetachedWorkerTransfer, SessionRegistryBridge, WorkerBackendFactory, WorkerDetailSnapshot,
+    WorkerRuntimeConfig, WorkerRuntimeEvent, WorkerRuntimeHandle, WorkerTranscriptLine,
 };
 pub use worker::{
-    WorkerPermissionPolicy, WorkerRpcRequest, WorkerRpcResponse, WorkerSummary,
+    LiveSessionBrief, WorkerPermissionPolicy, WorkerRpcRequest, WorkerRpcResponse, WorkerSummary,
 };
 
 /// 将原始字节编码为标准 Base64 字符串。

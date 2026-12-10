@@ -5,6 +5,7 @@
 mod actor;
 mod events;
 mod ops;
+mod session_convert;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -23,6 +24,7 @@ use crate::worker::{
     DEFAULT_MAX_DEPTH, DEFAULT_MAX_WORKERS, WorkerRpcRequest, WorkerRpcResponse,
 };
 
+pub use session_convert::{DetachedWorkerTransfer, SessionRegistryBridge};
 pub use state::{WorkerDetailSnapshot, WorkerTranscriptLine};
 
 /// 供 `WorkerRuntime` 启动底层后端的可插拔工厂（生产默认同时支持内置内核与外部 ACP）。
@@ -48,6 +50,18 @@ pub enum WorkerRuntimeEvent {
         worker_id: String,
         request: Box<PermissionRequest>,
     },
+    /// 指定 Worker 完成一轮执行（成功、失败、取消或断开），供常驻 Bot/协调器异步唤醒汇报
+    TurnFinished {
+        worker_id: String,
+        parent_session_id: String,
+        name: String,
+        status: String,
+        summary: String,
+        error: Option<String>,
+        changed_files: Vec<String>,
+        diff_stat: Option<String>,
+        artifact_path: Option<String>,
+    },
 }
 
 /// `WorkerRuntime` 启动配置。
@@ -67,8 +81,10 @@ pub struct WorkerRuntimeConfig {
     pub worktrees_root: Option<PathBuf>,
     /// 可选自定义后端启动工厂（生产缺省走真实内置内核 + 外部 ACP 子进程）
     pub backend_factory: Option<WorkerBackendFactory>,
-    /// 可选状态变更回调（供 GUI 宿主推送事件与触发重绘）
+    /// 可选状态变更回调（供 GUI 宿主与常驻 BotSupervisor 推送事件与异步唤醒）
     pub on_event: Option<Arc<dyn Fn(WorkerRuntimeEvent) + Send + Sync>>,
+    /// 可选宿主活跃会话池桥接（支撑 `sessions` 发现与 `Session <--> Worker` 双向切换）
+    pub session_bridge: Option<Arc<dyn SessionRegistryBridge>>,
 }
 
 impl Default for WorkerRuntimeConfig {
@@ -82,6 +98,7 @@ impl Default for WorkerRuntimeConfig {
             worktrees_root: None,
             backend_factory: None,
             on_event: None,
+            session_bridge: None,
         }
     }
 }

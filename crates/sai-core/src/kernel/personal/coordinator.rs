@@ -1,0 +1,244 @@
+//! 【Personal Agent】【协调器模式护栏与事件协议】为常驻个人 Bot 提供分权工具策略
+//! （`selfDeny` 仅约束 Bot 主会话，绝不传染给下派 Worker）、非阻塞协调指令模板、
+//! 实时 `<active-workers>` / `<live-sessions>` 活账本渲染、`<worker-event>` 唤醒报文
+//! 以及上下文压缩前静默 Memory Flush 摘要格式。
+
+use crate::kernel::tools::exposure::{ToolMode, ToolPolicyConfig};
+use crate::worker::{LiveSessionBrief, WorkerSummary};
+
+use super::bot_store::{BotConfig, BotProfile, BotRoleMode};
+use super::secrets::redact_secrets;
+
+/// 协调器模式下 Bot 主会话默认自禁工具集合（物理禁用重型执行与写盘工具，防止主会话被自身任务阻塞）。
+pub const COORDINATOR_DEFAULT_SELF_DENY: &[&str] = &[
+    "bash",
+    "shell",
+    "write",
+    "edit",
+    "apply_patch",
+];
+
+/// 解析指定 Bot 在协调器模式下生效的自禁工具名列表。
+///
+/// 参数:
+/// - `config`: 目标 Bot 配置
+///
+/// 返回:
+/// - 小写规范化后的自禁工具名集合；`Direct` 模式返回空列表
+pub fn effective_coordinator_self_deny(config: &BotConfig) -> Vec<String> {
+    if config.role_mode != BotRoleMode::Coordinator {
+        return Vec::new();
+    }
+    if !config.coordinator_self_deny.is_empty() {
+        return config
+            .coordinator_self_deny
+            .iter()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+    }
+    COORDINATOR_DEFAULT_SELF_DENY
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect()
+}
+
+/// 基于基础工具策略构造绑定指定 Bot 后的主会话工具策略（仅作用于 Bot 自身会话，不影响 Worker）。
+///
+/// 参数:
+/// - `base`: 会话原有的基础 `ToolPolicyConfig`
+/// - `config`: 目标 Bot 配置
+///
+/// 返回:
+/// - 合并了 `selfDeny` 与常驻 `worker` 直连暴露的 `ToolPolicyConfig`
+pub fn build_coordinator_tool_policy(
+    base: &ToolPolicyConfig,
+    config: &BotConfig,
+) -> ToolPolicyConfig {
+    let mut policy = base.clone();
+
+    // 1. 无论 Coordinator 还是 Direct 模式，均将 `worker` 提升为顶层直连暴露以消除检索延迟
+    if !policy
+        .force_direct
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case("worker"))
+    {
+        policy.force_direct.push("worker".to_owned());
+    }
+    policy
+        .force_deferred
+        .retain(|name| !name.eq_ignore_ascii_case("worker"));
+
+    // 2. Coordinator 模式下切换为 Direct 暴露面并注入自禁黑名单（防止经 Code Mode exec 绕过或长耗时阻塞）
+    if config.role_mode == BotRoleMode::Coordinator {
+        policy.mode = ToolMode::Direct;
+        for tool in effective_coordinator_self_deny(config) {
+            if !policy
+                .deny_tools
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(&tool))
+            {
+                policy.deny_tools.push(tool.clone());
+            }
+            policy
+                .force_direct
+                .retain(|existing| !existing.eq_ignore_ascii_case(&tool));
+        }
+    }
+
+    policy
+}
+
+/// 组装协调器模式专属的非阻塞工作纪律提示词（仅在 `BotRoleMode::Coordinator` 下附加到人设末尾）。
+///
+/// 参数:
+/// - `profile`: 已加载的 Bot 档案
+///
+/// 返回:
+/// - 协调器行为约束提示词文本
+pub fn build_coordinator_system_instructions(profile: &BotProfile) -> String {
+    if profile.config.role_mode != BotRoleMode::Coordinator {
+        return String::new();
+    }
+    format!(
+        "## COORDINATOR RUNTIME DISCIPLINE\n\
+You are running as an ALWAYS-ON NON-BLOCKING COORDINATOR BOT (`{}`).\n\
+1. **Immediate Reply & Async Delegation**: Never block this main conversation on heavy coding, builds, tests, or multi-step research. For any non-trivial or write task, immediately call `worker` with `action: \"spawn\"` (or `action: \"send\"`) and `wait: false` (prefer `worktree: true` for code edits), then reply to the user right away with a concise plan and the spawned worker ID.\n\
+2. **Never Wait Synchronously**: Do NOT call `worker(action=\"wait\")` or `wait: true` for long-running jobs. Background workers automatically push `<worker-event>` updates back into this session when they finish, fail, or need approval.\n\
+3. **Session <-> Worker Switching**: Use `worker(action=\"sessions\")` to discover active interactive sessions, `worker(action=\"attach\", session_id=...)` to adopt a live session as a worker, and `worker(action=\"detach\", target=...)` to release a worker back into a standalone interactive session for the user.\n\
+4. **Coordinate User & Workers**: Summarize worker results clearly without dumping raw logs. When a worker needs approval or input, relay a concise decision prompt to the user; when the user responds, unblock or steer the right worker.\n\
+5. **Quick Read-Only Answers**: You may use lightweight read-only checks to answer simple status questions directly in 1-2 seconds.",
+        profile.config.id
+    )
+}
+
+/// 渲染当前 Bot 视角的实时 `<active-workers>` 与 `<live-sessions>` 活账本（供每轮增量注入，防止长会话压缩失忆）。
+///
+/// 参数:
+/// - `workers`: 当前所属或可见的 Worker 快照列表
+/// - `live_sessions`: 宿主当前在线的其他普通会话摘要
+///
+/// 返回:
+/// - 结构化活账本 XML 文本；两者均为空时返回空字符串
+pub fn format_active_workers_ledger(
+    workers: &[WorkerSummary],
+    live_sessions: &[LiveSessionBrief],
+) -> String {
+    if workers.is_empty() && live_sessions.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("<coordinator-ledger>\n");
+    if !workers.is_empty() {
+        out.push_str("Active workers:\n");
+        for w in workers.iter().take(16) {
+            let role = w.role.as_deref().unwrap_or("general");
+            let wt = w
+                .worktree_branch
+                .as_deref()
+                .map(|b| format!(" branch={b}"))
+                .unwrap_or_default();
+            out.push_str(&format!(
+                "- {} ({}) status={} acp={} role={} turns={} cwd={}{}\n",
+                w.worker_id, w.name, w.status, w.acp, role, w.turns_completed, w.cwd, wt
+            ));
+        }
+    }
+    if !live_sessions.is_empty() {
+        out.push_str("Live sessions available for attach:\n");
+        for s in live_sessions.iter().take(12) {
+            let busy = if s.running { "running" } else { "idle" };
+            let title = if s.title.trim().is_empty() {
+                "(untitled)"
+            } else {
+                s.title.trim()
+            };
+            out.push_str(&format!(
+                "- session_id={} backend={} state={} source={} cwd={} title={}\n",
+                s.session_id, s.backend, busy, s.source, s.cwd, title
+            ));
+        }
+    }
+    out.push_str("</coordinator-ledger>");
+    out
+}
+
+/// 将 Worker 完工、失败、中断或待审批事件格式化为注入 Bot 主会话的结构化 `<worker-event>` 报文。
+///
+/// 参数:
+/// - `worker_id`: Worker 唯一短 ID（如 `w-1`）
+/// - `name`: Worker 名称
+/// - `kind`: 事件类型（`"completed"` / `"error"` / `"permission_requested"` / `"interrupted"`）
+/// - `summary`: 核心结果或状态摘要
+/// - `changed_files`: 可选改动文件列表
+/// - `diff_stat`: 可选 Diff 统计摘要
+/// - `artifact_path`: 可选完整输出落盘路径
+///
+/// 返回:
+/// - 已脱敏的 `<worker-event>` 文本
+pub fn format_worker_event_wakeup(
+    worker_id: &str,
+    name: &str,
+    kind: &str,
+    summary: &str,
+    changed_files: &[String],
+    diff_stat: Option<&str>,
+    artifact_path: Option<&str>,
+) -> String {
+    let clean_summary = redact_secrets(summary.trim());
+    let clipped: String = clean_summary.chars().take(2400).collect();
+    let mut body = format!(
+        "<worker-event worker_id=\"{}\" name=\"{}\" kind=\"{}\">\n",
+        worker_id, name, kind
+    );
+    if !clipped.is_empty() {
+        body.push_str(&format!("Summary:\n{clipped}\n"));
+    }
+    if !changed_files.is_empty() {
+        let preview: Vec<&str> = changed_files.iter().take(12).map(String::as_str).collect();
+        body.push_str(&format!("Changed files: {}\n", preview.join(", ")));
+    }
+    if let Some(stat) = diff_stat.map(str::trim).filter(|s| !s.is_empty()) {
+        body.push_str(&format!("Diff stat: {stat}\n"));
+    }
+    if let Some(path) = artifact_path.map(str::trim).filter(|s| !s.is_empty()) {
+        body.push_str(&format!("Artifact: {path}\n"));
+    }
+    body.push_str(
+        "Action: Synthesize a concise, actionable update for the user in your normal tone. \
+Do not dump raw logs. If approval is needed, explain what the worker wants to do and ask the user to approve or reject.\n\
+</worker-event>",
+    );
+    body
+}
+
+/// 组装上下文压缩前落盘到 Bot 日记文件的精炼记忆快照（Pre-Compaction Memory Flush）。
+///
+/// 参数:
+/// - `summary`: L2 压缩生成的检查点摘要
+/// - `read_files`: 本阶段读取的关键文件列表
+/// - `modified_files`: 本阶段修改的关键文件列表
+///
+/// 返回:
+/// - 可直接追加到 `bots/<id>/memory/YYYY-MM-DD.md` 的 Markdown 片段
+pub fn format_pre_compaction_memory_note(
+    summary: &str,
+    read_files: &[String],
+    modified_files: &[String],
+) -> String {
+    let clean = redact_secrets(summary.trim());
+    let clipped: String = clean.chars().take(2000).collect();
+    let mut out = String::from("**Compaction Checkpoint Flush**\n");
+    if !clipped.is_empty() {
+        out.push_str(&clipped);
+        out.push('\n');
+    }
+    if !modified_files.is_empty() {
+        let list: Vec<&str> = modified_files.iter().take(12).map(String::as_str).collect();
+        out.push_str(&format!("- Modified: {}\n", list.join(", ")));
+    }
+    if !read_files.is_empty() {
+        let list: Vec<&str> = read_files.iter().take(10).map(String::as_str).collect();
+        out.push_str(&format!("- Read: {}\n", list.join(", ")));
+    }
+    out
+}

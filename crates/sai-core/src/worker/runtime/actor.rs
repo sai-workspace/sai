@@ -21,6 +21,7 @@ use crate::worker::{
     WorkerRpcResponse, WorkerSummary,
 };
 
+use super::session_convert::{DetachedWorkerTransfer, SessionRegistryBridge};
 use super::state::{ManagedWorker, PendingWaiter, WorkerDetailSnapshot};
 use super::{
     RuntimeCmd, WorkerBackendFactory, WorkerRuntimeConfig, WorkerRuntimeEvent,
@@ -38,6 +39,7 @@ pub(super) struct WorkerActorState {
     pub run_id: String,
     pub backend_factory: WorkerBackendFactory,
     pub on_event: Option<Arc<dyn Fn(WorkerRuntimeEvent) + Send + Sync>>,
+    pub session_bridge: Option<Arc<dyn SessionRegistryBridge>>,
     pub snapshots: Arc<RwLock<Vec<WorkerDetailSnapshot>>>,
     pub self_bridge: Arc<dyn WorkerHostBridge>,
     pub backend_ev_tx: mpsc::UnboundedSender<(String, AcpEvent)>,
@@ -80,6 +82,7 @@ pub(super) async fn run_worker_actor(
         run_id: new_run_id(),
         backend_factory,
         on_event: config.on_event,
+        session_bridge: config.session_bridge,
         snapshots,
         self_bridge,
         backend_ev_tx,
@@ -341,11 +344,119 @@ impl WorkerActorState {
                 self.flush_waiters();
                 let _ = reply.send(resp);
             }
-            WorkerRpcRequest::Attach { .. } | WorkerRpcRequest::Detach { .. } => {
-                let _ = reply.send(WorkerRpcResponse::Err {
-                    message: "当前无头运行时暂不支持 attach/detach，请直接使用 spawn/send/wait/close".into(),
-                });
+            WorkerRpcRequest::Sessions => {
+                let resp = match &self.session_bridge {
+                    Some(bridge) => {
+                        let sessions = bridge.list_live_sessions();
+                        let msg = if sessions.is_empty() {
+                            "当前没有其他在线普通会话".into()
+                        } else {
+                            format!("发现 {} 个在线会话", sessions.len())
+                        };
+                        WorkerRpcResponse::Sessions {
+                            message: msg,
+                            sessions,
+                        }
+                    }
+                    None => WorkerRpcResponse::Sessions {
+                        message: "当前宿主未挂载活跃会话桥接".into(),
+                        sessions: Vec::new(),
+                    },
+                };
+                let _ = reply.send(resp);
             }
+            req @ WorkerRpcRequest::Attach { .. } => {
+                let resp = match &self.session_bridge {
+                    Some(bridge) => bridge.attach_session(req),
+                    None => WorkerRpcResponse::Err {
+                        message: "当前无头运行时未挂载活跃会话桥接，暂不支持 attach".into(),
+                    },
+                };
+                let _ = reply.send(resp);
+            }
+            WorkerRpcRequest::Detach { target } => {
+                let resp = self.handle_detach(target.as_deref());
+                self.publish_snapshots();
+                self.flush_waiters();
+                let _ = reply.send(resp);
+            }
+        }
+    }
+
+    /// 【Worker 编排】【Worker 脱离为独立会话】保留后端进程、上下文与 Worktree 并移交宿主会话池。
+    fn handle_detach(&mut self, target: Option<&str>) -> WorkerRpcResponse {
+        let Some(bridge) = self.session_bridge.clone() else {
+            return WorkerRpcResponse::Err {
+                message: "当前无头运行时未挂载活跃会话桥接，暂不支持 detach".into(),
+            };
+        };
+        // 1. 解析目标 Worker（未指定时默认选择最近创建的一个存活 Worker）
+        let wid = match target.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(t) => match self.resolve_target_id(t) {
+                Some(id) => id,
+                None => {
+                    return WorkerRpcResponse::Err {
+                        message: format!("未找到待脱离的 Worker: {t}"),
+                    };
+                }
+            },
+            None => match self
+                .order
+                .iter()
+                .rev()
+                .find(|id| self.workers.get(*id).is_some_and(ManagedWorker::is_alive))
+                .cloned()
+            {
+                Some(id) => id,
+                None => {
+                    return WorkerRpcResponse::Err {
+                        message: "当前没有可脱离的存活 Worker".into(),
+                    };
+                }
+            },
+        };
+        let Some(existing) = self.workers.get(&wid) else {
+            return WorkerRpcResponse::Err {
+                message: format!("未找到 Worker: {wid}"),
+            };
+        };
+        if existing.connecting {
+            return WorkerRpcResponse::Err {
+                message: format!("Worker `{}` ({wid}) 尚在握手连接中，请稍后再执行 detach", existing.name),
+            };
+        }
+        // 2. 从编排池移除并保留后端与 Worktree（严禁销毁隔离分支），移交给宿主会话池
+        let Some(mut w) = self.workers.remove(&wid) else {
+            return WorkerRpcResponse::Err {
+                message: format!("移除 Worker `{wid}` 失败"),
+            };
+        };
+        self.order.retain(|id| id != &wid);
+        let summary = w.to_summary(false);
+        let (wt_path, wt_branch) = match w.worktree.take() {
+            Some(wt) => (Some(wt.worktree_path), Some(wt.branch)),
+            None => (None, None),
+        };
+        let transfer = DetachedWorkerTransfer {
+            worker_id: w.worker_id.clone(),
+            name: w.name.clone(),
+            session_id: w.session_id.clone(),
+            backend: w.acp.clone(),
+            cwd: w.cwd.clone(),
+            worktree_path: wt_path,
+            worktree_branch: wt_branch,
+            handle: w.handle.take(),
+            transcript: w.transcript,
+        };
+        match bridge.register_detached_session(transfer) {
+            Ok(msg) => WorkerRpcResponse::Ok {
+                message: msg,
+                worker: Some(Box::new(summary)),
+                workers: Vec::new(),
+                reply: None,
+                capabilities: None,
+            },
+            Err(err) => WorkerRpcResponse::Err { message: err },
         }
     }
 

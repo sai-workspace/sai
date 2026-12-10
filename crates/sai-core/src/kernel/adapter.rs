@@ -584,13 +584,14 @@ pub async fn run_builtin_kernel_with_clients(
                 if config_id == "__bind_bot__" {
                     let req_bot = value.trim();
                     let target = (!req_bot.is_empty()).then_some(req_bot);
-                    match super::personal::apply_bot_to_session(
+                    match super::personal::apply_bot_to_session_with_tools(
                         &mut guard,
                         &personal_scheduler,
                         target,
                         super::personal::AutomationKind::Routine,
                         None,
                         false,
+                        &runtime.tools,
                     ) {
                         Ok(Some(profile)) => {
                             let mode_str = guard.mode.as_str().to_owned();

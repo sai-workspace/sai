@@ -499,7 +499,7 @@ fn render_response(resp: WorkerRpcResponse, as_json: bool) -> Result<()> {
     if as_json {
         println!("{}", serde_json::to_string_pretty(&resp)?);
         return match resp {
-            WorkerRpcResponse::Ok { .. } => Ok(()),
+            WorkerRpcResponse::Ok { .. } | WorkerRpcResponse::Sessions { .. } => Ok(()),
             WorkerRpcResponse::Err { message } => bail!("{message}"),
         };
     }
@@ -530,6 +530,19 @@ fn render_response(resp: WorkerRpcResponse, as_json: bool) -> Result<()> {
                     println!("---");
                 }
                 println!("{text}");
+            }
+            Ok(())
+        }
+        WorkerRpcResponse::Sessions { message, sessions } => {
+            if !message.is_empty() {
+                println!("{message}");
+            }
+            for s in sessions {
+                let state = if s.running { "running" } else { "idle" };
+                println!(
+                    "- {} [{}|{}|{}] {} ({})",
+                    s.session_id, s.backend, state, s.source, s.title, s.cwd
+                );
             }
             Ok(())
         }

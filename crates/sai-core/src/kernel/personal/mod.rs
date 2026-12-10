@@ -11,6 +11,7 @@ pub mod automations;
 pub mod bot_import;
 pub mod bot_store;
 pub mod channel;
+pub mod coordinator;
 pub mod guard;
 pub mod headless_exec;
 pub mod inbox;
@@ -23,6 +24,8 @@ pub mod session_binding;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_coordinator;
+#[cfg(test)]
 mod tests_e2e_bot;
 #[cfg(test)]
 mod tests_runtime;
@@ -34,11 +37,18 @@ pub use automations::{
 pub use bot_import::{
     BotImportPlan, ImportSourceKind, execute_bot_import, is_sensitive_filename, plan_bot_import,
 };
-pub use bot_store::{BotConfig, BotMemoryBackup, BotProfile, BotStore, sanitize_bot_id};
+pub use bot_store::{
+    BotConfig, BotMemoryBackup, BotProfile, BotRoleMode, BotStore, sanitize_bot_id,
+};
 pub use channel::{
     ChannelAdapter, ChannelApproveScope, ChannelDeliveryReceipt, ChannelFuture,
     ChannelInboundAction, ChannelKind, execute_channel_action, format_needs_you_card,
     parse_channel_inbox_command, short_inbox_id,
+};
+pub use coordinator::{
+    COORDINATOR_DEFAULT_SELF_DENY, build_coordinator_system_instructions,
+    build_coordinator_tool_policy, effective_coordinator_self_deny, format_active_workers_ledger,
+    format_pre_compaction_memory_note, format_worker_event_wakeup,
 };
 pub use guard::{BotExecutionGuard, BotPreflightOutcome};
 pub use headless_exec::{
@@ -59,5 +69,6 @@ pub use scheduler::{
 };
 pub use secrets::{SecretsBroker, redact_secrets, redact_with_extra_values};
 pub use session_binding::{
-    apply_bot_to_session, build_bot_persona_prompt, map_bot_permission_to_execution_mode,
+    apply_bot_to_session, apply_bot_to_session_with_tools, build_bot_persona_prompt,
+    map_bot_permission_to_execution_mode,
 };

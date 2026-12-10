@@ -301,7 +301,7 @@ impl WorkerActorState {
         let runs_root = self.runs_root.clone();
         let run_id = self.run_id.clone();
 
-        let (should_close_oneshot, timeline_ev) = {
+        let (should_close_oneshot, timeline_ev, finished_ev) = {
             let Some(w) = self.workers.get_mut(worker_id) else {
                 return;
             };
@@ -390,12 +390,27 @@ impl WorkerActorState {
                 exit_reason: Some(exit_reason),
                 detail: w.last_error.clone(),
             };
+            let finished_ev = WorkerRuntimeEvent::TurnFinished {
+                worker_id: w.worker_id.clone(),
+                parent_session_id: w.parent_session_id.clone(),
+                name: w.name.clone(),
+                status: w.status.clone(),
+                summary: w.last_reply.clone().unwrap_or_default(),
+                error: w.last_error.clone(),
+                changed_files: w.changed_files.clone(),
+                diff_stat: w.diff_stat.clone(),
+                artifact_path: w
+                    .artifact_path
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().into_owned()),
+            };
             // oneshot 且未带未合并的 worktree 时关闭底层后端释放资源（保留记录供回看直到 close）
             let close_backend = w.oneshot;
-            (close_backend, ev)
+            (close_backend, ev, finished_ev)
         };
 
         append_timeline_event(&runs_root, &timeline_ev);
+        self.emit_event(finished_ev);
 
         if should_close_oneshot
             && let Some(w) = self.workers.get_mut(worker_id)

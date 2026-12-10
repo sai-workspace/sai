@@ -12,6 +12,19 @@ use serde::{Deserialize, Serialize};
 
 use super::automations::{AutomationSpec, LookAroundConfig, MemoryUpkeepConfig};
 use super::policy::{BotPermissionMode, EgressPolicy, PolicyEngine, PolicyRule, ScopedGrant};
+use super::secrets::redact_secrets;
+
+/// Personal Bot 运行角色模式。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BotRoleMode {
+    /// 常驻总控协调器（默认）：主会话物理禁用写盘与长耗时 Shell 工具（仅自禁、不传染 Worker），
+    /// 保留秒级只读查询与常驻 `worker` 编排，收到任务立刻异步委派并第一时间回复用户
+    #[default]
+    Coordinator,
+    /// 直连执行模式（逃生舱）：主会话允许直接调用本地工具执行任务
+    Direct,
+}
 
 /// 单个 Bot 的核心元数据与安全策略配置（持久化为 `bot.json`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,6 +48,24 @@ pub struct BotConfig {
     /// 默认权限模式（新建 Bot 强制默认为 `Ask`）
     #[serde(default)]
     pub permission_mode: BotPermissionMode,
+    /// 运行角色模式（默认 `Coordinator` 常驻非阻塞协调器）
+    #[serde(default)]
+    pub role_mode: BotRoleMode,
+    /// `sai daemon` 启动时是否自动拉起该 Bot 进入常驻在线状态
+    #[serde(default = "default_true")]
+    pub auto_start: bool,
+    /// Bot 启动上线后是否自动接入已登录的 IM 渠道（如微信）
+    #[serde(default = "default_true")]
+    pub auto_connect_im: bool,
+    /// 协调器模式下的自定义自禁工具列表（为空时使用内置默认自禁集合，绝不限制下派 Worker）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub coordinator_self_deny: Vec<String>,
+    /// 该 Bot 允许同时存活的最大 Worker 并发数
+    #[serde(default = "default_max_concurrent_workers")]
+    pub max_concurrent_workers: usize,
+    /// 该 Bot 单日允许派生的最大 Worker 次数（反失控成本熔断）
+    #[serde(default = "default_max_daily_worker_spawns")]
+    pub max_daily_worker_spawns: usize,
     /// 允许通过外部渠道（微信/Slack/GitHub）向该 Bot 派活的发送者白名单；留空表示仅限本机所有者
     #[serde(default)]
     pub who_can_ask: Vec<String>,
@@ -90,6 +121,12 @@ impl BotConfig {
             model: None,
             workspaces: Vec::new(),
             permission_mode: BotPermissionMode::Ask,
+            role_mode: BotRoleMode::Coordinator,
+            auto_start: true,
+            auto_connect_im: true,
+            coordinator_self_deny: Vec::new(),
+            max_concurrent_workers: default_max_concurrent_workers(),
+            max_daily_worker_spawns: default_max_daily_worker_spawns(),
             who_can_ask: Vec::new(),
             policy_rules: Vec::new(),
             grants: Vec::new(),
@@ -186,6 +223,56 @@ impl BotStore {
     pub fn bot_dir(&self, bot_id: &str) -> Result<PathBuf> {
         let id = sanitize_bot_id(bot_id)?;
         Ok(self.root.join(id))
+    }
+
+    /// 返回指定 Bot 唯一持久化主会话的 JSONL 存储路径（`bots/<bot-id>/session.jsonl`）。
+    ///
+    /// 参数:
+    /// - `bot_id`: Bot 标识
+    ///
+    /// 返回:
+    /// - 主会话 JSONL 绝对路径
+    pub fn bot_session_path(&self, bot_id: &str) -> Result<PathBuf> {
+        Ok(self.bot_dir(bot_id)?.join("session.jsonl"))
+    }
+
+    /// 返回指定 Bot 的运行态目录路径（存放交付账本与断点标记：`bots/<bot-id>/runtime`）。
+    ///
+    /// 参数:
+    /// - `bot_id`: Bot 标识
+    ///
+    /// 返回:
+    /// - 运行态目录路径
+    pub fn bot_runtime_dir(&self, bot_id: &str) -> Result<PathBuf> {
+        Ok(self.bot_dir(bot_id)?.join("runtime"))
+    }
+
+    /// 将一条长期事实或压缩前记忆快照追加写入当日分片日记（`bots/<bot-id>/memory/YYYY-MM-DD.md`）。
+    ///
+    /// 参数:
+    /// - `bot_id`: Bot 标识
+    /// - `note`: 待记录正文（写入前自动执行凭据模式脱敏）
+    ///
+    /// 返回:
+    /// - 写入成功的日记文件路径
+    pub fn append_daily_memory_note(&self, bot_id: &str, note: &str) -> Result<PathBuf> {
+        use std::io::Write;
+        let dir = self.bot_dir(bot_id)?.join("memory");
+        std::fs::create_dir_all(&dir)?;
+        let today = Utc::now().format("%Y-%m-%d").to_string();
+        let path = dir.join(format!("{today}.md"));
+        let sanitized = redact_secrets(note.trim());
+        if sanitized.is_empty() {
+            return Ok(path);
+        }
+        let ts = Utc::now().format("%H:%M:%S").to_string();
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .with_context(|| format!("打开 Bot 日记文件失败: {}", path.display()))?;
+        writeln!(file, "\n### {ts} UTC\n{sanitized}\n")?;
+        Ok(path)
     }
 
     /// 创建一个新的 Bot 目录并落盘 `bot.json`、`SOUL.md`、`MEMORY.md` 与 `skills/`。
@@ -444,6 +531,14 @@ fn default_backend() -> String {
 
 fn default_true() -> bool {
     true
+}
+
+const fn default_max_concurrent_workers() -> usize {
+    4
+}
+
+const fn default_max_daily_worker_spawns() -> usize {
+    40
 }
 
 fn default_soul_template(name: &str, description: &str) -> String {

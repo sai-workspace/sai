@@ -405,7 +405,7 @@ pub async fn commit_compaction_output(
     let distill_modified_files = output.modified_files.clone();
     let distill_is_snip = output.is_snip;
 
-    let (cwd, model) = {
+    let (cwd, model, active_bot_id) = {
         let mut guard = session.lock().await;
         let is_full_compaction = !output.incremental;
         let entry = guard.tree.append(SessionEntryKind::Compaction {
@@ -442,8 +442,25 @@ pub async fn commit_compaction_output(
                 size: guard.model.effective_context_window(),
             },
         });
-        (guard.cwd.clone(), guard.model.clone())
+        (
+            guard.cwd.clone(),
+            guard.model.clone(),
+            guard.active_bot_id.clone(),
+        )
     };
+
+    // 常驻个人 Bot 压缩落盘时自动执行 Pre-Compaction Memory Flush，把检查点摘要落入当日分片日记
+    if !distill_is_snip
+        && let Some(bot_id) = active_bot_id
+    {
+        let note = crate::kernel::personal::format_pre_compaction_memory_note(
+            &distill_summary,
+            &distill_read_files,
+            &distill_modified_files,
+        );
+        let _ = crate::kernel::personal::BotStore::default_store()
+            .append_daily_memory_note(&bot_id, &note);
+    }
 
     // 常规 L2 压缩落盘释放会话锁后，异步旁路提炼项目与全局记忆（L4 Snip 自动跳过）
     maybe_spawn_compaction_memory_distill(
