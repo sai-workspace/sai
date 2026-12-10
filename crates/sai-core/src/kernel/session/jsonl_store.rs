@@ -57,6 +57,43 @@ impl JsonlSessionStore {
         Ok(path)
     }
 
+    /// 在指定绝对路径初始化一份新的 JSONL 会话文件（供常驻 Bot 固定路径 `bots/<id>/session.jsonl` 使用）。
+    ///
+    /// 参数:
+    /// - `path`: 目标 JSONL 文件绝对路径
+    /// - `tree`: 待写入的会话树
+    pub fn create_at_path(path: &Path, tree: &SessionTree) -> Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("无法创建会话父目录 {}", parent.display()))?;
+        }
+        let mut file = OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(path)
+            .with_context(|| format!("无法创建会话文件 {}", path.display()))?;
+        let header_line = serde_json::to_string(&tree.header)?;
+        writeln!(file, "{header_line}")?;
+        for entry in &tree.entries {
+            let line = serde_json::to_string(entry)?;
+            writeln!(file, "{line}")?;
+        }
+        file.flush()?;
+        Ok(())
+    }
+
+    /// 直接从指定 JSONL 文件路径加载完整的树状会话。
+    ///
+    /// 参数:
+    /// - `path`: JSONL 文件路径
+    ///
+    /// 返回:
+    /// - 反序列化完成的 `SessionTree`
+    pub fn load_file(path: &Path) -> Result<SessionTree> {
+        read_jsonl_tree(path)
+    }
+
     /// 【内置内核】【追加写入单条节点】以 `O_APPEND` 方式向既有会话文件追加一行 JSON。
     ///
     /// 参数:

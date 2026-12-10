@@ -11,8 +11,12 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::protocol::dto::{CreateSessionRequest, GatewayStatusSnapshot, HealthResponse, SessionOverviewDto};
+use crate::personal::bot_actor::BotRuntimeStatus;
+use crate::protocol::dto::{
+    CreateSessionRequest, GatewayStatusSnapshot, HealthResponse, SessionOverviewDto,
+};
 use crate::protocol::stream::{ClientSessionCommand, ClientWireEnvelope, ServerSessionEvent};
+use sai_core::worker::{LiveSessionBrief, WorkerSummary};
 
 use super::{ServerLockInfo, default_lock_path, read_lock_file};
 
@@ -28,6 +32,37 @@ pub struct AttachClient {
 #[derive(Deserialize)]
 struct SessionsListWrapper {
     sessions: Vec<SessionOverviewDto>,
+}
+
+#[derive(Deserialize)]
+struct BotRuntimesWrapper {
+    bots: Vec<BotRuntimeStatus>,
+}
+
+#[derive(Deserialize)]
+struct BotStartResponse {
+    session_id: String,
+}
+
+#[derive(Deserialize)]
+struct BotStopResponse {
+    stopped: bool,
+}
+
+/// 指定 Bot 下属 Worker 与在线会话摘要响应。
+#[derive(Debug, Clone, Deserialize)]
+pub struct BotWorkersSnapshot {
+    pub bot_id: String,
+    pub session_id: String,
+    #[serde(default)]
+    pub workers: Vec<WorkerSummary>,
+    #[serde(default)]
+    pub live_sessions: Vec<LiveSessionBrief>,
+}
+
+#[derive(Deserialize)]
+struct ActionMessageResponse {
+    message: String,
 }
 
 impl AttachClient {
@@ -119,6 +154,136 @@ impl AttachClient {
             .json()
             .await
             .context("解析新建会话结果失败")
+    }
+
+    /// 列出守护进程内全部 Bot 的实时在线状态。
+    pub async fn list_bot_runtimes(&self) -> Result<Vec<BotRuntimeStatus>> {
+        let wrapper: BotRuntimesWrapper = self
+            .http
+            .get(format!("{}/api/v1/bots/runtime", self.gateway_base))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .context("查询 Bot 运行态失败")?
+            .error_for_status()
+            .context("查询 Bot 运行态返回错误")?
+            .json()
+            .await
+            .context("解析 Bot 运行态失败")?;
+        Ok(wrapper.bots)
+    }
+
+    /// 启动守护进程中的指定常驻 Bot，返回其唯一会话键（`bot:<id>`）。
+    pub async fn start_bot(&self, bot_id: &str) -> Result<String> {
+        let resp: BotStartResponse = self
+            .http
+            .post(format!(
+                "{}/api/v1/bots/{}/start",
+                self.gateway_base,
+                urlencoding::encode(bot_id)
+            ))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .context("请求启动 Bot 失败")?
+            .error_for_status()
+            .context("启动 Bot 返回错误")?
+            .json()
+            .await
+            .context("解析启动 Bot 结果失败")?;
+        Ok(resp.session_id)
+    }
+
+    /// 停止守护进程中的指定常驻 Bot（保留持久化会话与记忆）。
+    pub async fn stop_bot(&self, bot_id: &str) -> Result<bool> {
+        let resp: BotStopResponse = self
+            .http
+            .post(format!(
+                "{}/api/v1/bots/{}/stop",
+                self.gateway_base,
+                urlencoding::encode(bot_id)
+            ))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .context("请求停止 Bot 失败")?
+            .error_for_status()
+            .context("停止 Bot 返回错误")?
+            .json()
+            .await
+            .context("解析停止 Bot 结果失败")?;
+        Ok(resp.stopped)
+    }
+
+    /// 查询指定 Bot 下属 Worker 列表与可纳管的在线普通会话。
+    pub async fn list_bot_workers(&self, bot_id: &str) -> Result<BotWorkersSnapshot> {
+        self.http
+            .get(format!(
+                "{}/api/v1/bots/{}/workers",
+                self.gateway_base,
+                urlencoding::encode(bot_id)
+            ))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .context("查询 Bot Worker 列表失败")?
+            .error_for_status()
+            .context("查询 Bot Worker 列表返回错误")?
+            .json()
+            .await
+            .context("解析 Bot Worker 列表失败")
+    }
+
+    /// 将指定在线会话纳管为某 Bot 的 Worker。
+    pub async fn attach_session_to_bot(
+        &self,
+        bot_id: &str,
+        session_id: &str,
+        name: Option<&str>,
+    ) -> Result<String> {
+        let resp: ActionMessageResponse = self
+            .http
+            .post(format!(
+                "{}/api/v1/bots/{}/workers/attach",
+                self.gateway_base,
+                urlencoding::encode(bot_id)
+            ))
+            .bearer_auth(&self.token)
+            .json(&serde_json::json!({
+                "session_id": session_id,
+                "name": name,
+            }))
+            .send()
+            .await
+            .context("请求纳管会话失败")?
+            .error_for_status()
+            .context("纳管会话返回错误")?
+            .json()
+            .await
+            .context("解析纳管会话响应失败")?;
+        Ok(resp.message)
+    }
+
+    /// 将指定 Bot 的 Worker 脱离编排并转为独立交互会话。
+    pub async fn detach_bot_worker(&self, bot_id: &str, target: Option<&str>) -> Result<String> {
+        let resp: ActionMessageResponse = self
+            .http
+            .post(format!(
+                "{}/api/v1/bots/{}/workers/detach",
+                self.gateway_base,
+                urlencoding::encode(bot_id)
+            ))
+            .bearer_auth(&self.token)
+            .json(&serde_json::json!({ "target": target }))
+            .send()
+            .await
+            .context("请求脱离 Worker 失败")?
+            .error_for_status()
+            .context("脱离 Worker 返回错误")?
+            .json()
+            .await
+            .context("解析脱离 Worker 响应失败")?;
+        Ok(resp.message)
     }
 
     /// 连接到指定会话的实时 WebSocket 流，返回事件接收端与命令发送端。

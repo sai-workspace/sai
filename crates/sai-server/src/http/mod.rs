@@ -1,6 +1,7 @@
 //! 【远程网关】【HTTP 路由装配与安全中间件】分离公网/局域网受限业务路由与本机控制面路由，
 //! 统一施加安全响应头、Origin/CSRF 防护与 `/m/` 静态 H5 产物安全托管。
 
+pub mod routes_bot_control;
 pub mod routes_control;
 pub mod routes_files;
 pub mod routes_pair;
@@ -23,6 +24,7 @@ use serde_json::json;
 use crate::auth::{AuthManager, AuthenticatedCaller};
 use crate::hub::SessionHub;
 use crate::personal::PersonalDaemonService;
+use crate::personal::supervisor::BotSupervisor;
 use crate::protocol::dto::GatewayStatusSnapshot;
 use crate::push::PushQueueManager;
 use crate::stream::ResumableStreamManager;
@@ -37,6 +39,7 @@ pub struct ServerAppState {
     pub push: Arc<PushQueueManager>,
     pub tunnel: Arc<TunnelManager>,
     pub personal: Arc<PersonalDaemonService>,
+    pub bot_supervisor: Arc<BotSupervisor>,
     pub h5_dir: Option<PathBuf>,
     pub ports: Mutex<BoundPorts>,
 }
@@ -136,6 +139,34 @@ pub fn build_gateway_router(state: Arc<ServerAppState>) -> Router {
         .route(
             "/api/v1/bots",
             get(routes_personal::list_bots).post(routes_personal::create_bot),
+        )
+        .route(
+            "/api/v1/bots/runtime",
+            get(routes_bot_control::list_bot_runtimes),
+        )
+        .route(
+            "/api/v1/bots/{id}/start",
+            post(routes_bot_control::start_bot),
+        )
+        .route(
+            "/api/v1/bots/{id}/stop",
+            post(routes_bot_control::stop_bot),
+        )
+        .route(
+            "/api/v1/bots/{id}/workers",
+            get(routes_bot_control::list_bot_workers),
+        )
+        .route(
+            "/api/v1/bots/{id}/workers/attach",
+            post(routes_bot_control::attach_session_to_bot),
+        )
+        .route(
+            "/api/v1/bots/{id}/workers/detach",
+            post(routes_bot_control::detach_bot_worker),
+        )
+        .route(
+            "/api/v1/bots/{id}/workers/{worker_id}/permission",
+            post(routes_bot_control::answer_bot_worker_permission),
         )
         .route(
             "/api/v1/bots/{id}/undo-memory",

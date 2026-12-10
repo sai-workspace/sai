@@ -25,6 +25,17 @@ impl SessionHub {
     /// 返回:
     /// - 成功投递返回 `Ok(())`，会话不存在或请求 ID 不匹配时返回错误
     pub fn dispatch_command(&self, session_id: &str, cmd: ClientSessionCommand) -> Result<()> {
+        // 1. 优先检查常驻 Personal Bot 会话信箱（零阻塞直接投递至 BotActor，由 BotActor 负责 steer 与事件镜像）
+        {
+            let guard = self.inner.lock().expect("SessionHub 锁中毒");
+            if let Some(bot_tx) = guard.bot_sinks.get(session_id).cloned() {
+                bot_tx
+                    .send(cmd)
+                    .map_err(|_| anyhow::anyhow!("常驻 Bot 会话已离线: {session_id}"))?;
+                return Ok(());
+            }
+        }
+
         let mut guard = self.inner.lock().expect("SessionHub 锁中毒");
         let desktop_sink = guard.desktop_sink.clone();
         let (backend_id, is_desktop) = {
@@ -62,6 +73,15 @@ impl SessionHub {
                     return Ok(());
                 }
                 let prompt_id = self.next_prompt_id.fetch_add(1, Ordering::Relaxed);
+                if let Some(detached) = guard.detached_backends.get(session_id) {
+                    detached.send(AcpCommand::Prompt {
+                        prompt_id,
+                        session_id: session_id.to_owned(),
+                        text,
+                        images: core_images,
+                    });
+                    return Ok(());
+                }
                 let slot = guard
                     .backends
                     .get(&backend_id)
@@ -79,6 +99,12 @@ impl SessionHub {
                     let _ = sink.send(HostBridgeCommand::Cancel {
                         session_id: session_id.to_owned(),
                         backend: backend_id,
+                    });
+                    return Ok(());
+                }
+                if let Some(detached) = guard.detached_backends.get(session_id) {
+                    detached.send(AcpCommand::Cancel {
+                        session_id: session_id.to_owned(),
                     });
                     return Ok(());
                 }
@@ -186,15 +212,17 @@ impl SessionHub {
 
     /// 优雅关闭托管池内全部后端实例。
     pub async fn shutdown_managed_backends(&self) {
-        let handles: Vec<BackendHandle> = {
+        let mut handles: Vec<BackendHandle> = {
             let mut guard = self.inner.lock().expect("SessionHub 锁中毒");
-            guard
+            let mut list: Vec<BackendHandle> = guard
                 .backends
                 .drain()
                 .map(|(_, slot)| slot.handle)
-                .collect()
+                .collect();
+            list.extend(guard.detached_backends.drain().map(|(_, h)| h));
+            list
         };
-        for handle in handles {
+        for handle in handles.drain(..) {
             handle.shutdown().await;
         }
     }

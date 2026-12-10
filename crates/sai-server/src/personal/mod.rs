@@ -2,11 +2,18 @@
 //! HMAC Webhook 离线事件队列与三向正交授权检查，供 HTTP 路由与后台调度循环共享。
 
 pub mod authz;
+pub mod bot_actor;
+mod bot_actor_loop;
+pub mod bot_mailbox;
 pub mod executor;
+pub mod supervisor;
 pub mod webhooks;
+pub mod worker_bridge;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_bot_actor;
 
 use std::path::PathBuf;
 

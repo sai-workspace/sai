@@ -1,0 +1,228 @@
+//! 【远程网关】【常驻 Bot 与脱离 Worker 会话挂接】在 `SessionHub` 中为常驻 `BotActor`
+//! 提供单一真源镜像通道（`/ws/v1/sessions/bot:<id>` 多端同屏投影），并承接从 `WorkerRuntime`
+//! 零拷贝脱离的独立会话注册与活跃会话发现。
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use tokio::sync::mpsc;
+
+use sai_core::acp::AcpEvent;
+use sai_core::worker::LiveSessionBrief;
+use sai_core::worker::runtime::DetachedWorkerTransfer;
+
+use crate::protocol::stream::ClientSessionCommand;
+
+use super::SessionHub;
+use super::session::LiveSessionState;
+
+/// 构造常驻 Personal Bot 在 `SessionHub` 中的规范会话键（`bot_<bot_id>`，严格兼容 URL 与跨平台安全标识）。
+///
+/// 参数:
+/// - `bot_id`: 规范化后的 Bot 标识
+///
+/// 返回:
+/// - 固定会话键 `bot_<bot_id>`
+pub fn bot_session_key(bot_id: &str) -> String {
+    format!("bot_{}", bot_id.trim())
+}
+
+impl SessionHub {
+    /// 【常驻 Bot】【登记在线主会话】将 `BotActor` 绑定为 `SessionHub` 中的实时会话，
+    /// 使 WeChat、TUI、Winc 与手机端全部投影同一上下文与事件流。
+    ///
+    /// 参数:
+    /// - `session_id`: 规范 Bot 会话键（`bot:<id>`）
+    /// - `bot_name`: Bot 显示名称
+    /// - `cwd`: Bot 工作区路径
+    /// - `model`: 当前生效模型名称
+    /// - `cmd_tx`: 发往 `BotActor` 信箱的控制指令通道
+    pub fn register_bot_session(
+        &self,
+        session_id: String,
+        bot_name: String,
+        cwd: String,
+        model: Option<String>,
+        cmd_tx: mpsc::UnboundedSender<ClientSessionCommand>,
+    ) {
+        let mut guard = self.inner.lock().expect("SessionHub 锁中毒");
+        let entry = guard
+            .sessions
+            .entry(session_id.clone())
+            .or_insert_with(|| {
+                LiveSessionState::new(session_id.clone(), "builtin".into(), cwd.clone(), false)
+            });
+        entry.title = format!("Bot: {bot_name}");
+        entry.cwd = cwd;
+        if model.is_some() {
+            entry.current_model = model;
+        }
+        guard.bot_sinks.insert(session_id, cmd_tx);
+    }
+
+    /// 【常驻 Bot】【注销在线主会话指令入口】停用 Bot 时摘除控制通道，保留会话镜像供回看。
+    ///
+    /// 参数:
+    /// - `session_id`: 规范 Bot 会话键
+    pub fn unregister_bot_session(&self, session_id: &str) {
+        let mut guard = self.inner.lock().expect("SessionHub 锁中毒");
+        guard.bot_sinks.remove(session_id);
+        if let Some(sess) = guard.sessions.get_mut(session_id) {
+            sess.running = false;
+        }
+    }
+
+    /// 【常驻 Bot】【同步入站用户消息】确保来自微信、定时唤醒或任意客户端的输入实时同步至所有订阅端。
+    ///
+    /// 参数:
+    /// - `session_id`: 规范 Bot 会话键
+    /// - `text`: 用户消息文本
+    /// - `image_labels`: 可选图片标签列表
+    pub fn ingest_bot_user_prompt(
+        &self,
+        session_id: &str,
+        text: String,
+        image_labels: Vec<String>,
+    ) {
+        let mut guard = self.inner.lock().expect("SessionHub 锁中毒");
+        if let Some(sess) = guard.sessions.get_mut(session_id) {
+            sess.record_user_prompt(text, image_labels);
+        }
+    }
+
+    /// 【常驻 Bot】【镜像内核事件】把 `BotActor` 产出的 `AcpEvent` 投影到 `LiveSessionState` 并广播。
+    ///
+    /// 参数:
+    /// - `session_id`: 规范 Bot 会话键
+    /// - `event`: 收到的 `AcpEvent`
+    pub fn ingest_bot_event(&self, session_id: &str, event: &AcpEvent) {
+        let pushes = {
+            let mut guard = self.inner.lock().expect("SessionHub 锁中毒");
+            match guard.sessions.get_mut(session_id) {
+                Some(sess) => sess.apply_acp_event(event),
+                None => Vec::new(),
+            }
+        };
+        for p in pushes {
+            self.push.broadcast(p);
+        }
+    }
+
+    /// 【会话发现】【列出在线会话摘要】供 `WorkerRpcRequest::Sessions` 与协调器活账本使用。
+    ///
+    /// 参数:
+    /// - `adopted_ids`: 当前已被纳管为 Worker 的会话 ID 集合
+    ///
+    /// 返回:
+    /// - 当前所有在线活跃会话的 [`LiveSessionBrief`] 列表
+    pub fn list_live_session_briefs(&self, adopted_ids: &HashSet<String>) -> Vec<LiveSessionBrief> {
+        let guard = self.inner.lock().expect("SessionHub 锁中毒");
+        let mut out: Vec<LiveSessionBrief> = guard
+            .sessions
+            .values()
+            .map(|s| {
+                let source = if guard.bot_sinks.contains_key(&s.session_id) {
+                    "bot"
+                } else if s.desktop_attached {
+                    "desktop"
+                } else if guard.detached_backends.contains_key(&s.session_id) {
+                    "detached_worker"
+                } else {
+                    "managed"
+                };
+                LiveSessionBrief {
+                    session_id: s.session_id.clone(),
+                    backend: s.backend.clone(),
+                    cwd: s.cwd.clone(),
+                    title: s.title.clone(),
+                    running: s.running,
+                    source: source.to_owned(),
+                    is_worker: adopted_ids.contains(&s.session_id),
+                }
+            })
+            .collect();
+        out.sort_by(|a, b| a.session_id.cmp(&b.session_id));
+        out
+    }
+
+    /// 【Worker -> Session】【接管已脱离的 Worker】保留其 `Transcript`、工作区（含 Worktree）
+    /// 与底层 `BackendHandle`，将其注册为 `SessionHub` 中可独立对话的普通会话。
+    ///
+    /// 参数:
+    /// - `self`: `Arc<SessionHub>`
+    /// - `transfer`: `WorkerRuntime` 移交的完整脱离现场
+    ///
+    /// 返回:
+    /// - 注册完成的独立会话 ID
+    pub fn register_detached_worker_session(
+        self: &Arc<Self>,
+        transfer: DetachedWorkerTransfer,
+    ) -> String {
+        let sid = transfer
+            .session_id
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("detached-{}", transfer.worker_id));
+        let eff_cwd = transfer
+            .worktree_path
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| transfer.cwd.clone());
+
+        let mut live = LiveSessionState::new(
+            sid.clone(),
+            transfer.backend.clone(),
+            eff_cwd.clone(),
+            false,
+        );
+        live.title = match transfer.worktree_branch.as_deref() {
+            Some(branch) => format!("{} ({branch})", transfer.name),
+            None => transfer.name.clone(),
+        };
+        live.transcript = transfer.transcript;
+        live.transcript.session_id = Some(sid.clone());
+
+        let mut guard = self.inner.lock().expect("SessionHub 锁中毒");
+        let pb = std::path::PathBuf::from(&eff_cwd);
+        if !guard.workspaces.contains(&pb) {
+            guard.workspaces.push(pb);
+        }
+        guard.sessions.insert(sid.clone(), live);
+        if let Some(handle) = transfer.handle {
+            guard.detached_backends.insert(sid.clone(), handle);
+        }
+        sid
+    }
+
+    /// 检查指定会话当前是否在线且记录其关键元数据（供 `attach` 校验使用）。
+    ///
+    /// 参数:
+    /// - `session_id`: 目标会话 ID
+    ///
+    /// 返回:
+    /// - `Some((backend, cwd, title, running, is_bot))`
+    pub fn inspect_live_session(
+        &self,
+        session_id: &str,
+    ) -> Option<(String, String, String, bool, bool)> {
+        let guard = self.inner.lock().expect("SessionHub 锁中毒");
+        let sess = guard.sessions.get(session_id)?;
+        let is_bot = guard.bot_sinks.contains_key(session_id);
+        Some((
+            sess.backend.clone(),
+            sess.cwd.clone(),
+            sess.title.clone(),
+            sess.running,
+            is_bot,
+        ))
+    }
+
+    /// 订阅指定在线会话的事件广播通道（供已纳管普通会话回传完工信号给父 Bot）。
+    pub fn subscribe_session_events(
+        &self,
+        session_id: &str,
+    ) -> Option<tokio::sync::broadcast::Receiver<crate::protocol::stream::ServerSessionEvent>> {
+        let guard = self.inner.lock().expect("SessionHub 锁中毒");
+        guard.sessions.get(session_id).map(LiveSessionState::subscribe)
+    }
+}

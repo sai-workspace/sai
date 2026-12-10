@@ -36,6 +36,7 @@ use crate::http::{BoundPorts, ServerAppState, build_control_router, build_gatewa
 use crate::hub::SessionHub;
 use crate::ipc::{ServerLockGuard, ServerLockInfo, default_lock_path};
 use crate::personal::PersonalDaemonService;
+use crate::personal::supervisor::BotSupervisor;
 use crate::protocol::auth::PairingCodeIssued;
 use crate::protocol::dto::{GatewayStatusSnapshot, TunnelMode};
 use crate::push::PushQueueManager;
@@ -161,6 +162,23 @@ impl SaiServerHandle {
             Some(root) => PersonalDaemonService::with_root(root),
             None => PersonalDaemonService::default_service(),
         });
+        let manifest_path = config
+            .personal_root
+            .as_ref()
+            .map(|r| r.join("bot_runtime_manifest.json"))
+            .unwrap_or_else(|| {
+                sai_core::paths::remote_server_dir().join("bot_runtime_manifest.json")
+            });
+        let bot_supervisor = BotSupervisor::new(
+            personal.scheduler.clone(),
+            Arc::clone(&hub),
+            config.llm_override.clone(),
+            config.launch.clone(),
+            config.default_cwd.clone(),
+            manifest_path,
+            if config.llm_override.is_some() { 0 } else { 450 },
+        );
+        let _auto_started = bot_supervisor.start_auto_bots();
 
         let state = Arc::new(ServerAppState {
             auth: Arc::clone(&auth),
@@ -169,6 +187,7 @@ impl SaiServerHandle {
             push: Arc::clone(&push),
             tunnel: Arc::clone(&tunnel),
             personal: Arc::clone(&personal),
+            bot_supervisor: Arc::clone(&bot_supervisor),
             h5_dir: config.h5_dir.clone(),
             ports: std::sync::Mutex::new(BoundPorts::default()),
         });
@@ -339,6 +358,11 @@ impl SaiServerHandle {
         Arc::clone(&self.state.hub)
     }
 
+    /// 返回常驻 Personal Bot 生命周期监管器（供微信常驻桥接与嵌入式宿主直接交互）。
+    pub fn bot_supervisor(&self) -> Arc<BotSupervisor> {
+        Arc::clone(&self.state.bot_supervisor)
+    }
+
     /// 返回当前网关监听端口。
     pub fn gateway_port(&self) -> u16 {
         self.state
@@ -436,12 +460,14 @@ impl SaiServerHandle {
         if let Some(tx) = self.control_shutdown.take() {
             let _ = tx.send(());
         }
+        self.state.bot_supervisor.shutdown_all();
         self.state.hub.shutdown_managed_backends().await;
     }
 }
 
 impl Drop for SaiServerHandle {
     fn drop(&mut self) {
+        self.state.bot_supervisor.shutdown_all();
         self.state.tunnel.stop();
         if let Some(mut lan) = self.lan_relocate.take() {
             lan.shutdown();

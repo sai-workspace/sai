@@ -2,6 +2,7 @@
 //! 1. `Managed`：由 `sai-server` 自身托管的 `BackendHandle` 多后端池（支撑 `sai serve` 常驻守护进程与手机端新建会话）；
 //! 2. `Attached`：由嵌入式桌面宿主（如 Winc `AgentHost`）实时镜像接入的标签页，实现电脑与手机同屏协同与审批同步。
 
+pub mod bot_hooks;
 pub mod bridge;
 mod dispatch;
 pub mod session;
@@ -14,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot};
 
 use sai_core::acp::{
     AcpCommand, AcpEvent, BUILTIN_ACP_PRESET_IDS, BackendHandle, program_exists, resolve_acp_spec,
@@ -61,6 +62,10 @@ pub(super) struct HubInner {
     pub(super) sessions: HashMap<String, LiveSessionState>,
     /// 托管模式下的后端实例池（键为规范后端标识）
     pub(super) backends: HashMap<String, ManagedBackendSlot>,
+    /// 常驻 Personal Bot 会话指令入口（键为 `bot:<id>`，优先路由至 `BotActor` 非阻塞信箱）
+    pub(super) bot_sinks: HashMap<String, mpsc::UnboundedSender<ClientSessionCommand>>,
+    /// 由 `WorkerRuntime` 脱离编排后移交托管的独立后端句柄（键为独立会话 ID）
+    pub(super) detached_backends: HashMap<String, BackendHandle>,
 }
 
 /// 线程安全的跨端会话中枢（供 HTTP/WS 路由、`sai serve` 与 Winc 嵌入式宿主共同持有）。
@@ -107,6 +112,8 @@ impl SessionHub {
                 desktop_sink: None,
                 sessions: HashMap::new(),
                 backends: HashMap::new(),
+                bot_sinks: HashMap::new(),
+                detached_backends: HashMap::new(),
             }),
         })
     }

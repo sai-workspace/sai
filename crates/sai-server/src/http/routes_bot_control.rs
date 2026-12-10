@@ -1,0 +1,208 @@
+//! 【Personal Agent】【常驻 Bot 运行态控制路由】提供统一网关接口与本机附着客户端所需的
+//! Bot 启停、在线状态查询、下属 Worker 列表/权限审批以及 `Session <--> Worker` 互转控制。
+
+use std::sync::Arc;
+
+use axum::Json;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use serde::Deserialize;
+use serde_json::json;
+
+use sai_core::worker::bridge::WorkerHostBridge;
+use sai_core::worker::{WorkerPermissionPolicy, WorkerRpcRequest, WorkerRpcResponse};
+
+use crate::hub::bot_hooks::bot_session_key;
+
+use super::{ServerAppState, authenticate_business_request, json_error};
+
+#[derive(Debug, Deserialize)]
+pub struct AttachWorkerRequest {
+    pub session_id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub role: Option<String>,
+    #[serde(default)]
+    pub prompt: Option<String>,
+    #[serde(default)]
+    pub readonly: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DetachWorkerRequest {
+    #[serde(default)]
+    pub target: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AnswerWorkerPermissionRequest {
+    pub allow: bool,
+    #[serde(default)]
+    pub option_id: Option<String>,
+}
+
+/// 查询全部 Bot 的实时在线状态、会话键、活跃 Worker 与挂起审批数（`GET /api/v1/bots/runtime`）。
+pub async fn list_bot_runtimes(
+    State(state): State<Arc<ServerAppState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = authenticate_business_request(&state, &headers) {
+        return resp;
+    }
+    let bots = state.bot_supervisor.list_runtime_statuses().await;
+    Json(json!({ "bots": bots })).into_response()
+}
+
+/// 启动单个常驻 Bot Actor 并接入 `SessionHub` 与 IM 事件总线（`POST /api/v1/bots/{id}/start`）。
+pub async fn start_bot(
+    State(state): State<Arc<ServerAppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(resp) = authenticate_business_request(&state, &headers) {
+        return resp;
+    }
+    match state.bot_supervisor.start_bot(&id) {
+        Ok(session_id) => Json(json!({
+            "bot_id": id,
+            "session_id": session_id,
+            "online": true,
+        }))
+        .into_response(),
+        Err(err) => json_error(StatusCode::BAD_REQUEST, &err.to_string()),
+    }
+}
+
+/// 停止单个常驻 Bot Actor（保留磁盘会话与记忆，`POST /api/v1/bots/{id}/stop`）。
+pub async fn stop_bot(
+    State(state): State<Arc<ServerAppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(resp) = authenticate_business_request(&state, &headers) {
+        return resp;
+    }
+    let stopped = state.bot_supervisor.stop_bot(&id);
+    Json(json!({
+        "bot_id": id,
+        "stopped": stopped,
+        "online": false,
+    }))
+    .into_response()
+}
+
+/// 查询指定 Bot 下属全部 Worker 摘要及当前可纳管的活跃会话列表（`GET /api/v1/bots/{id}/workers`）。
+pub async fn list_bot_workers(
+    State(state): State<Arc<ServerAppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(resp) = authenticate_business_request(&state, &headers) {
+        return resp;
+    }
+    let parent = bot_session_key(&id);
+    let bridge = state.bot_supervisor.worker_bridge();
+    let workers = bridge.list_worker_summaries(Some(&parent));
+    let live_sessions: Vec<_> = bridge
+        .list_live_sessions()
+        .into_iter()
+        .filter(|s| s.session_id != parent)
+        .collect();
+    Json(json!({
+        "bot_id": id,
+        "session_id": parent,
+        "workers": workers,
+        "live_sessions": live_sessions,
+    }))
+    .into_response()
+}
+
+/// 将指定活跃会话纳管为该 Bot 的 Worker（`POST /api/v1/bots/{id}/workers/attach`）。
+pub async fn attach_session_to_bot(
+    State(state): State<Arc<ServerAppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(req): Json<AttachWorkerRequest>,
+) -> Response {
+    if let Err(resp) = authenticate_business_request(&state, &headers) {
+        return resp;
+    }
+    let parent = bot_session_key(&id);
+    let rpc = WorkerRpcRequest::Attach {
+        session_id: req.session_id,
+        parent_session_id: Some(parent),
+        name: req.name,
+        role: req.role,
+        group: None,
+        prompt: req.prompt,
+        permission: if req.readonly {
+            Some(WorkerPermissionPolicy::Readonly)
+        } else {
+            Some(WorkerPermissionPolicy::Ask)
+        },
+        readonly: req.readonly,
+        scope: None,
+        timeout_secs: None,
+        oneshot: false,
+        wait: false,
+        depth: 0,
+    };
+    match state.bot_supervisor.worker_bridge().dispatch(rpc).await {
+        WorkerRpcResponse::Ok {
+            message, worker, ..
+        } => Json(json!({ "ok": true, "message": message, "worker": worker })).into_response(),
+        WorkerRpcResponse::Err { message } => json_error(StatusCode::BAD_REQUEST, &message),
+        WorkerRpcResponse::Sessions { .. } => {
+            json_error(StatusCode::INTERNAL_SERVER_ERROR, "意外响应类型")
+        }
+    }
+}
+
+/// 将该 Bot 下属指定 Worker 脱离编排并转为独立交互会话（`POST /api/v1/bots/{id}/workers/detach`）。
+pub async fn detach_bot_worker(
+    State(state): State<Arc<ServerAppState>>,
+    headers: HeaderMap,
+    Path(_id): Path<String>,
+    Json(req): Json<DetachWorkerRequest>,
+) -> Response {
+    if let Err(resp) = authenticate_business_request(&state, &headers) {
+        return resp;
+    }
+    let rpc = WorkerRpcRequest::Detach { target: req.target };
+    match state.bot_supervisor.worker_bridge().dispatch(rpc).await {
+        WorkerRpcResponse::Ok {
+            message, worker, ..
+        } => Json(json!({ "ok": true, "message": message, "worker": worker })).into_response(),
+        WorkerRpcResponse::Err { message } => json_error(StatusCode::BAD_REQUEST, &message),
+        WorkerRpcResponse::Sessions { .. } => {
+            json_error(StatusCode::INTERNAL_SERVER_ERROR, "意外响应类型")
+        }
+    }
+}
+
+/// 放行或拒绝指定 Bot 下属 Worker 挂起的权限审批（`POST /api/v1/bots/{id}/workers/{worker_id}/permission`）。
+pub async fn answer_bot_worker_permission(
+    State(state): State<Arc<ServerAppState>>,
+    headers: HeaderMap,
+    Path((id, worker_id)): Path<(String, String)>,
+    Json(req): Json<AnswerWorkerPermissionRequest>,
+) -> Response {
+    if let Err(resp) = authenticate_business_request(&state, &headers) {
+        return resp;
+    }
+    match state
+        .bot_supervisor
+        .answer_worker_approval(&id, worker_id.clone(), req.allow, req.option_id)
+    {
+        Ok(()) => Json(json!({
+            "ok": true,
+            "bot_id": id,
+            "worker_id": worker_id,
+            "allow": req.allow,
+        }))
+        .into_response(),
+        Err(err) => json_error(StatusCode::BAD_REQUEST, &err.to_string()),
+    }
+}
