@@ -388,3 +388,95 @@ fn sidebar_renders_dedicated_bots_section_with_hover_and_hit_rows() {
         "常驻 Bot 应在独立 Bots 分区展示，不得混入普通 Sessions 列表"
     );
 }
+
+#[tokio::test]
+async fn tui_daemon_bot_attach_clears_connecting_and_loads_session_without_race() {
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::time::Duration;
+
+    use sai_server::ipc::attach::AttachClient;
+    use sai_server::protocol::dto::TunnelMode;
+    use sai_server::{SaiServerConfig, SaiServerHandle};
+
+    use crate::personal::daemon_attach::DaemonAttachEvent;
+
+    let dir = temp_tui_personal_dir("daemon-attach-no-race");
+    let sched = make_scheduler(&dir);
+    let mut cfg = BotConfig::new_safe("chief", "Chief Bot", "端到端联调").unwrap();
+    cfg.auto_start = false;
+    cfg.look_around.enabled = false;
+    cfg.memory_upkeep.enabled = false;
+    sched.bots.create_bot(cfg, "简洁回复", "").unwrap();
+
+    let lock_path = dir.join("server.lock");
+    let server = SaiServerHandle::start(SaiServerConfig {
+        host_kind: "test-daemon".into(),
+        bind_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        port: 0,
+        enable_lan_relocate: false,
+        write_lock_file: true,
+        lock_path: Some(lock_path.clone()),
+        device_store_path: Some(dir.join("devices.json")),
+        personal_root: Some(dir.clone()),
+        personal_tick_interval: Some(Duration::from_secs(60)),
+        default_cwd: dir.clone(),
+        initial_tunnel_mode: TunnelMode::LocalOnly,
+        ..SaiServerConfig::default()
+    })
+    .await
+    .expect("启动测试守护进程");
+
+    let client = AttachClient::discover(Some(&lock_path))
+        .await
+        .expect("发现测试守护进程");
+    let sid = client.start_bot("chief").await.expect("上线 chief");
+    assert_eq!(sid, "bot_chief");
+
+    // 1. 构造 TUI App 并模拟 enter_daemon_bot_session 建立的前台槽位 + BotClientReady 回调
+    let (worker_ev_tx, mut worker_ev_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = crate::app::App::new(None, dir.to_string_lossy().into_owned(), None, true, false);
+    app.workers.event_tx = Some(worker_ev_tx);
+    let backend_id = app.workers.alloc_backend_id_for_slot(
+        sid.clone(),
+        "daemon".into(),
+        format!("daemon:{sid}"),
+    );
+    app.clear_foreground_for_new_load(Some(sid.clone()), dir.to_string_lossy().into_owned());
+    app.active_backend_id = backend_id;
+    app.active_bot = Some(("chief".into(), "Chief Bot".into()));
+    app.transcript.session_id = Some(sid.clone());
+    assert!(app.connecting, "附着前应处于 connecting 态");
+
+    app.handle_daemon_attach_event(DaemonAttachEvent::BotClientReady {
+        backend_id,
+        slot_key: sid.clone(),
+        bot_id: "chief".into(),
+        bot_name: "Chief Bot".into(),
+        client,
+    });
+
+    // 2. 消费 worker_event_rx，验证 Initialized -> LoadSession -> Snapshot -> SessionReady 完整闭环
+    let mut loaded = false;
+    for _ in 0..32 {
+        match tokio::time::timeout(Duration::from_secs(3), worker_ev_rx.recv()).await {
+            Ok(Some((bid, ev))) => {
+                app.handle_worker_acp_event(bid, ev);
+                if !app.connecting {
+                    loaded = true;
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+    assert!(
+        loaded && !app.connecting,
+        "附着常驻 Bot 后必须收到 SessionReady 并退出连接中状态"
+    );
+    assert_eq!(app.transcript.session_id.as_deref(), Some("bot_chief"));
+    assert!(app.pending_resume.is_none());
+
+    app.workers.shutdown_all().await;
+    server.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

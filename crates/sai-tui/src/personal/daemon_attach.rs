@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use sai_core::acp::{AcpEvent, BackendHandle};
+use sai_core::acp::AcpEvent;
 use sai_core::kernel::personal::BotStore;
 use sai_server::hub::bot_hooks::bot_session_key;
 use sai_server::ipc::attach::AttachClient;
@@ -31,13 +31,13 @@ pub struct CachedBotEntry {
 pub enum DaemonAttachEvent {
     /// 后台轮询产出的最新 Bots 清单与守护进程在线状态
     BotsRefreshed(Vec<CachedBotEntry>),
-    /// 异步 `ensure_daemon_running` + `start_bot` + `spawn_daemon_backend` 就绪
-    BotBackendReady {
+    /// 异步 `ensure_daemon_running` + `start_bot` 已就绪，交由主线程先注册后端句柄再启动事件转发（零时序竞态）
+    BotClientReady {
         backend_id: u64,
         slot_key: String,
         bot_id: String,
         bot_name: String,
-        handle: BackendHandle,
+        client: AttachClient,
     },
     /// 后台启动或附着常驻 Bot 失败
     BotAttachFailed {
@@ -173,15 +173,18 @@ impl App {
         }
 
         // 3. 离线/测试/无异步通道环境回退本地直连绑定
-        let (Some(daemon_tx), Some(agg_ev_tx)) = (
-            self.personal_live.daemon_tx.clone(),
-            self.workers.event_tx.clone(),
-        ) else {
+        let Some(daemon_tx) = self.personal_live.daemon_tx.clone() else {
             if let Err(err) = self.bind_active_bot(Some(&bid)) {
                 self.toast(err, true);
             }
             return;
         };
+        if self.workers.event_tx.is_none() {
+            if let Err(err) = self.bind_active_bot(Some(&bid)) {
+                self.toast(err, true);
+            }
+            return;
+        }
 
         // 4. 驻留原普通会话，初始化前台常驻 Bot 附着槽位并后台异步建连（零 UI 卡顿）
         let target_cwd = profile
@@ -229,21 +232,12 @@ impl App {
                 });
                 return;
             }
-            let (raw_tx, mut raw_rx) = mpsc::unbounded_channel::<AcpEvent>();
-            tokio::spawn(async move {
-                while let Some(ev) = raw_rx.recv().await {
-                    if agg_ev_tx.send((backend_id, ev)).is_err() {
-                        break;
-                    }
-                }
-            });
-            let handle = spawn_daemon_backend(client, raw_tx);
-            let _ = daemon_tx.send(DaemonAttachEvent::BotBackendReady {
+            let _ = daemon_tx.send(DaemonAttachEvent::BotClientReady {
                 backend_id,
                 slot_key,
                 bot_id: bid,
                 bot_name: bname,
-                handle,
+                client,
             });
             // 上线后立即补推一次最新侧栏状态，使绿色在线点零延迟点亮
             let list = collect_bots_snapshot().await;
@@ -257,14 +251,28 @@ impl App {
             DaemonAttachEvent::BotsRefreshed(list) => {
                 self.personal_live.cached_bots = list;
             }
-            DaemonAttachEvent::BotBackendReady {
+            DaemonAttachEvent::BotClientReady {
                 backend_id,
                 slot_key,
                 bot_id,
                 bot_name,
-                handle,
+                client,
             } => {
+                // 1. 主线程先同步注册 BackendHandle，再启动 raw_rx -> worker_event_rx 转发，
+                //    保证 Initialized 到达时 client_for_backend(backend_id) 必然就绪、不丢 LoadSession
+                let Some(agg_ev_tx) = self.workers.event_tx.clone() else {
+                    return;
+                };
+                let (raw_tx, mut raw_rx) = mpsc::unbounded_channel::<AcpEvent>();
+                let handle = spawn_daemon_backend(client, raw_tx);
                 self.workers.register_custom_backend(backend_id, handle);
+                tokio::spawn(async move {
+                    while let Some(ev) = raw_rx.recv().await {
+                        if agg_ev_tx.send((backend_id, ev)).is_err() {
+                            break;
+                        }
+                    }
+                });
                 if let Some(entry) = self
                     .personal_live
                     .cached_bots

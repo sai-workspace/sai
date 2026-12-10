@@ -55,7 +55,11 @@ pub(super) fn draw_pulse_line(
 ) -> Rect {
     let lang = view.tool_labels;
     if view.connecting {
-        let conn_label = crate::i18n::t(lang, "正在连接 ACP 服务…", "Connecting to ACP service…");
+        let conn_label = if view.active_bot_label.is_some() {
+            crate::i18n::t(lang, "正在接入常驻 Bot 会话…", "Connecting to persistent Bot…")
+        } else {
+            crate::i18n::t(lang, "正在连接 ACP 服务…", "Connecting to ACP service…")
+        };
         let anim_frame = activity::frame_at(view.started_at.elapsed());
         if let Some((msg, true)) = view.toast {
             let max_toast_w = (area.width / 2).max(12).min(area.width);

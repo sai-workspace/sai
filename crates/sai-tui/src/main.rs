@@ -251,6 +251,8 @@ async fn main() -> Result<()> {
             srv.token.clone(),
             worker_event_tx,
         );
+    } else {
+        app.workers.event_tx = Some(worker_event_tx);
     }
     app.queued_mode = prefs.queued_mode;
     app.tool_labels = cli

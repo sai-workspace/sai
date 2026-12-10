@@ -77,6 +77,7 @@ mod wechat_tests;
 mod worker_batch;
 pub mod worker_bridge;
 mod worker_commands;
+mod worker_config_match;
 mod worker_convert;
 #[cfg(test)]
 mod worker_convert_tests;
