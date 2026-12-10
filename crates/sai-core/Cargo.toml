@@ -15,7 +15,7 @@ test-support = []
 [dependencies]
 anyhow = "1"
 base64 = "0.22"
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 clap = { version = "4", features = ["derive"], optional = true }
 grep-regex = "0.1"
 grep-searcher = "0.1"

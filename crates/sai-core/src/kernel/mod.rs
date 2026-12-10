@@ -19,6 +19,7 @@ pub mod context_budget;
 pub mod discovery;
 pub mod goal;
 pub mod jev;
+pub mod personal;
 pub mod session;
 pub mod tools;
 

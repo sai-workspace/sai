@@ -1,0 +1,35 @@
+//! 【内置内核】【Personal Agent 底座】提供本地优先、安全可控的个人代理核心原语：
+//! - `bot_store`: Bot-as-a-Folder 持久化存储（`bot.json` / `SOUL.md` / `MEMORY.md` + 备份回滚）
+//! - `bot_import`: OpenClaw / Hermes / Markdown 目录安全导入与自动脱敏
+//! - `policy`: 声明式权限策略、不可逆动作硬门禁、作用域授权、`BotRunProfile` 硬隔离与 Egress 出站域名门禁
+//! - `secrets`: 独立 0600 密钥保险库（SecretsBroker）与输出实时脱敏
+//! - `inbox`: 全局 `Needs You` 异步审批/提问/只读建议收件箱
+//! - `automations`: `Up Next` 调度模型、唤醒补跑计算与两级唤醒闸门（`Jev` 预筛契约）
+
+pub mod automations;
+pub mod bot_import;
+pub mod bot_store;
+pub mod inbox;
+pub mod policy;
+pub mod secrets;
+
+#[cfg(test)]
+mod tests;
+
+pub use automations::{
+    AutomationKind, AutomationSpec, BotScheduleInput, LookAroundConfig, MemoryUpkeepConfig,
+    ScheduleSpec, UpNextItem, WakeGateDecision, compute_next_fire, list_up_next,
+};
+pub use bot_import::{
+    BotImportPlan, ImportSourceKind, execute_bot_import, is_sensitive_filename, plan_bot_import,
+};
+pub use bot_store::{BotConfig, BotMemoryBackup, BotProfile, BotStore, sanitize_bot_id};
+pub use inbox::{
+    InboxOption, InboxResolution, InboxResolutionKind, InboxStore, NeedsYouItem, NeedsYouKind,
+    NeedsYouStatus,
+};
+pub use policy::{
+    BotPermissionMode, BotRunProfile, EgressPolicy, GrantScope, IrreversibleAction, PolicyAction,
+    PolicyDecision, PolicyEngine, PolicyRule, ScopedGrant, ToolCheckRequest,
+};
+pub use secrets::{SecretsBroker, redact_secrets, redact_with_extra_values};

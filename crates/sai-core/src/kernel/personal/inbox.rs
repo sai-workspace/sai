@@ -1,0 +1,276 @@
+//! 【Personal Agent】【全局 `Needs You` 异步收件箱】统一汇聚全机所有 Bot、例行任务、
+//! 权限审批、出站域名放行、`ask_user` 提问与只读巡检建议，支持桌面/TUI/手机/微信一键裁决。
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+use super::policy::{GrantScope, IrreversibleAction};
+
+/// `Needs You` 待办条目类型。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum NeedsYouKind {
+    /// 高风险工具或不可逆操作审批
+    Approval {
+        tool_name: String,
+        target_summary: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        irreversible: Option<IrreversibleAction>,
+    },
+    /// 后台任务遇到未授权出站域名
+    EgressApproval {
+        domain: String,
+        url: String,
+    },
+    /// Bot 提出的决策问题（含一键快捷回复建议）
+    Question {
+        #[serde(default)]
+        options: Vec<InboxOption>,
+    },
+    /// 只读巡检（`Look around`）产出的可执行建议（需人工同意后才派发 Worker）
+    Suggestion {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        suggested_prompt: Option<String>,
+    },
+    /// 长程 `Goal` 触发熔断或预算受阻
+    GoalBlocked {
+        session_id: String,
+        reason: String,
+    },
+}
+
+/// 供桌面/移动端一键点选的快捷回复选项。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InboxOption {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub primary: bool,
+}
+
+/// 收件箱条目生命周期状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NeedsYouStatus {
+    Pending,
+    Resolved,
+    Dismissed,
+    Expired,
+}
+
+/// 用户的裁决动作类型。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum InboxResolutionKind {
+    /// 仅批准本次执行
+    ApproveOnce,
+    /// 按指定作用域批准（会话 / 例行任务 / 限时）
+    ApproveScoped { scope: GrantScope },
+    /// 拒绝本次执行（附可选原因回传给模型）
+    Deny {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    /// 回复决策选项或自由文本
+    Answer {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        option_id: Option<String>,
+        text: String,
+    },
+    /// 采纳 `Look around` 只读建议并启动执行
+    AcceptSuggestion,
+    /// 忽略/关闭条目
+    Dismiss,
+}
+
+/// 记录在条目上的最终决议详情。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InboxResolution {
+    pub kind: InboxResolutionKind,
+    pub resolved_by: String,
+    pub resolved_at: DateTime<Utc>,
+}
+
+/// 单条全局 `Needs You` 待办事项。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NeedsYouItem {
+    pub id: String,
+    pub bot_id: String,
+    pub bot_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routine_id: Option<String>,
+    pub title: String,
+    pub detail: String,
+    pub payload: NeedsYouKind,
+    pub status: NeedsYouStatus,
+    pub created_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<InboxResolution>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct InboxFile {
+    #[serde(default)]
+    items: Vec<NeedsYouItem>,
+}
+
+/// 全局 `Needs You` 收件箱持久化仓储（原子写盘）。
+#[derive(Debug, Clone)]
+pub struct InboxStore {
+    path: PathBuf,
+}
+
+impl InboxStore {
+    /// 以指定文件路径构造 [`InboxStore`]。
+    ///
+    /// 参数:
+    /// - `path`: 收件箱 JSON 文件路径
+    ///
+    /// 返回:
+    /// - `InboxStore` 实例
+    pub fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
+
+    /// 以默认用户配置路径构造 [`InboxStore`]。
+    pub fn default_store() -> Self {
+        Self::new(crate::paths::kernel_inbox_path())
+    }
+
+    /// 返回底层存储路径。
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// 向收件箱投递一条新的 `Needs You` 待办条目并原子落盘。
+    ///
+    /// 参数:
+    /// - `item`: 待投递条目（若 `id` 为空会自动生成唯一短标识）
+    ///
+    /// 返回:
+    /// - 落盘后的完整 [`NeedsYouItem`]
+    pub fn enqueue(&self, mut item: NeedsYouItem) -> Result<NeedsYouItem> {
+        if item.id.trim().is_empty() {
+            item.id = generate_inbox_id();
+        }
+        let mut data = self.load_file()?;
+        data.items.push(item.clone());
+        self.save_file(&data)?;
+        Ok(item)
+    }
+
+    /// 列出全部待处理的 `Needs You` 条目（自动将已过期项标为 `Expired`，按创建时间倒序排列）。
+    ///
+    /// 参数:
+    /// - `bot_filter`: 可选按指定 `bot_id` 过滤
+    /// - `now`: 当前 UTC 时刻
+    ///
+    /// 返回:
+    /// - 未裁决的 [`NeedsYouItem`] 列表
+    pub fn list_pending(
+        &self,
+        bot_filter: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<NeedsYouItem>> {
+        let mut data = self.load_file()?;
+        let mut dirty = false;
+        for item in &mut data.items {
+            if item.status == NeedsYouStatus::Pending
+                && item.expires_at.is_some_and(|exp| now >= exp)
+            {
+                item.status = NeedsYouStatus::Expired;
+                dirty = true;
+            }
+        }
+        if dirty {
+            self.save_file(&data)?;
+        }
+        let mut pending: Vec<NeedsYouItem> = data
+            .items
+            .into_iter()
+            .filter(|i| i.status == NeedsYouStatus::Pending)
+            .filter(|i| bot_filter.is_none_or(|b| i.bot_id == b))
+            .collect();
+        pending.sort_by_key(|a| std::cmp::Reverse(a.created_at));
+        Ok(pending)
+    }
+
+    /// 按 `id` 裁决一条待处理条目并写回磁盘。
+    ///
+    /// 参数:
+    /// - `item_id`: 目标条目 ID
+    /// - `kind`: 裁决动作
+    /// - `resolved_by`: 裁决来源标识（如 `"tui"` / `"winc"` / `"wechat"` / `"mobile"`）
+    ///
+    /// 返回:
+    /// - 裁决后的完整条目；若条目不存在或已非 `Pending` 返回错误
+    pub fn resolve(
+        &self,
+        item_id: &str,
+        kind: InboxResolutionKind,
+        resolved_by: &str,
+    ) -> Result<NeedsYouItem> {
+        let mut data = self.load_file()?;
+        let Some(item) = data.items.iter_mut().find(|i| i.id == item_id) else {
+            anyhow::bail!("未找到收件箱条目：{item_id}");
+        };
+        anyhow::ensure!(
+            item.status == NeedsYouStatus::Pending,
+            "收件箱条目 {item_id} 当前状态为 {:?}，无法重复裁决",
+            item.status
+        );
+        item.status = if matches!(kind, InboxResolutionKind::Dismiss) {
+            NeedsYouStatus::Dismissed
+        } else {
+            NeedsYouStatus::Resolved
+        };
+        item.resolution = Some(InboxResolution {
+            kind,
+            resolved_by: resolved_by.trim().to_owned(),
+            resolved_at: Utc::now(),
+        });
+        let updated = item.clone();
+        self.save_file(&data)?;
+        Ok(updated)
+    }
+
+    /// 按 `id` 查询单条条目（含已裁决历史）。
+    pub fn get(&self, item_id: &str) -> Result<Option<NeedsYouItem>> {
+        let data = self.load_file()?;
+        Ok(data.items.into_iter().find(|i| i.id == item_id))
+    }
+
+    fn load_file(&self) -> Result<InboxFile> {
+        if !self.path.exists() {
+            return Ok(InboxFile::default());
+        }
+        let raw = std::fs::read_to_string(&self.path)
+            .with_context(|| format!("读取收件箱失败：{}", self.path.display()))?;
+        let parsed: InboxFile = serde_json::from_str(&raw)
+            .with_context(|| format!("解析收件箱 JSON 失败：{}", self.path.display()))?;
+        Ok(parsed)
+    }
+
+    fn save_file(&self, data: &InboxFile) -> Result<()> {
+        if let Some(parent) = self.path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let tmp = self.path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_string_pretty(data)?)?;
+        std::fs::rename(&tmp, &self.path)?;
+        Ok(())
+    }
+}
+
+fn generate_inbox_id() -> String {
+    let mut bytes = [0u8; 6];
+    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut bytes);
+    format!("ny-{}", hex::encode(bytes))
+}

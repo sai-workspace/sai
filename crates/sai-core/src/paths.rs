@@ -169,6 +169,43 @@ pub fn kernel_memories_dir() -> PathBuf {
         .unwrap_or_else(|| std::env::temp_dir().join(APP_DIR_NAME).join("memories"))
 }
 
+/// 返回个人代理 Bot-as-a-Folder 持久化根目录（每个子目录对应一个命名 Bot）。
+///
+/// 返回:
+/// - Unix: `$XDG_CONFIG_HOME/sai-agent/bots` 或 `~/.config/sai-agent/bots`
+/// - Windows: `%APPDATA%\sai-agent\bots`（回退系统临时目录）
+pub fn kernel_bots_dir() -> PathBuf {
+    config_dir()
+        .map(|d| d.join("bots"))
+        .unwrap_or_else(|| std::env::temp_dir().join(APP_DIR_NAME).join("bots"))
+}
+
+/// 返回全局 `Needs You` 异步审批/提问/建议收件箱落盘文件路径。
+///
+/// 返回:
+/// - Unix: `$XDG_CONFIG_HOME/sai-agent/inbox.json` 或 `~/.config/sai-agent/inbox.json`
+/// - Windows: `%APPDATA%\sai-agent\inbox.json`（回退系统临时目录）
+pub fn kernel_inbox_path() -> PathBuf {
+    config_dir()
+        .map(|d| d.join("inbox.json"))
+        .unwrap_or_else(|| std::env::temp_dir().join(APP_DIR_NAME).join("inbox.json"))
+}
+
+/// 返回独立密钥保险库文件路径（与 `bot.json` 和会话 JSONL 物理隔离，Unix 权限 `0600`）。
+///
+/// 返回:
+/// - Unix: `$XDG_CONFIG_HOME/sai-agent/secrets.vault.json` 或 `~/.config/sai-agent/secrets.vault.json`
+/// - Windows: `%APPDATA%\sai-agent\secrets.vault.json`（回退系统临时目录）
+pub fn kernel_secrets_vault_path() -> PathBuf {
+    config_dir()
+        .map(|d| d.join("secrets.vault.json"))
+        .unwrap_or_else(|| {
+            std::env::temp_dir()
+                .join(APP_DIR_NAME)
+                .join("secrets.vault.json")
+        })
+}
+
 /// 返回内置内核工具长输出落盘临时目录（命令或文件超长截断时写入完整日志）。
 ///
 /// 返回:
