@@ -246,14 +246,18 @@ pub fn execute_bot_cli(scheduler: &BotRuntimeScheduler, args: BotCliArgs) -> Res
             None => Ok(format!("Bot `{id}` 暂无可回滚的记忆备份快照。")),
         },
         BotCliAction::SecretSet { scope, key, value } => {
-            scheduler.secrets.set_secret(&scope, &key, &value)?;
+            let norm_scope = normalize_cli_secret_scope(&scope);
+            scheduler.secrets.set_secret(&norm_scope, &key, &value)?;
             Ok(format!(
-                "已在 0600 密钥保险库中保存 [{scope}] `{key}`（明文不会出现在配置或日志中）。"
+                "已在 0600 密钥保险库中保存 [{norm_scope}] `{key}`（明文不会出现在配置或日志中）。"
             ))
         }
         BotCliAction::SecretList { scope } => {
-            let target_scope = scope.as_deref().unwrap_or("global");
-            let keys = scheduler.secrets.list_keys(target_scope)?;
+            let target_scope = scope
+                .as_deref()
+                .map(normalize_cli_secret_scope)
+                .unwrap_or_else(|| "global".to_owned());
+            let keys = scheduler.secrets.list_keys(&target_scope)?;
             if keys.is_empty() {
                 return Ok(format!("作用域 [{target_scope}] 当前无已登记密钥键名。"));
             }
@@ -273,6 +277,15 @@ pub fn execute_bot_cli(scheduler: &BotRuntimeScheduler, args: BotCliArgs) -> Res
                 Ok(format!("Bot `{id}` 不存在，无需删除。"))
             }
         }
+    }
+}
+
+fn normalize_cli_secret_scope(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("global") || trimmed.starts_with("bot:") {
+        trimmed.to_owned()
+    } else {
+        format!("bot:{trimmed}")
     }
 }
 

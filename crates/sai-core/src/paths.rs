@@ -206,6 +206,39 @@ pub fn kernel_secrets_vault_path() -> PathBuf {
         })
 }
 
+/// 返回远程移动网关配置与状态目录（存放已配对设备哈希、控制锁文件与隧道配置）。
+///
+/// 返回:
+/// - Unix: `$XDG_CONFIG_HOME/sai-agent/remote` 或 `~/.config/sai-agent/remote`
+/// - Windows: `%APPDATA%\sai-agent\remote`（回退系统临时目录）
+pub fn remote_server_dir() -> PathBuf {
+    config_dir()
+        .map(|d| d.join("remote"))
+        .unwrap_or_else(|| std::env::temp_dir().join(APP_DIR_NAME).join("remote"))
+}
+
+/// 返回远程网关自动缓存外部工具（如 `cloudflared`）的二进制目录。
+///
+/// 返回:
+/// - Unix: `$XDG_CACHE_HOME/sai-agent/bin` 或 `~/.cache/sai-agent/bin`
+/// - Windows: `%LOCALAPPDATA%\sai-agent\bin`（回退系统临时目录）
+pub fn remote_bin_cache_dir() -> PathBuf {
+    cache_dir()
+        .map(|d| d.join("bin"))
+        .unwrap_or_else(|| std::env::temp_dir().join(APP_DIR_NAME).join("bin"))
+}
+
+/// 返回远程网关 `/m/` 静态 H5 产物目录。
+///
+/// 返回:
+/// - Unix: `$XDG_CACHE_HOME/sai-agent/h5` 或 `~/.cache/sai-agent/h5`
+/// - Windows: `%LOCALAPPDATA%\sai-agent\h5`（回退系统临时目录）
+pub fn remote_h5_dir() -> PathBuf {
+    cache_dir()
+        .map(|d| d.join("h5"))
+        .unwrap_or_else(|| std::env::temp_dir().join(APP_DIR_NAME).join("h5"))
+}
+
 /// 返回内置内核工具长输出落盘临时目录（命令或文件超长截断时写入完整日志）。
 ///
 /// 返回:

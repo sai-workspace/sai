@@ -138,7 +138,7 @@ impl BotConfig {
 }
 
 /// 内存中完整的 Bot 档案视图（配置 + `SOUL.md` + `MEMORY.md` + 目录路径）。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BotProfile {
     pub config: BotConfig,
     pub soul: String,

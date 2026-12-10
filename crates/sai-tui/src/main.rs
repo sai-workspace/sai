@@ -8,6 +8,7 @@ pub use sai_core::{
 };
 
 mod app;
+mod attach;
 mod clipboard;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod clipboard_unix;
@@ -65,6 +66,9 @@ use crate::worker::{WorkerControlCall, cli::WorkerCliArgs, server::WorkerControl
 
 #[derive(Subcommand, Debug)]
 enum RootCommand {
+    /// 启动常驻远程移动与 Personal Agent 控制面守护进程（别名 `sai daemon`）
+    #[command(visible_alias = "daemon")]
+    Serve(sai_server::cli::ServeCliArgs),
     /// 微信接入管理与发文件子命令（login / send-file / send-text / status）
     Wechat(WechatCliArgs),
     /// 供运行中的 Agent 调用的 Worker 并行会话编排子命令（spawn / send / wait / backends / merge / list / status / cancel / close）
@@ -155,6 +159,10 @@ struct Cli {
     #[arg(long = "no-wechat", conflicts_with = "wechat")]
     no_wechat: bool,
 
+    /// 附着到本机运行中的 `sai serve` 守护进程或 Winc 内嵌远程网关
+    #[arg(long)]
+    attach: bool,
+
     /// 离线预览渲染效果（不启动后端，直接展示复杂表格/代码块/思考折叠样例）
     #[arg(long)]
     demo: bool,
@@ -163,15 +171,32 @@ struct Cli {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    // 1. 若指定了子命令（wechat / worker），执行一次性 CLI 操作后直接退出，不进入 TUI 备用屏
+    // 1. 若指定了子命令（serve / wechat / worker）或 --attach，执行对应模式后直接退出，不进入 TUI 备用屏
     if let Some(cmd) = cli.command {
         return match cmd {
+            RootCommand::Serve(serve_args) => {
+                let launch = BuiltinLaunchConfig {
+                    provider: cli.provider.clone(),
+                    model: cli.model.clone(),
+                    instruction_file: cli.instruction_file.clone(),
+                    ..BuiltinLaunchConfig::default()
+                };
+                sai_server::cli::run_serve(serve_args, launch).await
+            }
             RootCommand::Wechat(wx_args) => wechat::cli::run_cli(wx_args).await,
             RootCommand::Worker(worker_args) => worker::cli::run_cli(worker_args).await,
             RootCommand::Bot(bot_args) => run_bot_cli(bot_args).await,
             RootCommand::Inbox(inbox_args) => run_inbox_cli(inbox_args).await,
             RootCommand::Schedule(sched_args) => run_schedule_cli(sched_args).await,
         };
+    }
+    if cli.attach {
+        return attach::run_attach(
+            cli.resume.clone(),
+            cli.cwd.clone(),
+            cli.acp.clone().or(cli.cmd.clone()),
+        )
+        .await;
     }
     let prefs = UserPrefs::load();
 
