@@ -174,6 +174,9 @@ pub struct SessionOverviewDto {
     /// 当前执行模式（`default` / `accept-edits` / `yolo` / `plan` 等）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_mode: Option<String>,
+    /// 若该会话由父会话或常驻 Bot 派生，记录其归属父会话 ID
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
 }
 
 /// 新建会话请求体（`POST /api/v1/sessions`）。

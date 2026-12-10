@@ -40,6 +40,8 @@ pub struct LiveSessionState {
     pub config_options: Vec<ConfigOption>,
     pub current_mode: Option<String>,
     pub current_model: Option<String>,
+    /// 若该会话由父会话或常驻 Bot 派生，记录其归属父会话 ID
+    pub parent_session_id: Option<String>,
     pub pending_permissions: Vec<(String, PermissionRequest)>,
     pub pending_elicitations: Vec<(String, ElicitationRequest)>,
     pub events_tx: broadcast::Sender<ServerSessionEvent>,
@@ -75,6 +77,7 @@ impl LiveSessionState {
             config_options: Vec::new(),
             current_mode: None,
             current_model: None,
+            parent_session_id: None,
             pending_permissions: Vec::new(),
             pending_elicitations: Vec::new(),
             events_tx,
@@ -409,6 +412,7 @@ impl LiveSessionState {
             pending_decisions: self.pending_decision_count(),
             current_model: self.current_model.clone(),
             current_mode: self.current_mode.clone(),
+            parent_session_id: self.parent_session_id.clone(),
         }
     }
 

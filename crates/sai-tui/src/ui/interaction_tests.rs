@@ -597,6 +597,7 @@ fn overlay_popups_and_drawers_support_mouse_hover_click_and_dismiss() {
             title: "当前目录会话".into(),
             updated_at: chrono::Local::now().to_rfc3339(),
             backend: String::new(),
+            parent_session_id: None,
         },
         SessionSummary {
             session_id: "sess-other".into(),
@@ -604,6 +605,7 @@ fn overlay_popups_and_drawers_support_mouse_hover_click_and_dismiss() {
             title: "其他目录会话".into(),
             updated_at: chrono::Local::now().to_rfc3339(),
             backend: String::new(),
+            parent_session_id: None,
         },
     ];
     app.submit_text("/resume".into());

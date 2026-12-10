@@ -73,7 +73,17 @@ impl App {
                     is_load,
                 );
             }
-            AcpEvent::SessionsListed(_) => {}
+            AcpEvent::SessionsListed(mut list) => {
+                if is_fg && self.active_bot.is_some() {
+                    list.sort_by(|a, b| {
+                        let ta = crate::ui::overlay::parse_timestamp_secs(&a.updated_at).unwrap_or(0);
+                        let tb = crate::ui::overlay::parse_timestamp_secs(&b.updated_at).unwrap_or(0);
+                        tb.cmp(&ta)
+                    });
+                    self.recent_sessions = list;
+                    self.refresh_resume_picker_items();
+                }
+            }
             AcpEvent::Update { update, .. } => {
                 if is_worker {
                     self.record_worker_update_telemetry(&slot_key, is_fg, &update);
@@ -328,6 +338,11 @@ impl App {
             if is_load {
                 self.transcript.collapse_completed_turns();
                 self.auto_follow = true;
+            }
+            if self.active_bot.is_some()
+                && let Some(client) = self.client_for_backend(backend_id)
+            {
+                client.send(AcpCommand::ListSessions { cwd: None });
             }
             let w = self.active_worker.as_ref();
             (

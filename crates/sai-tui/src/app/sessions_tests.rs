@@ -70,6 +70,7 @@ fn parallel_sessions_switch_seamlessly_and_distinguish_running_waiting_active_an
             title: "重构路由模块".into(),
             updated_at: chrono::Utc::now().to_rfc3339(),
             backend: String::new(),
+            parent_session_id: None,
         },
         SessionSummary {
             session_id: "sess-cold".into(),
@@ -77,6 +78,7 @@ fn parallel_sessions_switch_seamlessly_and_distinguish_running_waiting_active_an
             title: "历史冷会话归档".into(),
             updated_at: (chrono::Utc::now() - chrono::Duration::hours(3)).to_rfc3339(),
             backend: String::new(),
+            parent_session_id: None,
         },
     ];
 

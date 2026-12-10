@@ -116,12 +116,20 @@ fn handle_rpc_result(
                                 .unwrap_or("")
                                 .trim()
                                 .to_string();
+                            let parent_session_id = s["parentSessionId"]
+                                .as_str()
+                                .or_else(|| s["parent_session_id"].as_str())
+                                .or_else(|| s["parentSession"].as_str())
+                                .map(str::trim)
+                                .filter(|v| !v.is_empty())
+                                .map(ToOwned::to_owned);
                             Some(SessionSummary {
                                 session_id,
                                 cwd,
                                 title,
                                 updated_at,
                                 backend,
+                                parent_session_id,
                             })
                         })
                         .collect()

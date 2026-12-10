@@ -244,6 +244,7 @@ impl WorkerManager {
     /// 参数:
     /// - `cwd`: Worker 工作目录
     /// - `slot_key`: 对应的并行槽位键（`worker:<id>`）
+    /// - `parent_session_id`: 派发该 Worker 的父会话或 Bot 会话键
     /// - `depth`: 当前嵌套深度
     ///
     /// 返回:
@@ -252,6 +253,7 @@ impl WorkerManager {
         &mut self,
         cwd: String,
         slot_key: String,
+        parent_session_id: Option<String>,
         depth: usize,
     ) -> Result<u64> {
         let backend_id = self.next_backend_id;
@@ -262,6 +264,7 @@ impl WorkerManager {
         let mut launch = self.builtin_launch.clone();
         launch.ephemeral = true;
         launch.worker_depth = depth;
+        launch.parent_session_id = parent_session_id;
         let client = BackendHandle::spawn_builtin(cwd, env, launch, raw_tx)?;
 
         if let Some(agg_tx) = self.event_tx.clone() {

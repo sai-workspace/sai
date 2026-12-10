@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use sai_core::acp::AcpEvent;
 use sai_core::kernel::personal::BotStore;
+use sai_core::worker::WorkerSummary;
 use sai_server::hub::bot_hooks::bot_session_key;
 use sai_server::ipc::attach::AttachClient;
 use sai_server::ipc::daemon_backend::spawn_daemon_backend;
@@ -31,6 +32,13 @@ pub struct CachedBotEntry {
 pub enum DaemonAttachEvent {
     /// 后台轮询产出的最新 Bots 清单与守护进程在线状态
     BotsRefreshed(Vec<CachedBotEntry>),
+    /// 后台轮询产出的在线 Bot 下属守护进程 Worker 快照（按小写 `bot_id` 索引）
+    BotWorkersRefreshed(HashMap<String, Vec<WorkerSummary>>),
+    /// 单个 Bot 刚上线附着后的即时下属 Worker 快照（避免等待 5 秒周期）
+    SingleBotWorkersRefreshed {
+        bot_id: String,
+        workers: Vec<WorkerSummary>,
+    },
     /// 异步 `ensure_daemon_running` + `start_bot` 已就绪，交由主线程先注册后端句柄再启动事件转发（零时序竞态）
     BotClientReady {
         backend_id: u64,
@@ -61,8 +69,14 @@ pub fn spawn_bots_sidebar_watcher(enabled: bool, tx: mpsc::UnboundedSender<Daemo
     }
     tokio::spawn(async move {
         loop {
-            let list = collect_bots_snapshot().await;
+            let (list, workers_by_bot) = collect_bots_and_workers_snapshot().await;
             if tx.send(DaemonAttachEvent::BotsRefreshed(list)).is_err() {
+                break;
+            }
+            if tx
+                .send(DaemonAttachEvent::BotWorkersRefreshed(workers_by_bot))
+                .is_err()
+            {
                 break;
             }
             tokio::time::sleep(Duration::from_secs(5)).await;
@@ -70,32 +84,51 @@ pub fn spawn_bots_sidebar_watcher(enabled: bool, tx: mpsc::UnboundedSender<Daemo
     });
 }
 
-/// 异步采集全部已配置 Bot 与本机 `sai daemon` 在线运行态（250ms 探测上限，绝不阻塞）。
-pub async fn collect_bots_snapshot() -> Vec<CachedBotEntry> {
+/// 在线 Bot 运行态摘要映射表（`bot_id -> (online, active_workers)`）。
+type BotRuntimeMap = HashMap<String, (bool, usize)>;
+
+/// 在线 Bot 下属 Worker 摘要映射表（规范小写 `bot_id -> Vec<WorkerSummary>`）。
+type BotWorkersMap = HashMap<String, Vec<WorkerSummary>>;
+
+/// 异步采集全部已配置 Bot 状态及在线 Bot 在守护进程中托管的子 Worker 清单（带超时上限，绝不阻塞）。
+///
+/// 返回:
+/// - `(Bot 侧栏缓存列表, 按小写 bot_id 索引的 WorkerSummary 列表)`
+async fn collect_bots_and_workers_snapshot() -> (Vec<CachedBotEntry>, BotWorkersMap) {
     let profiles = tokio::task::spawn_blocking(|| {
         BotStore::default_store().list_bots().unwrap_or_default()
     })
     .await
     .unwrap_or_default();
     if profiles.is_empty() {
-        return Vec::new();
+        return (Vec::new(), HashMap::new());
     }
 
-    let runtime_map: HashMap<String, (bool, usize)> =
-        match tokio::time::timeout(Duration::from_millis(300), async {
-            let client = AttachClient::discover(None).await.ok()?;
-            client.list_bot_runtimes().await.ok()
-        })
-        .await
-        {
-            Ok(Some(list)) => list
-                .into_iter()
-                .map(|r| (r.bot_id, (r.online, r.active_workers)))
-                .collect(),
-            _ => HashMap::new(),
-        };
+    let (runtime_map, workers_by_bot): (BotRuntimeMap, BotWorkersMap) =
+        match tokio::time::timeout(Duration::from_millis(600), async {
+        let client = AttachClient::discover(None).await.ok()?;
+        let runtimes = client.list_bot_runtimes().await.ok()?;
+        let mut rmap = HashMap::new();
+        let mut wmap = HashMap::new();
+        for r in runtimes {
+            let online = r.online;
+            let bid = r.bot_id.clone();
+            rmap.insert(r.bot_id, (online, r.active_workers));
+            if online
+                && let Ok(snap) = client.list_bot_workers(&bid).await
+            {
+                wmap.insert(bid.to_ascii_lowercase(), snap.workers);
+            }
+        }
+        Some((rmap, wmap))
+    })
+    .await
+    {
+        Ok(Some(pair)) => pair,
+        _ => (HashMap::new(), HashMap::new()),
+    };
 
-    profiles
+    let entries = profiles
         .into_iter()
         .map(|p| {
             let (online, active_workers) = runtime_map
@@ -109,7 +142,8 @@ pub async fn collect_bots_snapshot() -> Vec<CachedBotEntry> {
                 active_workers,
             }
         })
-        .collect()
+        .collect();
+    (entries, workers_by_bot)
 }
 
 impl App {
@@ -234,6 +268,8 @@ impl App {
                 });
                 return;
             }
+            let client_for_workers = client.clone();
+            let bid_for_workers = bid.clone();
             let _ = daemon_tx.send(DaemonAttachEvent::BotClientReady {
                 backend_id,
                 slot_key,
@@ -241,9 +277,16 @@ impl App {
                 bot_name: bname,
                 client,
             });
-            // 上线后立即补推一次最新侧栏状态，使绿色在线点零延迟点亮
-            let list = collect_bots_snapshot().await;
+            // 上线后立即补推一次该 Bot 的下属 Worker 与在线态，避免等待 5 秒轮询周期
+            if let Ok(snap) = client_for_workers.list_bot_workers(&bid_for_workers).await {
+                let _ = daemon_tx.send(DaemonAttachEvent::SingleBotWorkersRefreshed {
+                    bot_id: bid_for_workers,
+                    workers: snap.workers,
+                });
+            }
+            let (list, workers_by_bot) = collect_bots_and_workers_snapshot().await;
             let _ = daemon_tx.send(DaemonAttachEvent::BotsRefreshed(list));
+            let _ = daemon_tx.send(DaemonAttachEvent::BotWorkersRefreshed(workers_by_bot));
         });
     }
 
@@ -252,6 +295,14 @@ impl App {
         match ev {
             DaemonAttachEvent::BotsRefreshed(list) => {
                 self.personal_live.cached_bots = list;
+            }
+            DaemonAttachEvent::BotWorkersRefreshed(workers_by_bot) => {
+                self.personal_live.cached_bot_workers = workers_by_bot;
+            }
+            DaemonAttachEvent::SingleBotWorkersRefreshed { bot_id, workers } => {
+                self.personal_live
+                    .cached_bot_workers
+                    .insert(bot_id.to_ascii_lowercase(), workers);
             }
             DaemonAttachEvent::BotClientReady {
                 backend_id,

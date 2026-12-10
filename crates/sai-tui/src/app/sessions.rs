@@ -221,6 +221,10 @@ impl App {
     /// 参数:
     /// - `session_id`: 目标 ACP 会话 ID
     pub(crate) fn switch_or_load_session(&mut self, session_id: String) {
+        // 0. 守护进程 Bot Worker 槽位优先走专属聚焦或状态提示
+        if self.try_handle_daemon_worker_click(&session_id) {
+            return;
+        }
         // 1. 已位于目标会话或 Worker 时直接返回
         if self.active_slot_key().as_deref() == Some(session_id.as_str()) {
             return;
@@ -722,11 +726,15 @@ impl App {
 
         let mut out: Vec<SidebarSessionItem> = live.into_iter().map(|(_, _, _, item)| item).collect();
 
-        // 3. 追加尚未激活的历史冷会话（标记为 Inactive），总展示条数控制在紧凑范围
+        // 3. 追加尚未激活的历史冷会话（标记为 Inactive）：按当前目录过滤，但放行当前 Bot/会话派发的跨目录子代理
+        let displayed_worker_sids = self.displayed_worker_session_ids();
         let cap = out.len().max(10);
         for s in &self.recent_sessions {
             if out.len() >= cap {
                 break;
+            }
+            if !self.is_recent_session_visible_in_sidebar(s, &displayed_worker_sids) {
+                continue;
             }
             if !seen.insert(s.session_id.clone()) {
                 continue;

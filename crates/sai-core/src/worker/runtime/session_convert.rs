@@ -14,6 +14,7 @@ pub struct DetachedWorkerTransfer {
     pub worker_id: String,
     pub name: String,
     pub session_id: Option<String>,
+    pub parent_session_id: Option<String>,
     pub backend: String,
     pub cwd: String,
     pub worktree_path: Option<PathBuf>,

@@ -86,6 +86,7 @@ async fn run_daemon_backend_loop(
                                 title: s.title,
                                 updated_at: s.updated_at,
                                 backend: "daemon".into(),
+                                parent_session_id: s.parent_session_id,
                             })
                             .collect();
                         let _ = tx.send(AcpEvent::SessionsListed(summaries));

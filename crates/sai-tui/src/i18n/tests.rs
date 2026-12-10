@@ -167,6 +167,7 @@ fn english_home_chat_and_drawers_render_without_cjk_leaks() {
         title: "Refactor auth middleware".into(),
         updated_at: "2026-12-06T00:00:00Z".into(),
         backend: "builtin".into(),
+        parent_session_id: None,
     }];
     let home_idle = render_app_text(&mut home_app, 110, 34);
     assert!(!contains_cjk(&home_idle), "CJK leaked on English home:\n{home_idle}");

@@ -116,6 +116,7 @@ fn empty_unsent_foreground_session_is_hidden_from_sidebar_until_message_sent() {
         title: "初始占位".into(),
         updated_at: chrono::Utc::now().to_rfc3339(),
         backend: "builtin".into(),
+        parent_session_id: None,
     });
     app.handle_acp_event(AcpEvent::Update {
         session_id: "sai-test-1".into(),

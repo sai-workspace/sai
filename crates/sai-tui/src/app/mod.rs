@@ -58,6 +58,9 @@ mod session_slot;
 mod sessions;
 #[cfg(test)]
 mod sessions_tests;
+mod sidebar_scope;
+#[cfg(test)]
+mod sidebar_scope_tests;
 mod slash_completion;
 mod title_commands;
 pub mod tree_viewer;

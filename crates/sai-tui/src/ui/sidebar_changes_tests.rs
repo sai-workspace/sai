@@ -416,6 +416,7 @@ fn short_terminal_auto_compacts_changes_to_keep_sessions_visible_and_allows_manu
             title: format!("最近会话 {i}"),
             updated_at: "2026-12-06T12:00:00Z".into(),
             backend: String::new(),
+            parent_session_id: None,
         })
         .collect();
 

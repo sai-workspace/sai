@@ -193,6 +193,9 @@ pub fn merge_backend_sessions(
             if existing.updated_at.trim().is_empty() && !item.updated_at.trim().is_empty() {
                 existing.updated_at = item.updated_at;
             }
+            if existing.parent_session_id.is_none() && item.parent_session_id.is_some() {
+                existing.parent_session_id = item.parent_session_id;
+            }
         } else {
             index_by_key.insert(key, merged.len());
             merged.push(item);
@@ -396,6 +399,7 @@ mod tests {
             title: String::new(),
             updated_at: "2026-12-06T09:00:00Z".into(),
             backend: String::new(),
+            parent_session_id: None,
         }];
         let merged = merge_backend_sessions(&live, "builtin", discovered);
         let sai_matches: Vec<_> = merged.iter().filter(|s| s.session_id == "sai-1").collect();

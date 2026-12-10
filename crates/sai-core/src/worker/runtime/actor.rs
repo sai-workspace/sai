@@ -453,6 +453,8 @@ impl WorkerActorState {
             worker_id: w.worker_id.clone(),
             name: w.name.clone(),
             session_id: Some(detached_sid.clone()),
+            parent_session_id: (!w.parent_session_id.trim().is_empty())
+                .then(|| w.parent_session_id.clone()),
             backend: w.acp.clone(),
             cwd: w.cwd.clone(),
             worktree_path: wt_path,
@@ -589,6 +591,8 @@ impl WorkerActorState {
         }
         let parent_sid = args.parent_session_id.clone().unwrap_or_default();
         let parent_bot_id = extract_bot_id_from_session_key(&parent_sid);
+        child_launch.parent_session_id =
+            (!parent_sid.trim().is_empty()).then(|| parent_sid.clone());
         let mut extra_env = vec![
             (ENV_WORKER_DEPTH.to_string(), next_depth.to_string()),
             (ENV_CALLER_SESSION.to_string(), parent_sid.clone()),

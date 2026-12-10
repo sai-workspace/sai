@@ -551,6 +551,7 @@ fn wechat_text_conversation_supports_model_workspace_new_resume_and_controls() {
             title: "当前B目录会话".into(),
             updated_at: chrono::Utc::now().to_rfc3339(),
             backend: String::new(),
+            parent_session_id: None,
         },
         SessionSummary {
             session_id: "sess-ws-a-77".into(),
@@ -558,6 +559,7 @@ fn wechat_text_conversation_supports_model_workspace_new_resume_and_controls() {
             title: "历史A目录调试".into(),
             updated_at: (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339(),
             backend: String::new(),
+            parent_session_id: None,
         },
     ]));
     let list_cmds = drain_cmds(&mut broker_rx);

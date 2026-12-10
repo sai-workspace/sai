@@ -84,6 +84,12 @@ pub async fn run_builtin_kernel_with_clients(
         .unwrap_or_else(crate::paths::kernel_memories_dir);
     let worker_bridge = launch.worker_bridge.clone();
     let worker_depth = launch.worker_depth;
+    let default_parent_session = launch
+        .parent_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
     let custom_web_runtime = launch.web_runtime.clone();
     let default_bot_id = launch.default_bot_id.clone();
     let personal_scheduler = match launch.personal_root.clone() {
@@ -198,7 +204,7 @@ pub async fn run_builtin_kernel_with_clients(
                 } else {
                     cwd
                 };
-                let tree = SessionTree::new(eff_cwd.clone(), None);
+                let tree = SessionTree::new(eff_cwd.clone(), default_parent_session.clone());
                 let sid = tree.header.id.clone();
                 // 延迟至首条实质消息或目标写入时再创建 JSONL 文件，避免空会话污染磁盘与历史列表
                 let file_path = None;

@@ -425,8 +425,13 @@ impl App {
 
         // 5. 拉起独立后端（内置内核进程内启动，外部 ACP 子进程隔离拉起；失败时回滚 worktree）
         let spawn_result = if resolved_acp.is_builtin {
-            self.workers
-                .spawn_builtin_backend(effective_cwd.clone(), slot_key.clone(), next_depth)
+            let parent_for_launch = (!parent_key.trim().is_empty()).then(|| parent_key.clone());
+            self.workers.spawn_builtin_backend(
+                effective_cwd.clone(),
+                slot_key.clone(),
+                parent_for_launch,
+                next_depth,
+            )
         } else {
             self.workers.spawn_backend(
                 resolved_acp.program,

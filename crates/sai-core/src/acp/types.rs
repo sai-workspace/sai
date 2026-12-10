@@ -12,6 +12,8 @@ pub struct SessionSummary {
     pub updated_at: String,
     /// 会话所属后端短标识（`builtin` / `agy` / `codex` / `claude` 等，空串表示沿用当前活跃后端）。
     pub backend: String,
+    /// 若该会话由父会话或常驻 Bot 派生，记录其归属父会话 ID（如 `bot_<id>` 或父会话 ID）。
+    pub parent_session_id: Option<String>,
 }
 
 #[derive(Debug, Clone)]

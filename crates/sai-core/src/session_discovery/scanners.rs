@@ -90,6 +90,7 @@ pub(super) fn scan_agy_sessions(agy_root: &Path, limit: usize) -> Vec<SessionSum
                         title: String::new(),
                         updated_at: format_unix_secs(ts_secs),
                         backend: "agy".to_owned(),
+                        parent_session_id: None,
                     },
                 )
             });
@@ -155,6 +156,7 @@ pub(super) fn scan_agy_sessions(agy_root: &Path, limit: usize) -> Vec<SessionSum
                         title: String::new(),
                         updated_at: updated.clone(),
                         backend: "agy".to_owned(),
+                        parent_session_id: None,
                     },
                 )
             });
@@ -385,6 +387,7 @@ fn parse_codex_rollout(path: &Path, mtime: SystemTime) -> Option<SessionSummary>
         title,
         updated_at: mtime_dt.to_rfc3339(),
         backend: "codex".to_owned(),
+        parent_session_id: None,
     })
 }
 
@@ -468,6 +471,7 @@ fn parse_claude_session(path: &Path, mtime: SystemTime) -> Option<SessionSummary
         title,
         updated_at: mtime_dt.to_rfc3339(),
         backend: "claude".to_owned(),
+        parent_session_id: None,
     })
 }
 

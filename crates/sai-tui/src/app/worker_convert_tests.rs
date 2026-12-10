@@ -479,7 +479,8 @@ fn attach_enforces_cycle_detection_subtree_depth_and_cli_auto_guardrail() {
         cwd: "/repo".into(),
         title: "冷会话".into(),
         updated_at: String::new(),
-            backend: String::new(),
+        backend: String::new(),
+        parent_session_id: None,
     });
     let cold = call_rpc(&mut app, attach_req("sess-cold", "sess-root"));
     assert!(matches!(cold, WorkerRpcResponse::Err { message } if message.contains("未加载到内存")));

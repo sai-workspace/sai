@@ -4,12 +4,14 @@
 //! - 当新条目进入 `Needs You` 且当前实例已接入微信守护时，自动调用 `WechatChannelAdapter`
 //!   向手机微信主动推送审批/出站/巡检建议卡片，彻底打通出站推送闭环。
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use sai_core::kernel::personal::{
     BotRuntimeScheduler, InboxStore, PersonalRunnerHandle, PersonalRuntimeEvent,
     format_needs_you_card, short_inbox_id, spawn_personal_scheduler_loop,
 };
+use sai_core::worker::WorkerSummary;
 use tokio::sync::mpsc;
 
 use crate::app::App;
@@ -43,6 +45,8 @@ pub struct PersonalLiveState {
     pub last_pushed_inbox_id: Option<String>,
     /// 供右侧边栏「Bots」独立分区零阻塞渲染的 Bot 与在线态缓存
     pub cached_bots: Vec<CachedBotEntry>,
+    /// 按规范小写 `bot_id` 缓存各在线 Bot 在 `sai daemon` 中托管的子 Worker 摘要（供侧栏跨目录子代理展示）
+    pub cached_bot_workers: HashMap<String, Vec<WorkerSummary>>,
     /// 后台常驻 Daemon 附着与状态刷新回传通道
     pub daemon_tx: Option<mpsc::UnboundedSender<DaemonAttachEvent>>,
     /// 向本机 `sai daemon` 实时镜像普通/ACP 会话的非阻塞客户端

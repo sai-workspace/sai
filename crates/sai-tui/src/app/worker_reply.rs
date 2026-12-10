@@ -377,7 +377,20 @@ impl App {
     /// - 按 `待审(0) > 报错/超时(1) > 运行中(2) > 未读完成(3) > 空闲(4) > 已关闭(5)` 排序后的列表
     pub fn build_sidebar_workers(&self) -> Vec<SidebarWorkerItem> {
         let mut items: Vec<(u8, String, SidebarWorkerItem)> = Vec::new();
+        let mut local_slot_keys: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        let mut local_session_ids: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
         if let Some(w) = &self.active_worker {
+            local_slot_keys.insert(w.slot_key.clone());
+            if let Some(sid) = self
+                .transcript
+                .session_id
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+            {
+                local_session_ids.insert(sid.to_owned());
+            }
             let status = if w.closed {
                 SessionLiveStatus::Inactive
             } else {
@@ -416,6 +429,10 @@ impl App {
             let Some(w) = &slot.worker else {
                 continue;
             };
+            local_slot_keys.insert(key.clone());
+            if !slot.session_id.trim().is_empty() {
+                local_session_ids.insert(slot.session_id.clone());
+            }
             let status = slot.live_status();
             let has_error = w.last_error.is_some()
                 || matches!(
@@ -445,6 +462,10 @@ impl App {
                 },
             ));
         }
+        // 合入当前活跃常驻 Bot 在 sai daemon 中派发的直属子 Worker（允许跨 cwd 显示，严禁混入他 Bot）
+        items.extend(
+            self.collect_active_bot_daemon_sidebar_workers(&local_slot_keys, &local_session_ids),
+        );
         items.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
         items.into_iter().map(|(_, _, item)| item).collect()
     }
@@ -600,7 +621,11 @@ fn build_summary_from_meta(
 }
 
 /// 计算侧栏 Worker 排序权重：待审(0) > 报错/超时(1) > 运行中(2) > 未读完成(3) > 空闲(4) > 已关闭(5)。
-const fn sidebar_worker_rank(status: SessionLiveStatus, closed: bool, has_error: bool) -> u8 {
+pub(super) const fn sidebar_worker_rank(
+    status: SessionLiveStatus,
+    closed: bool,
+    has_error: bool,
+) -> u8 {
     if matches!(status, SessionLiveStatus::WaitingInput) {
         return 0;
     }

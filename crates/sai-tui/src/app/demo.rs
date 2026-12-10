@@ -23,21 +23,24 @@ impl App {
                 cwd: self.cwd.clone(),
                 title: "无限工作台重启锁屏无锁图标分析".into(),
                 updated_at: (now - chrono::Duration::minutes(3)).to_rfc3339(),
-            backend: String::new(),
+                backend: String::new(),
+                parent_session_id: None,
             },
             SessionSummary {
                 session_id: "demo-3c71b402".into(),
                 cwd: self.cwd.clone(),
                 title: "优化 Windows 多行粘贴与原子芯片删除".into(),
                 updated_at: (now - chrono::Duration::hours(2)).to_rfc3339(),
-            backend: String::new(),
+                backend: String::new(),
+                parent_session_id: None,
             },
             SessionSummary {
                 session_id: "demo-9f02a718".into(),
                 cwd: r"D:\Code\Systemui-dev".into(),
                 title: "Android SystemUI 锁屏过渡动画排查".into(),
                 updated_at: (now - chrono::Duration::days(1)).to_rfc3339(),
-            backend: String::new(),
+                backend: String::new(),
+                parent_session_id: Some("demo-8a9f2c11".into()),
             },
         ];
 

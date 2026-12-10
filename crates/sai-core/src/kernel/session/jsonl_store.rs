@@ -263,6 +263,7 @@ impl JsonlSessionStore {
                         title: tree.derived_title(),
                         updated_at,
                         backend: "builtin".to_owned(),
+                        parent_session_id: tree.header.parent_session.clone(),
                     },
                 ));
             }
@@ -321,4 +322,56 @@ fn sanitize_filename(raw: &str) -> String {
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kernel::session::{SessionEntryKind, SessionTitleSource};
+
+    #[test]
+    fn list_surfaces_parent_session_id_from_jsonl_header() {
+        let dir = std::env::temp_dir().join(format!(
+            "sai-jsonl-parent-test-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let store = JsonlSessionStore::new(dir.clone());
+
+        // 1. 创建带有 parent_session 的子会话与无父级的普通会话
+        let mut child_tree = SessionTree::new("/workspace/other-repo".into(), Some("bot_alpha".into()));
+        let child_id = child_tree.header.id.clone();
+        let path = store.create(&child_tree).expect("create child session");
+        let entry = child_tree.append(SessionEntryKind::SessionInfo {
+            title: "跨目录子代理任务".into(),
+            source: Some(SessionTitleSource::Manual),
+        });
+        store.append(&path, &entry).expect("append title");
+
+        let mut normal_tree = SessionTree::new("/workspace/other-repo".into(), None);
+        let normal_id = normal_tree.header.id.clone();
+        let normal_path = store.create(&normal_tree).expect("create normal session");
+        let normal_entry = normal_tree.append(SessionEntryKind::SessionInfo {
+            title: "无关跨目录普通会话".into(),
+            source: Some(SessionTitleSource::Manual),
+        });
+        store.append(&normal_path, &normal_entry).expect("append title");
+
+        // 2. 列出摘要并校验 parent_session_id 完整透传
+        let list = store.list(None);
+        let child = list
+            .iter()
+            .find(|s| s.session_id == child_id)
+            .expect("child summary should exist");
+        assert_eq!(child.parent_session_id.as_deref(), Some("bot_alpha"));
+        assert_eq!(child.cwd, "/workspace/other-repo");
+
+        let normal = list
+            .iter()
+            .find(|s| s.session_id == normal_id)
+            .expect("normal summary should exist");
+        assert!(normal.parent_session_id.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

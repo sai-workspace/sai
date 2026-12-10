@@ -274,6 +274,7 @@ impl SessionHub {
             Some(branch) => format!("{} ({branch})", transfer.name),
             None => transfer.name.clone(),
         };
+        live.parent_session_id = transfer.parent_session_id;
         live.transcript = transfer.transcript;
         live.transcript.session_id = Some(sid.clone());
 

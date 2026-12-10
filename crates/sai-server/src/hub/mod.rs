@@ -497,6 +497,7 @@ impl SessionHub {
                 pending_decisions: 0,
                 current_model: None,
                 current_mode: None,
+                parent_session_id: hist.parent_session_id,
             });
         }
         out.sort_by(|a, b| {

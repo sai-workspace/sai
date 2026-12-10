@@ -204,6 +204,7 @@ fn sidebar_wheel_scroll_shifts_items_and_hit_coordinates() {
             title: format!("历史会话条目 {i:02}"),
             updated_at: "2026-12-04T12:00:00Z".into(),
             backend: String::new(),
+            parent_session_id: None,
         })
         .collect();
 
@@ -470,7 +471,8 @@ fn home_screen_never_truncates_shortcuts_and_supports_clicking_actions_and_sessi
         cwd: "/home/snemc/workspace/agy-tui".into(),
         title: "排查 agy todo 展示与启动页布局".into(),
         updated_at: chrono::Local::now().to_rfc3339(),
-            backend: String::new(),
+        backend: String::new(),
+        parent_session_id: None,
     }];
 
     for (w, h) in [(84u16, 26u16), (62u16, 24u16)] {
