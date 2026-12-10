@@ -458,6 +458,14 @@ async fn host_bridge_mirrors_agy_and_codex_sessions_for_bot_adopt_send_approve_a
     assert_eq!(agy_brief.backend, "agy");
     assert_eq!(agy_brief.activity, "waiting_input");
 
+    // 3.5 验证 list_sessions() 携带 host_kind="winc"，便于 Winc 侧栏过滤自身镜像避免重复展示
+    let overviews = server.hub().list_sessions();
+    let agy_ov = overviews
+        .iter()
+        .find(|s| s.session_id == "agy-live-2")
+        .expect("list_sessions 应包含镜像的 agy 会话");
+    assert_eq!(agy_ov.host_kind.as_deref(), Some("winc"));
+
     // 4. Bot 将 agy 会话纳管为 Worker，并模拟后台宿主响应 Prompt + PermissionRequested + PromptFinished
     let attach_resp = bridge
         .dispatch(WorkerRpcRequest::Attach {

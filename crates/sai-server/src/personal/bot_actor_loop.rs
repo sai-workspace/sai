@@ -472,10 +472,10 @@ impl BotActorLoopState {
     fn handle_worker_permission_request(&mut self, worker_id: String, req: PermissionRequest) {
         let worker_name = self
             .worker_bridge
-            .snapshots()
+            .list_worker_summaries(None)
             .into_iter()
-            .find(|s| s.summary.worker_id == worker_id)
-            .map(|s| s.summary.name)
+            .find(|w| w.worker_id == worker_id)
+            .map(|w| w.name)
             .unwrap_or_else(|| worker_id.clone());
         let default_allow = req.options.first().map(|o| o.option_id.clone());
         let card = format!(

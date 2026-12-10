@@ -164,7 +164,9 @@ impl App {
             });
             self.busy = true;
             self.sync_wechat_state();
-            self.mirror_primary_user_prompt(&sid, &prompt_text);
+            if !self.personal_live.suppress_mirror_prompt {
+                self.mirror_primary_user_prompt(&sid, &prompt_text);
+            }
             if let Some(client) = self.active_client() {
                 client.send(AcpCommand::Prompt {
                     prompt_id,

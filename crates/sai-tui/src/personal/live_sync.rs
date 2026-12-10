@@ -47,6 +47,10 @@ pub struct PersonalLiveState {
     pub daemon_tx: Option<mpsc::UnboundedSender<DaemonAttachEvent>>,
     /// 向本机 `sai daemon` 实时镜像普通/ACP 会话的非阻塞客户端
     pub host_bridge: Option<sai_server::ipc::host_bridge_client::HostBridgeClient>,
+    /// 最近一次已镜像到 `sai daemon` 的主后端会话 ID（切换/重建时用于摘除旧会话）
+    pub last_mirrored_primary_sid: Option<String>,
+    /// 正在处理来自 `sai daemon` 的下行 `Prompt` 时置为 `true`，防止回环回声重复写入 `SessionHub`
+    pub suppress_mirror_prompt: bool,
 }
 
 impl App {

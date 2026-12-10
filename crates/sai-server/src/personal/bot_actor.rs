@@ -342,14 +342,9 @@ impl BotActorHandle {
                         parent_session_id, ..
                     } => parent_session_id.eq_ignore_ascii_case(&sid_worker),
                     WorkerRuntimeEvent::PermissionRequested { worker_id, .. } => wb_for_filter
-                        .snapshots()
+                        .list_worker_summaries(Some(&sid_worker))
                         .iter()
-                        .any(|s| {
-                            s.summary.worker_id == *worker_id
-                                && s.summary
-                                    .parent_session_id
-                                    .eq_ignore_ascii_case(&sid_worker)
-                        }),
+                        .any(|w| w.worker_id == *worker_id),
                     WorkerRuntimeEvent::SnapshotsChanged(_) => false,
                 };
                 if belongs && cmd_tx_worker.send(ActorCmd::WorkerEvent(ev)).is_err() {

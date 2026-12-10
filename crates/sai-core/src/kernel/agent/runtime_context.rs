@@ -28,11 +28,35 @@ pub fn is_internal_runtime_context(text: &str) -> bool {
     trimmed.starts_with(INTERNAL_RUNTIME_CONTEXT_PREFIX) || trimmed.starts_with("<runtime-context>")
 }
 
-/// 统一判断一条用户文本是否属于内核内部上下文消息（覆盖 `<runtime-context>`、`<goal-context>` 与 `<jev-preselect>`）。
+/// 统一判断一条用户文本是否属于内核内部上下文消息
+/// （覆盖 `<runtime-context>`、`<goal-context>`、`<jev-preselect>`、`<worker-event>` 与独立 `<coordinator-ledger>`）。
 pub fn is_internal_context_message(text: &str) -> bool {
-    is_internal_runtime_context(text)
-        || crate::kernel::goal::steering::is_internal_goal_context(text)
-        || super::jev_bridge::is_internal_jev_preselect(text)
+    let trimmed = text.trim_start();
+    is_internal_runtime_context(trimmed)
+        || crate::kernel::goal::steering::is_internal_goal_context(trimmed)
+        || super::jev_bridge::is_internal_jev_preselect(trimmed)
+        || trimmed.starts_with("<worker-event ")
+        || (trimmed.starts_with("<coordinator-ledger>")
+            && strip_internal_user_prefix(trimmed).trim().is_empty())
+}
+
+/// 剥离由常驻协调器 Bot 注入在用户消息头部的 `<coordinator-ledger>...</coordinator-ledger>` 活账本前缀，
+/// 保证历史时间线回放与标题推导仅展示用户真实输入正文。
+///
+/// 参数:
+/// - `text`: 原始用户消息文本
+///
+/// 返回:
+/// - 去除头部内部活账本后的可见用户正文切片
+pub fn strip_internal_user_prefix(text: &str) -> &str {
+    let mut cur = text.trim_start();
+    while let Some(rest) = cur.strip_prefix("<coordinator-ledger>") {
+        let Some(end) = rest.find("</coordinator-ledger>") else {
+            return "";
+        };
+        cur = rest[end + "</coordinator-ledger>".len()..].trim_start();
+    }
+    cur
 }
 
 /// 会话级冻结系统提示词快照（首轮构建并落盘后，整个会话生命周期内保持字节恒定）。

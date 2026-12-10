@@ -105,7 +105,7 @@ pub fn build_coordinator_system_instructions(profile: &BotProfile) -> String {
 You are running as an ALWAYS-ON NON-BLOCKING COORDINATOR BOT (`{}`).\n\
 1. **Immediate Reply & Async Delegation**: Never block this main conversation on heavy coding, builds, tests, or multi-step research. For any non-trivial or write task, immediately call `worker` with `action: \"spawn\"` (or `action: \"send\"`) and `wait: false` (prefer `worktree: true` for code edits), then reply to the user right away with a concise plan and the spawned worker ID.\n\
 2. **Never Wait Synchronously**: Do NOT call `worker(action=\"wait\")` or `wait: true` for long-running jobs. Background workers automatically push `<worker-event>` updates back into this session when they finish, fail, or need approval.\n\
-3. **Session <-> Worker Switching**: Use `worker(action=\"sessions\")` to discover active interactive sessions, `worker(action=\"attach\", session_id=...)` to adopt a live session as a worker, and `worker(action=\"detach\", target=...)` to release a worker back into a standalone interactive session for the user.\n\
+3. **Session <-> Worker Switching (All Backends)**: Use `worker(action=\"sessions\")` to discover active interactive sessions across ALL backends (`builtin`, `agy`, `codex`, `claude`, etc.) in any state (`running`, `waiting_input`, `waiting_decision`, `error`). Use `worker(action=\"attach\", session_id=...)` to adopt any live session as a managed worker, `worker(action=\"send\"/\"status\"/\"cancel\")` to drive it, and `worker(action=\"detach\", target=...)` to release any worker back into a standalone interactive session for the user.\n\
 4. **Coordinate User & Workers**: Summarize worker results clearly without dumping raw logs. When a worker needs approval or input, relay a concise decision prompt to the user; when the user responds, unblock or steer the right worker.\n\
 5. **Quick Read-Only Answers**: You may use lightweight read-only checks to answer simple status questions directly in 1-2 seconds.",
         profile.config.id
@@ -146,15 +146,30 @@ pub fn format_active_workers_ledger(
     if !live_sessions.is_empty() {
         out.push_str("Live sessions available for attach:\n");
         for s in live_sessions.iter().take(12) {
-            let busy = if s.running { "running" } else { "idle" };
+            let state = if !s.activity.trim().is_empty() {
+                s.activity.as_str()
+            } else if s.running {
+                "running"
+            } else {
+                "waiting_input"
+            };
             let title = if s.title.trim().is_empty() {
                 "(untitled)"
             } else {
                 s.title.trim()
             };
+            let adopted_tag = match s.worker_id.as_deref() {
+                Some(wid) => format!(" adopted_as={wid}"),
+                None => String::new(),
+            };
+            let pending_tag = if s.pending_decisions > 0 {
+                format!(" pending_decisions={}", s.pending_decisions)
+            } else {
+                String::new()
+            };
             out.push_str(&format!(
-                "- session_id={} backend={} state={} source={} cwd={} title={}\n",
-                s.session_id, s.backend, busy, s.source, s.cwd, title
+                "- session_id={} backend={} state={}{} source={} cwd={} title={}{}\n",
+                s.session_id, s.backend, state, pending_tag, s.source, s.cwd, title, adopted_tag
             ));
         }
     }

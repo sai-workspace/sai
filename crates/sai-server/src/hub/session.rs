@@ -392,6 +392,7 @@ impl LiveSessionState {
             state: self.activity_state(),
             live: true,
             desktop_attached: self.desktop_attached,
+            host_kind: self.host_kind.clone(),
             pending_decisions: self.pending_decision_count(),
             current_model: self.current_model.clone(),
             current_mode: self.current_mode.clone(),

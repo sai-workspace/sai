@@ -468,7 +468,23 @@ fn reapplying_same_bot_on_resume_deduplicates_and_hides_runtime_context_from_rep
         "同 Bot 人设未变更时重复绑定不得再次写入 <runtime-context>"
     );
 
-    // 4. 回放历史时间线时，旧版无属性 `<runtime-context>` 与新版 `<runtime-context kind=...>` 均不得作为用户气泡泄露
+    // 4. 追加带 <coordinator-ledger> 前缀的用户消息与 <worker-event> 内部唤醒消息
+    let prefixed_user = crate::kernel::adapter_prompt_inspect::build_user_llm_message(
+        "<coordinator-ledger>\nActive workers:\n- w-1 (coder) status=running\n</coordinator-ledger>\n\n汇总一下进展".into(),
+        Vec::new(),
+    );
+    session.tree.append(crate::kernel::session::SessionEntryKind::Message {
+        message: prefixed_user,
+    });
+    let worker_wakeup = crate::kernel::adapter_prompt_inspect::build_user_llm_message(
+        "<worker-event worker_id=\"w-1\" name=\"coder\" kind=\"completed\">\nSummary:\n已完成\n</worker-event>".into(),
+        Vec::new(),
+    );
+    session.tree.append(crate::kernel::session::SessionEntryKind::Message {
+        message: worker_wakeup,
+    });
+
+    // 5. 回放历史时间线时，旧版/新版 <runtime-context> 与 <worker-event> 均隐藏，<coordinator-ledger> 前缀被无痕剥离
     let updates = session.tree.replay_updates();
     let visible_users: Vec<&str> = updates
         .iter()
@@ -477,6 +493,6 @@ fn reapplying_same_bot_on_resume_deduplicates_and_hides_runtime_context_from_rep
             _ => None,
         })
         .collect();
-    assert_eq!(visible_users, vec!["检查仓库 PR"]);
+    assert_eq!(visible_users, vec!["检查仓库 PR", "汇总一下进展"]);
     let _ = std::fs::remove_dir_all(&dir);
 }

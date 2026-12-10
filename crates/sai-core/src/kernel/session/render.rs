@@ -6,7 +6,9 @@ use std::collections::HashMap;
 use crate::acp::{SessionUpdate, ThreadGoal, ToolImage};
 use crate::kernel::agent::jev_bridge::is_internal_jev_preselect;
 use crate::kernel::agent::jev_events::replay_preselect_tool_update;
-use crate::kernel::agent::runtime_context::is_internal_context_message;
+use crate::kernel::agent::runtime_context::{
+    is_internal_context_message, strip_internal_user_prefix,
+};
 use crate::kernel::ai::{ContentBlock, LlmMessage};
 use crate::kernel::goal::steering::{is_goal_continuation_context, parse_continuation_turn_meta};
 
@@ -159,7 +161,19 @@ impl SessionTree {
                     if images.is_empty() && is_internal_context_message(&text) {
                         continue;
                     }
-                    updates.push(SessionUpdate::UserMessageChunk { text, images });
+                    let visible = strip_internal_user_prefix(&text);
+                    if visible.is_empty() && images.is_empty() {
+                        continue;
+                    }
+                    let final_text = if visible.len() == text.len() {
+                        text
+                    } else {
+                        visible.to_owned()
+                    };
+                    updates.push(SessionUpdate::UserMessageChunk {
+                        text: final_text,
+                        images,
+                    });
                 }
                 LlmMessage::Assistant(asst) => {
                     for block in &asst.content {
@@ -434,7 +448,8 @@ impl SessionTree {
                         if is_internal_context_message(text) {
                             continue;
                         }
-                        let fallback = super::title::build_fallback_title(text);
+                        let clean = strip_internal_user_prefix(text);
+                        let fallback = super::title::build_fallback_title(clean);
                         if !fallback.is_empty() {
                             return fallback;
                         }

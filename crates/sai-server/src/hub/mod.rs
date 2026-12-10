@@ -493,6 +493,7 @@ impl SessionHub {
                 state: SessionActivityState::Idle,
                 live: false,
                 desktop_attached: false,
+                host_kind: None,
                 pending_decisions: 0,
                 current_model: None,
                 current_mode: None,

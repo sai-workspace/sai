@@ -163,6 +163,9 @@ pub struct SessionOverviewDto {
     pub live: bool,
     /// 是否来自桌面端（Winc）实时标签页桥接
     pub desktop_attached: bool,
+    /// 若该会话镜像自外部宿主，标注宿主来源类别（如 `"winc"` / `"sai-tui"` / `"desktop"`）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_kind: Option<String>,
     /// 待人工处理的权限审批与 `ask_user` 总数
     pub pending_decisions: usize,
     /// 当前模型名称（若已知）

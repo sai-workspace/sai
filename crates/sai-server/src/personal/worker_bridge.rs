@@ -415,29 +415,58 @@ impl WorkerHostBridge for UnifiedWorkerBridge {
                     group,
                     timeout_secs,
                 } => {
-                    let adopted_targets: Vec<String> = if !targets.is_empty() {
-                        targets
-                            .iter()
-                            .filter_map(|t| self.find_adopted_id(t))
-                            .collect()
+                    let mut adopted_targets = Vec::new();
+                    let mut runtime_targets = Vec::new();
+                    if !targets.is_empty() {
+                        for t in targets {
+                            if let Some(wid) = self.find_adopted_id(t) {
+                                adopted_targets.push(wid);
+                            } else {
+                                runtime_targets.push(t.clone());
+                            }
+                        }
                     } else if let Some(grp) = group.as_deref().map(str::trim).filter(|s| !s.is_empty())
                     {
-                        self.adopted
+                        adopted_targets = self
+                            .adopted
                             .lock()
                             .expect("adopted 锁中毒")
                             .values()
                             .filter(|a| a.group.as_deref() == Some(grp))
                             .map(|a| a.worker_id.clone())
-                            .collect()
-                    } else {
-                        Vec::new()
-                    };
-                    if !adopted_targets.is_empty()
-                        && (targets.is_empty() || adopted_targets.len() == targets.len())
-                    {
-                        return self
-                            .wait_for_adopted_targets(adopted_targets, *timeout_secs)
-                            .await;
+                            .collect();
+                        let has_runtime_group = self
+                            .runtime
+                            .snapshots()
+                            .iter()
+                            .any(|s| s.summary.group.as_deref() == Some(grp));
+                        if !adopted_targets.is_empty() && has_runtime_group {
+                            let (a_resp, r_resp) = tokio::join!(
+                                self.wait_for_adopted_targets(adopted_targets, *timeout_secs),
+                                self.runtime.dispatch_rpc(WorkerRpcRequest::Wait {
+                                    targets: Vec::new(),
+                                    group: group.clone(),
+                                    timeout_secs: *timeout_secs,
+                                })
+                            );
+                            return merge_wait_responses(a_resp, r_resp);
+                        }
+                    }
+                    if !adopted_targets.is_empty() {
+                        if runtime_targets.is_empty() {
+                            return self
+                                .wait_for_adopted_targets(adopted_targets, *timeout_secs)
+                                .await;
+                        }
+                        let (a_resp, r_resp) = tokio::join!(
+                            self.wait_for_adopted_targets(adopted_targets, *timeout_secs),
+                            self.runtime.dispatch_rpc(WorkerRpcRequest::Wait {
+                                targets: runtime_targets,
+                                group: None,
+                                timeout_secs: *timeout_secs,
+                            })
+                        );
+                        return merge_wait_responses(a_resp, r_resp);
                     }
                 }
                 WorkerRpcRequest::Close { target, all } => {
@@ -530,5 +559,52 @@ impl WorkerHostBridge for UnifiedWorkerBridge {
             }
             self.runtime.dispatch_rpc(request).await
         })
+    }
+}
+
+/// 合并已纳管普通/ACP 会话与 `WorkerRuntime` 派生 Worker 的并发 `Wait` 响应。
+fn merge_wait_responses(a: WorkerRpcResponse, r: WorkerRpcResponse) -> WorkerRpcResponse {
+    match (a, r) {
+        (
+            WorkerRpcResponse::Ok {
+                message: m1,
+                worker: w1,
+                mut workers,
+                reply: r1,
+                ..
+            },
+            WorkerRpcResponse::Ok {
+                message: m2,
+                worker: w2,
+                workers: more,
+                reply: r2,
+                ..
+            },
+        ) => {
+            if workers.is_empty()
+                && let Some(single) = w1
+            {
+                workers.push(*single);
+            }
+            if more.is_empty() {
+                if let Some(single) = w2 {
+                    workers.push(*single);
+                }
+            } else {
+                workers.extend(more);
+            }
+            let single = (workers.len() == 1).then(|| Box::new(workers[0].clone()));
+            WorkerRpcResponse::Ok {
+                message: format!("{m1}；{m2}"),
+                worker: single,
+                workers,
+                reply: r1.or(r2),
+                capabilities: None,
+            }
+        }
+        (WorkerRpcResponse::Err { message }, _) | (_, WorkerRpcResponse::Err { message }) => {
+            WorkerRpcResponse::Err { message }
+        }
+        (other, _) => other,
     }
 }
