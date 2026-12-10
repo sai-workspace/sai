@@ -85,6 +85,15 @@ pub async fn run_builtin_kernel_with_clients(
     let worker_bridge = launch.worker_bridge.clone();
     let worker_depth = launch.worker_depth;
     let custom_web_runtime = launch.web_runtime.clone();
+    let default_bot_id = launch.default_bot_id.clone();
+    let personal_scheduler = match launch.personal_root.clone() {
+        Some(root) => super::personal::BotRuntimeScheduler::new(
+            super::personal::BotStore::new(root.join("bots")),
+            super::personal::InboxStore::new(root.join("inbox.json")),
+            super::personal::SecretsBroker::new(root.join("secrets.vault.json")),
+        ),
+        None => super::personal::BotRuntimeScheduler::default_scheduler(),
+    };
     let config = SharedRuntimeConfig::new(launch);
     let web_runtime = custom_web_runtime.unwrap_or_else(|| {
         Arc::new(crate::kernel::tools::web::WebRuntime::from_shared_config(
@@ -226,7 +235,22 @@ pub async fn run_builtin_kernel_with_clients(
                     let mut g = sess.lock().await;
                     g.goal_runtime = Some(goal_rt);
                     g.history_handle = Some(hist_handle);
+                    if let Some(ref bot_id) = default_bot_id
+                        && let Err(err) = super::personal::apply_bot_to_session(
+                            &mut g,
+                            &personal_scheduler,
+                            Some(bot_id),
+                            super::personal::AutomationKind::Routine,
+                            None,
+                            false,
+                        )
+                    {
+                        let _ = event_tx.send(AcpEvent::Error(format!(
+                            "启动绑定默认 Bot `{bot_id}` 失败：{err}"
+                        )));
+                    }
                 }
+                let effective_mode = sess.lock().await.mode.as_str().to_owned();
                 sessions.insert(sid.clone(), sess);
                 runtime.config.with_registry(|reg| {
                     emit_session_ready_bundle(
@@ -235,7 +259,7 @@ pub async fn run_builtin_kernel_with_clients(
                         &sid,
                         &model,
                         thinking,
-                        default_mode.as_str(),
+                        &effective_mode,
                         false,
                     );
                 });
@@ -557,7 +581,42 @@ pub async fn run_builtin_kernel_with_clients(
                 };
                 let mut guard = sess.lock().await;
                 let mut updated = false;
-                if config_id == "__reload_models__" {
+                if config_id == "__bind_bot__" {
+                    let req_bot = value.trim();
+                    let target = (!req_bot.is_empty()).then_some(req_bot);
+                    match super::personal::apply_bot_to_session(
+                        &mut guard,
+                        &personal_scheduler,
+                        target,
+                        super::personal::AutomationKind::Routine,
+                        None,
+                        false,
+                    ) {
+                        Ok(Some(profile)) => {
+                            let mode_str = guard.mode.as_str().to_owned();
+                            let _ = event_tx.send(AcpEvent::Update {
+                                session_id: session_id.clone(),
+                                update: SessionUpdate::CurrentMode(mode_str),
+                            });
+                            let _ = event_tx.send(AcpEvent::Update {
+                                session_id: session_id.clone(),
+                                update: SessionUpdate::SessionTitle(format!(
+                                    "Bot: {}",
+                                    profile.config.name
+                                )),
+                            });
+                            updated = true;
+                        }
+                        Ok(None) => {
+                            updated = true;
+                        }
+                        Err(err) => {
+                            let _ = event_tx.send(AcpEvent::Error(format!(
+                                "切换 Personal Bot 失败：{err}"
+                            )));
+                        }
+                    }
+                } else if config_id == "__reload_models__" {
                     // /connect 保存新供应商后原地热重载共享配置，不丢失当前会话上下文
                     let _ = runtime.config.reload_from_disk(false);
                     let target = runtime.config.with_registry(|reg| {

@@ -12,14 +12,18 @@ pub mod bot_import;
 pub mod bot_store;
 pub mod channel;
 pub mod guard;
+pub mod headless_exec;
 pub mod inbox;
 pub mod policy;
 pub mod runner;
 pub mod scheduler;
 pub mod secrets;
+pub mod session_binding;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_e2e_bot;
 #[cfg(test)]
 mod tests_runtime;
 
@@ -37,6 +41,7 @@ pub use channel::{
     parse_channel_inbox_command, short_inbox_id,
 };
 pub use guard::{BotExecutionGuard, BotPreflightOutcome};
+pub use headless_exec::{HeadlessBotRunOutcome, run_headless_bot_automation};
 pub use inbox::{
     InboxOption, InboxResolution, InboxResolutionKind, InboxStore, NeedsYouItem, NeedsYouKind,
     NeedsYouStatus,
@@ -51,3 +56,6 @@ pub use scheduler::{
     is_sleeping_goal_due,
 };
 pub use secrets::{SecretsBroker, redact_secrets, redact_with_extra_values};
+pub use session_binding::{
+    apply_bot_to_session, build_bot_persona_prompt, map_bot_permission_to_execution_mode,
+};

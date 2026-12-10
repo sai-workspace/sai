@@ -77,8 +77,8 @@ pub fn spawn_personal_scheduler_loop(
         let mut ticker = tokio::time::interval(interval_dur);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
-        // 1. 记录已发射过的 (bot_id, automation_id, fire_ts) 防止同一到期窗口重复广播
-        let mut emitted_due_keys: HashSet<(String, String, i64)> = HashSet::new();
+        // 1. 记录当前持续到期窗口内已发射过的 (bot_id, automation_id)，避免跨秒边界重复广播
+        let mut emitted_due_keys: HashSet<(String, String)> = HashSet::new();
         let mut last_inbox_sig: Option<(usize, Option<String>)> = None;
 
         loop {
@@ -89,28 +89,17 @@ pub fn spawn_personal_scheduler_loop(
                 _ = ticker.tick() => {
                     let now = Utc::now();
 
-                    // 2. 扫描到期自动化计划，仅对未广播过的到期窗口发出事件
+                    // 2. 扫描到期自动化计划，仅对未广播过的到期项发出事件；执行完毕离开到期集合后自动解锁下一周期
                     match scheduler.collect_due_runs(now) {
                         Ok(due_items) => {
-                            let active_keys: HashSet<(String, String, i64)> = due_items
+                            let active_keys: HashSet<(String, String)> = due_items
                                 .iter()
-                                .map(|item| {
-                                    (
-                                        item.bot_id.clone(),
-                                        item.automation_id.clone(),
-                                        item.next_fire_at.timestamp(),
-                                    )
-                                })
+                                .map(|item| (item.bot_id.clone(), item.automation_id.clone()))
                                 .collect();
-                            // 清理已经完成或过期不再处于到期集合中的旧去重键
                             emitted_due_keys.retain(|k| active_keys.contains(k));
 
                             for item in due_items {
-                                let key = (
-                                    item.bot_id.clone(),
-                                    item.automation_id.clone(),
-                                    item.next_fire_at.timestamp(),
-                                );
+                                let key = (item.bot_id.clone(), item.automation_id.clone());
                                 if emitted_due_keys.insert(key)
                                     && event_tx.send(PersonalRuntimeEvent::DueAutomation(item)).is_err()
                                 {

@@ -57,7 +57,7 @@ pub fn ensure_frozen_system_prompt(guard: &mut BuiltinSession, runtime: &LoopRun
     let direct_names = guard.tool_router.direct_names();
     let base_prompt = runtime.base_prompt();
     let instr_path = runtime.instruction_file();
-    let frozen = capture_frozen_system_prompt_with_options(
+    let mut frozen = capture_frozen_system_prompt_with_options(
         &guard.cwd,
         &direct_names,
         base_prompt.as_deref(),
@@ -65,6 +65,12 @@ pub fn ensure_frozen_system_prompt(guard: &mut BuiltinSession, runtime: &LoopRun
         &guard.skill_policy,
         guard.jev_routing_enabled,
     );
+    if let Some(persona) = guard.bot_persona_prompt.as_deref()
+        && !persona.trim().is_empty()
+    {
+        frozen.text.push_str("\n\n");
+        frozen.text.push_str(persona);
+    }
     let entry = guard.tree.append(SessionEntryKind::SystemPromptSnapshot {
         text: frozen.text.clone(),
         base_prompt_hash: frozen.base_prompt_hash.clone(),

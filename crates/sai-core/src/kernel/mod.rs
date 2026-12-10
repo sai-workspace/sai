@@ -152,6 +152,10 @@ pub struct BuiltinLaunchConfig {
     pub worker_bridge: Option<Arc<dyn crate::worker::bridge::WorkerHostBridge>>,
     /// 当前内核实例的 Worker 嵌套派生深度（主会话为 `0`，子 Worker 依次递增）
     pub worker_depth: usize,
+    /// 可选启动时默认绑定的 Personal Bot ID（例如 `sai --bot daily-review`）
+    pub default_bot_id: Option<String>,
+    /// 可选 Personal Agent 隔离根目录覆盖（为空时读取用户默认 `bots/` 与 `inbox.json`）
+    pub personal_root: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for BuiltinLaunchConfig {
@@ -176,6 +180,8 @@ impl std::fmt::Debug for BuiltinLaunchConfig {
             .field("winc_bridge", &self.winc_bridge)
             .field("worker_bridge", &self.worker_bridge.is_some())
             .field("worker_depth", &self.worker_depth)
+            .field("default_bot_id", &self.default_bot_id)
+            .field("personal_root", &self.personal_root)
             .finish()
     }
 }

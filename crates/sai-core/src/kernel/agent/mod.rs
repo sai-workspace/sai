@@ -194,6 +194,10 @@ pub struct BuiltinSession {
     pub btw_cancel: Option<(u64, watch::Sender<bool>)>,
     /// 可选挂载的 Personal Agent 运行时安全守卫（普通交互会话为 `None`，零行为影响）
     pub bot_guard: Option<Arc<crate::kernel::personal::BotExecutionGuard>>,
+    /// 当前绑定的 Personal Bot 标识（`None` 表示普通交互会话）
+    pub active_bot_id: Option<String>,
+    /// 当前绑定 Bot 的组装后人设提示词（`SOUL.md` + `MEMORY.md` + `skills/*.md`）
+    pub bot_persona_prompt: Option<String>,
 }
 
 impl BuiltinSession {
@@ -285,6 +289,8 @@ impl BuiltinSession {
             title_cancel: None,
             btw_cancel: None,
             bot_guard: None,
+            active_bot_id: None,
+            bot_persona_prompt: None,
         }
     }
 
