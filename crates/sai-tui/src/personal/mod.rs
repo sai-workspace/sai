@@ -5,6 +5,7 @@
 
 pub mod bot_chat;
 pub mod cli;
+pub mod daemon_ensure;
 pub mod daemon_wechat;
 pub mod input;
 pub mod live_sync;

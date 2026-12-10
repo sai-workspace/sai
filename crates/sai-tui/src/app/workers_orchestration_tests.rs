@@ -297,6 +297,7 @@ fn worker_wait_barrier_and_status_last_deduplicate_async_callbacks() {
             assert!(workers.iter().any(|w| w.worker_id == wid2 && w.last_reply.as_deref() == Some("结果 B")));
         }
         WorkerRpcResponse::Err { message } => panic!("unexpected err: {message}"),
+        WorkerRpcResponse::Sessions { .. } => panic!("unexpected sessions response"),
     }
     assert!(
         primary_rx.try_recv().is_err(),

@@ -285,3 +285,49 @@ fn wechat_inbound_channel_commands_resolve_inbox() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_bot_lifecycle_subcommands_and_tui_sessions_rpc_work() {
+    use clap::Parser;
+    use crate::cli_args::{Cli, RootCommand};
+    use crate::worker::{WorkerControlCall, WorkerRpcRequest, WorkerRpcResponse};
+
+    // 1. 验证 sai bot start / stop / status / chat 及 --bot --local 参数解析
+    let c_start = Cli::try_parse_from(["sai", "bot", "start", "chief"]).unwrap();
+    assert!(matches!(
+        c_start.command,
+        Some(RootCommand::Bot(BotCliArgs { action: BotCliAction::Start { ref id } })) if id == "chief"
+    ));
+    let c_stop = Cli::try_parse_from(["sai", "bot", "stop", "chief"]).unwrap();
+    assert!(matches!(
+        c_stop.command,
+        Some(RootCommand::Bot(BotCliArgs { action: BotCliAction::Stop { ref id } })) if id == "chief"
+    ));
+    let c_status = Cli::try_parse_from(["sai", "bot", "status"]).unwrap();
+    assert!(matches!(
+        c_status.command,
+        Some(RootCommand::Bot(BotCliArgs { action: BotCliAction::Status }))
+    ));
+    let c_local = Cli::try_parse_from(["sai", "--bot", "chief", "--local"]).unwrap();
+    assert_eq!(c_local.bot.as_deref(), Some("chief"));
+    assert!(c_local.local);
+
+    // 2. 验证 TUI 本地 WorkerRpcRequest::Sessions 返回活跃会话摘要
+    let mut app = crate::app::App::new(None, "/tmp/repo".into(), None, false, false);
+    app.transcript.session_id = Some("tui-fg-1".into());
+    app.transcript.title = Some("主会话".into());
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    app.handle_worker_control_call(WorkerControlCall {
+        request: WorkerRpcRequest::Sessions,
+        reply: tx,
+    });
+    match rx.try_recv().unwrap() {
+        WorkerRpcResponse::Sessions { sessions, .. } => {
+            assert_eq!(sessions.len(), 1);
+            assert_eq!(sessions[0].session_id, "tui-fg-1");
+            assert_eq!(sessions[0].source, "tui");
+            assert!(!sessions[0].is_worker);
+        }
+        other => panic!("期望 Sessions 响应，实际: {other:?}"),
+    }
+}

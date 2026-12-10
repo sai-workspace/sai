@@ -24,6 +24,14 @@ pub struct BotCliArgs {
 pub enum BotCliAction {
     /// 列出全部已配置 Bot
     List,
+    /// 启动指定常驻 Bot（自动 ensure 本机 sai daemon 并连入已配置 IM）
+    Start { id: String },
+    /// 停止指定常驻 Bot（保留持久化会话与记忆）
+    Stop { id: String },
+    /// 查看守护进程内所有 Bot 的实时在线状态、活跃 Worker 与挂起审批数
+    Status,
+    /// 同屏进入指定常驻 Bot 会话（与微信 / Winc / 手机共享同一长期上下文）
+    Chat { id: String },
     /// 创建新 Bot（默认采用安全 Ask 权限模式）
     Create {
         /// 唯一短标识（小写字母、数字、连字符）
@@ -136,6 +144,66 @@ pub struct ScheduleCliArgs {
 /// 返回:
 /// - 执行成功返回 `Ok(())`
 pub async fn run_bot_cli(args: BotCliArgs) -> Result<()> {
+    match args.action {
+        BotCliAction::Start { id } => {
+            let client = super::daemon_ensure::ensure_daemon_running(None).await?;
+            let sid = client.start_bot(&id).await?;
+            println!(
+                "常驻 Bot `{id}` 已上线（会话键: {sid}）。守护进程将保持在线并自动维护 IM 连接。"
+            );
+            return Ok(());
+        }
+        BotCliAction::Stop { id } => {
+            let client = sai_server::ipc::attach::AttachClient::discover(None).await?;
+            let stopped = client.stop_bot(&id).await?;
+            if stopped {
+                println!("已停止常驻 Bot `{id}`（历史会话与记忆已保留）。");
+            } else {
+                println!("Bot `{id}` 当前未处于在线状态。");
+            }
+            return Ok(());
+        }
+        BotCliAction::Status => {
+            match sai_server::ipc::attach::AttachClient::discover(None).await {
+                Ok(client) => {
+                    let list = client.list_bot_runtimes().await?;
+                    if list.is_empty() {
+                        println!("当前未配置任何 Personal Bot。");
+                    } else {
+                        println!("sai daemon 在线 · Personal Bot 运行态（{}）：", list.len());
+                        for b in list {
+                            let state = if !b.online {
+                                "离线"
+                            } else if b.paused {
+                                "已暂停"
+                            } else {
+                                "在线"
+                            };
+                            println!(
+                                "- {} ({}) [{} | {:?}] session={} workers={} approvals={} entries={}",
+                                b.bot_id,
+                                b.name,
+                                state,
+                                b.role_mode,
+                                b.session_id,
+                                b.active_workers,
+                                b.pending_approvals,
+                                b.session_entries
+                            );
+                        }
+                    }
+                }
+                Err(_) => {
+                    println!("sai daemon 当前未运行。运行 `sai daemon` 或 `sai bot start <id>` 可立即上线。");
+                }
+            }
+            return Ok(());
+        }
+        BotCliAction::Chat { id } => {
+            return crate::attach_bot::run_bot_attach(&id, None).await;
+        }
+        _ => {}
+    }
     let scheduler = BotRuntimeScheduler::default_scheduler();
     let out = execute_bot_cli(&scheduler, args)?;
     println!("{out}");
@@ -153,6 +221,12 @@ pub async fn run_bot_cli(args: BotCliArgs) -> Result<()> {
 pub fn execute_bot_cli(scheduler: &BotRuntimeScheduler, args: BotCliArgs) -> Result<String> {
     match args.action {
         BotCliAction::List => execute_channel_action(scheduler, ChannelInboundAction::ListBots, "cli"),
+        BotCliAction::Start { .. }
+        | BotCliAction::Stop { .. }
+        | BotCliAction::Status
+        | BotCliAction::Chat { .. } => {
+            anyhow::bail!("该指令需通过异步守护进程客户端执行")
+        }
         BotCliAction::Create { id, name, desc } => {
             let display_name = name.unwrap_or_else(|| id.clone());
             let config = BotConfig::new_safe(&id, &display_name, &desc)?;

@@ -247,6 +247,41 @@ impl App {
                 let resp = self.detach_worker_to_session(target.as_deref());
                 let _ = reply.send(resp);
             }
+            WorkerRpcRequest::Sessions => {
+                let mut sessions = Vec::new();
+                if let Some(sid) = self.transcript.session_id.clone() {
+                    let (acp_label, _) = self.infer_slot_acp_info(self.active_backend_id);
+                    sessions.push(crate::worker::LiveSessionBrief {
+                        session_id: sid,
+                        backend: acp_label,
+                        cwd: self.cwd.clone(),
+                        title: self.transcript.title.clone().unwrap_or_default(),
+                        running: self.is_generating(),
+                        source: "tui".into(),
+                        is_worker: self.active_worker.is_some(),
+                    });
+                }
+                for slot in self.parallel_sessions.values() {
+                    if slot.session_id.is_empty() {
+                        continue;
+                    }
+                    let (acp_label, _) = self.infer_slot_acp_info(slot.backend_id);
+                    sessions.push(crate::worker::LiveSessionBrief {
+                        session_id: slot.session_id.clone(),
+                        backend: acp_label,
+                        cwd: slot.cwd.clone(),
+                        title: slot.transcript.title.clone().unwrap_or_default(),
+                        running: slot.is_generating(),
+                        source: "tui".into(),
+                        is_worker: slot.worker.is_some(),
+                    });
+                }
+                let msg = format!("发现 {} 个 TUI 在线会话", sessions.len());
+                let _ = reply.send(WorkerRpcResponse::Sessions {
+                    message: msg,
+                    sessions,
+                });
+            }
         }
     }
 

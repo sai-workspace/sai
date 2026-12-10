@@ -68,6 +68,27 @@ pub struct ServeCliArgs {
 /// 返回:
 /// - 正常退出返回 `Ok(())`
 pub async fn run_serve(args: ServeCliArgs, launch: BuiltinLaunchConfig) -> Result<()> {
+    run_serve_with_hook(args, launch, |_| ()).await
+}
+
+/// 运行 `sai serve` 常驻远程网关守护进程，并在网关与 `BotSupervisor` 就绪后执行宿主扩展钩子
+/// （例如挂载常驻微信双向桥接，返回值守卫在网关退出时自动释放）。
+///
+/// 参数:
+/// - `args`: 命令行参数
+/// - `launch`: 内置内核启动参数覆盖
+/// - `on_ready`: 网关就绪回调，可读取 `SaiServerHandle::bot_supervisor()` 并返回生命周期守卫
+///
+/// 返回:
+/// - 正常退出返回 `Ok(())`
+pub async fn run_serve_with_hook<F, G>(
+    args: ServeCliArgs,
+    launch: BuiltinLaunchConfig,
+    on_ready: F,
+) -> Result<()>
+where
+    F: FnOnce(&SaiServerHandle) -> G,
+{
     let cwd = args
         .cwd
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
@@ -100,7 +121,18 @@ pub async fn run_serve(args: ServeCliArgs, launch: BuiltinLaunchConfig) -> Resul
     };
 
     let handle = SaiServerHandle::start(config).await?;
-    println!("【远程网关】【启动完成】本地端口: {}，控制端口: {}", handle.gateway_port(), handle.control_port());
+    let _host_guard = on_ready(&handle);
+    let online_bots = handle.bot_supervisor().online_im_bot_ids();
+    println!(
+        "【远程网关】【启动完成】本地端口: {}，控制端口: {}，常驻在线 Bot: {}",
+        handle.gateway_port(),
+        handle.control_port(),
+        if online_bots.is_empty() {
+            "无".to_owned()
+        } else {
+            online_bots.join(", ")
+        }
+    );
 
     // 若开启了公网隧道，最多等待 12 秒拿到公网域名后再打印首个二维码（超时则先打印局域网二维码）
     if initial_tunnel_mode != TunnelMode::LocalOnly {

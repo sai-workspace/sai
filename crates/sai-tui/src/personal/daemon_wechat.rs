@@ -1,20 +1,20 @@
-//! 【Personal Agent】【守护进程独立微信双向桥接】让 `sai daemon` 即使在无任何 TUI 窗口打开时，
-//! 也能依托本地已有微信登录凭证自动连接共享微信 Broker：
-//! 1. 主动推送：新进入 `Needs You` 的审批、Webhook 或只读巡检建议即时推送到手机微信；
-//! 2. 入站控制：直接响应微信端的 `/bots`、`/inbox`、`/schedule`、`/approve`、`/deny`、`/accept`、
-//!    `/dismiss`、`/answer`、`/bot <id>` 与 `@<bot_id> <任务>`，自动调用无头 Bot 回合并回传结果。
+//! 【Personal Agent】【守护进程常驻微信双向桥接】直接对接 `sai-server` 内的常驻 [`BotSupervisor`]，
+//! 让每个在线个人 Bot 在守护进程启动后自动连入共享微信 Broker：
+//! 1. 单会话持久化：所有微信消息直达对应常驻 `BotActor`（持久化 `bots/<id>/session.jsonl`），绝非一次性无头回合；
+//! 2. 非阻塞即时回复：运行中支持 `steer` 插话与即时回执，Worker 完工/报错/待审批异步主动推送到微信；
+//! 3. 协调用户与 Worker：微信端可直接用自然语言回复“同意/拒绝”解锁阻塞 Worker，或用 `/workers`、`/pause`、`/resume` 管控。
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use sai_core::kernel::BuiltinLaunchConfig;
-use sai_core::kernel::ai::HttpLlmClient;
 use sai_core::kernel::personal::{
     BotRuntimeScheduler, PersonalRunnerHandle, PersonalRuntimeEvent, execute_channel_action,
-    format_needs_you_card, parse_channel_inbox_command, run_headless_bot_prompt,
-    spawn_personal_scheduler_loop,
+    format_needs_you_card, parse_channel_inbox_command, spawn_personal_scheduler_loop,
 };
+use sai_server::personal::bot_actor::{BotInboundMessage, BotOutboundEvent};
+use sai_server::personal::supervisor::BotSupervisor;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::wechat::{
@@ -45,11 +45,12 @@ impl Drop for DaemonWechatGuard {
     }
 }
 
-/// 若本机存在已登录微信账号且未显式禁用，则在 `sai daemon` 进程内拉起独立微信双向桥接协程。
+/// 若本机存在已登录微信账号且未显式禁用，则在 `sai daemon` 进程内拉起常驻 Bot 微信双向桥接。
 ///
 /// 参数:
 /// - `cwd`: 守护进程默认工作目录
-/// - `launch`: 内核模型配置（用于微信 `@<bot_id>` 直接触发无头 Bot 对话）
+/// - `launch`: 内核模型配置（用于展示模型元信息）
+/// - `supervisor`: 守护进程唯一常驻 [`BotSupervisor`]
 /// - `enabled`: 为 `false` 时跳过启动（例如传入 `--no-wechat`）
 ///
 /// 返回:
@@ -57,16 +58,23 @@ impl Drop for DaemonWechatGuard {
 pub fn start_daemon_wechat_bridge(
     cwd: PathBuf,
     launch: BuiltinLaunchConfig,
+    supervisor: Arc<BotSupervisor>,
     enabled: bool,
 ) -> Option<DaemonWechatGuard> {
     if !enabled {
         return None;
     }
+    let online_bots = supervisor.online_im_bot_ids();
+    let title = if online_bots.is_empty() {
+        "sai daemon · Personal Bots".to_owned()
+    } else {
+        format!("sai daemon · Bots: {}", online_bots.join(", "))
+    };
     let (wx_tx, mut wx_rx) = mpsc::unbounded_channel::<WechatEvent>();
     let meta = InitialSessionMeta {
         cwd: cwd.to_string_lossy().into_owned(),
         session_id: Some("sai-daemon-personal".into()),
-        title: Some("sai daemon · Personal Bots".into()),
+        title: Some(title),
         model: launch.model.clone(),
         activity: InstanceActivity::Idle,
     };
@@ -78,19 +86,22 @@ pub fn start_daemon_wechat_bridge(
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<PersonalRuntimeEvent>();
     let runner = spawn_personal_scheduler_loop(scheduler.clone(), Duration::from_secs(12), ev_tx);
 
-    // 2. 启动后台双向消息协程：消费入站微信指令 + 出站 Needs You 卡片
+    // 2. 启动双向事件循环：消费入站微信消息 -> 投递给常驻 BotActor；消费 BotOutboundEvent -> 实时回推微信
     let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
     let bridge_ref = Arc::new(bridge);
     let bridge_loop = Arc::clone(&bridge_ref);
-    let cwd_str = cwd.to_string_lossy().into_owned();
+    let mut outbound_rx = supervisor.subscribe_outbound();
+
     tokio::spawn(async move {
-        let mut active_bot_id: Option<String> = None;
+        let mut active_bot_id: Option<String> = online_bots.first().cloned();
         let mut last_pushed_id: Option<String> = None;
-        let llm = Arc::new(HttpLlmClient::new());
 
         loop {
             tokio::select! {
                 _ = &mut shutdown_rx => break,
+                Ok(out_ev) = outbound_rx.recv() => {
+                    forward_bot_outbound_to_wechat(&bridge_loop, out_ev);
+                }
                 Some(ev) = ev_rx.recv() => {
                     if let PersonalRuntimeEvent::InboxPendingUpdated {
                         latest_pending_id: Some(latest_id),
@@ -117,10 +128,8 @@ pub fn start_daemon_wechat_bridge(
                     {
                         handle_daemon_wechat_message(
                             &scheduler,
+                            &supervisor,
                             &bridge_loop,
-                            &llm,
-                            &launch,
-                            &cwd_str,
                             &mut active_bot_id,
                             from_user_id,
                             context_token,
@@ -140,36 +149,127 @@ pub fn start_daemon_wechat_bridge(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+fn forward_bot_outbound_to_wechat(bridge: &Arc<WechatBridgeHandle>, ev: BotOutboundEvent) {
+    match ev {
+        BotOutboundEvent::InstantAck {
+            channel,
+            recipient,
+            context_token,
+            text,
+            ..
+        } if channel == "wechat" => {
+            if !recipient.is_empty() {
+                let _ = bridge.send_direct(recipient, context_token, text);
+            } else {
+                let _ = bridge.send_outbound(OutboundKind::TurnReply, text);
+            }
+        }
+        BotOutboundEvent::Reply {
+            bot_id,
+            channel,
+            recipient,
+            context_token,
+            text,
+        } if channel == "wechat" || channel == "system" => {
+            let formatted = if text.starts_with(&format!("[Bot:{bot_id}]")) {
+                text
+            } else {
+                format!("[Bot:{bot_id}]\n{text}")
+            };
+            if channel == "wechat" && !recipient.is_empty() {
+                let _ = bridge.send_direct(recipient, context_token, formatted);
+            } else {
+                let _ = bridge.send_outbound(OutboundKind::TurnReply, formatted);
+            }
+        }
+        BotOutboundEvent::ApprovalCard {
+            channel,
+            recipient,
+            context_token,
+            text,
+            ..
+        } if channel == "wechat" || channel == "system" => {
+            if channel == "wechat" && !recipient.is_empty() {
+                let _ = bridge.send_direct(recipient, context_token, text);
+            } else {
+                let _ = bridge.send_outbound(OutboundKind::PermissionCard, text);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn handle_daemon_wechat_message(
     scheduler: &BotRuntimeScheduler,
+    supervisor: &Arc<BotSupervisor>,
     bridge: &Arc<WechatBridgeHandle>,
-    llm: &Arc<HttpLlmClient>,
-    launch: &BuiltinLaunchConfig,
-    cwd: &str,
     active_bot_id: &mut Option<String>,
     from_user_id: String,
     context_token: Option<String>,
     text: String,
 ) {
+    let trimmed = text.trim();
+
     // 1. 优先响应 /bots /inbox /schedule /approve /deny /accept /dismiss /answer
-    if let Some(action) = parse_channel_inbox_command(&text) {
+    if let Some(action) = parse_channel_inbox_command(trimmed) {
         let reply = execute_channel_action(scheduler, action, "wechat-daemon")
             .unwrap_or_else(|e| format!("执行指令失败: {e}"));
         let _ = bridge.send_direct(from_user_id, context_token, reply);
         return;
     }
 
-    // 2. 响应 /bot <id>、/bot off 或 @<bot_id> <任务>
-    let direct_prompt = match parse_wechat_bot_directive(&text, &scheduler.bots) {
+    // 2. 响应常驻协调器快捷命令（/workers /pause /resume）
+    if trimmed.eq_ignore_ascii_case("/workers") {
+        let parent_filter = active_bot_id.as_deref().map(|id| format!("bot_{id}"));
+        let workers = supervisor
+            .worker_bridge()
+            .list_worker_summaries(parent_filter.as_deref());
+        let reply = if workers.is_empty() {
+            "当前没有活跃 Worker。".to_owned()
+        } else {
+            let lines: Vec<String> = workers
+                .iter()
+                .map(|w| format!("- {} ({}) [{}] {}", w.worker_id, w.name, w.status, w.cwd))
+                .collect();
+            format!("当前 Worker 列表（{}）：\n{}", lines.len(), lines.join("\n"))
+        };
+        let _ = bridge.send_direct(from_user_id, context_token, reply);
+        return;
+    }
+    if trimmed.eq_ignore_ascii_case("/pause")
+        && let Some(id) = active_bot_id.as_deref()
+    {
+        supervisor.set_bot_paused(id, true);
+        let _ = bridge.send_direct(
+            from_user_id,
+            context_token,
+            format!("已暂停 Bot `{id}` 的外部入站处理。发送 `/resume` 可恢复。"),
+        );
+        return;
+    }
+    if trimmed.eq_ignore_ascii_case("/resume")
+        && let Some(id) = active_bot_id.as_deref()
+    {
+        supervisor.set_bot_paused(id, false);
+        let _ = bridge.send_direct(
+            from_user_id,
+            context_token,
+            format!("已恢复 Bot `{id}` 在线服务。"),
+        );
+        return;
+    }
+
+    // 3. 响应 /bot <id>、/bot off 或 @<bot_id> <任务>
+    let direct_prompt = match parse_wechat_bot_directive(trimmed, &scheduler.bots) {
         Some(WechatBotDirective::SwitchBot(id)) => {
-            let reply = match scheduler.bots.load_bot(&id) {
-                Ok(Some(p)) => {
-                    *active_bot_id = Some(p.config.id.clone());
-                    format!("已切换守护进程当前 Bot 为「{}」({})，后续消息将直接由该 Bot 回复。", p.config.name, p.config.id)
+            let reply = match supervisor.start_bot(&id) {
+                Ok(sid) => {
+                    *active_bot_id = Some(id.clone());
+                    format!(
+                        "已切换并确保常驻 Bot `{id}` 在线（会话 {sid}），后续消息将持续在同一会话上下文中协作。"
+                    )
                 }
-                Ok(None) => format!("未找到 Bot `{id}`。"),
-                Err(e) => format!("加载 Bot 失败: {e}"),
+                Err(e) => format!("上线 Bot `{id}` 失败: {e}"),
             };
             let _ = bridge.send_direct(from_user_id, context_token, reply);
             return;
@@ -179,7 +279,7 @@ fn handle_daemon_wechat_message(
             let _ = bridge.send_direct(
                 from_user_id,
                 context_token,
-                "已退出当前 Bot 绑定。发送 `/bot <id>` 或 `@<bot_id> <任务>` 可继续派活。".into(),
+                "已退出当前微信焦点 Bot。发送 `/bot <id>` 或 `@<bot_id> <任务>` 可继续协作。".into(),
             );
             return;
         }
@@ -187,37 +287,45 @@ fn handle_daemon_wechat_message(
             *active_bot_id = Some(bot_id.clone());
             Some((bot_id, prompt))
         }
-        None => active_bot_id
-            .clone()
-            .filter(|_| !text.trim().is_empty())
-            .map(|bot_id| (bot_id, text.trim().to_owned())),
+        None => {
+            if active_bot_id.is_none() {
+                *active_bot_id = supervisor.online_im_bot_ids().into_iter().next();
+            }
+            active_bot_id
+                .clone()
+                .filter(|_| !trimmed.is_empty())
+                .map(|bot_id| (bot_id, trimmed.to_owned()))
+        }
     };
 
     let Some((bot_id, prompt)) = direct_prompt else {
         let _ = bridge.send_direct(
             from_user_id,
             context_token,
-            "sai daemon 在线。发送 /bots、/inbox、/schedule，或用 `@<bot_id> <任务>` 直接与指定 Bot 对话。".into(),
+            "sai daemon 在线，当前暂无已启用的常驻 Bot。请先创建并启用 Bot，或发送 `/bots` 查看。".into(),
         );
         return;
     };
 
-    // 3. 在独立异步任务中调用无头 Bot 回合并把回复直接发回微信（零污染 bot.json）
-    let sched = scheduler.clone();
-    let br = Arc::clone(bridge);
-    let llm_cl: Arc<dyn sai_core::kernel::ai::LlmClient> = llm.clone();
-    let launch_cl = launch.clone();
-    let cwd_owned = cwd.to_owned();
-    tokio::spawn(async move {
-        let reply = match run_headless_bot_prompt(
-            &sched, &bot_id, prompt, llm_cl, launch_cl, cwd_owned,
-        )
-        .await
-        {
-            Ok(summary) if !summary.is_empty() => format!("[Bot:{bot_id}]\n{summary}"),
-            Ok(_) => format!("[Bot:{bot_id}] 本轮执行完成（无正文输出）。"),
-            Err(err) => format!("[Bot:{bot_id}] 执行失败: {err}"),
-        };
-        let _ = br.send_direct(from_user_id, context_token, reply);
-    });
+    // 4. 非阻塞投递给常驻持久化 BotActor（支持防抖合批、steer 插话、异步派发 Worker 与结果主动回推）
+    let dedup_key = context_token
+        .as_deref()
+        .map(|tok| format!("wx:{tok}:{}", prompt.len()));
+    if let Err(err) = supervisor.deliver_inbound(
+        &bot_id,
+        BotInboundMessage {
+            channel: "wechat".into(),
+            sender_id: from_user_id.clone(),
+            context_token: context_token.clone(),
+            text: prompt,
+            dedup_key,
+            is_local_owner: true,
+        },
+    ) {
+        let _ = bridge.send_direct(
+            from_user_id,
+            context_token,
+            format!("[Bot:{bot_id}] 投递失败: {err}"),
+        );
+    }
 }

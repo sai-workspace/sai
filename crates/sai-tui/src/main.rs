@@ -9,6 +9,8 @@ pub use sai_core::{
 
 mod app;
 mod attach;
+mod attach_bot;
+mod cli_args;
 mod clipboard;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod clipboard_unix;
@@ -37,7 +39,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::Result;
-use clap::{Parser, Subcommand};
+use clap::Parser;
 use crossterm::cursor;
 use crossterm::event::{
     DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, KeyEventKind, poll, read,
@@ -58,119 +60,10 @@ use crate::backend::BackendHandle;
 use crate::kernel::BuiltinLaunchConfig;
 use crate::term_input::{NONBLOCK_POLL_TIMEOUT, TerminalInputReader};
 use crate::ui::rows::ToolLabelStyle;
-use crate::personal::{
-    BotCliArgs, InboxCliArgs, ScheduleCliArgs, run_bot_cli, run_inbox_cli, run_schedule_cli,
-};
-use crate::wechat::{WechatEvent, cli::WechatCliArgs};
-use crate::worker::{WorkerControlCall, cli::WorkerCliArgs, server::WorkerControlServer};
-
-#[derive(Subcommand, Debug)]
-enum RootCommand {
-    /// 启动常驻远程移动与 Personal Agent 控制面守护进程（别名 `sai daemon`）
-    #[command(visible_alias = "daemon")]
-    Serve(sai_server::cli::ServeCliArgs),
-    /// 微信接入管理与发文件子命令（login / send-file / send-text / status）
-    Wechat(WechatCliArgs),
-    /// 供运行中的 Agent 调用的 Worker 并行会话编排子命令（spawn / send / wait / backends / merge / list / status / cancel / close）
-    Worker(WorkerCliArgs),
-    /// Personal Agent Bot 管理子命令（list / create / show / enable / disable / mode / import / undo-memory / secret-set / secret-list / delete）
-    Bot(BotCliArgs),
-    /// 全局 Needs You 收件箱子命令（list / approve / deny / answer / accept / dismiss）
-    Inbox(InboxCliArgs),
-    /// 查看全机 Up Next 自动化与巡检计划队列
-    Schedule(ScheduleCliArgs),
-}
-
-#[derive(Parser, Debug)]
-#[command(
-    name = "sai",
-    version,
-    about = "内置多协议 Agent 内核与 ACP v1 异构编排的高颜值轻量终端前端"
-)]
-struct Cli {
-    #[command(subcommand)]
-    command: Option<RootCommand>,
-
-    /// 启动时接入外部 ACP v1 后端别名或命令（如 agy / codex / claude / gemini / opencode / "agy acp --sandbox"）
-    #[arg(long)]
-    acp: Option<String>,
-
-    /// 自定义 ACP 后端命令（兼容旧版参数，等价于 --acp）
-    #[arg(long)]
-    cmd: Option<String>,
-
-    /// 显式强制使用进程内内置 Agent 内核（默认即为内置内核）
-    #[arg(long)]
-    builtin: bool,
-
-    /// 内置内核默认供应商覆盖（如 anthropic / openai / google / deepseek）
-    #[arg(long)]
-    provider: Option<String>,
-
-    /// 内置内核默认模型覆盖（支持 provider/model 或 provider/model:thinking 简写）
-    #[arg(long)]
-    model: Option<String>,
-
-    /// 显式启用 YOLO 全自动执行模式（内置内核免确认放行所有文件修改与命令）
-    #[arg(long, conflicts_with_all = ["plan", "mode"])]
-    yolo: bool,
-
-    /// 启动时绑定指定 Personal Bot（自动载入其 SOUL.md、MEMORY.md、skills 与安全守卫并直接进入对话）
-    #[arg(long)]
-    bot: Option<String>,
-
-    /// 启动时进入 Plan 只读规划模式（禁止写入文件与执行变更命令）
-    #[arg(long, conflicts_with_all = ["yolo", "mode"])]
-    plan: bool,
-
-    /// 显式指定初始执行模式（default / accept-edits / yolo / plan）
-    #[arg(long, conflicts_with_all = ["yolo", "plan"])]
-    mode: Option<String>,
-
-    /// 显式指定单个系统指令文件路径并注入内置内核（默认不自动读取任何 AGENT.md / CLAUDE.md）
-    #[arg(long = "instruction-file")]
-    instruction_file: Option<PathBuf>,
-
-    /// 会话工作目录（默认当前目录）
-    #[arg(long)]
-    cwd: Option<PathBuf>,
-
-    /// 启动时直接恢复指定会话 ID
-    #[arg(short, long)]
-    resume: Option<String>,
-
-    /// 指定内置或自定义主题 ID（如 catppuccin-mocha / rose-pine / kanagawa-wave / nord / miyu-paper / terminal）
-    #[arg(long)]
-    theme: Option<String>,
-
-    /// 透明背景（继承宿主终端底色，不铺主题底色）
-    #[arg(long)]
-    transparent: bool,
-
-    /// 启动时隐藏右侧边栏
-    #[arg(long)]
-    no_sidebar: bool,
-
-    /// 界面语言与工具标签统一开关（zh 中文 / en English）
-    #[arg(long = "lang", alias = "language")]
-    lang: Option<String>,
-
-    /// 启动时强制启用微信接入异步守护（覆盖配置）
-    #[arg(long, conflicts_with = "no_wechat")]
-    wechat: bool,
-
-    /// 启动时禁用微信接入异步守护（覆盖配置）
-    #[arg(long = "no-wechat", conflicts_with = "wechat")]
-    no_wechat: bool,
-
-    /// 附着到本机运行中的 `sai serve` 守护进程或 Winc 内嵌远程网关
-    #[arg(long)]
-    attach: bool,
-
-    /// 离线预览渲染效果（不启动后端，直接展示复杂表格/代码块/思考折叠样例）
-    #[arg(long)]
-    demo: bool,
-}
+use crate::cli_args::{Cli, RootCommand};
+use crate::personal::{run_bot_cli, run_inbox_cli, run_schedule_cli};
+use crate::wechat::WechatEvent;
+use crate::worker::{WorkerControlCall, server::WorkerControlServer};
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -190,12 +83,17 @@ async fn main() -> Result<()> {
                     .cwd
                     .clone()
                     .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-                let _wx_guard = personal::daemon_wechat::start_daemon_wechat_bridge(
-                    daemon_cwd,
-                    launch.clone(),
-                    !cli.no_wechat,
-                );
-                sai_server::cli::run_serve(serve_args, launch).await
+                let wx_enabled = !cli.no_wechat;
+                let wx_launch = launch.clone();
+                sai_server::cli::run_serve_with_hook(serve_args, launch, move |handle| {
+                    personal::daemon_wechat::start_daemon_wechat_bridge(
+                        daemon_cwd,
+                        wx_launch,
+                        handle.bot_supervisor(),
+                        wx_enabled,
+                    )
+                })
+                .await
             }
             RootCommand::Wechat(wx_args) => wechat::cli::run_cli(wx_args).await,
             RootCommand::Worker(worker_args) => worker::cli::run_cli(worker_args).await,
@@ -211,6 +109,12 @@ async fn main() -> Result<()> {
             cli.acp.clone().or(cli.cmd.clone()),
         )
         .await;
+    }
+    if let Some(bot_id) = cli.bot.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        && !cli.local
+        && !cli.demo
+    {
+        return attach_bot::run_bot_attach(bot_id, cli.cwd.clone()).await;
     }
     let prefs = UserPrefs::load();
 
