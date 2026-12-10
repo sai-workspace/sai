@@ -248,6 +248,112 @@ pub async fn run_headless_bot_automation(
     }
 }
 
+/// 面向外部通道（如微信 `@<bot_id> <任务>`）执行单轮无头 Bot 对话，不改写 `bot.json` 自动化清单。
+///
+/// 参数:
+/// - `scheduler`: Personal Agent 调度协调器
+/// - `bot_id`: 目标 Bot 标识
+/// - `prompt`: 用户从外部通道发来的消息正文
+/// - `llm`: 底层流式 LLM 客户端
+/// - `launch`: 内核配置
+/// - `cwd`: 执行工作目录
+///
+/// 返回:
+/// - 脱敏后的模型最终回复文本
+pub async fn run_headless_bot_prompt(
+    scheduler: &BotRuntimeScheduler,
+    bot_id: &str,
+    prompt: String,
+    llm: Arc<dyn LlmClient>,
+    mut launch: BuiltinLaunchConfig,
+    cwd: String,
+) -> Result<String> {
+    let Some(profile) = scheduler.bots.load_bot(bot_id)? else {
+        bail!("未找到 Bot `{bot_id}`");
+    };
+    if !profile.config.enabled {
+        bail!("Bot `{bot_id}` 当前已停用");
+    }
+    launch.ephemeral = true;
+    let config = SharedRuntimeConfig::new(launch.clone());
+    let tools = Arc::new(ToolRegistry::default_coding_tools());
+    let (event_tx, mut event_rx) = mpsc::unbounded_channel::<AcpEvent>();
+    let (bg_tx, _bg_rx) = mpsc::unbounded_channel::<BackgroundTaskCompleted>();
+    let host = Arc::new(AdapterHost::new(event_tx.clone()));
+    let web_runtime = launch
+        .web_runtime
+        .clone()
+        .unwrap_or_else(|| Arc::new(WebRuntime::from_shared_config(config.clone())));
+    let (model, thinking) = config.with_registry(|reg| {
+        let m = reg.default_model();
+        let t = m.clamp_thinking(reg.default_thinking());
+        (m, t)
+    });
+    let tree = SessionTree::new(cwd.clone(), None);
+    let mut sess = BuiltinSession::with_runtime_policy(
+        tree,
+        None,
+        cwd,
+        model,
+        thinking,
+        ExecutionMode::Default,
+        &tools,
+        config.tool_policy(),
+        config.skill_policy(),
+        false,
+        false,
+    );
+    apply_bot_to_session(
+        &mut sess,
+        scheduler,
+        Some(&profile.config.id),
+        AutomationKind::Routine,
+        Some("channel_direct".into()),
+        true,
+    )?;
+    sess.auto_title_attempted = true;
+
+    let runtime = LoopRuntime {
+        llm,
+        tools,
+        host,
+        file_locks: Arc::new(FileLockTable::default()),
+        background_tasks: BackgroundTaskManager::new(event_tx.clone(), bg_tx),
+        store: None,
+        event_tx,
+        extra_env: Vec::new(),
+        compaction: CompactionSettings::default(),
+        config,
+        jev_evaluator: None,
+        memories_dir: launch
+            .memories_dir
+            .unwrap_or_else(crate::paths::kernel_memories_dir),
+        worker_bridge: launch.worker_bridge,
+        web_runtime,
+        worker_depth: 0,
+    };
+    let sess_arc = Arc::new(AsyncMutex::new(sess));
+    let entry = QueuedPromptEntry {
+        prompt_id: 1,
+        message: build_user_llm_message(prompt, Vec::new()),
+    };
+    let queues = Arc::new(TurnQueues::default());
+    let (_cancel_tx, cancel_rx) = watch::channel(false);
+    run_agent_turn(runtime, sess_arc, entry, queues, cancel_rx).await;
+
+    let mut reply = String::new();
+    while let Ok(ev) = event_rx.try_recv() {
+        if let AcpEvent::Update {
+            update: SessionUpdate::AgentMessageChunk(chunk),
+            ..
+        } = ev
+        {
+            reply.push_str(&chunk);
+        }
+    }
+    Ok(scheduler.secrets.redact_output(reply.trim()))
+}
+
 fn build_automation_prompt(profile: &BotProfile, due: &UpNextItem) -> (String, bool) {
     match due.kind {
         AutomationKind::LookAround => (

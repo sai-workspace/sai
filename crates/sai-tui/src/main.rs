@@ -183,8 +183,18 @@ async fn main() -> Result<()> {
                     provider: cli.provider.clone(),
                     model: cli.model.clone(),
                     instruction_file: cli.instruction_file.clone(),
+                    default_bot_id: cli.bot.clone(),
                     ..BuiltinLaunchConfig::default()
                 };
+                let daemon_cwd = serve_args
+                    .cwd
+                    .clone()
+                    .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+                let _wx_guard = personal::daemon_wechat::start_daemon_wechat_bridge(
+                    daemon_cwd,
+                    launch.clone(),
+                    !cli.no_wechat,
+                );
                 sai_server::cli::run_serve(serve_args, launch).await
             }
             RootCommand::Wechat(wx_args) => wechat::cli::run_cli(wx_args).await,

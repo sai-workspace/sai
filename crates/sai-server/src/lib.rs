@@ -26,6 +26,7 @@ use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
 use sai_core::kernel::BuiltinLaunchConfig;
+use sai_core::kernel::ai::LlmClient;
 use sai_core::kernel::personal::{
     PersonalRunnerHandle, PersonalRuntimeEvent, spawn_personal_scheduler_loop,
 };
@@ -43,7 +44,7 @@ use crate::tunnel::TunnelManager;
 use crate::tunnel::lan::LanRelocateHandle;
 
 /// 启动嵌入式或独立 `sai-server` 网关的配置参数。
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SaiServerConfig {
     /// 宿主来源名称（`"sai-serve"` 或 `"winc-embedded"`）
     pub host_kind: String,
@@ -61,6 +62,10 @@ pub struct SaiServerConfig {
     pub device_store_path: Option<PathBuf>,
     /// Personal Agent 隔离数据目录覆盖（为空时使用默认用户配置路径）
     pub personal_root: Option<PathBuf>,
+    /// Personal Agent 后台调度巡检周期覆盖（默认 20 秒，集成测试可缩短为毫秒级）
+    pub personal_tick_interval: Option<Duration>,
+    /// 可选自定义 LLM 客户端覆盖（供无头定时任务集成测试注入脚本化桩模型）
+    pub llm_override: Option<Arc<dyn LlmClient>>,
     /// 静态 `/m/` H5 产物目录（可选）
     pub h5_dir: Option<PathBuf>,
     /// 默认工作区目录
@@ -95,6 +100,8 @@ impl Default for SaiServerConfig {
             lock_path: None,
             device_store_path: None,
             personal_root: None,
+            personal_tick_interval: None,
+            llm_override: None,
             h5_dir: Some(sai_core::paths::remote_h5_dir()),
             default_cwd: cwd,
             extra_workspaces: Vec::new(),
@@ -240,34 +247,49 @@ impl SaiServerHandle {
             }
         });
 
-        // 5.5 启动 Personal Agent 后台调度巡检循环（监听新 Needs You 条目并同步广播移动端推送）
+        // 5.5 启动 Personal Agent 后台调度巡检循环：
+        //     - 收到 DueAutomation 时由 AutomationExecutor 自动拉起无头隔离回合（LookAround / MemoryUpkeep / Routine）；
+        //     - 收到 InboxPendingUpdated 时将新 Needs You 条目广播至免 FCM 移动端推送队列。
         let (personal_ev_tx, mut personal_ev_rx) = tokio::sync::mpsc::unbounded_channel();
+        let personal_tick = config
+            .personal_tick_interval
+            .unwrap_or(Duration::from_secs(20));
         let personal_runner = spawn_personal_scheduler_loop(
             personal.scheduler.clone(),
-            Duration::from_secs(20),
+            personal_tick,
             personal_ev_tx,
+        );
+        let personal_executor = crate::personal::executor::AutomationExecutor::new(
+            config.llm_override.clone(),
+            config.launch.clone(),
+            config.default_cwd.to_string_lossy().into_owned(),
         );
         let push_for_personal = Arc::clone(&push);
         let personal_for_ev = Arc::clone(&personal);
         tokio::spawn(async move {
             let mut last_pushed_id: Option<String> = None;
             while let Some(ev) = personal_ev_rx.recv().await {
-                if let PersonalRuntimeEvent::InboxPendingUpdated {
-                    latest_pending_id: Some(latest_id),
-                    ..
-                } = ev
-                    && last_pushed_id.as_deref() != Some(latest_id.as_str())
-                {
-                    last_pushed_id = Some(latest_id.clone());
-                    if let Ok(items) = personal_for_ev
-                        .scheduler
-                        .inbox
-                        .list_pending(None, chrono::Utc::now())
-                        && let Some(item) = items.into_iter().find(|i| i.id == latest_id)
-                    {
-                        push_for_personal
-                            .broadcast(crate::push::triggers::from_needs_you_item(&item));
+                match ev {
+                    PersonalRuntimeEvent::DueAutomation(due) => {
+                        personal_executor.dispatch_due(
+                            Arc::clone(&personal_for_ev),
+                            due,
+                            Arc::clone(&push_for_personal),
+                        );
                     }
+                    PersonalRuntimeEvent::InboxPendingUpdated {
+                        latest_pending_id: Some(latest_id),
+                        ..
+                    } if last_pushed_id.as_deref() != Some(latest_id.as_str()) => {
+                        last_pushed_id = Some(latest_id.clone());
+                        if let Ok(items) = personal_for_ev.scheduler.inbox.list_pending_now(None)
+                            && let Some(item) = items.into_iter().find(|i| i.id == latest_id)
+                        {
+                            push_for_personal
+                                .broadcast(crate::push::triggers::from_needs_you_item(&item));
+                        }
+                    }
+                    _ => {}
                 }
             }
         });

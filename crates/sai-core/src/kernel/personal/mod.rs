@@ -41,7 +41,9 @@ pub use channel::{
     parse_channel_inbox_command, short_inbox_id,
 };
 pub use guard::{BotExecutionGuard, BotPreflightOutcome};
-pub use headless_exec::{HeadlessBotRunOutcome, run_headless_bot_automation};
+pub use headless_exec::{
+    HeadlessBotRunOutcome, run_headless_bot_automation, run_headless_bot_prompt,
+};
 pub use inbox::{
     InboxOption, InboxResolution, InboxResolutionKind, InboxStore, NeedsYouItem, NeedsYouKind,
     NeedsYouStatus,

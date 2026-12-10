@@ -242,3 +242,117 @@ async fn personal_http_endpoints_and_hmac_webhook_end_to_end() {
     server.shutdown().await;
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+struct StubDaemonLlm {
+    reply: String,
+}
+
+impl sai_core::kernel::ai::LlmClient for StubDaemonLlm {
+    fn stream<'a>(
+        &'a self,
+        model: &'a sai_core::kernel::ai::ModelSpec,
+        _context: &'a sai_core::kernel::ai::LlmContext,
+        _options: &'a sai_core::kernel::ai::StreamOptions,
+        delta_tx: Option<tokio::sync::mpsc::UnboundedSender<sai_core::kernel::ai::StreamDelta>>,
+        _cancel: tokio::sync::watch::Receiver<bool>,
+    ) -> sai_core::kernel::ai::StreamFuture<'a> {
+        let reply = self.reply.clone();
+        Box::pin(async move {
+            if let Some(tx) = delta_tx {
+                let _ = tx.send(sai_core::kernel::ai::StreamDelta::Text(reply.clone()));
+            }
+            sai_core::kernel::ai::AssistantMessage {
+                content: vec![sai_core::kernel::ai::ContentBlock::Text { text: reply }],
+                api: model.api,
+                provider: model.provider.clone(),
+                model: model.id.clone(),
+                usage: sai_core::kernel::ai::LlmUsage::default(),
+                stop_reason: sai_core::kernel::ai::StopReason::Stop,
+                error_message: None,
+                timestamp: 1,
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn daemon_automatically_executes_due_look_around_and_broadcasts_mobile_push() {
+    let tmp = std::env::temp_dir().join(format!("sai_personal_auto_{}", random_secret(6)));
+    let personal_root = tmp.join("personal");
+    std::fs::create_dir_all(&personal_root).unwrap();
+
+    // 1. 预先写入一个存在已到期 LookAround 任务的 Bot（不触发任何 HTTP 调用）
+    let svc = super::PersonalDaemonService::with_root(personal_root.clone());
+    let mut cfg =
+        sai_core::kernel::personal::BotConfig::new_safe("auto-bot", "Auto Bot", "定时巡检")
+            .unwrap();
+    cfg.look_around.enabled = true;
+    cfg.look_around.interval_hours = 1;
+    cfg.look_around.last_run_at = Some(Utc::now() - chrono::Duration::hours(3));
+    cfg.memory_upkeep.enabled = false;
+    svc.scheduler
+        .bots
+        .create_bot(cfg, "只读巡检仓库问题", "")
+        .unwrap();
+
+    // 2. 启动带桩 LLM 与 40ms 巡检周期的守护进程，并注册一台模拟手机推送设备
+    let server = SaiServerHandle::start(SaiServerConfig {
+        bind_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        port: 0,
+        enable_lan_relocate: false,
+        write_lock_file: false,
+        device_store_path: Some(tmp.join("devices.json")),
+        personal_root: Some(personal_root),
+        personal_tick_interval: Some(std::time::Duration::from_millis(40)),
+        llm_override: Some(std::sync::Arc::new(StubDaemonLlm {
+            reply: "自动巡检发现 README 中的失效链接，建议修复。".into(),
+        })),
+        launch: sai_core::kernel::BuiltinLaunchConfig {
+            ephemeral: true,
+            models_path: Some(tmp.join("models.json")),
+            ..sai_core::kernel::BuiltinLaunchConfig::default()
+        },
+        h5_dir: None,
+        default_cwd: tmp.clone(),
+        ..SaiServerConfig::default()
+    })
+    .await
+    .expect("启动自动调度测试守护进程失败");
+
+    server.state.push.register("dev-phone-1", "Pixel".into());
+
+    // 3. 等待守护进程自主触发 LookAround -> 自动写入 Needs You 收件箱
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(4);
+    let mut found_item = None;
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(items) = server
+            .state
+            .personal
+            .scheduler
+            .inbox
+            .list_pending_now(Some("auto-bot"))
+            && let Some(first) = items.into_iter().next()
+        {
+            found_item = Some(first);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    }
+    let item = found_item.expect("sai daemon 应自动执行到期 LookAround 并将发现写入 Needs You");
+    assert!(item.detail.contains("失效链接"));
+
+    // 4. 验证手机端推送队列已自动收到对应通知
+    let pulled = server
+        .state
+        .push
+        .pull("dev-phone-1", 0, Some(1))
+        .await
+        .expect("设备已注册应返回推送拉取结果");
+    assert!(
+        !pulled.items.is_empty(),
+        "新产生的 Needs You 巡检建议应自动广播至移动端推送队列"
+    );
+
+    server.shutdown().await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}

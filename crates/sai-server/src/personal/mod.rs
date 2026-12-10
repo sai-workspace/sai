@@ -2,6 +2,7 @@
 //! HMAC Webhook 离线事件队列与三向正交授权检查，供 HTTP 路由与后台调度循环共享。
 
 pub mod authz;
+pub mod executor;
 pub mod webhooks;
 
 #[cfg(test)]
