@@ -115,6 +115,10 @@ struct Cli {
     #[arg(long, conflicts_with_all = ["plan", "mode"])]
     yolo: bool,
 
+    /// 启动时绑定指定 Personal Bot（自动载入其 SOUL.md、MEMORY.md、skills 与安全守卫并直接进入对话）
+    #[arg(long)]
+    bot: Option<String>,
+
     /// 启动时进入 Plan 只读规划模式（禁止写入文件与执行变更命令）
     #[arg(long, conflicts_with_all = ["yolo", "mode"])]
     plan: bool,
@@ -250,7 +254,7 @@ async fn main() -> Result<()> {
         .map(PathBuf::from);
     let tui_worker_bridge: Option<std::sync::Arc<dyn sai_core::WorkerHostBridge>> = (!cli.demo)
         .then(|| {
-            std::sync::Arc::new(TuiWorkerBridge {
+            std::sync::Arc::new(crate::app::worker_bridge::TuiWorkerBridge {
                 tx: worker_call_tx.clone(),
             }) as std::sync::Arc<dyn sai_core::WorkerHostBridge>
         });
@@ -261,6 +265,7 @@ async fn main() -> Result<()> {
         instruction_file: cli.instruction_file.clone(),
         fallback_instruction_file,
         worker_bridge: tui_worker_bridge,
+        default_bot_id: cli.bot.clone(),
         ..BuiltinLaunchConfig::default()
     };
     let acp_config = kernel::config_store::load_acp_config(None);
@@ -370,6 +375,8 @@ async fn main() -> Result<()> {
         prefs.wechat_enabled
     };
     app.init_wechat(wechat_tx, !cli.demo && wechat_enabled, prefs.wechat_enabled);
+    app.set_initial_bot(cli.bot.clone());
+    let (mut personal_runner, mut personal_rx) = personal::live_sync::spawn_tui_personal_watcher(!cli.demo);
 
     // 终端初始化与 panic 还原保护
     let orig_hook = std::panic::take_hook();
@@ -403,9 +410,14 @@ async fn main() -> Result<()> {
         &mut worker_event_rx,
         &mut completion_rx,
         &mut git_changes_rx,
+        &mut personal_rx,
         initial_events,
     )
     .await;
+
+    if let Some(runner) = personal_runner.take() {
+        runner.stop().await;
+    }
 
     if let Some(srv) = &mut worker_ctl {
         srv.shutdown();
@@ -485,6 +497,7 @@ async fn run_loop(
     worker_event_rx: &mut mpsc::UnboundedReceiver<(u64, AcpEvent)>,
     completion_rx: &mut mpsc::UnboundedReceiver<CompletionIndexEvent>,
     git_changes_rx: &mut mpsc::UnboundedReceiver<GitChangesEvent>,
+    personal_rx: &mut mpsc::UnboundedReceiver<sai_core::kernel::personal::PersonalRuntimeEvent>,
     initial_events: Vec<Event>,
 ) -> Result<()> {
     let mut term_input = TerminalInputReader::spawn();
@@ -565,9 +578,11 @@ async fn run_loop(
             }
         }
         while let Ok(ev) = git_changes_rx.try_recv() {
-            if app.handle_git_changes_event(ev) {
-                dirty = true;
-            }
+            if app.handle_git_changes_event(ev) { dirty = true; }
+        }
+        while let Ok(ev) = personal_rx.try_recv() {
+            app.handle_personal_runtime_event(ev);
+            dirty = true;
         }
 
         if app.tick_timers() {
@@ -729,6 +744,15 @@ async fn run_loop(
                     }
                 }
             }
+            maybe_personal = personal_rx.recv() => {
+                if let Some(ev) = maybe_personal {
+                    app.handle_personal_runtime_event(ev);
+                    dirty = true;
+                    while let Ok(next_ev) = personal_rx.try_recv() {
+                        app.handle_personal_runtime_event(next_ev);
+                    }
+                }
+            }
             () = async {
                 match wait_delay {
                     Some(d) => tokio::time::sleep(d).await,
@@ -739,38 +763,4 @@ async fn run_loop(
     }
     term_input.stop();
     Ok(())
-}
-
-/// 将 TUI 主循环的 `worker_call_tx` 通道适配为 `sai-core` 统一 [`WorkerHostBridge`]，
-/// 使内置内核原生 `worker` 工具在终端模式直接复用现有右侧栏 Worker 编排器。
-struct TuiWorkerBridge {
-    tx: mpsc::UnboundedSender<WorkerControlCall>,
-}
-
-impl sai_core::WorkerHostBridge for TuiWorkerBridge {
-    fn dispatch<'a>(
-        &'a self,
-        request: sai_core::WorkerRpcRequest,
-    ) -> sai_core::worker::bridge::WorkerBridgeFuture<'a, sai_core::WorkerRpcResponse> {
-        let tx = self.tx.clone();
-        Box::pin(async move {
-            let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
-            if tx
-                .send(WorkerControlCall {
-                    request,
-                    reply: reply_tx,
-                })
-                .is_err()
-            {
-                return sai_core::WorkerRpcResponse::Err {
-                    message: "TUI Worker 控制通道已关闭".into(),
-                };
-            }
-            reply_rx
-                .await
-                .unwrap_or_else(|_| sai_core::WorkerRpcResponse::Err {
-                    message: "TUI Worker 控制器未返回响应".into(),
-                })
-        })
-    }
 }

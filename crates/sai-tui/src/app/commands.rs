@@ -107,9 +107,7 @@ impl App {
                 true
             }
             "bots" | "bot" => {
-                self.personal_hub = Some(crate::personal::PersonalHubState::open_default(
-                    crate::personal::PersonalTab::Bots,
-                ));
+                self.handle_bot_slash_command(arg);
                 true
             }
             "inbox" | "needs" | "needs-you" => {

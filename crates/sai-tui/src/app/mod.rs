@@ -75,6 +75,7 @@ mod wechat_sessions;
 #[cfg(test)]
 mod wechat_tests;
 mod worker_batch;
+pub mod worker_bridge;
 mod worker_commands;
 mod worker_convert;
 #[cfg(test)]
@@ -241,6 +242,12 @@ pub struct App {
     pub tree_viewer: Option<TreeViewerState>,
     /// `/bots`、`/inbox`、`/schedule` Personal Agent 全屏三标签控制中心状态
     pub personal_hub: Option<crate::personal::PersonalHubState>,
+    /// 当前对话绑定的活跃 Personal Bot（`(id, name)`，`None` 表示普通交互会话）
+    pub active_bot: Option<(String, String)>,
+    /// 启动或切会话期间待下发的 `__bind_bot__` 标识
+    pub pending_bot_bind: Option<String>,
+    /// Personal Agent 实时角标与微信主动推送去重状态
+    pub personal_live: crate::personal::PersonalLiveState,
     pub theme_preview_origin: Option<(String, bool)>,
     pub permission: Option<(PermissionRequest, usize)>,
     pub permission_detail_scroll: usize,
@@ -354,6 +361,9 @@ impl App {
             knowledge_manager: None,
             tree_viewer: None,
             personal_hub: None,
+            active_bot: None,
+            pending_bot_bind: None,
+            personal_live: crate::personal::PersonalLiveState::default(),
             theme_preview_origin: None,
             permission: None,
             permission_detail_scroll: 0,
@@ -708,6 +718,8 @@ impl App {
             knowledge_manager: self.knowledge_manager.as_ref(),
             tree_viewer: self.tree_viewer.as_ref(),
             personal_hub: self.personal_hub.as_ref(),
+            active_bot_label: self.active_bot.as_ref().map(|(_, name)| name.as_str()),
+            personal_inbox_pending: self.personal_live.pending_inbox_count,
             permission,
             permission_detail_scroll: self.permission_detail_scroll,
             elicitation: self.elicitation.as_ref(),

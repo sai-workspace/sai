@@ -6,6 +6,17 @@ use sai_core::kernel::personal::{InboxResolutionKind, NeedsYouKind};
 
 use super::state::{PersonalHubState, PersonalPromptMode, PersonalTab};
 
+/// 控制中心处理按键后的外层动作请求。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PersonalHubOutcome {
+    /// 保持面板开启
+    KeepOpen,
+    /// 关闭面板回到对话主界面
+    Close,
+    /// 关闭面板并立即与指定 `bot_id` 进入专属对话
+    StartChat(String),
+}
+
 /// 处理 Personal Agent 控制中心的单个按键事件。
 ///
 /// 参数:
@@ -13,63 +24,65 @@ use super::state::{PersonalHubState, PersonalPromptMode, PersonalTab};
 /// - `key`: 键盘事件
 ///
 /// 返回:
-/// - 需要关闭控制中心返回主界面时返回 `true`，继续保持打开返回 `false`
-pub fn handle_personal_hub_key(state: &mut PersonalHubState, key: KeyEvent) -> bool {
+/// - 外层需执行的 [`PersonalHubOutcome`] 动作
+pub fn handle_personal_hub_key(state: &mut PersonalHubState, key: KeyEvent) -> PersonalHubOutcome {
     // 1. 若处于内联输入模式（新建 Bot / 回复提问），优先消费文本编辑键
     if !matches!(state.prompt, PersonalPromptMode::None) {
         handle_prompt_mode_key(state, key);
-        return false;
+        return PersonalHubOutcome::KeepOpen;
     }
 
     // 2. 全局关闭、切页与刷新快捷键
     match (key.code, key.modifiers) {
-        (KeyCode::Esc, _) | (KeyCode::Char('q'), KeyModifiers::NONE) => return true,
-        (KeyCode::Char('c'), KeyModifiers::CONTROL) => return true,
+        (KeyCode::Esc, _) | (KeyCode::Char('q'), KeyModifiers::NONE) => {
+            return PersonalHubOutcome::Close;
+        }
+        (KeyCode::Char('c'), KeyModifiers::CONTROL) => return PersonalHubOutcome::Close,
         (KeyCode::Tab, KeyModifiers::NONE) | (KeyCode::Right, _) => {
             state.active_tab = state.active_tab.next();
             state.detail_scroll = 0;
-            return false;
+            return PersonalHubOutcome::KeepOpen;
         }
         (KeyCode::BackTab, _) | (KeyCode::Left, _) => {
             state.active_tab = state.active_tab.prev();
             state.detail_scroll = 0;
-            return false;
+            return PersonalHubOutcome::KeepOpen;
         }
         (KeyCode::Char('1'), KeyModifiers::NONE) => {
             state.active_tab = PersonalTab::Bots;
             state.detail_scroll = 0;
-            return false;
+            return PersonalHubOutcome::KeepOpen;
         }
         (KeyCode::Char('2'), KeyModifiers::NONE) => {
             state.active_tab = PersonalTab::Inbox;
             state.detail_scroll = 0;
-            return false;
+            return PersonalHubOutcome::KeepOpen;
         }
         (KeyCode::Char('3'), KeyModifiers::NONE) => {
             state.active_tab = PersonalTab::Schedule;
             state.detail_scroll = 0;
-            return false;
+            return PersonalHubOutcome::KeepOpen;
         }
         (KeyCode::Char('r'), KeyModifiers::NONE) => {
             state.refresh();
             state.set_status("已刷新 Bots / Needs You / Up Next", false);
-            return false;
+            return PersonalHubOutcome::KeepOpen;
         }
         (KeyCode::Up | KeyCode::Char('k'), KeyModifiers::NONE) => {
             move_selection(state, -1);
-            return false;
+            return PersonalHubOutcome::KeepOpen;
         }
         (KeyCode::Down | KeyCode::Char('j'), KeyModifiers::NONE) => {
             move_selection(state, 1);
-            return false;
+            return PersonalHubOutcome::KeepOpen;
         }
         (KeyCode::PageDown, _) => {
             state.detail_scroll = state.detail_scroll.saturating_add(6);
-            return false;
+            return PersonalHubOutcome::KeepOpen;
         }
         (KeyCode::PageUp, _) => {
             state.detail_scroll = state.detail_scroll.saturating_sub(6);
-            return false;
+            return PersonalHubOutcome::KeepOpen;
         }
         _ => {}
     }
@@ -77,7 +90,12 @@ pub fn handle_personal_hub_key(state: &mut PersonalHubState, key: KeyEvent) -> b
     // 3. 分标签页专属操作
     match state.active_tab {
         PersonalTab::Bots => match key.code {
-            KeyCode::Char(' ') | KeyCode::Enter => state.toggle_selected_bot_enabled(),
+            KeyCode::Enter | KeyCode::Char('c') => {
+                if let Some(bot) = state.bots.get(state.selected_bot) {
+                    return PersonalHubOutcome::StartChat(bot.config.id.clone());
+                }
+            }
+            KeyCode::Char(' ') => state.toggle_selected_bot_enabled(),
             KeyCode::Char('m') => state.cycle_selected_bot_mode(),
             KeyCode::Char('u') => state.undo_selected_bot_memory(),
             KeyCode::Char('n') => {
@@ -113,7 +131,7 @@ pub fn handle_personal_hub_key(state: &mut PersonalHubState, key: KeyEvent) -> b
         },
         PersonalTab::Schedule => {}
     }
-    false
+    PersonalHubOutcome::KeepOpen
 }
 
 fn move_selection(state: &mut PersonalHubState, delta: isize) {

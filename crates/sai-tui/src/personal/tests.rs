@@ -12,11 +12,12 @@ use sai_core::kernel::personal::{
     execute_channel_action, parse_channel_inbox_command, short_inbox_id,
 };
 
+use super::bot_chat::{WechatBotDirective, parse_wechat_bot_directive};
 use super::cli::{
     BotCliAction, BotCliArgs, InboxCliAction, InboxCliArgs, ScheduleCliArgs, execute_bot_cli,
     execute_inbox_cli, execute_schedule_cli,
 };
-use super::input::handle_personal_hub_key;
+use super::input::{PersonalHubOutcome, handle_personal_hub_key};
 use super::state::{PersonalHubState, PersonalTab};
 use super::view;
 
@@ -139,20 +140,24 @@ fn tui_hub_keyboard_state_transitions_and_render_smoke() {
     assert_eq!(hub.bots.len(), 1);
     assert_eq!(hub.inbox_items.len(), 1);
 
-    // 1. 按 m 切换权限模式 Ask -> AcceptEdits，按 u 回滚记忆
-    assert!(!handle_personal_hub_key(
-        &mut hub,
-        KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE)
-    ));
+    // 1. 按 m 切换权限模式 Ask -> AcceptEdits，按 u 回滚记忆，按 Enter 发起对话
+    assert_eq!(
+        handle_personal_hub_key(&mut hub, KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE)),
+        PersonalHubOutcome::KeepOpen
+    );
     assert_eq!(
         hub.bots[0].config.permission_mode,
         BotPermissionMode::AcceptEdits
     );
-    assert!(!handle_personal_hub_key(
-        &mut hub,
-        KeyEvent::new(KeyCode::Char('u'), KeyModifiers::NONE)
-    ));
+    assert_eq!(
+        handle_personal_hub_key(&mut hub, KeyEvent::new(KeyCode::Char('u'), KeyModifiers::NONE)),
+        PersonalHubOutcome::KeepOpen
+    );
     assert_eq!(hub.bots[0].memory.trim(), "初始记忆");
+    assert_eq!(
+        handle_personal_hub_key(&mut hub, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        PersonalHubOutcome::StartChat("code-bot".into())
+    );
 
     // 2. 按 Tab 切到 Needs You 并按 a 采纳建议
     handle_personal_hub_key(&mut hub, KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
@@ -172,10 +177,90 @@ fn tui_hub_keyboard_state_transitions_and_render_smoke() {
     assert!(hub.inbox_items.is_empty());
 
     // 4. 按 Esc 请求退出面板
-    assert!(handle_personal_hub_key(
-        &mut hub,
-        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)
-    ));
+    assert_eq!(
+        handle_personal_hub_key(&mut hub, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+        PersonalHubOutcome::Close
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn bot_chat_binding_wechat_directives_and_proactive_needs_you_push() {
+    let dir = temp_tui_personal_dir("bot-chat-wx");
+    let sched = make_scheduler(&dir);
+    let cfg = BotConfig::new_safe("ops-bot", "Ops Bot", "运维值守助手").unwrap();
+    sched.bots.create_bot(cfg, "你是运维值守助手", "").unwrap();
+
+    // 1. 解析微信端 /bot <id>、/bot off 与 @<bot_id> <任务>，同时不误拦截普通 @路径
+    assert_eq!(
+        parse_wechat_bot_directive("/bot ops-bot", &sched.bots),
+        Some(WechatBotDirective::SwitchBot("ops-bot".into()))
+    );
+    assert_eq!(
+        parse_wechat_bot_directive("/bot off", &sched.bots),
+        Some(WechatBotDirective::ClearBot)
+    );
+    assert_eq!(
+        parse_wechat_bot_directive("@ops-bot 检查今日 CI 告警", &sched.bots),
+        Some(WechatBotDirective::DirectChat {
+            bot_id: "ops-bot".into(),
+            prompt: "检查今日 CI 告警".into(),
+        })
+    );
+    assert_eq!(
+        parse_wechat_bot_directive("@src/main.rs 帮我看下这行", &sched.bots),
+        None
+    );
+
+    // 2. App 绑定 Bot 会向后端下发 __bind_bot__ 且更新 active_bot
+    let (acp_tx, mut acp_rx) = tokio::sync::mpsc::unbounded_channel();
+    let backend = crate::backend::BackendHandle::dummy_for_test(acp_tx);
+    let mut app = crate::app::App::new(Some(backend), dir.to_string_lossy().into_owned(), None, false, false);
+    app.transcript.session_id = Some("sess-bot-1".into());
+    app.connecting = false;
+
+    let bound = app
+        .bind_active_bot_with_store(Some("ops-bot"), &sched.bots)
+        .unwrap();
+    assert_eq!(bound, Some(("ops-bot".into(), "Ops Bot".into())));
+    assert_eq!(app.active_bot, Some(("ops-bot".into(), "Ops Bot".into())));
+    match acp_rx.try_recv().unwrap() {
+        crate::acp::AcpCommand::SetConfigOption {
+            session_id,
+            config_id,
+            value,
+        } => {
+            assert_eq!(session_id, "sess-bot-1");
+            assert_eq!(config_id, "__bind_bot__");
+            assert_eq!(value, "ops-bot");
+        }
+        other => panic!("预期 SetConfigOption(__bind_bot__)，收到 {other:?}"),
+    }
+
+    // 3. 当新 Needs You 条目进入收件箱且微信桥接开启时，自动向微信推送审批/建议卡片
+    let (wx_tx, mut wx_rx) = tokio::sync::mpsc::unbounded_channel();
+    app.wechat.enabled = true;
+    app.wechat.bridge = Some(crate::wechat::WechatBridgeHandle::dummy_for_test(wx_tx));
+    let item = sched
+        .enqueue_look_around_suggestion("ops-bot", "Ops Bot", "发现失败工作流", "build-win 失败", None)
+        .unwrap();
+    app.handle_personal_runtime_event_with_store(
+        sai_core::kernel::personal::PersonalRuntimeEvent::InboxPendingUpdated {
+            pending_count: 1,
+            latest_pending_id: Some(item.id.clone()),
+        },
+        &sched.inbox,
+    );
+    assert_eq!(app.personal_live.pending_inbox_count, 1);
+    match wx_rx.try_recv().unwrap() {
+        crate::wechat::ipc::ClientToBroker::SendOutbound { kind, text } => {
+            assert_eq!(kind, crate::wechat::OutboundKind::PermissionCard);
+            assert!(text.contains("发现失败工作流"));
+            assert!(text.contains("/accept"));
+        }
+        other => panic!("预期微信出站 SendOutbound，收到 {other:?}"),
+    }
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 

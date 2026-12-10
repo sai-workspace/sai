@@ -65,7 +65,7 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &PersonalHubState) {
             } else {
                 let hints = match state.active_tab {
                     PersonalTab::Bots => {
-                        " Tab 切页 · ↑↓ 选择 · Space 启停 · m 切权限 · u 回滚记忆 · n 新建 · r 刷新 · q 退出"
+                        " Enter/c 开始对话 · Space 启停 · m 切权限 · u 回滚记忆 · n 新建 · Tab 切页 · q 退出"
                     }
                     PersonalTab::Inbox => {
                         " Tab 切页 · ↑↓ 选择 · a 批准/采纳 · d 拒绝 · i 文本回复 · x 忽略 · r 刷新 · q 退出"

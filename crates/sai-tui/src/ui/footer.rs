@@ -215,6 +215,14 @@ fn build_left_spans(
         theme::faint()
     };
     push_item(view.mode_label, mode_style, Some(FooterChip::Mode));
+    if let Some(bot_name) = view.active_bot_label {
+        let label = format!("Bot:{bot_name}");
+        push_item(&label, theme::accent_bold(), None);
+    }
+    if view.personal_inbox_pending > 0 {
+        let label = format!("NeedsYou({})", view.personal_inbox_pending);
+        push_item(&label, theme::warn().add_modifier(Modifier::BOLD), None);
+    }
     if let Some(gv) = view.current_goal {
         let (label, tone) = gv.footer_badge(Instant::now(), view.busy);
         let style = match tone {

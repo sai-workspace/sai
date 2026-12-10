@@ -91,6 +91,7 @@ impl App {
                     self.apply_preferred_thought_level_if_needed();
                 }
                 self.apply_preferred_mode_if_needed();
+                self.flush_pending_bot_bind();
                 if let Some(client) = &self.client {
                     client.send(AcpCommand::ListSessions { cwd: None });
                 }

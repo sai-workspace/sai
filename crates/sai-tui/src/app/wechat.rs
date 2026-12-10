@@ -216,7 +216,7 @@ impl App {
     }
 
     /// 【微信接入】【同步实例状态】仅在当前会话已接入微信时，将最新工作区、模型、会话 ID、标题与活动状态同步给 Broker。
-    pub(super) fn sync_wechat_state(&self) {
+    pub(crate) fn sync_wechat_state(&self) {
         if !self.wechat.enabled {
             return;
         }
@@ -463,7 +463,7 @@ impl App {
         if images.is_empty()
             && let Some(action) = sai_core::kernel::personal::parse_channel_inbox_command(&text)
         {
-            let scheduler = sai_core::kernel::personal::BotRuntimeScheduler::default_scheduler();
+            let scheduler = self.personal_scheduler_for_wechat();
             let reply = match sai_core::kernel::personal::execute_channel_action(
                 &scheduler, action, "wechat",
             ) {
@@ -472,6 +472,45 @@ impl App {
             };
             self.send_wechat_direct(&from_user_id, context_token.as_deref(), reply);
             return;
+        }
+
+        // 0.05 处理微信端 `/bot <id>`、`/bot off` 与 `@<bot_id> <任务>` 定向 Bot 对话指令
+        if images.is_empty()
+            && let Some(directive) = crate::personal::parse_wechat_bot_directive(
+                &text,
+                &sai_core::kernel::personal::BotStore::default_store(),
+            )
+        {
+            match directive {
+                crate::personal::WechatBotDirective::SwitchBot(bot_id) => {
+                    let msg = match self.bind_active_bot(Some(&bot_id)) {
+                        Ok(Some((id, name))) => format!(
+                            "已切换当前会话至 Bot「{name}」({id})，后续微信消息将直接按其 SOUL/MEMORY 与策略对话。"
+                        ),
+                        Ok(None) => "已恢复普通会话模式。".into(),
+                        Err(err) => err,
+                    };
+                    self.send_wechat_direct(&from_user_id, context_token.as_deref(), msg);
+                    return;
+                }
+                crate::personal::WechatBotDirective::ClearBot => {
+                    let _ = self.bind_active_bot(None);
+                    self.send_wechat_direct(
+                        &from_user_id,
+                        context_token.as_deref(),
+                        "已退出 Bot 绑定，恢复普通会话模式。".into(),
+                    );
+                    return;
+                }
+                crate::personal::WechatBotDirective::DirectChat { bot_id, prompt } => {
+                    if let Err(err) = self.bind_active_bot(Some(&bot_id)) {
+                        self.send_wechat_direct(&from_user_id, context_token.as_deref(), err);
+                        return;
+                    }
+                    self.submit_wechat_prompt(from_user_id, context_token, prompt, images);
+                    return;
+                }
+            }
         }
 
         // 0. `/stop` 随时优先中断当前生成或权限/提问等待；只读查询指令在等待卡片期间也可安全响应

@@ -49,8 +49,17 @@ impl App {
         // -0.7 `/bots`、`/inbox`、`/schedule` Personal Agent 全屏控制中心独占捕获全部按键
         if let Some(hub) = self.personal_hub.as_mut() {
             self.windows_paste.reset();
-            if crate::personal::input::handle_personal_hub_key(hub, key) {
-                self.personal_hub = None;
+            match crate::personal::input::handle_personal_hub_key(hub, key) {
+                crate::personal::input::PersonalHubOutcome::KeepOpen => {}
+                crate::personal::input::PersonalHubOutcome::Close => {
+                    self.personal_hub = None;
+                }
+                crate::personal::input::PersonalHubOutcome::StartChat(bot_id) => {
+                    self.personal_hub = None;
+                    if let Err(err) = self.bind_active_bot(Some(&bot_id)) {
+                        self.toast(err, true);
+                    }
+                }
             }
             return;
         }

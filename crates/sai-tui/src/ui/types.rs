@@ -213,4 +213,6 @@ pub struct ViewState<'a> {
     pub knowledge_manager: Option<&'a KnowledgeManagerState>,
     pub tree_viewer: Option<&'a TreeViewerState>,
     pub personal_hub: Option<&'a crate::personal::PersonalHubState>,
+    pub active_bot_label: Option<&'a str>,
+    pub personal_inbox_pending: usize,
 }
