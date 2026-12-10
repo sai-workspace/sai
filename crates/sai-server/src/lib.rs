@@ -442,15 +442,20 @@ impl SaiServerHandle {
         self.state.auth.reset_pending_pairings();
     }
 
-    /// 优雅停止全部监听端口、`cloudflared` 子进程与托管后端。
+    /// 【远程网关】【优雅关闭】依次停止隧道、唤醒长轮询、停止调度器与监听端口、关闭常驻 Bot 与托管后端，并释放锁文件。
     pub async fn shutdown(mut self) {
-        self.state.tunnel.stop();
+        // 1. 停止 cloudflared 隧道并限时等待子进程回收，防止残留孤儿进程
+        self.state.tunnel.stop_and_wait().await;
+        // 2. 立即唤醒全部 25 秒挂起中的移动端长轮询请求
+        self.state.push.shutdown_all();
+        // 3. 停止局域网重定位监听与 Personal 后台调度器
         if let Some(mut lan) = self.lan_relocate.take() {
             lan.shutdown();
         }
         if let Some(runner) = self.personal_runner.take() {
-            runner.stop().await;
+            let _ = tokio::time::timeout(Duration::from_secs(2), runner.stop()).await;
         }
+        // 4. 通知清理任务、业务网关与本机控制面停止接收新连接
         if let Some(tx) = self.janitor_shutdown.take() {
             let _ = tx.send(());
         }
@@ -460,14 +465,21 @@ impl SaiServerHandle {
         if let Some(tx) = self.control_shutdown.take() {
             let _ = tx.send(());
         }
+        // 5. 关闭所有常驻 Bot 与托管后端，并立即释放 server.lock
         self.state.bot_supervisor.shutdown_all();
-        self.state.hub.shutdown_managed_backends().await;
+        let _ = tokio::time::timeout(
+            Duration::from_secs(2),
+            self.state.hub.shutdown_managed_backends(),
+        )
+        .await;
+        self._lock_guard.take();
     }
 }
 
 impl Drop for SaiServerHandle {
     fn drop(&mut self) {
         self.state.bot_supervisor.shutdown_all();
+        self.state.push.shutdown_all();
         self.state.tunnel.stop();
         if let Some(mut lan) = self.lan_relocate.take() {
             lan.shutdown();
@@ -484,255 +496,9 @@ impl Drop for SaiServerHandle {
         if let Some(tx) = self.control_shutdown.take() {
             let _ = tx.send(());
         }
+        self._lock_guard.take();
     }
 }
 
 #[cfg(test)]
-mod integration_tests {
-    use super::*;
-    use crate::auth::mac::{device_mac, locate_mac_message, random_secret, sha256_hex};
-    use crate::protocol::auth::{
-        LanLocateResponse, PairClaimRequest, PairClaimResponse, PairClientType, PairSubmitRequest,
-        PairSubmitResponse, PendingPairStatus,
-    };
-    use crate::protocol::dto::{PullPushRequest, PullPushResponse, RegisterPushRequest};
-    use crate::protocol::stream::{
-        ClientSessionCommand, ClientWireEnvelope, CommandAckFrame, StreamAttachedFrame,
-    };
-    use futures_util::{SinkExt, StreamExt};
-    use sai_core::acp::{AcpEvent, PermissionOption, PermissionRequest};
-    use tokio::sync::mpsc;
-    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-    use tokio_tungstenite::tungstenite::Message;
-
-    #[tokio::test]
-    async fn end_to_end_pairing_resumable_ws_push_pull_and_desktop_bridge() {
-        let tmp = std::env::temp_dir().join(format!("sai_srv_e2e_{}", random_secret(6)));
-        std::fs::create_dir_all(&tmp).unwrap();
-        std::fs::write(tmp.join("hello.txt"), "hello sai mobile\n").unwrap();
-
-        let server = SaiServerHandle::start(SaiServerConfig {
-            bind_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
-            port: 0,
-            enable_lan_relocate: true,
-            write_lock_file: false,
-            device_store_path: Some(tmp.join("devices.json")),
-            h5_dir: None,
-            default_cwd: tmp.clone(),
-            ..SaiServerConfig::default()
-        })
-        .await
-        .expect("启动测试网关失败");
-
-        let base = format!("http://127.0.0.1:{}", server.gateway_port());
-        let client = reqwest::Client::new();
-
-        // 1. 公开健康探针可读，但未认证访问业务接口必须 401
-        let health: crate::protocol::dto::HealthResponse = client
-            .get(format!("{base}/health"))
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        assert_eq!(health.status, "ok");
-        let unauth = client
-            .get(format!("{base}/api/v1/sessions"))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
-
-        // 2. 完整 5 分钟一次性 #pair -> 桌面批准 -> claim 换取 30 天 Bearer Token
-        let issued = server.issue_pairing();
-        let submitted: PairSubmitResponse = client
-            .post(format!("{base}/api/v1/public-access/pair"))
-            .json(&PairSubmitRequest {
-                secret: issued.secret,
-                name: Some("Test Android".into()),
-                client_type: Some(PairClientType::Native),
-            })
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        server.approve_pair(&submitted.id).expect("桌面批准失败");
-        let claimed: PairClaimResponse = client
-            .post(format!("{base}/api/v1/public-access/claim"))
-            .json(&PairClaimRequest {
-                id: submitted.id.clone(),
-                claim_secret: submitted.claim_secret,
-            })
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        assert_eq!(claimed.status, PendingPairStatus::Approved);
-        let token = claimed.token.expect("应签发 Bearer Token");
-
-        // 3. 模拟 Winc 桌面端桥接实时会话与挂起权限审批
-        let (bridge_tx, mut bridge_rx) = mpsc::unbounded_channel();
-        server.hub().attach_desktop_sink(bridge_tx);
-        server
-            .hub()
-            .ingest_desktop_user_prompt("sess-live-1", "builtin", &tmp.to_string_lossy(), "检查代码".into());
-
-        // 4. 注册免 FCM 推送，随后桌面触发权限请求应立即唤醒长轮询
-        client
-            .put(format!("{base}/api/v1/mobile-push"))
-            .bearer_auth(&token)
-            .json(&RegisterPushRequest {
-                provider: "desktop_pull".into(),
-                device_name: Some("Test Android".into()),
-            })
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap();
-
-        server.hub().ingest_desktop_event(
-            "sess-live-1",
-            "builtin",
-            &tmp.to_string_lossy(),
-            &AcpEvent::PermissionRequested(PermissionRequest {
-                rpc_id: serde_json::json!(42),
-                session_id: "sess-live-1".into(),
-                tool_call_id: "tc-1".into(),
-                title: "执行 cargo test".into(),
-                kind: "execute".into(),
-                raw_input: None,
-                options: vec![PermissionOption {
-                    option_id: "allow".into(),
-                    name: "允许".into(),
-                    kind: "allow_once".into(),
-                }],
-                audit_escalation: None,
-            }),
-        );
-
-        let pulled: PullPushResponse = client
-            .post(format!("{base}/api/v1/mobile-push/pull"))
-            .bearer_auth(&token)
-            .json(&PullPushRequest {
-                ack: 0,
-                wait_secs: Some(3),
-            })
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        assert_eq!(pulled.items.len(), 1);
-        assert_eq!(pulled.items[0].channel, "decisions");
-        let req_id = pulled.items[0].request_id.clone().expect("应携带 request_id");
-
-        // 5. 建立可续传 WS 连接、通过 cseq 批准权限、断线重连后验证增量补发与 cseq 幂等
-        let stream_id = "BBBBBBBBBBBBBBBBBBBBBB";
-        let ws_url = format!(
-            "ws://127.0.0.1:{}/ws/v1/sessions/sess-live-1?stream={stream_id}",
-            server.gateway_port()
-        );
-        let mut req1 = ws_url.into_client_request().unwrap();
-        req1.headers_mut()
-            .insert("Authorization", format!("Bearer {token}").parse().unwrap());
-        let (mut ws1, _) = tokio_tungstenite::connect_async(req1).await.unwrap();
-
-        let attached_txt = ws1.next().await.unwrap().unwrap().into_text().unwrap();
-        let attached: StreamAttachedFrame = serde_json::from_str(&attached_txt).unwrap();
-        assert!(!attached.resumed);
-        let epoch = attached.epoch.clone();
-
-        // 首帧应为带 seq=1 的 Snapshot
-        let snap_txt = ws1.next().await.unwrap().unwrap().into_text().unwrap();
-        assert!(snap_txt.contains(r#""seq":1"#));
-        assert!(snap_txt.contains(r#""type":"snapshot""#));
-
-        // 手机端通过 cseq=1 放行权限，验证桌面桥接收到指令且重复发送 cseq=1 不二次触发
-        let cmd_json = serde_json::to_string(&ClientWireEnvelope {
-            cseq: Some(1),
-            command: ClientSessionCommand::AnswerPermission {
-                request_id: req_id,
-                option_id: Some("allow".into()),
-            },
-        })
-        .unwrap();
-        ws1.send(Message::Text(cmd_json.clone().into())).await.unwrap();
-        let ack_txt = ws1.next().await.unwrap().unwrap().into_text().unwrap();
-        let cmd_ack: CommandAckFrame = serde_json::from_str(&ack_txt).unwrap();
-        assert_eq!(cmd_ack.cseq, 1);
-        assert!(cmd_ack.ok);
-        assert!(bridge_rx.try_recv().is_ok(), "桌面宿主应收到一次权限审批回传");
-
-        // 重发 cseq=1 必须幂等去重
-        ws1.send(Message::Text(cmd_json.into())).await.unwrap();
-        // 消费广播的 permission_resolved 帧与二次 command_ack
-        let mut got_dup_ack = false;
-        for _ in 0..3 {
-            let txt = ws1.next().await.unwrap().unwrap().into_text().unwrap();
-            if txt.contains(r#""type":"command_ack""#) {
-                got_dup_ack = true;
-                break;
-            }
-        }
-        assert!(got_dup_ack);
-        assert!(bridge_rx.try_recv().is_err(), "重复 cseq 不得二次执行命令");
-
-        // 断开 ws1 后重连携带 ack=1 与 epoch，确认成功续传补发
-        let _ = ws1.close(None).await;
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        let ws_resume_url = format!(
-            "ws://127.0.0.1:{}/ws/v1/sessions/sess-live-1?stream={stream_id}&ack=1&epoch={epoch}",
-            server.gateway_port()
-        );
-        let mut req2 = ws_resume_url.into_client_request().unwrap();
-        req2.headers_mut()
-            .insert("Authorization", format!("Bearer {token}").parse().unwrap());
-        let (mut ws2, _) = tokio_tungstenite::connect_async(req2).await.unwrap();
-        let resumed_txt = ws2.next().await.unwrap().unwrap().into_text().unwrap();
-        let resumed: StreamAttachedFrame = serde_json::from_str(&resumed_txt).unwrap();
-        assert!(resumed.resumed);
-        assert_eq!(resumed.cack, 1);
-        let _ = ws2.close(None).await;
-
-        // 6. 验证工作区只读文件预览与 LAN 重定位 HMAC 证明
-        let file_resp = client
-            .get(format!("{base}/api/v1/files/read"))
-            .bearer_auth(&token)
-            .query(&[("workspace", tmp.to_string_lossy().as_ref()), ("path", "hello.txt")])
-            .send()
-            .await
-            .unwrap();
-        assert!(file_resp.status().is_success());
-
-        let _ = server
-            .state
-            .auth
-            .confirm_verified_public_origin("https://test-sai.trycloudflare.com");
-        if let Some(lan_port) = server.status().lan_locate_port {
-            let tok_hash = sha256_hex(&token);
-            let id_hash = sha256_hex(&tok_hash);
-            let nonce = "test_nonce_1234567890";
-            let loc: LanLocateResponse = client
-                .get(format!("http://127.0.0.1:{lan_port}/api/v1/public-access/locate"))
-                .query(&[("id", id_hash.as_str()), ("nonce", nonce)])
-                .send()
-                .await
-                .unwrap()
-                .json()
-                .await
-                .unwrap();
-            assert_eq!(loc.url, "https://test-sai.trycloudflare.com");
-            assert_eq!(loc.mac, device_mac(&tok_hash, &locate_mac_message(nonce, &loc.url)));
-        }
-
-        server.shutdown().await;
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-}
+mod integration_tests;

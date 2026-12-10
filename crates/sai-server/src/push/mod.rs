@@ -68,6 +68,14 @@ impl PushQueueManager {
         }
     }
 
+    /// 【远程网关】【优雅关闭】清空全部设备推送队列并立即唤醒所有挂起中的长轮询请求。
+    pub fn shutdown_all(&self) {
+        let mut guard = self.queues.lock().expect("PushQueueManager 锁中毒");
+        for (_, removed) in guard.drain() {
+            removed.notify.notify_waiters();
+        }
+    }
+
     /// 返回指定设备是否已登记推送。
     pub fn is_registered(&self, device_id: &str) -> bool {
         let guard = self.queues.lock().expect("PushQueueManager 锁中毒");

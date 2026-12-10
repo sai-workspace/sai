@@ -1,0 +1,383 @@
+//! 【远程网关】【集成测试】覆盖扫码配对、可续传 WS、免 FCM 推送长轮询、桌面桥接与网关优雅关闭。
+
+use std::net::{IpAddr, Ipv4Addr};
+use std::time::{Duration, Instant};
+
+use futures_util::{SinkExt, StreamExt};
+use sai_core::acp::{AcpEvent, PermissionOption, PermissionRequest};
+use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+use crate::auth::mac::{device_mac, locate_mac_message, random_secret, sha256_hex};
+use crate::protocol::auth::{
+    LanLocateResponse, PairClaimRequest, PairClaimResponse, PairClientType, PairSubmitRequest,
+    PairSubmitResponse, PendingPairStatus,
+};
+use crate::protocol::dto::{PullPushRequest, PullPushResponse, RegisterPushRequest};
+use crate::protocol::stream::{
+    ClientSessionCommand, ClientWireEnvelope, CommandAckFrame, StreamAttachedFrame,
+};
+use crate::{SaiServerConfig, SaiServerHandle};
+
+#[tokio::test]
+async fn end_to_end_pairing_resumable_ws_push_pull_and_desktop_bridge() {
+    let tmp = std::env::temp_dir().join(format!("sai_srv_e2e_{}", random_secret(6)));
+    std::fs::create_dir_all(&tmp).unwrap();
+    std::fs::write(tmp.join("hello.txt"), "hello sai mobile\n").unwrap();
+
+    let server = SaiServerHandle::start(SaiServerConfig {
+        bind_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        port: 0,
+        enable_lan_relocate: true,
+        write_lock_file: false,
+        device_store_path: Some(tmp.join("devices.json")),
+        h5_dir: None,
+        default_cwd: tmp.clone(),
+        ..SaiServerConfig::default()
+    })
+    .await
+    .expect("启动测试网关失败");
+
+    let base = format!("http://127.0.0.1:{}", server.gateway_port());
+    let client = reqwest::Client::new();
+
+    // 1. 公开健康探针可读，但未认证访问业务接口必须 401
+    let health: crate::protocol::dto::HealthResponse = client
+        .get(format!("{base}/health"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(health.status, "ok");
+    let unauth = client
+        .get(format!("{base}/api/v1/sessions"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    // 2. 完整 5 分钟一次性 #pair -> 桌面批准 -> claim 换取 30 天 Bearer Token
+    let issued = server.issue_pairing();
+    let submitted: PairSubmitResponse = client
+        .post(format!("{base}/api/v1/public-access/pair"))
+        .json(&PairSubmitRequest {
+            secret: issued.secret,
+            name: Some("Test Android".into()),
+            client_type: Some(PairClientType::Native),
+        })
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    server.approve_pair(&submitted.id).expect("桌面批准失败");
+    let claimed: PairClaimResponse = client
+        .post(format!("{base}/api/v1/public-access/claim"))
+        .json(&PairClaimRequest {
+            id: submitted.id.clone(),
+            claim_secret: submitted.claim_secret,
+        })
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(claimed.status, PendingPairStatus::Approved);
+    let token = claimed.token.expect("应签发 Bearer Token");
+
+    // 3. 模拟 Winc 桌面端桥接实时会话与挂起权限审批
+    let (bridge_tx, mut bridge_rx) = mpsc::unbounded_channel();
+    server.hub().attach_desktop_sink(bridge_tx);
+    server.hub().ingest_desktop_user_prompt(
+        "sess-live-1",
+        "builtin",
+        &tmp.to_string_lossy(),
+        "检查代码".into(),
+    );
+
+    // 4. 注册免 FCM 推送，随后桌面触发权限请求应立即唤醒长轮询
+    client
+        .put(format!("{base}/api/v1/mobile-push"))
+        .bearer_auth(&token)
+        .json(&RegisterPushRequest {
+            provider: "desktop_pull".into(),
+            device_name: Some("Test Android".into()),
+        })
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    server.hub().ingest_desktop_event(
+        "sess-live-1",
+        "builtin",
+        &tmp.to_string_lossy(),
+        &AcpEvent::PermissionRequested(PermissionRequest {
+            rpc_id: serde_json::json!(42),
+            session_id: "sess-live-1".into(),
+            tool_call_id: "tc-1".into(),
+            title: "执行 cargo test".into(),
+            kind: "execute".into(),
+            raw_input: None,
+            options: vec![PermissionOption {
+                option_id: "allow".into(),
+                name: "允许".into(),
+                kind: "allow_once".into(),
+            }],
+            audit_escalation: None,
+        }),
+    );
+
+    let pulled: PullPushResponse = client
+        .post(format!("{base}/api/v1/mobile-push/pull"))
+        .bearer_auth(&token)
+        .json(&PullPushRequest {
+            ack: 0,
+            wait_secs: Some(3),
+        })
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(pulled.items.len(), 1);
+    assert_eq!(pulled.items[0].channel, "decisions");
+    let req_id = pulled.items[0].request_id.clone().expect("应携带 request_id");
+
+    // 5. 建立可续传 WS 连接、通过 cseq 批准权限、断线重连后验证增量补发与 cseq 幂等
+    let stream_id = "BBBBBBBBBBBBBBBBBBBBBB";
+    let ws_url = format!(
+        "ws://127.0.0.1:{}/ws/v1/sessions/sess-live-1?stream={stream_id}",
+        server.gateway_port()
+    );
+    let mut req1 = ws_url.into_client_request().unwrap();
+    req1.headers_mut()
+        .insert("Authorization", format!("Bearer {token}").parse().unwrap());
+    let (mut ws1, _) = tokio_tungstenite::connect_async(req1).await.unwrap();
+
+    let attached_txt = ws1.next().await.unwrap().unwrap().into_text().unwrap();
+    let attached: StreamAttachedFrame = serde_json::from_str(&attached_txt).unwrap();
+    assert!(!attached.resumed);
+    let epoch = attached.epoch.clone();
+
+    // 首帧应为带 seq=1 的 Snapshot
+    let snap_txt = ws1.next().await.unwrap().unwrap().into_text().unwrap();
+    assert!(snap_txt.contains(r#""seq":1"#));
+    assert!(snap_txt.contains(r#""type":"snapshot""#));
+
+    // 手机端通过 cseq=1 放行权限，验证桌面桥接收到指令且重复发送 cseq=1 不二次触发
+    let cmd_json = serde_json::to_string(&ClientWireEnvelope {
+        cseq: Some(1),
+        command: ClientSessionCommand::AnswerPermission {
+            request_id: req_id,
+            option_id: Some("allow".into()),
+        },
+    })
+    .unwrap();
+    ws1.send(Message::Text(cmd_json.clone().into())).await.unwrap();
+    let ack_txt = ws1.next().await.unwrap().unwrap().into_text().unwrap();
+    let cmd_ack: CommandAckFrame = serde_json::from_str(&ack_txt).unwrap();
+    assert_eq!(cmd_ack.cseq, 1);
+    assert!(cmd_ack.ok);
+    assert!(bridge_rx.try_recv().is_ok(), "桌面宿主应收到一次权限审批回传");
+
+    // 重发 cseq=1 必须幂等去重
+    ws1.send(Message::Text(cmd_json.into())).await.unwrap();
+    // 消费广播的 permission_resolved 帧与二次 command_ack
+    let mut got_dup_ack = false;
+    for _ in 0..3 {
+        let txt = ws1.next().await.unwrap().unwrap().into_text().unwrap();
+        if txt.contains(r#""type":"command_ack""#) {
+            got_dup_ack = true;
+            break;
+        }
+    }
+    assert!(got_dup_ack);
+    assert!(bridge_rx.try_recv().is_err(), "重复 cseq 不得二次执行命令");
+
+    // 断开 ws1 后重连携带 ack=1 与 epoch，确认成功续传补发
+    let _ = ws1.close(None).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let ws_resume_url = format!(
+        "ws://127.0.0.1:{}/ws/v1/sessions/sess-live-1?stream={stream_id}&ack=1&epoch={epoch}",
+        server.gateway_port()
+    );
+    let mut req2 = ws_resume_url.into_client_request().unwrap();
+    req2.headers_mut()
+        .insert("Authorization", format!("Bearer {token}").parse().unwrap());
+    let (mut ws2, _) = tokio_tungstenite::connect_async(req2).await.unwrap();
+    let resumed_txt = ws2.next().await.unwrap().unwrap().into_text().unwrap();
+    let resumed: StreamAttachedFrame = serde_json::from_str(&resumed_txt).unwrap();
+    assert!(resumed.resumed);
+    assert_eq!(resumed.cack, 1);
+    let _ = ws2.close(None).await;
+
+    // 6. 验证工作区只读文件预览与 LAN 重定位 HMAC 证明
+    let file_resp = client
+        .get(format!("{base}/api/v1/files/read"))
+        .bearer_auth(&token)
+        .query(&[
+            ("workspace", tmp.to_string_lossy().as_ref()),
+            ("path", "hello.txt"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert!(file_resp.status().is_success());
+
+    let _ = server
+        .state
+        .auth
+        .confirm_verified_public_origin("https://test-sai.trycloudflare.com");
+    if let Some(lan_port) = server.status().lan_locate_port {
+        let tok_hash = sha256_hex(&token);
+        let id_hash = sha256_hex(&tok_hash);
+        let nonce = "test_nonce_1234567890";
+        let loc: LanLocateResponse = client
+            .get(format!("http://127.0.0.1:{lan_port}/api/v1/public-access/locate"))
+            .query(&[("id", id_hash.as_str()), ("nonce", nonce)])
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(loc.url, "https://test-sai.trycloudflare.com");
+        assert_eq!(
+            loc.mac,
+            device_mac(&tok_hash, &locate_mac_message(nonce, &loc.url))
+        );
+    }
+
+    server.shutdown().await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn shutdown_completes_promptly_with_active_ws_and_long_poll_and_removes_lock() {
+    let tmp = std::env::temp_dir().join(format!("sai_srv_shutdown_{}", random_secret(6)));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let lock_path = tmp.join("server.lock");
+
+    // 1. 启动带锁文件的测试网关
+    let server = SaiServerHandle::start(SaiServerConfig {
+        bind_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        port: 0,
+        enable_lan_relocate: false,
+        write_lock_file: true,
+        lock_path: Some(lock_path.clone()),
+        device_store_path: Some(tmp.join("devices.json")),
+        personal_root: Some(tmp.join("personal")),
+        h5_dir: None,
+        default_cwd: tmp.clone(),
+        ..SaiServerConfig::default()
+    })
+    .await
+    .expect("启动测试网关失败");
+    assert!(lock_path.exists(), "启动后应写入 server.lock");
+
+    let base = format!("http://127.0.0.1:{}", server.gateway_port());
+    let client = reqwest::Client::new();
+
+    // 2. 完成设备配对并注册推送长轮询
+    let issued = server.issue_pairing();
+    let submitted: PairSubmitResponse = client
+        .post(format!("{base}/api/v1/public-access/pair"))
+        .json(&PairSubmitRequest {
+            secret: issued.secret,
+            name: Some("Shutdown Test Phone".into()),
+            client_type: Some(PairClientType::Native),
+        })
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    server.approve_pair(&submitted.id).unwrap();
+    let claimed: PairClaimResponse = client
+        .post(format!("{base}/api/v1/public-access/claim"))
+        .json(&PairClaimRequest {
+            id: submitted.id,
+            claim_secret: submitted.claim_secret,
+        })
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let token = claimed.token.unwrap();
+
+    client
+        .put(format!("{base}/api/v1/mobile-push"))
+        .bearer_auth(&token)
+        .json(&RegisterPushRequest {
+            provider: "desktop_pull".into(),
+            device_name: Some("Shutdown Test Phone".into()),
+        })
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    // 3. 启动一个挂起 25 秒的移动端长轮询请求，并同时保持一条活跃 WS 连接
+    let pull_client = client.clone();
+    let pull_base = base.clone();
+    let pull_token = token.clone();
+    let pull_task = tokio::spawn(async move {
+        pull_client
+            .post(format!("{pull_base}/api/v1/mobile-push/pull"))
+            .bearer_auth(&pull_token)
+            .json(&PullPushRequest {
+                ack: 0,
+                wait_secs: Some(25),
+            })
+            .send()
+            .await
+    });
+
+    server.hub().ingest_desktop_user_prompt(
+        "sess-shutdown-1",
+        "builtin",
+        &tmp.to_string_lossy(),
+        "测试优雅退出".into(),
+    );
+    let ws_url = format!(
+        "ws://127.0.0.1:{}/ws/v1/sessions/sess-shutdown-1?stream=CCCCCCCCCCCCCCCCCCCCCC",
+        server.gateway_port()
+    );
+    let mut ws_req = ws_url.into_client_request().unwrap();
+    ws_req
+        .headers_mut()
+        .insert("Authorization", format!("Bearer {token}").parse().unwrap());
+    let (_ws_stream, _) = tokio_tungstenite::connect_async(ws_req).await.unwrap();
+
+    // 给长轮询请求短暂时间进入挂起状态
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    // 4. 触发优雅关闭：必须在 2 秒内完成，同时立即唤醒长轮询并删除 server.lock
+    let started = Instant::now();
+    server.shutdown().await;
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "网关优雅关闭耗时过长: {elapsed:?}"
+    );
+    assert!(!lock_path.exists(), "优雅关闭后应立即删除 server.lock");
+
+    let pull_res = tokio::time::timeout(Duration::from_secs(2), pull_task)
+        .await
+        .expect("长轮询请求未被关闭信号及时唤醒");
+    assert!(pull_res.is_ok(), "长轮询任务应正常结束");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

@@ -40,6 +40,7 @@ impl Default for TunnelStateSnapshot {
 struct TunnelRuntime {
     snapshot: TunnelStateSnapshot,
     stop_tx: Option<oneshot::Sender<()>>,
+    task: Option<tokio::task::JoinHandle<()>>,
 }
 
 /// 线程安全的 `cloudflared` 隧道管理器。
@@ -76,6 +77,7 @@ impl TunnelManager {
             runtime: Arc::new(Mutex::new(TunnelRuntime {
                 snapshot: TunnelStateSnapshot::default(),
                 stop_tx: None,
+                task: None,
             })),
         }
     }
@@ -98,6 +100,28 @@ impl TunnelManager {
         guard.snapshot = TunnelStateSnapshot::default();
     }
 
+    /// 【远程网关】【优雅关闭】停止当前 `cloudflared` 隧道并在限时内等待子进程完全终止，
+    /// 超时则中止后台任务并依赖 `kill_on_drop(true)` 强制回收子进程。
+    pub async fn stop_and_wait(&self) {
+        // 1. 取出停止信号与后台任务句柄并重置状态快照
+        let task = {
+            let mut guard = self.runtime.lock().expect("TunnelManager 锁中毒");
+            if let Some(tx) = guard.stop_tx.take() {
+                let _ = tx.send(());
+            }
+            guard.snapshot = TunnelStateSnapshot::default();
+            guard.task.take()
+        };
+        // 2. 限时等待子进程完成 kill 与回收，超时直接 abort 任务触发 kill_on_drop
+        if let Some(mut handle) = task
+            && tokio::time::timeout(Duration::from_secs(2), &mut handle)
+                .await
+                .is_err()
+        {
+            handle.abort();
+        }
+    }
+
     /// 启动 Quick Tunnel 或固定命名隧道，并在后台任务中监控进程输出与公网 `/health` 验证。
     ///
     /// 参数:
@@ -117,7 +141,7 @@ impl TunnelManager {
     ) -> Result<()> {
         // 1. 校验模式参数并先停止旧隧道
         if mode == TunnelMode::LocalOnly {
-            self.stop();
+            self.stop_and_wait().await;
             return Ok(());
         }
         let normalized_fixed_url = if mode == TunnelMode::NamedTunnel {
@@ -137,7 +161,7 @@ impl TunnelManager {
             None
         };
 
-        self.stop();
+        self.stop_and_wait().await;
 
         let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
         {
@@ -160,13 +184,16 @@ impl TunnelManager {
         let allow_dl = self.allow_auto_download;
         let local_url = format!("http://127.0.0.1:{gateway_port}");
 
-        tokio::spawn(async move {
-            let binary = match cloudflared::ensure_cloudflared(explicit.as_deref(), allow_dl).await {
-                Ok(p) => p,
-                Err(err) => {
-                    set_tunnel_error(&runtime, err.to_string());
-                    return;
-                }
+        let handle = tokio::spawn(async move {
+            let binary = tokio::select! {
+                _ = &mut stop_rx => return,
+                res = cloudflared::ensure_cloudflared(explicit.as_deref(), allow_dl) => match res {
+                    Ok(p) => p,
+                    Err(err) => {
+                        set_tunnel_error(&runtime, err.to_string());
+                        return;
+                    }
+                },
             };
 
             let (log_tx, mut log_rx) = mpsc::unbounded_channel::<String>();
@@ -221,6 +248,11 @@ impl TunnelManager {
                 }
             }
         });
+
+        {
+            let mut guard = self.runtime.lock().expect("TunnelManager 锁中毒");
+            guard.task = Some(handle);
+        }
 
         Ok(())
     }
