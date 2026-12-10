@@ -59,7 +59,11 @@ pub fn is_question_tool(name: &str, kind: &str) -> bool {
     }
     matches!(
         name.trim().to_ascii_lowercase().as_str(),
-        "ask_question" | "askuserquestion" | "ask_user_question" | "request_user_input"
+        "ask_user"
+            | "ask_question"
+            | "askuserquestion"
+            | "ask_user_question"
+            | "request_user_input"
     )
 }
 
@@ -159,14 +163,14 @@ impl QuestionRecord {
         let is_cancelled = matches!(
             status.trim().to_ascii_lowercase().as_str(),
             "cancelled" | "canceled"
-        );
+        ) || is_cancelled_question_output(trimmed_out);
 
         // 1. 从 rawInput 提取全部问题及候选项（兼容 agy、Claude AskUserQuestion 与单题对象）
         let mut items = extract_questions_from_raw_input(raw_input);
         let mut raw_output = None;
 
         // 2. 尝试将结构化 JSON 输出按题号或题干映射到各题；未能精确映射时完整保留原始输出
-        if !trimmed_out.is_empty() {
+        if !trimmed_out.is_empty() && !is_cancelled {
             let mapped = apply_structured_output(&mut items, trimmed_out);
             if !mapped {
                 raw_output = Some(trimmed_out.to_string());
@@ -322,10 +326,11 @@ fn extract_json_options(node: Option<&Value>) -> Vec<String> {
 /// 返回:
 /// - 成功映射至少一道题的回答时返回 `true`
 fn apply_structured_output(items: &mut [QuestionRecordItem], trimmed_out: &str) -> bool {
-    if items.is_empty() || !trimmed_out.starts_with('{') {
+    let json_slice = strip_answer_prefix(trimmed_out);
+    if items.is_empty() || !json_slice.starts_with('{') {
         return false;
     }
-    let Ok(val) = serde_json::from_str::<Value>(trimmed_out) else {
+    let Ok(val) = serde_json::from_str::<Value>(json_slice) else {
         return false;
     };
     let Some(obj) = val.as_object() else {
@@ -435,10 +440,51 @@ fn value_to_question_answer(val: &Value, other_text: Option<&str>) -> Option<Que
     }
 }
 
+fn strip_answer_prefix(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    const PREFIX: &str = "user answered:";
+    if let Some(head) = trimmed.get(..PREFIX.len())
+        && head.eq_ignore_ascii_case(PREFIX)
+    {
+        return trimmed[PREFIX.len()..].trim();
+    }
+    trimmed
+}
+
+fn is_cancelled_question_output(output: &str) -> bool {
+    let trimmed = output.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.contains("用户取消或拒绝了提问")
+        || trimmed.contains("提问已中断")
+        || trimmed.contains("action=cancel")
+        || trimmed.contains("action=decline")
+    {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower == "cancelled"
+        || lower == "canceled"
+        || lower == "declined"
+        || lower.starts_with("user cancelled")
+        || lower.starts_with("user canceled")
+        || lower.starts_with("user declined")
+}
+
 fn is_vague_question_title(title: &str) -> bool {
+    let trimmed = title.trim();
+    if trimmed.starts_with("向用户提问") {
+        return true;
+    }
     matches!(
-        title.trim().to_ascii_lowercase().as_str(),
-        "" | "ask_question" | "askuserquestion" | "ask_user_question" | "ask user question" | "等待确认"
+        trimmed.to_ascii_lowercase().as_str(),
+        "" | "ask_user"
+            | "ask_question"
+            | "askuserquestion"
+            | "ask_user_question"
+            | "ask user question"
+            | "等待确认"
     )
 }
 
@@ -569,5 +615,62 @@ impl Transcript {
         });
         self.question_records.insert(id, record);
         id
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn ask_user_tool_and_prefixed_json_answer_parse_cleanly() {
+        assert!(is_question_tool("ask_user", "other"));
+        assert!(is_question_tool("ask_user", "question"));
+        let input = json!({
+            "questions": [{
+                "question": "你说的「收回监控」具体指哪一项？",
+                "options": ["保持现状", "重新接管"]
+            }]
+        });
+        let output = "User answered:\n{\n  \"q0\": \"重新接管\"\n}";
+        let rec = QuestionRecord::from_tool_fallback("向用户提问 (1 题)", "completed", Some(&input), output)
+            .expect("应成功还原 ask_user 问答记录");
+        assert!(!rec.cancelled);
+        assert!(!rec.pending);
+        assert_eq!(rec.items.len(), 1);
+        assert_eq!(
+            rec.items[0].answer,
+            QuestionAnswer::Selected(vec!["重新接管".to_owned()])
+        );
+    }
+
+    #[test]
+    fn ask_user_cancelled_error_output_marks_record_cancelled() {
+        let input = json!({
+            "questions": [{
+                "question": "你说的「收回监控」具体指哪一项？",
+                "options": ["保持现状", "重新接管"]
+            }]
+        });
+        let output = "用户取消或拒绝了提问（action=cancel）";
+        let rec = QuestionRecord::from_tool_fallback("向用户提问 (1 题)", "failed", Some(&input), output)
+            .expect("应识别取消输出");
+        assert!(rec.cancelled);
+        assert!(!rec.pending);
+        assert_eq!(rec.items.len(), 1);
+        assert_eq!(rec.items[0].answer, QuestionAnswer::Cancelled);
+        assert!(rec.raw_output.is_none());
+
+        // 含中文长输出时不得因 UTF-8 字节切片触发越界 panic
+        let raw_cjk = QuestionRecord::from_tool_fallback(
+            "向用户提问",
+            "completed",
+            Some(&input),
+            "用户直接用中文回复了一段不含 JSON 的详细说明文本",
+        )
+        .expect("中文非 JSON 输出应安全保留");
+        assert!(raw_cjk.raw_output.is_some());
     }
 }

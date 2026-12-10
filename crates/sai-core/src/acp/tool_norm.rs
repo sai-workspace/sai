@@ -463,9 +463,8 @@ fn map_known_tool_name(raw: &str) -> Option<(&'static str, &'static str)> {
         "invoke_subagent" => Some(("invoke_subagent", "subagent")),
         "swarm" => Some(("swarm", "subagent")),
         "run_workflow" => Some(("run_workflow", "subagent")),
-        "askuserquestion" | "ask_user_question" | "ask_question" | "request_user_input" => {
-            Some(("ask_question", "question"))
-        }
+        "ask_user" | "askuserquestion" | "ask_user_question" | "ask_question"
+        | "request_user_input" => Some(("ask_question", "question")),
         "enterplanmode" | "enter_plan_mode" => Some(("enter_plan_mode", "switch_mode")),
         "exitplanmode" | "exit_plan_mode" => Some(("exit_plan_mode", "switch_mode")),
         "switch_mode" => Some(("switch_mode", "switch_mode")),

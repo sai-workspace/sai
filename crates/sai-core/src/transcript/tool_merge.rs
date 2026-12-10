@@ -94,6 +94,19 @@ impl Transcript {
                 if !was_question && is_question_tool(n, k) {
                     *expanded = true;
                 }
+                let terminal_question = is_question_tool(n, k)
+                    && matches!(
+                        s.trim().to_ascii_lowercase().as_str(),
+                        "completed" | "failed" | "error" | "cancelled" | "canceled"
+                    );
+                if terminal_question
+                    && self
+                        .question_records
+                        .get(&matched_id)
+                        .is_some_and(|r| r.pending)
+                {
+                    self.question_records.remove(&matched_id);
+                }
             }
             if touch_changes {
                 self.refresh_file_changes();

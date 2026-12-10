@@ -469,9 +469,13 @@ async fn attach_ws_session(
                 ServerSessionEvent::Error { message } => {
                     let _ = tx_pump.send(AcpEvent::Error(message));
                 }
-                ServerSessionEvent::PermissionResolved { .. }
-                | ServerSessionEvent::ElicitationResolved { .. }
-                | ServerSessionEvent::Pong { .. } => {}
+                ServerSessionEvent::PermissionResolved { request_id }
+                | ServerSessionEvent::ElicitationResolved { request_id } => {
+                    if let Ok(mut idx) = req_idx.lock() {
+                        idx.retain(|_, (_, rid)| rid != &request_id);
+                    }
+                }
+                ServerSessionEvent::Pong { .. } => {}
             }
         }
         if !ready_emitted {

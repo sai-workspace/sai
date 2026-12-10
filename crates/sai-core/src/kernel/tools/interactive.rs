@@ -62,6 +62,10 @@ impl KernelTool for AskUserTool {
         ToolRisk::Interactive
     }
 
+    fn acp_kind(&self) -> &'static str {
+        "question"
+    }
+
     fn execution_mode(&self) -> ToolExecutionMode {
         ToolExecutionMode::Sequential
     }

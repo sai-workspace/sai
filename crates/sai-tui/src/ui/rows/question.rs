@@ -461,7 +461,11 @@ fn build_header_summary(
     let clean = sanitize::sanitize_inline(fallback_title);
     if matches!(
         clean.trim().to_ascii_lowercase().as_str(),
-        "" | "ask_question" | "askuserquestion" | "ask_user_question" | "ask user question"
+        "" | "ask_user"
+            | "ask_question"
+            | "askuserquestion"
+            | "ask_user_question"
+            | "ask user question"
     ) {
         (String::new(), false)
     } else {

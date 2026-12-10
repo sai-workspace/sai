@@ -597,3 +597,152 @@ async fn http_bot_control_and_attach_client_roundtrip() {
     server.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+struct AskUserStubLlm {
+    step: Mutex<usize>,
+}
+
+impl LlmClient for AskUserStubLlm {
+    fn stream<'a>(
+        &'a self,
+        model: &'a ModelSpec,
+        context: &'a LlmContext,
+        _options: &'a StreamOptions,
+        delta_tx: Option<tokio::sync::mpsc::UnboundedSender<StreamDelta>>,
+        _cancel: tokio::sync::watch::Receiver<bool>,
+    ) -> StreamFuture<'a> {
+        let mut guard = self.step.lock().unwrap();
+        let idx = *guard;
+        *guard += 1;
+        drop(guard);
+        let saw_answer = context.messages.iter().any(|m| match m {
+            sai_core::kernel::ai::LlmMessage::ToolResult { content, .. } => content.iter().any(|b| {
+                matches!(b, ContentBlock::Text { text } if text.contains("重新接管"))
+            }),
+            _ => false,
+        });
+        Box::pin(async move {
+            if idx == 0 {
+                return AssistantMessage {
+                    content: vec![ContentBlock::ToolCall {
+                        id: "call_ask_1".into(),
+                        name: "ask_user".into(),
+                        arguments: serde_json::json!({
+                            "questions": [{
+                                "question": "你说的「收回监控」具体指哪一项？",
+                                "options": ["保持现状", "重新接管"]
+                            }]
+                        }),
+                        raw_arguments: None,
+                    }],
+                    api: model.api,
+                    provider: model.provider.clone(),
+                    model: model.id.clone(),
+                    usage: LlmUsage::default(),
+                    stop_reason: StopReason::ToolUse,
+                    error_message: None,
+                    timestamp: 1,
+                };
+            }
+            let reply = if saw_answer {
+                "收到你的选择：重新接管。".to_owned()
+            } else {
+                "未收到预期选项".to_owned()
+            };
+            if let Some(tx) = delta_tx {
+                let _ = tx.send(StreamDelta::Text(reply.clone()));
+            }
+            AssistantMessage {
+                content: vec![ContentBlock::Text { text: reply }],
+                api: model.api,
+                provider: model.provider.clone(),
+                model: model.id.clone(),
+                usage: LlmUsage::default(),
+                stop_reason: StopReason::Stop,
+                error_message: None,
+                timestamp: 2,
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn bot_ask_user_roundtrip_via_ws_attach_client_succeeds() {
+    let dir = temp_bot_dir("ws-elicitation");
+    let sched = make_scheduler(&dir);
+    let mut cfg = BotConfig::new_safe("askbot", "Ask Bot", "交互确认").unwrap();
+    cfg.auto_start = true;
+    cfg.look_around.enabled = false;
+    cfg.memory_upkeep.enabled = false;
+    sched.bots.create_bot(cfg, "", "").unwrap();
+
+    let lock_path = dir.join("server.lock");
+    let server = SaiServerHandle::start(SaiServerConfig {
+        host_kind: "test-daemon".into(),
+        port: 0,
+        enable_lan_relocate: false,
+        write_lock_file: true,
+        lock_path: Some(lock_path.clone()),
+        device_store_path: Some(dir.join("devices.json")),
+        personal_root: Some(dir.clone()),
+        personal_tick_interval: Some(Duration::from_secs(60)),
+        llm_override: Some(Arc::new(AskUserStubLlm {
+            step: Mutex::new(0),
+        })),
+        default_cwd: dir.clone(),
+        launch: BuiltinLaunchConfig {
+            ephemeral: false,
+            models_path: Some(dir.join("models.json")),
+            personal_root: Some(dir.clone()),
+            ..BuiltinLaunchConfig::default()
+        },
+        ..SaiServerConfig::default()
+    })
+    .await
+    .unwrap();
+
+    let client = AttachClient::discover(Some(&lock_path)).await.unwrap();
+    let (cmd_tx, mut ev_rx) = client.connect_session_ws("bot_askbot").await.unwrap();
+    cmd_tx
+        .send(crate::protocol::stream::ClientSessionCommand::Prompt {
+            text: "请确认一下".into(),
+            images: Vec::new(),
+            steer: false,
+        })
+        .unwrap();
+
+    let mut answered = false;
+    let mut got_final_reply = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(Some(ev)) = tokio::time::timeout(Duration::from_millis(300), ev_rx.recv()).await {
+            match ev {
+                crate::protocol::stream::ServerSessionEvent::ElicitationRequested { request } => {
+                    assert_eq!(request.fields.len(), 1);
+                    cmd_tx
+                        .send(
+                            crate::protocol::stream::ClientSessionCommand::AnswerElicitation {
+                                request_id: request.request_id,
+                                action: "accept".into(),
+                                content: Some(serde_json::json!({ "q0": "重新接管" })),
+                            },
+                        )
+                        .unwrap();
+                    answered = true;
+                }
+                crate::protocol::stream::ServerSessionEvent::AgentMessageChunk { text }
+                    if text.contains("收到你的选择：重新接管") =>
+                {
+                    got_final_reply = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(answered, "附着客户端必须收到常驻 Bot 发起的 ElicitationRequested");
+    assert!(got_final_reply, "提交 Elicitation 回答后 Bot 应收到选项并继续完成回复");
+
+    server.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

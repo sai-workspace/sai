@@ -36,6 +36,9 @@ use crate::hub::bot_hooks::bot_session_key;
 use crate::protocol::stream::ClientSessionCommand;
 
 use super::bot_actor_loop::{ActorCmd, BotActorLoopState, ReplyRoute, run_actor_loop};
+use super::bot_elicitation::{
+    ElicitationWaitGuard, PendingBotElicitationStore, format_elicitation_im_card,
+};
 use super::bot_mailbox::{CircuitBreakerState, DeliveryLedger, IdempotencyRing};
 use super::worker_bridge::UnifiedWorkerBridge;
 
@@ -205,10 +208,24 @@ impl BotActorHandle {
         )?;
         session.auto_title_attempted = true;
 
-        // 3. 构造非阻塞事件泵与 LoopRuntime（挂载统一 WorkerHostBridge 与本地 JSONL 持久化）
+        // 3. 构造非阻塞事件泵与 LoopRuntime（挂载统一 WorkerHostBridge、交互提问宿主与本地 JSONL 持久化）
         let (event_tx, mut event_rx) = mpsc::unbounded_channel::<AcpEvent>();
         let (bg_tx, mut bg_rx) = mpsc::unbounded_channel::<BackgroundTaskCompleted>();
-        let host: Arc<dyn InteractiveHost> = Arc::new(BotActorHost);
+        let route_slot = Arc::new(Mutex::new(ReplyRoute {
+            channel: "system".into(),
+            recipient: String::new(),
+            context_token: None,
+        }));
+        let pending_elicitations = PendingBotElicitationStore::default();
+        let host: Arc<dyn InteractiveHost> = Arc::new(BotActorHost {
+            bot_id: bot_id.clone(),
+            session_id: session_id.clone(),
+            event_tx: event_tx.clone(),
+            hub: Arc::clone(&deps.hub),
+            outbound_tx: deps.outbound_tx.clone(),
+            route_slot: Arc::clone(&route_slot),
+            pending_elicitations: pending_elicitations.clone(),
+        });
         let web_runtime = Arc::new(WebRuntime::from_shared_config(shared_cfg.clone()));
         let bot_dir = deps.scheduler.bots.bot_dir(&bot_id)?;
         let runtime = LoopRuntime {
@@ -265,12 +282,6 @@ impl BotActorHandle {
             est_used,
             ctx_window,
         );
-
-        let route_slot = Arc::new(Mutex::new(ReplyRoute {
-            channel: "system".into(),
-            recipient: String::new(),
-            context_token: None,
-        }));
 
         // 5. 启动 Hub 控制指令桥接协程
         let cmd_tx_hub = cmd_tx.clone();
@@ -370,6 +381,7 @@ impl BotActorHandle {
             ledger,
             breaker: CircuitBreakerState::default(),
             pending_approvals: HashMap::new(),
+            pending_elicitations,
             paused: false,
             started_at: Utc::now(),
             next_prompt_id: 1,
@@ -479,8 +491,19 @@ impl BotActorHandle {
     }
 }
 
-/// 常驻 `BotActor` 内部交互宿主：协调器自身不卡终端弹窗，复杂操作交由 Worker + 审批中继完成。
-struct BotActorHost;
+/// 常驻 `BotActor` 内部交互宿主：
+/// - 工具权限沿用 Bot 预检策略放行，复杂任务交由 Worker + 审批中继；
+/// - `ask_user` 结构化提问通过 `SessionHub` 实时广播至 Winc/TUI/手机端，并在微信会话中同步投递可读卡片，
+///   阻塞等待用户提交或取消（支持中途取消自动清理）。
+struct BotActorHost {
+    bot_id: String,
+    session_id: String,
+    event_tx: mpsc::UnboundedSender<AcpEvent>,
+    hub: Arc<SessionHub>,
+    outbound_tx: broadcast::Sender<BotOutboundEvent>,
+    route_slot: Arc<Mutex<ReplyRoute>>,
+    pending_elicitations: PendingBotElicitationStore,
+}
 
 impl InteractiveHost for BotActorHost {
     fn request_permission<'a>(
@@ -497,13 +520,46 @@ impl InteractiveHost for BotActorHost {
 
     fn request_elicitation<'a>(
         &'a self,
-        _req: ElicitationRequest,
+        mut req: ElicitationRequest,
     ) -> sai_core::kernel::tools::BoxFuture<'a, Option<ElicitationAnswer>> {
-        Box::pin(async {
-            Some(ElicitationAnswer {
-                action: "cancel".to_owned(),
-                content: None,
-            })
+        // 1. 绑定规范 Bot 会话 ID，保证所有附着端精确命中当前前台提问抽屉
+        req.session_id = self.session_id.clone();
+        let (request_id, rx) = self.pending_elicitations.register(req.clone());
+        let _ = self.event_tx.send(AcpEvent::ElicitationRequested(req.clone()));
+
+        // 2. 若最近一次入站来自微信通道，同步推送可读纯文本提问卡片以便直接回复
+        let route = self
+            .route_slot
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        if route.channel == "wechat" {
+            let text = format_elicitation_im_card(&self.bot_id, &req);
+            let _ = self.outbound_tx.send(BotOutboundEvent::Reply {
+                bot_id: self.bot_id.clone(),
+                channel: route.channel,
+                recipient: route.recipient,
+                context_token: route.context_token,
+                text,
+            });
+        }
+
+        let mut guard = ElicitationWaitGuard::new(
+            self.pending_elicitations.clone(),
+            Arc::clone(&self.hub),
+            self.session_id.clone(),
+            request_id,
+        );
+        Box::pin(async move {
+            let answer = match rx.await {
+                Ok(ans) => Some(ans),
+                Err(_) => Some(ElicitationAnswer {
+                    action: "cancel".to_owned(),
+                    content: None,
+                }),
+            };
+            guard.disarm();
+            answer
         })
     }
 

@@ -322,7 +322,7 @@ fn normalize_question_title(raw: &str, name: &str, raw_input: Option<&Value>) ->
     if !is_vague_title(raw, name)
         && !matches!(
             raw.to_ascii_lowercase().as_str(),
-            "askuserquestion" | "ask_user_question" | "ask_question" | "ask user question"
+            "ask_user" | "askuserquestion" | "ask_user_question" | "ask_question" | "ask user question"
         )
     {
         return raw.to_string();

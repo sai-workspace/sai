@@ -6,7 +6,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use serde_json::Value;
 use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc, oneshot, watch};
 
 use sai_core::acp::{AcpEvent, PermissionRequest, SessionUpdate};
@@ -24,21 +23,15 @@ use crate::hub::SessionHub;
 use crate::protocol::stream::{ClientImagePayload, ClientSessionCommand};
 
 use super::bot_actor::{BotInboundMessage, BotOutboundEvent, BotRuntimeStatus};
+use super::bot_elicitation::PendingBotElicitationStore;
 use super::bot_mailbox::{
     CircuitBreakerState, DeliveryLedger, DeliveryRecord, DeliveryState, IdempotencyRing,
     parse_natural_approval_reply,
 };
+use super::bot_worker_approval::{
+    PendingWorkerApproval, register_worker_permission_request, resolve_worker_permission,
+};
 use super::worker_bridge::UnifiedWorkerBridge;
-
-/// 记录等待用户自然语言或按钮批复的 Worker 权限条目。
-#[derive(Debug, Clone)]
-pub(super) struct PendingWorkerApproval {
-    pub worker_id: String,
-    pub worker_name: String,
-    pub rpc_id: Value,
-    pub default_allow_option: Option<String>,
-    pub title: String,
-}
 
 /// 最近一次交互的外部渠道回传锚点（确保异步 Worker 完工后把结果推回用户所在通道）。
 #[derive(Debug, Clone, Default)]
@@ -87,6 +80,7 @@ pub(super) struct BotActorLoopState {
     pub ledger: DeliveryLedger,
     pub breaker: CircuitBreakerState,
     pub pending_approvals: HashMap<String, PendingWorkerApproval>,
+    pub pending_elicitations: PendingBotElicitationStore,
     pub paused: bool,
     pub started_at: DateTime<Utc>,
     pub next_prompt_id: u64,
@@ -211,12 +205,15 @@ pub(super) async fn run_actor_loop(
                             auto_start: st.profile.config.auto_start,
                             auto_connect_im: st.profile.config.auto_connect_im,
                             active_workers,
-                            pending_approvals: st.pending_approvals.len(),
+                            pending_approvals: st.pending_approvals.len()
+                                + st.pending_elicitations.len(),
                             session_entries: entries,
                             started_at: st.started_at,
                         });
                     }
                     ActorCmd::Shutdown => {
+                        st.pending_elicitations
+                            .cancel_all_in_hub(&st.hub, &st.session_id);
                         st.session.lock().await.cancel_active_turn();
                         st.hub.unregister_bot_session(&st.session_id);
                         break;
@@ -272,6 +269,17 @@ impl BotActorLoopState {
             self.resolve_worker_approval(&wid, allow, None);
             return false;
         }
+
+        // 单条微信 ask_user 提问挂起时，直接将自然语言回复映射回表单答案
+        if msg.channel == "wechat"
+            && self.pending_elicitations.len() == 1
+            && let Some((req_id, _)) = self.pending_elicitations.try_resolve_natural_reply(&msg.text)
+        {
+            self.update_reply_route(&msg.channel, &msg.sender_id, msg.context_token.clone());
+            self.hub
+                .mark_desktop_decision_resolved(&self.session_id, &req_id, true);
+            return false;
+        }
         true
     }
 
@@ -291,6 +299,8 @@ impl BotActorLoopState {
                 }
             }
             ClientSessionCommand::Cancel => {
+                self.pending_elicitations
+                    .cancel_all_in_hub(&self.hub, &self.session_id);
                 self.session.lock().await.cancel_active_turn();
             }
             ClientSessionCommand::AnswerPermission {
@@ -299,6 +309,19 @@ impl BotActorLoopState {
             } => {
                 let allow = option_id.is_some();
                 self.resolve_worker_approval(&request_id, allow, option_id);
+            }
+            ClientSessionCommand::AnswerElicitation {
+                request_id,
+                action,
+                content,
+            } => {
+                self.pending_elicitations.resolve_in_hub(
+                    &self.hub,
+                    &self.session_id,
+                    &request_id,
+                    action,
+                    content,
+                );
             }
             ClientSessionCommand::SetConfigOption { config_id, value } => {
                 let mut changed = false;
@@ -563,42 +586,15 @@ impl BotActorLoopState {
     }
 
     fn handle_worker_permission_request(&mut self, worker_id: String, req: PermissionRequest) {
-        let worker_name = self
-            .worker_bridge
-            .list_worker_summaries(None)
-            .into_iter()
-            .find(|w| w.worker_id == worker_id)
-            .map(|w| w.name)
-            .unwrap_or_else(|| worker_id.clone());
-        let default_allow = req.options.first().map(|o| o.option_id.clone());
-        let card = format!(
-            "[Bot:{} · Worker审批]\nWorker「{}」({}) 请求授权：{}\n直接回复「同意」放行或「拒绝」拦截。",
-            self.profile.config.id, worker_name, worker_id, req.title
-        );
-        self.pending_approvals.insert(
-            worker_id.clone(),
-            PendingWorkerApproval {
-                worker_id: worker_id.clone(),
-                worker_name: worker_name.clone(),
-                rpc_id: req.rpc_id,
-                default_allow_option: default_allow,
-                title: req.title,
-            },
-        );
-        let route = self
-            .route_slot
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_default();
-        let _ = self.outbound_tx.send(BotOutboundEvent::ApprovalCard {
-            bot_id: self.profile.config.id.clone(),
+        register_worker_permission_request(
+            &self.profile.config.id,
+            &mut self.pending_approvals,
+            &self.worker_bridge,
+            &self.route_slot,
+            &self.outbound_tx,
             worker_id,
-            worker_name,
-            channel: route.channel,
-            recipient: route.recipient,
-            context_token: route.context_token,
-            text: card,
-        });
+            req,
+        );
     }
 
     fn resolve_worker_approval(
@@ -607,46 +603,16 @@ impl BotActorLoopState {
         allow: bool,
         explicit_option: Option<String>,
     ) {
-        let target_key = if self.pending_approvals.contains_key(worker_id) {
-            Some(worker_id.to_owned())
-        } else if self.pending_approvals.len() == 1 {
-            self.pending_approvals.keys().next().cloned()
-        } else {
-            None
-        };
-        let Some(key) = target_key else {
-            return;
-        };
-        let Some(pending) = self.pending_approvals.remove(&key) else {
-            return;
-        };
-        let chosen = if allow {
-            explicit_option.or(pending.default_allow_option)
-        } else {
-            None
-        };
-        self.worker_bridge
-            .answer_permission(pending.worker_id.clone(), pending.rpc_id, chosen);
-        let verdict = if allow { "已批准放行" } else { "已拒绝拦截" };
-        let route = self
-            .route_slot
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_default();
-        let _ = self.outbound_tx.send(BotOutboundEvent::Reply {
-            bot_id: self.profile.config.id.clone(),
-            channel: route.channel,
-            recipient: route.recipient,
-            context_token: route.context_token,
-            text: format!(
-                "[Bot:{}] {} Worker「{}」({}) 的请求：{}",
-                self.profile.config.id,
-                verdict,
-                pending.worker_name,
-                pending.worker_id,
-                pending.title
-            ),
-        });
+        resolve_worker_permission(
+            &self.profile.config.id,
+            &mut self.pending_approvals,
+            &self.worker_bridge,
+            &self.route_slot,
+            &self.outbound_tx,
+            worker_id,
+            allow,
+            explicit_option,
+        );
     }
 
     /// Commit-Before-LLM：先推进交付账本为 `Committed`，再以非零 `prompt_id` 唤醒主会话生成汇总。
