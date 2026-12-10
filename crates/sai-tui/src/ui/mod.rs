@@ -51,6 +51,9 @@ pub mod sidebar_changes;
 mod sidebar_changes_tests;
 mod sidebar_telemetry;
 mod sidebar_workers;
+pub mod sticky_fold;
+#[cfg(test)]
+mod sticky_fold_tests;
 mod sticky_prompt;
 #[cfg(test)]
 mod tests;
@@ -385,6 +388,31 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
         view.scroll.min(max_scroll)
     };
 
+    // 1.0 解析当前处于视口上方的最内层超长展开块，并在消费 `built.rows` 前提取原标题行片段
+    let sticky_fold_span = if body_area.height >= sticky_fold::MIN_BODY_ROWS_FOR_STICKY_FOLD
+        && max_scroll > 0
+    {
+        sticky_fold::resolve(&built.sticky_folds, scroll).cloned()
+    } else {
+        None
+    };
+    let sticky_fold_header_row = sticky_fold_span.as_ref().and_then(|span| {
+        span.label_override
+            .is_none()
+            .then(|| built.rows.get(span.header_row).cloned())
+            .flatten()
+    });
+    let sticky_fold_area = if sticky_fold_span.is_some() {
+        if sticky_data.is_some() {
+            Rect::new(content_x, main_area.y.saturating_add(2), content_w, 1)
+        } else {
+            Rect::new(content_x, body_area.y, text_room, 1)
+        }
+    } else {
+        Rect::default()
+    };
+    let overlaid_body_y = (sticky_fold_span.is_some() && sticky_data.is_none()).then_some(body_area.y);
+
     let mut body_hits = Vec::new();
     let mut fold_rows = HashMap::new();
     let mut read_group_rows = HashMap::new();
@@ -401,6 +429,11 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
         .enumerate()
     {
         let screen_y = body_area.y + offset as u16;
+        if overlaid_body_y == Some(screen_y) {
+            row_copy_meta.insert(screen_y, rows::RowCopyMeta::decorative_line(0));
+            render_lines.push(Line::default());
+            continue;
+        }
         body_hits.push((
             screen_y,
             row.entry_id,
@@ -443,6 +476,22 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
         Paragraph::new(render_lines),
         Rect::new(body_area.x, body_area.y, text_room, body_area.height),
     );
+    let sticky_fold_hit = if let Some(span) = sticky_fold_span.as_ref() {
+        let hit = sticky_fold::draw(
+            frame,
+            sticky_fold_area,
+            span,
+            sticky_fold_header_row.as_ref(),
+            view.tool_labels,
+            view.hover,
+        );
+        if overlaid_body_y.is_some() && hit.area.height > 0 {
+            image_placements.retain(|p| !rects_intersect(p.rect, hit.area));
+        }
+        hit
+    } else {
+        sticky_fold::StickyFoldHit::default()
+    };
 
     // 细腻滚动条：仅在鼠标悬停或拖拽滚动条时展示，其余时段自动隐藏保持正文纯净（热区常驻以便悬停即显）
     let mut scrollbar_hit = Rect::default();
@@ -658,6 +707,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
         bottom_button,
         todo_bar_toggle,
         sticky_prompt: sticky_hit,
+        sticky_fold: sticky_fold_hit,
         home: HomeHits::default(),
         overlay: overlay_hits,
         footer: footer_hits,

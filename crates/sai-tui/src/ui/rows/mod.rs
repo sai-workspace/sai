@@ -8,7 +8,8 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::linebreak;
 use crate::theme;
-use crate::transcript::{Entry, EntryKind, FoldSection, Transcript};
+use crate::transcript::{Entry, EntryKind, FoldSection, ThoughtDisplay, Transcript};
+use crate::ui::sticky_fold::{MIN_STICKY_BLOCK_ROWS, StickyFoldAction, StickyFoldSpan};
 
 mod cache;
 mod code_mode;
@@ -78,6 +79,8 @@ pub struct BuiltBody {
     pub rows: Vec<RenderRow>,
     pub entry_starts: HashMap<u64, usize>,
     pub inline_images: Vec<BodyImageBlock>,
+    /// 本帧所有高度达标且处于展开态的可折叠块纵向跨度（供顶部吸顶折叠标题条消费）
+    pub sticky_folds: Vec<StickyFoldSpan>,
 }
 
 pub fn build_body(
@@ -93,6 +96,8 @@ pub fn build_body(
     let mut rows = Vec::new();
     let mut entry_starts = HashMap::new();
     let mut inline_images = Vec::new();
+    let mut sticky_folds = Vec::new();
+    let mut active_turn_fold: Option<(u64, usize)> = None;
 
     let turn_folds = turn_fold::TurnFoldLookup::from_transcript(transcript);
     let entries = &transcript.entries;
@@ -114,11 +119,29 @@ pub fn build_body(
                 idx = next_idx;
                 continue;
             }
+            if let Some(fold) = turn_folds.by_start.get(&idx)
+                && !rows.is_empty()
+            {
+                active_turn_fold = Some((fold.anchor_id, rows.len() - 1));
+            }
             skip_gap = true;
         }
         // 0.1 已展开的过程明细在最终正文前追加底部收起行，避免长过程来回滚动寻找顶栏
         if let Some(&fold) = turn_folds.expanded_by_anchor.get(&idx) {
             turn_fold::build_expanded_turn_fold_footer(fold.anchor_id, width, tool_labels, &mut rows);
+            if let Some((anchor_id, start_row)) = active_turn_fold.take()
+                && rows.len().saturating_sub(start_row) >= MIN_STICKY_BLOCK_ROWS
+            {
+                sticky_folds.push(StickyFoldSpan {
+                    action: StickyFoldAction::TurnFold(anchor_id),
+                    header_row: start_row,
+                    start_row,
+                    end_row: rows.len(),
+                    depth: 0,
+                    strip_rail: false,
+                    label_override: None,
+                });
+            }
         }
 
         if idx > 0 && !skip_gap {
@@ -159,6 +182,7 @@ pub fn build_body(
                     idx = end;
                     continue;
                 }
+                let group_header_row = rows.len();
                 read_group::build_expanded_read_group_header(group, width, busy, elapsed_ms, tool_labels, &mut rows);
                 let child_width = width.saturating_sub(2).max(8);
                 for entry in group {
@@ -212,7 +236,32 @@ pub fn build_body(
                             }
                             row.copy_meta.content_left = row.copy_meta.content_left.saturating_add(2);
                         }
+                        let child_end = rows.len();
+                        let child_open = *expanded || (!images.is_empty() && !*image_collapsed);
+                        if child_open && child_end.saturating_sub(child_start) >= MIN_STICKY_BLOCK_ROWS {
+                            sticky_folds.push(StickyFoldSpan {
+                                action: StickyFoldAction::Entry(entry.id),
+                                header_row: child_start,
+                                start_row: child_start,
+                                end_row: child_end,
+                                depth: 2,
+                                strip_rail: true,
+                                label_override: None,
+                            });
+                        }
                     }
+                }
+                let group_end = rows.len();
+                if group_end.saturating_sub(group_header_row) >= MIN_STICKY_BLOCK_ROWS {
+                    sticky_folds.push(StickyFoldSpan {
+                        action: StickyFoldAction::ReadGroup(group_id),
+                        header_row: group_header_row,
+                        start_row: group_header_row,
+                        end_row: group_end,
+                        depth: 1,
+                        strip_rail: false,
+                        label_override: None,
+                    });
                 }
                 idx = end;
                 continue;
@@ -220,7 +269,8 @@ pub fn build_body(
         }
 
         let entry = &entries[idx];
-        entry_starts.insert(entry.id, rows.len());
+        let entry_start = rows.len();
+        entry_starts.insert(entry.id, entry_start);
         match &entry.kind {
             EntryKind::User { images } => build_user(
                 entry,
@@ -329,6 +379,72 @@ pub fn build_body(
                 &mut rows,
             ),
         }
+        let entry_end = rows.len();
+        if entry_end.saturating_sub(entry_start) >= MIN_STICKY_BLOCK_ROWS {
+            match &entry.kind {
+                EntryKind::User { .. } => {
+                    let limit = transcript
+                        .fold_reveal(entry.id, FoldSection::UserText)
+                        .effective_limit(USER_TEXT_FOLD_LIMIT);
+                    if limit > USER_TEXT_FOLD_LIMIT {
+                        let visible_lines = entry_end.saturating_sub(entry_start).saturating_sub(2);
+                        let label = if crate::i18n::is_en(tool_labels) {
+                            format!("Expanded user message ({visible_lines} lines)")
+                        } else {
+                            format!("展开的用户消息（共 {visible_lines} 行）")
+                        };
+                        sticky_folds.push(StickyFoldSpan {
+                            action: StickyFoldAction::UserFold(entry.id),
+                            header_row: entry_start.saturating_add(1),
+                            start_row: entry_start,
+                            end_row: entry_end,
+                            depth: 1,
+                            strip_rail: false,
+                            label_override: Some(label),
+                        });
+                    }
+                }
+                EntryKind::Thought { display, .. } if *display != ThoughtDisplay::Collapsed => {
+                    sticky_folds.push(StickyFoldSpan {
+                        action: StickyFoldAction::Entry(entry.id),
+                        header_row: entry_start,
+                        start_row: entry_start,
+                        end_row: entry_end,
+                        depth: 1,
+                        strip_rail: false,
+                        label_override: None,
+                    });
+                }
+                EntryKind::Tool {
+                    expanded,
+                    images,
+                    image_collapsed,
+                    ..
+                } if *expanded || (!images.is_empty() && !*image_collapsed) => {
+                    sticky_folds.push(StickyFoldSpan {
+                        action: StickyFoldAction::Entry(entry.id),
+                        header_row: entry_start,
+                        start_row: entry_start,
+                        end_row: entry_end,
+                        depth: 1,
+                        strip_rail: false,
+                        label_override: None,
+                    });
+                }
+                EntryKind::Plan { expanded: true, .. } => {
+                    sticky_folds.push(StickyFoldSpan {
+                        action: StickyFoldAction::Entry(entry.id),
+                        header_row: entry_start,
+                        start_row: entry_start,
+                        end_row: entry_end,
+                        depth: 1,
+                        strip_rail: false,
+                        label_override: None,
+                    });
+                }
+                _ => {}
+            }
+        }
         idx += 1;
     }
 
@@ -336,6 +452,7 @@ pub fn build_body(
         rows,
         entry_starts,
         inline_images,
+        sticky_folds,
     }
 }
 

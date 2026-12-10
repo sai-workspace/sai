@@ -29,6 +29,7 @@ use super::rows::{InlineAction, InlineButton, RowCopyMeta, ToolLabelStyle};
 use super::selection::{self, ScreenSnapshot, TextSelection};
 use super::sidebar::SidebarHits;
 use super::sidebar_changes::SidebarChangesState;
+use super::sticky_fold::StickyFoldHit;
 use super::sticky_prompt::StickyPromptHit;
 
 /// 正文单行命中热区元信息（屏幕行、条目 ID、是否可折叠、行内链接列表）。
@@ -57,6 +58,7 @@ pub enum HoverTarget {
     SidebarContext,
     TodoBarToggle,
     StickyUserPrompt(u64),
+    StickyFold,
     TopMore,
     SidebarToggle,
     Scrollbar,
@@ -98,6 +100,8 @@ pub struct FrameHits {
     pub todo_bar_toggle: Rect,
     /// 主视图顶部黏性上条用户消息点击跳转热区
     pub sticky_prompt: StickyPromptHit,
+    /// 主视图顶部超长展开块吸顶折叠标题条热区与锚点
+    pub sticky_fold: StickyFoldHit,
     /// 启动首页交互热区（模型/快捷操作/最近会话）
     pub home: HomeHits,
     /// 活跃浮层、权限/提问抽屉与补全菜单的鼠标命中热区

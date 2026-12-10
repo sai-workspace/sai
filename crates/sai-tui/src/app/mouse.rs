@@ -196,6 +196,11 @@ impl App {
         {
             return HoverTarget::StickyUserPrompt(eid);
         }
+        if self.last_hits.sticky_fold.action.is_some()
+            && rect_contains(self.last_hits.sticky_fold.area, col, row)
+        {
+            return HoverTarget::StickyFold;
+        }
         if rect_contains(self.last_hits.scrollbar, col, row) {
             return HoverTarget::Scrollbar;
         }
@@ -383,6 +388,31 @@ impl App {
                 self.scroll = start;
                 self.auto_follow = false;
             }
+            return;
+        }
+        // 0.45 顶部超长展开块吸顶折叠标题条：一键收起该块并将滚动平滑锚定回原标题行
+        if let Some(action) = self.last_hits.sticky_fold.action
+            && rect_contains(self.last_hits.sticky_fold.area, col, row)
+        {
+            let anchor_row = self.last_hits.sticky_fold.anchor_row;
+            match action {
+                crate::ui::sticky_fold::StickyFoldAction::Entry(eid)
+                | crate::ui::sticky_fold::StickyFoldAction::UserFold(eid) => {
+                    self.transcript.set_entry_expanded(eid, false);
+                }
+                crate::ui::sticky_fold::StickyFoldAction::ReadGroup(gid) => {
+                    if self.transcript.is_read_group_expanded(gid) {
+                        self.transcript.toggle_read_group(gid);
+                    }
+                }
+                crate::ui::sticky_fold::StickyFoldAction::TurnFold(aid) => {
+                    if !self.transcript.is_turn_fold_collapsed(aid) {
+                        self.transcript.toggle_turn_fold(aid);
+                    }
+                }
+            }
+            self.auto_follow = false;
+            self.scroll = anchor_row;
             return;
         }
         // 0.5 底部停靠任务条点击切换展开/收起
