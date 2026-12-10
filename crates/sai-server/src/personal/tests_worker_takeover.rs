@@ -326,3 +326,181 @@ async fn adopted_worker_takeover_attaches_recent_user_messages_without_false_pos
     sup.shutdown_all();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn bot_worker_snapshots_endpoint_returns_transcript_and_honors_since_version_and_action() {
+    let dir = temp_takeover_dir("worker-snapshots-http");
+    let bots_root = dir.join("bots");
+    let store = BotStore::new(bots_root.clone());
+    let mut cfg = BotConfig::new_safe("snap-bot", "SnapBot", "快照接口测试").unwrap();
+    cfg.auto_start = false;
+    store.create_bot(cfg, "# SOUL", "# MEMORY").unwrap();
+
+    let lock_path = dir.join("server.lock");
+    let server = crate::SaiServerHandle::start(crate::SaiServerConfig {
+        host_kind: "test-daemon".into(),
+        port: 0,
+        enable_lan_relocate: false,
+        write_lock_file: true,
+        lock_path: Some(lock_path.clone()),
+        device_store_path: Some(dir.join("devices.json")),
+        personal_root: Some(dir.clone()),
+        personal_tick_interval: Some(Duration::from_secs(60)),
+        llm_override: Some(Arc::new(TakeoverStubLlm::new(Arc::new(Mutex::new(
+            Vec::new(),
+        ))))),
+        default_cwd: dir.clone(),
+        extra_workspaces: vec![dir.clone()],
+        launch: BuiltinLaunchConfig {
+            ephemeral: false,
+            models_path: Some(dir.join("models.json")),
+            personal_root: Some(dir.clone()),
+            ..BuiltinLaunchConfig::default()
+        },
+        ..crate::SaiServerConfig::default()
+    })
+    .await
+    .unwrap();
+
+    let lock = crate::ipc::read_lock_file(&lock_path).unwrap();
+    let client = crate::ipc::attach::AttachClient::from_lock(&lock)
+        .await
+        .unwrap();
+    let bot_sid = client.start_bot("snap-bot").await.unwrap();
+
+    // 1. 往 SessionHub 注入带用户消息、工具调用与助手回复的活跃 agy 会话并纳管为 snap-bot 的 Worker
+    let (host_tx, _host_rx) = tokio::sync::mpsc::unbounded_channel();
+    server.hub().register_host_sink("winc-snap".into(), host_tx);
+    server.hub().ingest_host_event(
+        "winc-snap",
+        "winc",
+        "agy-snap-1",
+        "agy",
+        &dir.to_string_lossy(),
+        &AcpEvent::SessionReady {
+            session_id: "agy-snap-1".into(),
+            config_options: Vec::new(),
+            modes: Vec::new(),
+            current_mode: None,
+            current_model_name: Some("Gemini".into()),
+            tier: None,
+            is_load: false,
+        },
+    );
+    server.hub().ingest_host_user_prompt(
+        "winc-snap",
+        "winc",
+        "agy-snap-1",
+        "agy",
+        &dir.to_string_lossy(),
+        "检查仓库中的配置开关".into(),
+        Vec::new(),
+    );
+    server.hub().ingest_host_event(
+        "winc-snap",
+        "winc",
+        "agy-snap-1",
+        "agy",
+        &dir.to_string_lossy(),
+        &AcpEvent::Update {
+            session_id: "agy-snap-1".into(),
+            update: SessionUpdate::ToolCall {
+                call_id: "call-1".into(),
+                name: "read_file".into(),
+                title: "read_file config.rs".into(),
+                kind: "read".into(),
+                status: "completed".into(),
+                raw_input: Some(serde_json::json!({"path": "config.rs"})),
+                output: Some("self_managed_context: false".into()),
+                diffs: Vec::new(),
+                images: Vec::new(),
+            },
+        },
+    );
+    server.hub().ingest_host_event(
+        "winc-snap",
+        "winc",
+        "agy-snap-1",
+        "agy",
+        &dir.to_string_lossy(),
+        &AcpEvent::Update {
+            session_id: "agy-snap-1".into(),
+            update: SessionUpdate::AgentMessageChunk("开关位于 config.rs。".into()),
+        },
+    );
+    server.hub().ingest_host_event(
+        "winc-snap",
+        "winc",
+        "agy-snap-1",
+        "agy",
+        &dir.to_string_lossy(),
+        &AcpEvent::PromptFinished {
+            prompt_id: 1,
+            stop_reason: "end_turn".into(),
+            usage: None,
+        },
+    );
+
+    let attach_msg = client
+        .attach_session_to_bot("snap-bot", "agy-snap-1", Some("config-finder"))
+        .await
+        .unwrap();
+    assert!(attach_msg.contains("config-finder"));
+    assert_eq!(bot_sid, "bot_snap-bot");
+
+    // 1.5 模拟宿主对一次性 <worker-protocol> 注入完成确认回合，使会话回到空闲态
+    server.hub().ingest_host_event(
+        "winc-snap",
+        "winc",
+        "agy-snap-1",
+        "agy",
+        &dir.to_string_lossy(),
+        &AcpEvent::PromptFinished {
+            prompt_id: 2,
+            stop_reason: "end_turn".into(),
+            usage: None,
+        },
+    );
+    tokio::time::sleep(Duration::from_millis(40)).await;
+
+    // 2. 首次拉取完整快照：必须包含真实 tool_calls_count 与完整 Transcript（用户/工具/助手）
+    let (v1, first_list) = client
+        .list_bot_worker_snapshots("snap-bot", None)
+        .await
+        .unwrap();
+    let workers = first_list.expect("首次无 since_version 应返回完整 Worker 快照列表");
+    assert_eq!(workers.len(), 1);
+    let w = &workers[0];
+    assert_eq!(w.summary.name, "config-finder");
+    assert_eq!(w.summary.tool_calls_count, 1);
+    assert!(!w.busy);
+    assert!(
+        w.transcript.entries.len() >= 3,
+        "还原的 Worker Transcript 应包含用户、工具与助手条目，实际: {}",
+        w.transcript.entries.len()
+    );
+
+    // 3. 携带相同 since_version 再次查询：必须命中 unchanged 零序列化短路
+    let (v1_again, unchanged_list) = client
+        .list_bot_worker_snapshots("snap-bot", Some(v1))
+        .await
+        .unwrap();
+    assert_eq!(v1_again, v1);
+    assert!(unchanged_list.is_none());
+
+    // 4. 经控制面关闭该 Worker 后版本号递增，增量查询立即返回空列表
+    let (ok, close_msg) = client
+        .bot_worker_action("snap-bot", &w.summary.worker_id, "close", false, false)
+        .await
+        .unwrap();
+    assert!(ok, "close 动作应成功: {close_msg}");
+    let (v2, after_close) = client
+        .list_bot_worker_snapshots("snap-bot", Some(v1))
+        .await
+        .unwrap();
+    assert!(v2 > v1, "关闭 Worker 后快照版本号应递增");
+    assert!(after_close.expect("变更后应返回新快照").is_empty());
+
+    server.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

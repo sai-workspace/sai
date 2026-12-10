@@ -26,9 +26,9 @@ impl Launch {
     /// 将 `args` 转换为角色、模型、类型和任务摘要，缺失的字段保持为空。
     pub fn from_args(args: &Value) -> Self {
         Self {
-            role: field(args, &["Role", "role", "Name", "name"]),
+            role: field(args, &["Name", "name", "Role", "role"]),
             model: field(args, &["Model", "model"]),
-            kind: field(args, &["TypeName", "typeName", "type_name"]),
+            kind: field(args, &["TypeName", "typeName", "type_name", "acp"]),
             task: field(args, &["Prompt", "prompt", "Task", "task"])
                 .chars()
                 .take(300)
@@ -59,14 +59,36 @@ pub(super) fn child_ids(text: &str) -> Vec<String> {
             rest = &rest[1..];
         }
     }
+    // 2. 兼容内置 Worker 纯文本回执中的短 ID（如 `(w-2)` / `(wa-1)`）
+    collect_worker_ids_from_text(text, &mut ids);
     ids
+}
+
+/// 从纯文本输出提取标准 Worker 短 ID（`w-<digits>` / `wa-<digits>`）。
+fn collect_worker_ids_from_text(text: &str, ids: &mut Vec<String>) {
+    for token in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_')) {
+        let digits = token
+            .strip_prefix("wa-")
+            .or_else(|| token.strip_prefix("w-"));
+        if let Some(num) = digits
+            && !num.is_empty()
+            && num.len() <= 6
+            && num.bytes().all(|b| b.is_ascii_digit())
+            && !ids.iter().any(|existing| existing == token)
+        {
+            ids.push(token.to_owned());
+        }
+    }
 }
 
 /// 收集 `value` 中明确命名的子会话标识；日志 URI 仅用于识别标识，不用作读取路径。
 fn collect_ids(value: &Value, ids: &mut Vec<String>) {
     match value {
         Value::Object(object) => {
-            let explicit = field(value, &["conversationId", "conversation_id"]);
+            let explicit = field(
+                value,
+                &["conversationId", "conversation_id", "worker_id", "workerId"],
+            );
             let uri_id = || {
                 let path = parse_file_uri(value.get("logAbsoluteUri")?.as_str()?)?;
                 if !path.ends_with(".system_generated/logs/transcript.jsonl") {

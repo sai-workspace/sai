@@ -1,15 +1,19 @@
 //! 【远程网关】【Daemon 线协议 DTO -> ACP 转换器】将 `sai-server` WebSocket 协议 DTO
 //! 无损还原为 `sai-core` 原生 `AcpEvent` 所需的配置项、权限请求、提问表单、Diff 与 Token 用量结构。
 
+use std::sync::Arc;
+
 use serde_json::Value;
 
 use sai_core::acp::{
     AuditEscalation, AuditEscalationKind, ConfigChoice, ConfigOption, ElicitationField,
     ElicitationFieldKind, ElicitationOption, ElicitationRequest, ModeInfo, PermissionOption,
-    PermissionRequest, ToolDiff, TurnUsage,
+    PermissionRequest, PlanItem, ToolDiff, TurnUsage,
 };
+use sai_core::transcript::{ImageChip, Transcript};
+use sai_core::worker::runtime::{WorkerDetailSnapshot, build_worker_recent_lines};
 
-use crate::protocol::dto::ToolDiffDto;
+use crate::protocol::dto::{TimelineItemDto, ToolDiffDto, WorkerDetailDto};
 use crate::protocol::stream::{
     ConfigOptionDto, ElicitationFieldDto, ElicitationFieldKindDto, ElicitationRequestDto,
     PermissionRequestDto, TurnUsageDto,
@@ -175,5 +179,95 @@ fn convert_field_from_dto(dto: ElicitationFieldDto) -> ElicitationField {
         kind,
         other_key: dto.other_key,
         other_title: dto.other_title,
+    }
+}
+
+/// 将服务端返回的 [`WorkerDetailDto`] 无损还原为前端可渲染的 [`WorkerDetailSnapshot`]（含完整 `Transcript`）。
+///
+/// 参数:
+/// - `dto`: 经 HTTP 控制面返回的 Worker 详情载荷
+///
+/// 返回:
+/// - 可直接挂载至 GUI `managed_workers` 与子 Agent 视图渲染的 [`WorkerDetailSnapshot`]
+pub fn convert_worker_detail_from_dto(dto: WorkerDetailDto) -> WorkerDetailSnapshot {
+    let mut transcript = Transcript::new();
+    transcript.session_id = dto.summary.session_id.clone();
+    transcript.title = Some(dto.summary.name.clone());
+    // 1. 逐条还原时间线条目（用户、思考、工具卡、助手正文、计划、提示）
+    for item in dto.timeline {
+        match item {
+            TimelineItemDto::User {
+                text, image_labels, ..
+            } => {
+                transcript.begin_turn();
+                let chips = image_labels
+                    .into_iter()
+                    .map(|label| ImageChip {
+                        label,
+                        path: None,
+                        mime_type: None,
+                        base64_data: None,
+                        expanded: false,
+                    })
+                    .collect();
+                transcript.push_user(text, chips);
+            }
+            TimelineItemDto::Thought { text, .. } => {
+                transcript.append_thought(&text);
+            }
+            TimelineItemDto::Tool {
+                call_id,
+                name,
+                title,
+                tool_kind,
+                status,
+                raw_input,
+                output,
+                diffs,
+                ..
+            } => {
+                transcript.upsert_tool(
+                    call_id,
+                    Some(name),
+                    Some(title),
+                    Some(tool_kind),
+                    Some(status),
+                    raw_input,
+                    (!output.is_empty()).then_some(output),
+                    convert_diffs_from_dto(diffs),
+                );
+            }
+            TimelineItemDto::Assistant { text, .. } => {
+                transcript.append_assistant(&text);
+            }
+            TimelineItemDto::Plan { items, .. } => {
+                let core_items: Vec<PlanItem> = items
+                    .into_iter()
+                    .map(|i| PlanItem {
+                        content: i.content,
+                        status: i.status,
+                    })
+                    .collect();
+                transcript.update_plan(core_items);
+            }
+            TimelineItemDto::Notice { text, is_error, .. } => {
+                if !text.trim().is_empty() {
+                    transcript.push_notice(text, is_error);
+                }
+            }
+        }
+    }
+    // 2. 若该 Worker 已完成回合，封口全部已加载回合以便折叠与统计正确展示
+    if !dto.busy {
+        transcript.mark_loaded_turns_finished();
+    }
+    let recent_lines = build_worker_recent_lines(&transcript);
+    let pending_permission = dto.pending_permission.map(convert_permission_from_dto);
+    WorkerDetailSnapshot {
+        summary: dto.summary,
+        busy: dto.busy,
+        pending_permission,
+        recent_lines,
+        transcript: Arc::new(transcript),
     }
 }

@@ -13,11 +13,14 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::personal::bot_actor::BotRuntimeStatus;
 use crate::protocol::dto::{
-    CreateSessionRequest, GatewayStatusSnapshot, HealthResponse, SessionOverviewDto,
+    BotWorkerSnapshotsResponse, CreateSessionRequest, GatewayStatusSnapshot, HealthResponse,
+    SessionOverviewDto,
 };
 use crate::protocol::stream::{ClientSessionCommand, ClientWireEnvelope, ServerSessionEvent};
+use sai_core::worker::runtime::WorkerDetailSnapshot;
 use sai_core::worker::{LiveSessionBrief, WorkerSummary};
 
+use super::daemon_convert::convert_worker_detail_from_dto;
 use super::{ServerLockInfo, default_lock_path, read_lock_file};
 
 /// 附着到运行中 `sai-server` 实例的轻量客户端。
@@ -62,6 +65,12 @@ pub struct BotWorkersSnapshot {
 
 #[derive(Deserialize)]
 struct ActionMessageResponse {
+    message: String,
+}
+
+#[derive(Deserialize)]
+struct WorkerActionResponse {
+    ok: bool,
     message: String,
 }
 
@@ -232,6 +241,122 @@ impl AttachClient {
             .json()
             .await
             .context("解析 Bot Worker 列表失败")
+    }
+
+    /// 增量拉取指定常驻 Bot 下属全部托管 Worker 的完整详情快照（含实时对话流与挂起审批）。
+    ///
+    /// 参数:
+    /// - `bot_id`: 目标 Bot 标识
+    /// - `since_version`: 上次已同步的版本号；若服务端版本未变，仅返回 `(version, None)` 实现零拷贝跳过
+    ///
+    /// 返回:
+    /// - `(最新版本号, 发生变更时返回 Some(Vec<WorkerDetailSnapshot>))`
+    pub async fn list_bot_worker_snapshots(
+        &self,
+        bot_id: &str,
+        since_version: Option<u64>,
+    ) -> Result<(u64, Option<Vec<WorkerDetailSnapshot>>)> {
+        let mut url = format!(
+            "{}/api/v1/bots/{}/workers/snapshots",
+            self.gateway_base,
+            urlencoding::encode(bot_id)
+        );
+        if let Some(ver) = since_version {
+            url.push_str(&format!("?since_version={ver}"));
+        }
+        let resp: BotWorkerSnapshotsResponse = self
+            .http
+            .get(url)
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .context("查询 Bot Worker 详情快照失败")?
+            .error_for_status()
+            .context("查询 Bot Worker 详情快照返回错误")?
+            .json()
+            .await
+            .context("解析 Bot Worker 详情快照失败")?;
+        if resp.unchanged {
+            return Ok((resp.version, None));
+        }
+        let snapshots = resp
+            .workers
+            .into_iter()
+            .map(convert_worker_detail_from_dto)
+            .collect();
+        Ok((resp.version, Some(snapshots)))
+    }
+
+    /// 对指定常驻 Bot 下属 Worker 执行停止、关闭或 Worktree 合并动作。
+    ///
+    /// 参数:
+    /// - `bot_id`: 目标 Bot 标识
+    /// - `worker_id`: 目标 Worker ID（`w-*` 或 `wa-*`）
+    /// - `action`: 控制动作（`"cancel"` / `"close"` / `"merge"`）
+    /// - `squash`: 合并时是否压缩为单提交
+    /// - `keep`: 合并后是否保留 Worktree 分支
+    ///
+    /// 返回:
+    /// - `(是否成功, 人类可读反馈文案)`
+    pub async fn bot_worker_action(
+        &self,
+        bot_id: &str,
+        worker_id: &str,
+        action: &str,
+        squash: bool,
+        keep: bool,
+    ) -> Result<(bool, String)> {
+        let resp: WorkerActionResponse = self
+            .http
+            .post(format!(
+                "{}/api/v1/bots/{}/workers/{}/action",
+                self.gateway_base,
+                urlencoding::encode(bot_id),
+                urlencoding::encode(worker_id)
+            ))
+            .bearer_auth(&self.token)
+            .json(&serde_json::json!({
+                "action": action,
+                "squash": squash,
+                "keep": keep,
+            }))
+            .send()
+            .await
+            .context("执行 Bot Worker 控制动作失败")?
+            .error_for_status()
+            .context("执行 Bot Worker 控制动作返回错误")?
+            .json()
+            .await
+            .context("解析 Bot Worker 控制动作响应失败")?;
+        Ok((resp.ok, resp.message))
+    }
+
+    /// 放行或拒绝指定常驻 Bot 下属 Worker 挂起的权限审批请求。
+    pub async fn answer_bot_worker_permission(
+        &self,
+        bot_id: &str,
+        worker_id: &str,
+        allow: bool,
+        option_id: Option<String>,
+    ) -> Result<()> {
+        self.http
+            .post(format!(
+                "{}/api/v1/bots/{}/workers/{}/permission",
+                self.gateway_base,
+                urlencoding::encode(bot_id),
+                urlencoding::encode(worker_id)
+            ))
+            .bearer_auth(&self.token)
+            .json(&serde_json::json!({
+                "allow": allow,
+                "option_id": option_id,
+            }))
+            .send()
+            .await
+            .context("提交 Bot Worker 权限审批答复失败")?
+            .error_for_status()
+            .context("提交 Bot Worker 权限审批答复返回错误")?;
+        Ok(())
     }
 
     /// 将指定在线会话纳管为某 Bot 的 Worker。

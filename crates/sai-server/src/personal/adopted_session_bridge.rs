@@ -163,6 +163,7 @@ pub(super) struct HubSessionBridgeAdapter {
     pub(super) protocol_injected_keys: Arc<Mutex<HashSet<(String, String)>>>,
     pub(super) next_adopted_seq: Arc<AtomicU64>,
     pub(super) events_tx: broadcast::Sender<WorkerRuntimeEvent>,
+    pub(super) snapshot_version: Arc<AtomicU64>,
 }
 
 impl SessionRegistryBridge for HubSessionBridgeAdapter {
@@ -347,12 +348,14 @@ impl SessionRegistryBridge for HubSessionBridgeAdapter {
         }
         guard.insert(worker_id.clone(), entry);
         drop(guard);
+        self.snapshot_version.fetch_add(1, Ordering::AcqRel);
 
         // 3. 订阅该活跃会话的事件广播，将后续回合完成与待权限审批异步回调给父 Bot
         if let Some(mut rx) = self.hub.subscribe_session_events(&target_sid) {
             let adopted_ref = Arc::clone(&self.adopted);
             let hub_ref = Arc::clone(&self.hub);
             let ev_tx = self.events_tx.clone();
+            let ver_ref = Arc::clone(&self.snapshot_version);
             let wid_c = worker_id.clone();
             let sid_c = target_sid.clone();
             let parent_c = parent.clone();
@@ -367,6 +370,7 @@ impl SessionRegistryBridge for HubSessionBridgeAdapter {
                     if !still_adopted {
                         break;
                     }
+                    ver_ref.fetch_add(1, Ordering::AcqRel);
                     match ev {
                         ServerSessionEvent::UserMessage { text, image_labels } => {
                             if let Ok(mut g) = adopted_ref.lock()
@@ -554,5 +558,55 @@ impl SessionRegistryBridge for HubSessionBridgeAdapter {
 
     fn forward_detached_event(&self, session_id: &str, event: &AcpEvent) {
         self.hub.ingest_detached_worker_event(session_id, event);
+    }
+}
+
+/// 合并已纳管普通/ACP 会话与 `WorkerRuntime` 派生 Worker 的并发 `Wait` 响应。
+pub(super) fn merge_wait_responses(
+    a: WorkerRpcResponse,
+    r: WorkerRpcResponse,
+) -> WorkerRpcResponse {
+    match (a, r) {
+        (
+            WorkerRpcResponse::Ok {
+                message: m1,
+                worker: w1,
+                mut workers,
+                reply: r1,
+                ..
+            },
+            WorkerRpcResponse::Ok {
+                message: m2,
+                worker: w2,
+                workers: more,
+                reply: r2,
+                ..
+            },
+        ) => {
+            if workers.is_empty()
+                && let Some(single) = w1
+            {
+                workers.push(*single);
+            }
+            if more.is_empty() {
+                if let Some(single) = w2 {
+                    workers.push(*single);
+                }
+            } else {
+                workers.extend(more);
+            }
+            let single = (workers.len() == 1).then(|| Box::new(workers[0].clone()));
+            WorkerRpcResponse::Ok {
+                message: format!("{m1}；{m2}"),
+                worker: single,
+                workers,
+                reply: r1.or(r2),
+                capabilities: None,
+            }
+        }
+        (WorkerRpcResponse::Err { message }, _) | (_, WorkerRpcResponse::Err { message }) => {
+            WorkerRpcResponse::Err { message }
+        }
+        (other, _) => other,
     }
 }

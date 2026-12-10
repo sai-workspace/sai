@@ -257,93 +257,104 @@ impl ManagedWorker {
 
     /// 生成面向 GUI HUD 与详情浮卡的完整只读投影快照。
     pub(super) fn to_detail_snapshot(&self) -> WorkerDetailSnapshot {
-        let mut recent_lines = Vec::new();
-        let total = self.transcript.entries.len();
-        let start = total.saturating_sub(40);
-        for entry in &self.transcript.entries[start..] {
-            match &entry.kind {
-                EntryKind::User { .. } => {
+        WorkerDetailSnapshot {
+            summary: self.to_summary(true),
+            busy: self.is_in_flight(),
+            pending_permission: self.pending_permission.clone(),
+            recent_lines: build_worker_recent_lines(&self.transcript),
+            transcript: Arc::new(self.transcript.clone()),
+        }
+    }
+}
+
+/// 从结构化 [`Transcript`] 提取末尾最多 40 条紧凑动态行，供 Worker 详情浮卡展示。
+///
+/// 参数:
+/// - `transcript`: 目标 Worker 或已纳管会话的对话流
+///
+/// 返回:
+/// - 按时间正序排列的 [`WorkerTranscriptLine`] 列表
+pub fn build_worker_recent_lines(transcript: &Transcript) -> Vec<WorkerTranscriptLine> {
+    let mut recent_lines = Vec::new();
+    let total = transcript.entries.len();
+    let start = total.saturating_sub(40);
+    for entry in &transcript.entries[start..] {
+        match &entry.kind {
+            EntryKind::User { .. } => {
+                recent_lines.push(WorkerTranscriptLine {
+                    kind: "user".into(),
+                    title: "任务指令".into(),
+                    text: truncate_preview(&entry.text, 600),
+                    status: None,
+                });
+            }
+            EntryKind::Assistant { .. } => {
+                if !entry.text.trim().is_empty() {
                     recent_lines.push(WorkerTranscriptLine {
-                        kind: "user".into(),
-                        title: "任务指令".into(),
-                        text: truncate_preview(&entry.text, 600),
+                        kind: "assistant".into(),
+                        title: "回复".into(),
+                        text: truncate_preview(&entry.text, 1600),
                         status: None,
                     });
                 }
-                EntryKind::Assistant { .. } => {
-                    if !entry.text.trim().is_empty() {
-                        recent_lines.push(WorkerTranscriptLine {
-                            kind: "assistant".into(),
-                            title: "回复".into(),
-                            text: truncate_preview(&entry.text, 1600),
-                            status: None,
-                        });
-                    }
-                }
-                EntryKind::Thought { .. } => {
-                    if !entry.text.trim().is_empty() {
-                        recent_lines.push(WorkerTranscriptLine {
-                            kind: "thought".into(),
-                            title: "思考".into(),
-                            text: truncate_preview(&entry.text, 240),
-                            status: None,
-                        });
-                    }
-                }
-                EntryKind::Tool {
-                    name,
-                    title,
-                    status,
-                    output,
-                    ..
-                } => {
-                    let heading = if title.trim().is_empty() {
-                        name.clone()
-                    } else {
-                        title.clone()
-                    };
+            }
+            EntryKind::Thought { .. } => {
+                if !entry.text.trim().is_empty() {
                     recent_lines.push(WorkerTranscriptLine {
-                        kind: "tool".into(),
-                        title: heading,
-                        text: truncate_preview(output, 320),
-                        status: Some(status.clone()),
-                    });
-                }
-                EntryKind::Plan { items, .. } => {
-                    let done = items.iter().filter(|i| i.status == "completed").count();
-                    recent_lines.push(WorkerTranscriptLine {
-                        kind: "notice".into(),
-                        title: "执行计划".into(),
-                        text: format!("已完成 {done}/{} 项", items.len()),
-                        status: None,
-                    });
-                }
-                EntryKind::Notice { is_error } => {
-                    recent_lines.push(WorkerTranscriptLine {
-                        kind: if *is_error { "error" } else { "notice" }.into(),
-                        title: if *is_error { "错误" } else { "状态" }.into(),
-                        text: truncate_preview(&entry.text, 400),
-                        status: None,
-                    });
-                }
-                EntryKind::GoalTurn { round, .. } => {
-                    recent_lines.push(WorkerTranscriptLine {
-                        kind: "notice".into(),
-                        title: format!("目标 · 第 {round} 轮"),
+                        kind: "thought".into(),
+                        title: "思考".into(),
                         text: truncate_preview(&entry.text, 240),
                         status: None,
                     });
                 }
             }
-        }
-        WorkerDetailSnapshot {
-            summary: self.to_summary(true),
-            busy: self.is_in_flight(),
-            pending_permission: self.pending_permission.clone(),
-            recent_lines,
-            transcript: Arc::new(self.transcript.clone()),
+            EntryKind::Tool {
+                name,
+                title,
+                status,
+                output,
+                ..
+            } => {
+                let heading = if title.trim().is_empty() {
+                    name.clone()
+                } else {
+                    title.clone()
+                };
+                recent_lines.push(WorkerTranscriptLine {
+                    kind: "tool".into(),
+                    title: heading,
+                    text: truncate_preview(output, 320),
+                    status: Some(status.clone()),
+                });
+            }
+            EntryKind::Plan { items, .. } => {
+                let done = items.iter().filter(|i| i.status == "completed").count();
+                recent_lines.push(WorkerTranscriptLine {
+                    kind: "notice".into(),
+                    title: "执行计划".into(),
+                    text: format!("已完成 {done}/{} 项", items.len()),
+                    status: None,
+                });
+            }
+            EntryKind::Notice { is_error } => {
+                recent_lines.push(WorkerTranscriptLine {
+                    kind: if *is_error { "error" } else { "notice" }.into(),
+                    title: if *is_error { "错误" } else { "状态" }.into(),
+                    text: truncate_preview(&entry.text, 400),
+                    status: None,
+                });
+            }
+            EntryKind::GoalTurn { round, .. } => {
+                recent_lines.push(WorkerTranscriptLine {
+                    kind: "notice".into(),
+                    title: format!("目标 · 第 {round} 轮"),
+                    text: truncate_preview(&entry.text, 240),
+                    status: None,
+                });
+            }
         }
     }
+    recent_lines
 }
 
 /// 按字符上限安全截断展示文本，避免单条超长输出阻塞 GUI 排版。

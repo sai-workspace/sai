@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use tokio::sync::mpsc;
 
-use sai_core::acp::{AcpEvent, ConfigOption, SessionUpdate};
+use sai_core::acp::{AcpEvent, ConfigOption, PermissionRequest, SessionUpdate};
+use sai_core::transcript::{EntryKind, Transcript};
 use sai_core::worker::LiveSessionBrief;
 use sai_core::worker::runtime::DetachedWorkerTransfer;
 
@@ -35,6 +36,16 @@ pub struct LiveSessionDetail {
     pub latest_reply: Option<String>,
     pub latest_user_prompt: Option<String>,
     pub pending_permission_id: Option<String>,
+    pub tool_calls_count: usize,
+}
+
+/// 在线会话完整只读快照（用于将已纳管 `wa-*` 会话的真实对话流同步至 GUI 子视图）。
+#[derive(Debug, Clone)]
+pub struct LiveSessionTranscriptSnapshot {
+    pub detail: LiveSessionDetail,
+    pub running: bool,
+    pub pending_permission: Option<PermissionRequest>,
+    pub transcript: Transcript,
 }
 
 impl SessionHub {
@@ -315,12 +326,55 @@ impl SessionHub {
             .pending_permissions
             .last()
             .map(|(req_id, _)| req_id.clone());
+        let tool_calls_count = sess
+            .transcript
+            .entries
+            .iter()
+            .filter(|e| matches!(e.kind, EntryKind::Tool { .. }))
+            .count();
         Some(LiveSessionDetail {
             activity: sess.activity_label().to_owned(),
             model: sess.current_model.clone(),
             latest_reply: sess.latest_reply_text(),
             latest_user_prompt: sess.latest_user_prompt_text(),
             pending_permission_id,
+            tool_calls_count,
+        })
+    }
+
+    /// 导出指定在线会话的完整只读对话流与挂起审批快照（供 `UnifiedWorkerBridge` 投影已纳管 `wa-*` Worker）。
+    pub fn snapshot_live_session_transcript(
+        &self,
+        session_id: &str,
+    ) -> Option<LiveSessionTranscriptSnapshot> {
+        let guard = self.inner.lock().expect("SessionHub 锁中毒");
+        let sess = guard.sessions.get(session_id)?;
+        let pending_permission = sess
+            .pending_permissions
+            .last()
+            .map(|(_, req)| req.clone());
+        let pending_permission_id = sess
+            .pending_permissions
+            .last()
+            .map(|(req_id, _)| req_id.clone());
+        let tool_calls_count = sess
+            .transcript
+            .entries
+            .iter()
+            .filter(|e| matches!(e.kind, EntryKind::Tool { .. }))
+            .count();
+        Some(LiveSessionTranscriptSnapshot {
+            detail: LiveSessionDetail {
+                activity: sess.activity_label().to_owned(),
+                model: sess.current_model.clone(),
+                latest_reply: sess.latest_reply_text(),
+                latest_user_prompt: sess.latest_user_prompt_text(),
+                pending_permission_id,
+                tool_calls_count,
+            },
+            running: sess.running,
+            pending_permission,
+            transcript: sess.transcript.clone(),
         })
     }
 

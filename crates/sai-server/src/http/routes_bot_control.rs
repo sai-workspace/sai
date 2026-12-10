@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
@@ -14,6 +14,8 @@ use sai_core::worker::bridge::WorkerHostBridge;
 use sai_core::worker::{WorkerPermissionPolicy, WorkerRpcRequest, WorkerRpcResponse};
 
 use crate::hub::bot_hooks::bot_session_key;
+use crate::hub::bridge::{convert_permission, project_transcript_timeline, stable_request_id};
+use crate::protocol::dto::{BotWorkerSnapshotsResponse, WorkerDetailDto};
 
 use super::{ServerAppState, authenticate_business_request, json_error};
 
@@ -34,6 +36,21 @@ pub struct AttachWorkerRequest {
 pub struct DetachWorkerRequest {
     #[serde(default)]
     pub target: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WorkerSnapshotsQuery {
+    #[serde(default)]
+    pub since_version: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WorkerActionRequest {
+    pub action: String,
+    #[serde(default)]
+    pub squash: bool,
+    #[serde(default)]
+    pub keep: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -132,6 +149,96 @@ pub async fn list_bot_workers(
         "live_sessions": live_sessions,
     }))
     .into_response()
+}
+
+/// 查询指定 Bot 下属全部托管 Worker 的完整详情快照（含实时对话流与挂起审批，支持 `?since_version=` 增量跳过）。
+pub async fn list_bot_worker_snapshots(
+    State(state): State<Arc<ServerAppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(query): Query<WorkerSnapshotsQuery>,
+) -> Response {
+    if let Err(resp) = authenticate_business_request(&state, &headers) {
+        return resp;
+    }
+    let parent = bot_session_key(&id);
+    let bridge = state.bot_supervisor.worker_bridge();
+    let version = bridge.snapshot_version();
+    if query.since_version == Some(version) {
+        return Json(BotWorkerSnapshotsResponse {
+            bot_id: id,
+            session_id: parent,
+            version,
+            unchanged: true,
+            workers: Vec::new(),
+        })
+        .into_response();
+    }
+    let workers: Vec<WorkerDetailDto> = bridge
+        .detail_snapshots(Some(&parent))
+        .into_iter()
+        .map(|s| {
+            let timeline = project_transcript_timeline(&s.transcript.entries);
+            let pending_permission = s.pending_permission.as_ref().map(|req| {
+                let req_id = stable_request_id(&req.rpc_id, "perm");
+                convert_permission(req_id, req)
+            });
+            WorkerDetailDto {
+                summary: s.summary,
+                busy: s.busy,
+                pending_permission,
+                timeline,
+            }
+        })
+        .collect();
+    Json(BotWorkerSnapshotsResponse {
+        bot_id: id,
+        session_id: parent,
+        version,
+        unchanged: false,
+        workers,
+    })
+    .into_response()
+}
+
+/// 对指定 Bot 下属 Worker 执行停止、关闭或 Worktree 合并操作（`POST /api/v1/bots/{id}/workers/{worker_id}/action`）。
+pub async fn bot_worker_action(
+    State(state): State<Arc<ServerAppState>>,
+    headers: HeaderMap,
+    Path((_id, worker_id)): Path<(String, String)>,
+    Json(req): Json<WorkerActionRequest>,
+) -> Response {
+    if let Err(resp) = authenticate_business_request(&state, &headers) {
+        return resp;
+    }
+    let rpc = match req.action.trim().to_ascii_lowercase().as_str() {
+        "cancel" | "stop" => WorkerRpcRequest::Cancel {
+            target: worker_id.clone(),
+        },
+        "close" => WorkerRpcRequest::Close {
+            target: Some(worker_id.clone()),
+            all: false,
+        },
+        "merge" => WorkerRpcRequest::Merge {
+            target: worker_id.clone(),
+            squash: req.squash,
+            keep: req.keep,
+        },
+        other => {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                &format!("不支持的 Worker 动作: {other}"),
+            );
+        }
+    };
+    match state.bot_supervisor.worker_bridge().dispatch(rpc).await {
+        WorkerRpcResponse::Ok { message, .. } | WorkerRpcResponse::Sessions { message, .. } => {
+            Json(json!({ "ok": true, "worker_id": worker_id, "message": message })).into_response()
+        }
+        WorkerRpcResponse::Err { message } => {
+            Json(json!({ "ok": false, "worker_id": worker_id, "message": message })).into_response()
+        }
+    }
 }
 
 /// 将指定活跃会话纳管为该 Bot 的 Worker（`POST /api/v1/bots/{id}/workers/attach`）。

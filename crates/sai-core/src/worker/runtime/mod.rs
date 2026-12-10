@@ -25,7 +25,7 @@ use crate::worker::{
 };
 
 pub use session_convert::{DetachedWorkerTransfer, SessionRegistryBridge};
-pub use state::{WorkerDetailSnapshot, WorkerTranscriptLine};
+pub use state::{WorkerDetailSnapshot, WorkerTranscriptLine, build_worker_recent_lines};
 
 /// 供 `WorkerRuntime` 启动底层后端的可插拔工厂（生产默认同时支持内置内核与外部 ACP）。
 pub type WorkerBackendFactory = Arc<

@@ -184,3 +184,73 @@ fn resumed_session_reconciles_parallel_subagents_and_stops_stale_entries() {
         "Stopped · 审计员 B"
     );
 }
+
+/// 验证 `worker` 非 spawn 管理调用不污染子代理列表，`wait=true` 完工直入 `Completed`，`close` 收敛 `Stopped`。
+#[test]
+fn worker_management_calls_are_ignored_and_spawn_lifecycle_reconciles() {
+    let mut tracker = Tracker::default();
+    let sessions_args = json!({"action": "sessions"});
+    let status_args = json!({"action": "status", "target": "wa-1"});
+    let send_args = json!({"action": "send", "target": "wa-1", "prompt": "继续"});
+    let attach_args = json!({"action": "attach", "session_id": "agy-1"});
+
+    for (eid, title, args) in [
+        (1, "worker sessions", &sessions_args),
+        (2, "worker status wa-1", &status_args),
+        (3, "worker send wa-1", &send_args),
+        (4, "worker attach", &attach_args),
+    ] {
+        tracker.update(ToolSnapshot {
+            entry_id: eid,
+            name: "worker",
+            title,
+            status: "completed",
+            raw_input: Some(args),
+            output: "ok",
+        });
+    }
+    assert!(
+        tracker.agents.is_empty(),
+        "非 spawn 的 worker 控制调用不应生成子代理条目"
+    );
+
+    // 1. 同步 wait=true 派生完成后直接标记 Completed 并提取 worker_id
+    let sync_spawn = json!({"action": "spawn", "name": "quick-check", "wait": true});
+    tracker.update(ToolSnapshot {
+        entry_id: 10,
+        name: "worker",
+        title: "worker spawn quick-check",
+        status: "completed",
+        raw_input: Some(&sync_spawn),
+        output: "已启动 Worker `quick-check` (w-1) [builtin]",
+    });
+    assert_eq!(tracker.agents.len(), 1);
+    assert_eq!(tracker.agents[0].id.as_deref(), Some("w-1"));
+    assert_eq!(tracker.agents[0].phase, Phase::Completed);
+
+    // 2. 异步派生在 close 后收敛为 Stopped
+    let async_spawn = json!({"action": "spawn", "name": "context-finder", "acp": "agy"});
+    tracker.update(ToolSnapshot {
+        entry_id: 11,
+        name: "worker",
+        title: "worker spawn context-finder",
+        status: "completed",
+        raw_input: Some(&async_spawn),
+        output: "已启动 Worker `context-finder` (w-2) [agy]",
+    });
+    assert_eq!(tracker.agents.len(), 2);
+    assert_eq!(tracker.agents[1].id.as_deref(), Some("w-2"));
+    assert_eq!(tracker.agents[1].phase, Phase::Launched);
+
+    let close_args = json!({"action": "close", "target": "w-2"});
+    tracker.update(ToolSnapshot {
+        entry_id: 12,
+        name: "worker",
+        title: "worker close w-2",
+        status: "completed",
+        raw_input: Some(&close_args),
+        output: "已关闭 Worker w-2",
+    });
+    assert_eq!(tracker.agents.len(), 2);
+    assert_eq!(tracker.agents[1].phase, Phase::Stopped);
+}

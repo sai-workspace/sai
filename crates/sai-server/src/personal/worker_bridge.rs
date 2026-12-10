@@ -6,14 +6,16 @@
 //! 4. 支持 `detach` 将已纳管会话恢复自由或将派生 Worker 零拷贝移交 `SessionHub` 为独立可交互会话。
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use sai_core::kernel::BuiltinLaunchConfig;
+use sai_core::transcript::Transcript;
 use sai_core::worker::bridge::{WorkerBridgeFuture, WorkerHostBridge};
 use sai_core::worker::runtime::{
     WorkerDetailSnapshot, WorkerRuntimeConfig, WorkerRuntimeEvent, WorkerRuntimeHandle,
+    build_worker_recent_lines,
 };
 use sai_core::worker::{
     LiveSessionBrief, WorkerRpcRequest, WorkerRpcResponse, WorkerSummary,
@@ -23,7 +25,7 @@ use tokio::sync::broadcast;
 use crate::hub::SessionHub;
 use crate::protocol::stream::ClientSessionCommand;
 
-use super::adopted_session_bridge::{AdoptedSession, HubSessionBridgeAdapter};
+use super::adopted_session_bridge::{AdoptedSession, HubSessionBridgeAdapter, merge_wait_responses};
 
 /// 统一 `WorkerRuntime + SessionHub` 协调桥接器（作为 `WorkerHostBridge` 注入每个常驻 `BotActor`）。
 #[derive(Clone)]
@@ -34,6 +36,8 @@ pub struct UnifiedWorkerBridge {
     /// 记录已完成一次性 `<worker-protocol>` 注入的 `(session_id, bot_id)` 集合，防止重复注入
     protocol_injected_keys: Arc<Mutex<HashSet<(String, String)>>>,
     events_tx: broadcast::Sender<WorkerRuntimeEvent>,
+    /// 单调递增快照版本号（供 GUI 增量轮询实现无变化零序列化）
+    snapshot_version: Arc<AtomicU64>,
 }
 
 impl UnifiedWorkerBridge {
@@ -49,6 +53,7 @@ impl UnifiedWorkerBridge {
         let adopted = Arc::new(Mutex::new(HashMap::new()));
         let protocol_injected_keys = Arc::new(Mutex::new(HashSet::new()));
         let next_adopted_seq = Arc::new(AtomicU64::new(1));
+        let snapshot_version = Arc::new(AtomicU64::new(1));
         let (events_tx, _) = broadcast::channel::<WorkerRuntimeEvent>(256);
 
         let session_bridge = Arc::new(HubSessionBridgeAdapter {
@@ -57,12 +62,15 @@ impl UnifiedWorkerBridge {
             protocol_injected_keys: Arc::clone(&protocol_injected_keys),
             next_adopted_seq: Arc::clone(&next_adopted_seq),
             events_tx: events_tx.clone(),
+            snapshot_version: Arc::clone(&snapshot_version),
         });
 
         let ev_tx_cb = events_tx.clone();
+        let ver_cb = Arc::clone(&snapshot_version);
         let runtime = WorkerRuntimeHandle::spawn(WorkerRuntimeConfig {
             launch,
             on_event: Some(Arc::new(move |ev| {
+                ver_cb.fetch_add(1, Ordering::AcqRel);
                 let _ = ev_tx_cb.send(ev);
             })),
             session_bridge: Some(session_bridge),
@@ -75,7 +83,18 @@ impl UnifiedWorkerBridge {
             adopted,
             protocol_injected_keys,
             events_tx,
+            snapshot_version,
         }
+    }
+
+    /// 返回当前 Worker 快照单调版本号（用于客户端 `?since_version=` 增量同步）。
+    pub fn snapshot_version(&self) -> u64 {
+        self.snapshot_version.load(Ordering::Acquire)
+    }
+
+    /// 递增快照版本号以通知前端拉取最新 Worker 状态与对话流。
+    pub(super) fn bump_snapshot_version(&self) {
+        self.snapshot_version.fetch_add(1, Ordering::AcqRel);
     }
 
     /// 订阅所有托管 Worker（含已纳管活跃会话）的实时状态、审批与完工事件流。
@@ -117,7 +136,51 @@ impl UnifiedWorkerBridge {
 
     /// 返回当前全部托管 Worker 的详细快照（供控制面 API 与 Winc / TUI 展示）。
     pub fn snapshots(&self) -> Vec<WorkerDetailSnapshot> {
-        self.runtime.snapshots()
+        self.detail_snapshots(None)
+    }
+
+    /// 导出按父会话过滤的完整托管 Worker 详情快照（合并 `WorkerRuntime` 派生 Worker 与已纳管活跃会话的实时 `Transcript`）。
+    ///
+    /// 参数:
+    /// - `parent_filter`: 可选父会话键过滤（如 `Some("bot_sai-bot-01")`）
+    ///
+    /// 返回:
+    /// - 包含完整对话流与挂起审批的 [`WorkerDetailSnapshot`] 列表
+    pub fn detail_snapshots(&self, parent_filter: Option<&str>) -> Vec<WorkerDetailSnapshot> {
+        let mut out: Vec<WorkerDetailSnapshot> = self
+            .runtime
+            .snapshots()
+            .into_iter()
+            .filter(|s| {
+                parent_filter.is_none_or(|p| s.summary.parent_session_id.eq_ignore_ascii_case(p))
+            })
+            .collect();
+
+        let adopted_items: Vec<AdoptedSession> = {
+            let guard = self.adopted.lock().expect("adopted 锁中毒");
+            guard
+                .values()
+                .filter(|a| parent_filter.is_none_or(|p| a.parent_session_id.eq_ignore_ascii_case(p)))
+                .cloned()
+                .collect()
+        };
+        for a in adopted_items {
+            let summary = self.adopted_to_summary(&a);
+            let (busy, pending_permission, transcript) =
+                match self.hub.snapshot_live_session_transcript(&a.session_id) {
+                    Some(snap) => (snap.running, snap.pending_permission, snap.transcript),
+                    None => (false, None, Transcript::new()),
+                };
+            let recent_lines = build_worker_recent_lines(&transcript);
+            out.push(WorkerDetailSnapshot {
+                summary,
+                busy,
+                pending_permission,
+                recent_lines,
+                transcript: Arc::new(transcript),
+            });
+        }
+        out
     }
 
     /// 列出所有在线活跃普通会话（自动标注哪些已被纳管为 Worker 及对应 Worker ID）。
@@ -194,6 +257,9 @@ impl UnifiedWorkerBridge {
         if let Ok(mut keys) = self.protocol_injected_keys.lock() {
             keys.retain(|(sid, _)| !session_ids.iter().any(|s| s == sid));
         }
+        if !released.is_empty() {
+            self.bump_snapshot_version();
+        }
         for a in released {
             let recent_user_messages: Vec<String> = a.recent_human_messages.into_iter().collect();
             let _ = self.events_tx.send(WorkerRuntimeEvent::TurnFinished {
@@ -218,6 +284,7 @@ impl UnifiedWorkerBridge {
             && let Some(a) = guard.get_mut(&wid)
         {
             a.last_reply = Some(format!("[{kind}] {message}"));
+            self.bump_snapshot_version();
         }
     }
 
@@ -264,7 +331,7 @@ impl UnifiedWorkerBridge {
 
     fn adopted_to_summary(&self, a: &AdoptedSession) -> WorkerSummary {
         let detail = self.hub.inspect_live_session_detail(&a.session_id);
-        let (status, model, live_reply) = match detail {
+        let (status, model, live_reply, tool_calls_count) = match detail {
             Some(d) => {
                 let mapped = match d.activity.as_str() {
                     "waiting_decision" => "waiting_permission",
@@ -272,9 +339,14 @@ impl UnifiedWorkerBridge {
                     "error" => "error",
                     _ => "idle",
                 };
-                (mapped.to_owned(), d.model.unwrap_or_default(), d.latest_reply)
+                (
+                    mapped.to_owned(),
+                    d.model.unwrap_or_default(),
+                    d.latest_reply,
+                    d.tool_calls_count,
+                )
             }
-            None => ("disconnected".to_owned(), String::new(), None),
+            None => ("disconnected".to_owned(), String::new(), None, 0),
         };
         WorkerSummary {
             worker_id: a.worker_id.clone(),
@@ -297,7 +369,7 @@ impl UnifiedWorkerBridge {
             worktree_path: None,
             timeout_secs: None,
             duration_ms: None,
-            tool_calls_count: 0,
+            tool_calls_count,
             changed_files: Vec::new(),
             diff_stat: None,
             exit_reason: None,
@@ -542,6 +614,7 @@ impl WorkerHostBridge for UnifiedWorkerBridge {
                     {
                         let removed = self.adopted.lock().expect("adopted 锁中毒").remove(&wid);
                         if let Some(a) = removed {
+                            self.bump_snapshot_version();
                             return WorkerRpcResponse::Ok {
                                 message: format!(
                                     "已解除纳管并保留原会话：Worker `{}` ({wid}) 已恢复为独立会话 `{}`",
@@ -556,6 +629,7 @@ impl WorkerHostBridge for UnifiedWorkerBridge {
                     }
                     if *all {
                         self.adopted.lock().expect("adopted 锁中毒").clear();
+                        self.bump_snapshot_version();
                     }
                 }
                 WorkerRpcRequest::Status { target, .. } => {
@@ -609,6 +683,7 @@ impl WorkerHostBridge for UnifiedWorkerBridge {
                     if let Some(wid) = target_wid {
                         let removed = self.adopted.lock().expect("adopted 锁中毒").remove(&wid);
                         if let Some(a) = removed {
+                            self.bump_snapshot_version();
                             return WorkerRpcResponse::Ok {
                                 message: format!(
                                     "已解除纳管：Worker `{}` ({wid}) 已恢复为独立会话 `{}`",
@@ -626,52 +701,5 @@ impl WorkerHostBridge for UnifiedWorkerBridge {
             }
             self.runtime.dispatch_rpc(request).await
         })
-    }
-}
-
-/// 合并已纳管普通/ACP 会话与 `WorkerRuntime` 派生 Worker 的并发 `Wait` 响应。
-fn merge_wait_responses(a: WorkerRpcResponse, r: WorkerRpcResponse) -> WorkerRpcResponse {
-    match (a, r) {
-        (
-            WorkerRpcResponse::Ok {
-                message: m1,
-                worker: w1,
-                mut workers,
-                reply: r1,
-                ..
-            },
-            WorkerRpcResponse::Ok {
-                message: m2,
-                worker: w2,
-                workers: more,
-                reply: r2,
-                ..
-            },
-        ) => {
-            if workers.is_empty()
-                && let Some(single) = w1
-            {
-                workers.push(*single);
-            }
-            if more.is_empty() {
-                if let Some(single) = w2 {
-                    workers.push(*single);
-                }
-            } else {
-                workers.extend(more);
-            }
-            let single = (workers.len() == 1).then(|| Box::new(workers[0].clone()));
-            WorkerRpcResponse::Ok {
-                message: format!("{m1}；{m2}"),
-                worker: single,
-                workers,
-                reply: r1.or(r2),
-                capabilities: None,
-            }
-        }
-        (WorkerRpcResponse::Err { message }, _) | (_, WorkerRpcResponse::Err { message }) => {
-            WorkerRpcResponse::Err { message }
-        }
-        (other, _) => other,
     }
 }

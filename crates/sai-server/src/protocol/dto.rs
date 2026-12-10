@@ -378,3 +378,29 @@ pub struct TunnelStartRequest {
     #[serde(default)]
     pub public_url: Option<String>,
 }
+
+/// 面向 GUI/TUI 客户端同步的单个常驻 Bot 托管 Worker 完整详情 DTO（含实时时间线与挂起审批）。
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkerDetailDto {
+    pub summary: sai_core::worker::WorkerSummary,
+    pub busy: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_permission: Option<crate::protocol::stream::PermissionRequestDto>,
+    #[serde(default)]
+    pub timeline: Vec<TimelineItemDto>,
+}
+
+/// 指定常驻 Bot 下属全部托管 Worker 详情快照响应（`GET /api/v1/bots/{id}/workers/snapshots`）。
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotWorkerSnapshotsResponse {
+    pub bot_id: String,
+    pub session_id: String,
+    /// 单调递增快照版本号（客户端通过 `?since_version=` 实现无变化零序列化返回）
+    pub version: u64,
+    /// 为 `true` 时表示自 `since_version` 以来无任何状态或对话变更，`workers` 为空数组
+    pub unchanged: bool,
+    #[serde(default)]
+    pub workers: Vec<WorkerDetailDto>,
+}
