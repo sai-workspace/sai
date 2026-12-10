@@ -192,6 +192,8 @@ pub struct BuiltinSession {
     pub title_cancel: Option<watch::Sender<bool>>,
     /// 在途 `/btw` 旁路追问的 `(btw_id, 取消发送端)`，与主回合完全解耦
     pub btw_cancel: Option<(u64, watch::Sender<bool>)>,
+    /// 可选挂载的 Personal Agent 运行时安全守卫（普通交互会话为 `None`，零行为影响）
+    pub bot_guard: Option<Arc<crate::kernel::personal::BotExecutionGuard>>,
 }
 
 impl BuiltinSession {
@@ -282,6 +284,7 @@ impl BuiltinSession {
             auto_title_attempted,
             title_cancel: None,
             btw_cancel: None,
+            bot_guard: None,
         }
     }
 

@@ -162,6 +162,7 @@ impl App {
         let gv = self.current_goal.as_ref()?;
         let status_label = match gv.goal.status {
             ThreadGoalStatus::Active => "运行中",
+            ThreadGoalStatus::Sleeping => "休眠待唤醒",
             ThreadGoalStatus::Paused => "已暂停",
             ThreadGoalStatus::Blocked => "已受阻",
             ThreadGoalStatus::UsageLimited => "额度受限",

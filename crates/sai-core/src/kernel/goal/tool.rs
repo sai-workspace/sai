@@ -18,6 +18,7 @@ use super::accounting::BudgetLimitedGoalDisposition;
 pub const GET_GOAL_TOOL_NAME: &str = "get_goal";
 pub const CREATE_GOAL_TOOL_NAME: &str = "create_goal";
 pub const UPDATE_GOAL_TOOL_NAME: &str = "update_goal";
+pub const SCHEDULE_WAKE_TOOL_NAME: &str = "schedule_wake";
 
 #[derive(Debug, Deserialize)]
 struct CreateGoalArgs {
@@ -333,6 +334,127 @@ impl KernelTool for UpdateGoalTool {
             };
             match runtime.update_goal_from_tool(status).await {
                 Ok(goal) => ok_goal_json(Some(goal), true),
+                Err(err) => ToolOutput::err_text(err),
+            }
+        })
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ScheduleWakeArgs {
+    #[serde(default)]
+    delay_seconds: Option<u64>,
+    #[serde(default)]
+    wake_at_iso: Option<String>,
+    reason: String,
+}
+
+/// `schedule_wake` 工具：允许长程目标在等待外部 CI、人工审批或定时窗口时主动进入 `Sleeping` 态并登记下次唤醒时刻。
+pub struct ScheduleWakeTool;
+
+impl KernelTool for ScheduleWakeTool {
+    fn name(&self) -> &'static str {
+        SCHEDULE_WAKE_TOOL_NAME
+    }
+
+    fn description(&self) -> &'static str {
+        "Put the current active thread goal into `sleeping` state and schedule when to wake up next \
+         (via `delay_seconds` or UTC RFC3339 `wake_at_iso`) while waiting on external progress, CI runs, or scheduled re-checks."
+    }
+
+    fn parameters(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "delay_seconds": {
+                    "type": "integer",
+                    "minimum": 30,
+                    "description": "Relative delay in seconds before waking up (minimum 30s). Provide either `delay_seconds` or `wake_at_iso`."
+                },
+                "wake_at_iso": {
+                    "type": "string",
+                    "description": "Explicit RFC3339 UTC timestamp for waking up, e.g. `2026-12-11T09:00:00Z`."
+                },
+                "reason": {
+                    "type": "string",
+                    "description": "Required concise explanation of what is being waited on or checked upon wake."
+                }
+            },
+            "required": ["reason"],
+            "additionalProperties": false
+        })
+    }
+
+    fn risk(&self) -> ToolRisk {
+        ToolRisk::Interactive
+    }
+
+    fn execution_mode(&self) -> ToolExecutionMode {
+        ToolExecutionMode::Sequential
+    }
+
+    fn search_meta(&self) -> ToolSearchMeta {
+        ToolSearchMeta {
+            namespace: "goal",
+            keywords: &[
+                "goal",
+                "sleep",
+                "wake",
+                "schedule",
+                "wait",
+                "休眠",
+                "唤醒",
+                "定时等待",
+            ],
+        }
+    }
+
+    fn title_for_args(&self, args: &Value) -> String {
+        if let Some(secs) = args["delay_seconds"].as_u64() {
+            format!("schedule_wake (+{secs}s)")
+        } else if let Some(iso) = args["wake_at_iso"].as_str() {
+            format!("schedule_wake ({iso})")
+        } else {
+            "schedule_wake".into()
+        }
+    }
+
+    fn execute<'a>(
+        &'a self,
+        _call_id: &'a str,
+        args: Value,
+        ctx: ToolContext,
+    ) -> BoxFuture<'a, ToolOutput> {
+        Box::pin(async move {
+            let Some(runtime) = ctx.goal_runtime else {
+                return ToolOutput::err_text("Goal runtime is not available for this session.");
+            };
+            let parsed: ScheduleWakeArgs = match serde_json::from_value(args) {
+                Ok(v) => v,
+                Err(err) => return ToolOutput::err_text(format!("invalid arguments: {err}")),
+            };
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            let wake_at_ms = if let Some(iso) = parsed.wake_at_iso.as_deref() {
+                match chrono::DateTime::parse_from_rfc3339(iso.trim()) {
+                    Ok(dt) => dt.timestamp_millis(),
+                    Err(err) => {
+                        return ToolOutput::err_text(format!(
+                            "invalid `wake_at_iso` RFC3339 timestamp: {err}"
+                        ));
+                    }
+                }
+            } else if let Some(delay) = parsed.delay_seconds {
+                if delay < 30 {
+                    return ToolOutput::err_text("`delay_seconds` must be at least 30 seconds");
+                }
+                now_ms.saturating_add((delay as i64).saturating_mul(1000))
+            } else {
+                return ToolOutput::err_text(
+                    "either `delay_seconds` or `wake_at_iso` must be provided",
+                );
+            };
+            match runtime.sleep_goal_from_tool(wake_at_ms, parsed.reason).await {
+                Ok(goal) => ok_goal_json(Some(goal), false),
                 Err(err) => ToolOutput::err_text(err),
             }
         })

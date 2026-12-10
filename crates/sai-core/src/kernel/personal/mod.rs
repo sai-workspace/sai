@@ -5,16 +5,23 @@
 //! - `secrets`: 独立 0600 密钥保险库（SecretsBroker）与输出实时脱敏
 //! - `inbox`: 全局 `Needs You` 异步审批/提问/只读建议收件箱
 //! - `automations`: `Up Next` 调度模型、唤醒补跑计算与两级唤醒闸门（`Jev` 预筛契约）
+//! - `guard` / `scheduler` / `runner` / `channel`: 工具级运行时守卫、后台调度与外部通道抽象
 
 pub mod automations;
 pub mod bot_import;
 pub mod bot_store;
+pub mod channel;
+pub mod guard;
 pub mod inbox;
 pub mod policy;
+pub mod runner;
+pub mod scheduler;
 pub mod secrets;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_runtime;
 
 pub use automations::{
     AutomationKind, AutomationSpec, BotScheduleInput, LookAroundConfig, MemoryUpkeepConfig,
@@ -24,6 +31,12 @@ pub use bot_import::{
     BotImportPlan, ImportSourceKind, execute_bot_import, is_sensitive_filename, plan_bot_import,
 };
 pub use bot_store::{BotConfig, BotMemoryBackup, BotProfile, BotStore, sanitize_bot_id};
+pub use channel::{
+    ChannelAdapter, ChannelApproveScope, ChannelDeliveryReceipt, ChannelFuture,
+    ChannelInboundAction, ChannelKind, execute_channel_action, format_needs_you_card,
+    parse_channel_inbox_command, short_inbox_id,
+};
+pub use guard::{BotExecutionGuard, BotPreflightOutcome};
 pub use inbox::{
     InboxOption, InboxResolution, InboxResolutionKind, InboxStore, NeedsYouItem, NeedsYouKind,
     NeedsYouStatus,
@@ -31,5 +44,10 @@ pub use inbox::{
 pub use policy::{
     BotPermissionMode, BotRunProfile, EgressPolicy, GrantScope, IrreversibleAction, PolicyAction,
     PolicyDecision, PolicyEngine, PolicyRule, ScopedGrant, ToolCheckRequest,
+};
+pub use runner::{PersonalRunnerHandle, PersonalRuntimeEvent, spawn_personal_scheduler_loop};
+pub use scheduler::{
+    BotRuntimeScheduler, WakeGateInput, deterministic_wake_precheck, evaluate_wake_gate,
+    is_sleeping_goal_due,
 };
 pub use secrets::{SecretsBroker, redact_secrets, redact_with_extra_values};

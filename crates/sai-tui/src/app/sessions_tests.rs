@@ -791,6 +791,8 @@ fn tui_goal_commands_file_materialization_modal_and_paused_resume_prompt() {
         time_used_seconds: 95,
         created_at: 1,
         updated_at: 2,
+        wake_at: None,
+        wake_reason: None,
     };
     app.handle_acp_event(AcpEvent::Update {
         session_id: "sess-goal".into(),

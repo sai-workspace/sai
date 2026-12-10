@@ -437,6 +437,7 @@ impl ToolRegistry {
         reg.register(Arc::new(crate::kernel::goal::tool::GetGoalTool));
         reg.register(Arc::new(crate::kernel::goal::tool::CreateGoalTool));
         reg.register(Arc::new(crate::kernel::goal::tool::UpdateGoalTool));
+        reg.register(Arc::new(crate::kernel::goal::tool::ScheduleWakeTool));
         reg.register(Arc::new(history::HistorySearchTool));
         reg.register(Arc::new(history::HistoryReadTool));
         // 3. 迁移自 Codex 的按需延迟扩展工具（默认 Deferred，不占初始前缀 Token）

@@ -294,6 +294,8 @@ fn goal_accounting_circuit_breakers_descendant_tokens_and_steering_templates() {
         time_used_seconds: 90,
         created_at: 1,
         updated_at: 2,
+        wake_at: None,
+        wake_reason: None,
     };
     for msg in [
         build_continuation_message(&goal, true),
@@ -563,6 +565,8 @@ fn v2_compaction_goal_aware_verbatim_anchors_a1_audit_incremental_and_snip() {
         time_used_seconds: 60,
         created_at: 1,
         updated_at: 2,
+        wake_at: None,
+        wake_reason: None,
     };
     let snip = build_emergency_snip_compaction(&snip_tree, Some(&goal), 100)
         .expect("Snip 应成功生成确定性检查点");

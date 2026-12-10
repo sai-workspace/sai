@@ -47,6 +47,8 @@ impl GoalRuntimeHandle {
                 time_used_seconds: 0,
                 created_at: now,
                 updated_at: now,
+                wake_at: None,
+                wake_reason: None,
             };
             let entry = guard.tree.append(SessionEntryKind::GoalSnapshot {
                 goal: Some(goal.clone()),
@@ -118,6 +120,10 @@ impl GoalRuntimeHandle {
                 requested
             };
             goal.status = final_status;
+            if final_status != ThreadGoalStatus::Sleeping {
+                goal.wake_at = None;
+                goal.wake_reason = None;
+            }
             goal.updated_at = chrono::Utc::now().timestamp();
             let entry = guard.tree.append(SessionEntryKind::GoalSnapshot {
                 goal: Some(goal.clone()),
@@ -130,6 +136,85 @@ impl GoalRuntimeHandle {
         self.accounting().clear_active_goal();
         self.emit_goal_updated(Some(goal.clone()));
         Ok(goal)
+    }
+
+    /// 执行来自模型的 `schedule_wake` 工具请求：将当前活跃目标置入 `Sleeping` 态并登记唤醒时刻与等待原因。
+    ///
+    /// 参数:
+    /// - `wake_at_ms`: 计划唤醒的 Unix 毫秒时间戳
+    /// - `reason`: 休眠等待原因说明
+    ///
+    /// 返回:
+    /// - 更新后的 [`ThreadGoal`] 快照
+    pub async fn sleep_goal_from_tool(
+        &self,
+        wake_at_ms: i64,
+        reason: String,
+    ) -> Result<ThreadGoal, String> {
+        let trimmed_reason = reason.trim().to_string();
+        if trimmed_reason.is_empty() {
+            return Err("wake reason must not be empty".into());
+        }
+        let _permit = self.goal_state_permit().await?;
+        if let Some(turn_id) = self.accounting().current_turn_id() {
+            let _ = self
+                .account_active_goal_progress(&turn_id, BudgetLimitedGoalDisposition::ClearActive)
+                .await;
+        } else {
+            let _ = self
+                .account_idle_goal_progress(BudgetLimitedGoalDisposition::ClearActive)
+                .await;
+        }
+
+        let goal = {
+            let mut guard = self.session_lock().await;
+            let Some(mut goal) = guard.tree.build_context().goal else {
+                return Err("no goal exists for this thread".into());
+            };
+            if goal.status.is_terminal() {
+                return Err("cannot sleep a terminal goal".into());
+            }
+            goal.status = ThreadGoalStatus::Sleeping;
+            goal.wake_at = Some(wake_at_ms);
+            goal.wake_reason = Some(trimmed_reason);
+            goal.updated_at = chrono::Utc::now().timestamp();
+            let entry = guard.tree.append(SessionEntryKind::GoalSnapshot {
+                goal: Some(goal.clone()),
+            });
+            persist_entry_best_effort(self.store(), guard.file_path.as_deref(), &entry);
+            guard.sync_goal_state(self.tools());
+            goal
+        };
+
+        self.accounting().set_continuation_deferred(true);
+        self.accounting().clear_active_goal();
+        self.emit_goal_updated(Some(goal.clone()));
+        Ok(goal)
+    }
+
+    /// 若当前目标处于 `Sleeping` 且已到达 `wake_at`，则自动唤醒回 `Active` 并触发续跑调度。
+    ///
+    /// 参数:
+    /// - `now_epoch_ms`: 当前 UTC 毫秒时间戳
+    ///
+    /// 返回:
+    /// - 发生唤醒时返回 `Ok(Some(ThreadGoal))`，未到期或非休眠态返回 `Ok(None)`
+    pub async fn wake_sleeping_goal_if_due(
+        &self,
+        now_epoch_ms: i64,
+    ) -> Result<Option<ThreadGoal>, String> {
+        let due = {
+            let guard = self.session_lock().await;
+            guard.tree.build_context().goal.is_some_and(|g| {
+                g.status == ThreadGoalStatus::Sleeping
+                    && g.wake_at.is_some_and(|ms| now_epoch_ms >= ms)
+            })
+        };
+        if !due {
+            return Ok(None);
+        }
+        self.apply_external_goal_op(GoalCommandOp::UpdateStatus(ThreadGoalStatus::Active))
+            .await
     }
 
     /// 执行来自用户或 TUI 的结构化 `/goal` 操作（创建 / 编辑 / 暂停 / 恢复 / 清空）。
@@ -173,6 +258,8 @@ impl GoalRuntimeHandle {
                         time_used_seconds: 0,
                         created_at: now,
                         updated_at: now,
+                        wake_at: None,
+                        wake_reason: None,
                     };
                     let snap = guard.tree.append(SessionEntryKind::GoalSnapshot {
                         goal: Some(goal.clone()),
@@ -319,6 +406,10 @@ impl GoalRuntimeHandle {
                         );
                     }
                     goal.status = target_status;
+                    if target_status != ThreadGoalStatus::Sleeping {
+                        goal.wake_at = None;
+                        goal.wake_reason = None;
+                    }
                     goal.updated_at = now;
                     let snap = guard.tree.append(SessionEntryKind::GoalSnapshot {
                         goal: Some(goal.clone()),
@@ -350,7 +441,7 @@ impl GoalRuntimeHandle {
                             self.accounting().mark_idle_goal_active(goal.goal_id.clone());
                         }
                     }
-                    ThreadGoalStatus::Paused => {
+                    ThreadGoalStatus::Paused | ThreadGoalStatus::Sleeping => {
                         self.accounting().set_continuation_deferred(true);
                         self.accounting().clear_active_goal();
                     }
@@ -364,6 +455,41 @@ impl GoalRuntimeHandle {
                 if goal.status == ThreadGoalStatus::Active && !has_active_turn {
                     self.notify_idle();
                 }
+                Ok(Some(goal))
+            }
+            GoalCommandOp::Sleep {
+                wake_at,
+                wake_reason,
+            } => {
+                let (goal, has_active_turn) = {
+                    let mut guard = self.session_lock().await;
+                    let mut goal = guard
+                        .tree
+                        .build_context()
+                        .goal
+                        .ok_or_else(|| "当前会话尚无目标".to_string())?;
+                    if goal.status.is_terminal() {
+                        return Err("已结束的目标无法进入休眠态".into());
+                    }
+                    goal.status = ThreadGoalStatus::Sleeping;
+                    goal.wake_at = wake_at;
+                    goal.wake_reason = wake_reason;
+                    goal.updated_at = now;
+                    let snap = guard.tree.append(SessionEntryKind::GoalSnapshot {
+                        goal: Some(goal.clone()),
+                    });
+                    persist_entry_best_effort(self.store(), guard.file_path.as_deref(), &snap);
+                    guard.sync_goal_state(self.tools());
+                    let running = guard.active_turn.is_some();
+                    (goal, running)
+                };
+                self.accounting().set_continuation_deferred(true);
+                self.accounting().clear_active_goal();
+                if has_active_turn {
+                    self.inject_active_turn_steering(build_user_goal_event_message(Some(&goal)))
+                        .await;
+                }
+                self.emit_goal_updated(Some(goal.clone()));
                 Ok(Some(goal))
             }
             GoalCommandOp::Clear => {

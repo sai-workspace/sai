@@ -188,12 +188,14 @@ pub struct ToolImage {
 /// 单个线程/会话的持久化目标单次最大目标正文字符数（超长由 TUI 自动物化落盘引用）。
 pub const MAX_THREAD_GOAL_OBJECTIVE_CHARS: usize = 32_768;
 
-/// 会话级长程目标（Goal）的 6 态持久化状态机（与 `openai/codex` 完全对齐）。
+/// 会话级长程目标（Goal）的 7 态持久化状态机（兼容 `openai/codex` 6 态并扩展 `Sleeping` 异步休眠唤醒态）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ThreadGoalStatus {
     /// 活跃推进中：回合空闲时自动续跑
     Active,
+    /// 休眠待唤醒：等待预定时刻或外部事件，到期后自动恢复推进
+    Sleeping,
     /// 已暂停：保留目标与统计，等待用户 `/goal resume`
     Paused,
     /// 阻塞/停滞：同一阻塞连续 3 轮或命中执行故障/空回复/异常熔断
@@ -211,6 +213,7 @@ impl ThreadGoalStatus {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Active => "active",
+            Self::Sleeping => "sleeping",
             Self::Paused => "paused",
             Self::Blocked => "blocked",
             Self::UsageLimited => "usage_limited",
@@ -223,6 +226,7 @@ impl ThreadGoalStatus {
     pub const fn display_label(self) -> &'static str {
         match self {
             Self::Active => "active",
+            Self::Sleeping => "sleeping",
             Self::Paused => "paused",
             Self::Blocked => "stalled",
             Self::UsageLimited => "usage limited",
@@ -235,6 +239,7 @@ impl ThreadGoalStatus {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "active" => Some(Self::Active),
+            "sleeping" | "sleep" => Some(Self::Sleeping),
             "paused" | "pause" => Some(Self::Paused),
             "blocked" | "stalled" => Some(Self::Blocked),
             "usage_limited" | "usage-limited" => Some(Self::UsageLimited),
@@ -270,6 +275,12 @@ pub struct ThreadGoal {
     pub time_used_seconds: u64,
     pub created_at: i64,
     pub updated_at: i64,
+    /// `Sleeping` 态下的预定唤醒时间（Unix 毫秒时间戳）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake_at: Option<i64>,
+    /// `Sleeping` 态下的休眠等待原因说明
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake_reason: Option<String>,
 }
 
 impl ThreadGoal {
@@ -310,6 +321,11 @@ pub enum GoalCommandOp {
     },
     /// 变更现有目标状态（暂停 / 恢复 / 标记阻塞等）
     UpdateStatus(ThreadGoalStatus),
+    /// 将当前目标置入休眠态并登记唤醒时刻与原因
+    Sleep {
+        wake_at: Option<i64>,
+        wake_reason: Option<String>,
+    },
     /// 彻底清除当前会话目标
     Clear,
 }

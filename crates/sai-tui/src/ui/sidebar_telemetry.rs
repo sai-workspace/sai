@@ -315,7 +315,9 @@ pub(super) fn append_goal_section(
         crate::acp::ThreadGoalStatus::Blocked
         | crate::acp::ThreadGoalStatus::UsageLimited
         | crate::acp::ThreadGoalStatus::BudgetLimited => theme::warn().patch(row_bg),
-        crate::acp::ThreadGoalStatus::Paused => theme::dim().patch(row_bg),
+        crate::acp::ThreadGoalStatus::Sleeping | crate::acp::ThreadGoalStatus::Paused => {
+            theme::dim().patch(row_bg)
+        }
     };
     lines.push(build_section_header(
         "Goal",

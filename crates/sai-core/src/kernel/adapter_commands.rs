@@ -450,7 +450,10 @@ fn format_goal_summary_markdown(g: &crate::acp::ThreadGoal) -> String {
     }
     let hint = match g.status {
         ThreadGoalStatus::Active => "Commands: `/goal edit`, `/goal pause`, `/goal clear`",
-        ThreadGoalStatus::Paused | ThreadGoalStatus::Blocked | ThreadGoalStatus::UsageLimited => {
+        ThreadGoalStatus::Sleeping
+        | ThreadGoalStatus::Paused
+        | ThreadGoalStatus::Blocked
+        | ThreadGoalStatus::UsageLimited => {
             "Commands: `/goal edit`, `/goal resume`, `/goal clear`"
         }
         ThreadGoalStatus::BudgetLimited | ThreadGoalStatus::Complete => {

@@ -351,6 +351,7 @@ pub async fn run_agent_turn_with_options(
                 context_window,
                 router,
                 visibility_snap,
+                bot_run_profile,
             ) = {
                 let mut guard = session.lock().await;
                 ensure_frozen_system_prompt(&mut guard, &runtime);
@@ -401,9 +402,23 @@ pub async fn run_agent_turn_with_options(
                     guard.model.effective_context_window(),
                     Arc::clone(&guard.tool_router),
                     guard.tool_visibility.clone(),
+                    guard.bot_guard.as_ref().map(|g| g.run_profile()),
                 )
             };
-            let tools_schema = router.direct_schemas();
+            let tools_schema = match bot_run_profile {
+                Some(crate::kernel::personal::BotRunProfile::MemoryUpkeepToolFree) => Vec::new(),
+                Some(crate::kernel::personal::BotRunProfile::LookAroundReadOnly) => router
+                    .direct_schemas()
+                    .into_iter()
+                    .filter(|s| {
+                        runtime.tools.get(&s.name).is_some_and(|t| {
+                            crate::kernel::personal::BotRunProfile::LookAroundReadOnly
+                                .allows_tool_risk(t.risk())
+                        })
+                    })
+                    .collect(),
+                _ => router.direct_schemas(),
+            };
             let fixed_prefix_tokens = estimate_fixed_prefix_tokens(&system_prompt, &tools_schema);
             let llm_ctx = LlmContext {
                 system_prompt,

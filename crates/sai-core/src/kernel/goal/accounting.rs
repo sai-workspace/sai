@@ -234,6 +234,7 @@ pub fn should_clear_active_goal(
             matches!(disposition, BudgetLimitedGoalDisposition::ClearActive)
         }
         ThreadGoalStatus::Paused
+        | ThreadGoalStatus::Sleeping
         | ThreadGoalStatus::Blocked
         | ThreadGoalStatus::UsageLimited
         | ThreadGoalStatus::Complete => true,

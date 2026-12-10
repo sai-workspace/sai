@@ -122,7 +122,7 @@ pub const COMPACTION_RECALL_TOOLS: &[&str] = &["history_search", "history_read"]
 
 /// 长程线程目标类工具：默认隐藏（零前缀 Token 占用）；用户使用 Goal 后自动注入为直连工具，
 /// 开启 Jev 语义路由时按延迟工具交给 Jev 预选与 `request_capability` 按需暴露。
-pub const GOAL_TOOLS: &[&str] = &["get_goal", "create_goal", "update_goal"];
+pub const GOAL_TOOLS: &[&str] = &["get_goal", "create_goal", "update_goal", "schedule_wake"];
 
 /// 会话级动态工具门控状态（驱动上下文回查工具与 Goal 工具的条件自动注入）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

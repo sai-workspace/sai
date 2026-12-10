@@ -44,7 +44,7 @@ pub(super) async fn run_preflight_with_session(
 ) -> PreflightDecision {
     let jev_cfg = runtime.jev_config();
     let evaluator = runtime.resolve_jev_evaluator();
-    let (mode, always_allowed, audit_enabled, cwd, recent_dialogue) = {
+    let (mode, always_allowed, audit_enabled, cwd, recent_dialogue, bot_guard) = {
         let guard = session.lock().await;
         let want_audit = guard.jev_audit_enabled && evaluator.is_some();
         let dialogue = if want_audit {
@@ -58,8 +58,28 @@ pub(super) async fn run_preflight_with_session(
             want_audit,
             guard.cwd.clone(),
             dialogue,
+            guard.bot_guard.clone(),
         )
     };
+    if let Some(bg) = bot_guard {
+        use crate::kernel::personal::BotPreflightOutcome;
+        match bg.preflight_tool(session_id, tool, args) {
+            BotPreflightOutcome::Allow => {
+                return PreflightDecision::Allow {
+                    remember_kind: None,
+                };
+            }
+            BotPreflightOutcome::Deny(reason) => {
+                return PreflightDecision::Block(reason);
+            }
+            BotPreflightOutcome::QueuedToInbox { item_id, reason } => {
+                return PreflightDecision::Block(format!(
+                    "已提交至 Needs You 收件箱等待人工审批（ID: {item_id}）：{reason}"
+                ));
+            }
+            BotPreflightOutcome::FallbackInteractive => {}
+        }
+    }
     let mut effective_audit_cfg = jev_cfg.audit;
     effective_audit_cfg.enabled = audit_enabled;
     let jev_audit = evaluator.as_deref().filter(|_| audit_enabled).map(|eval| {
@@ -139,7 +159,8 @@ pub(super) async fn run_approved_tool(
     if name == "update_plan" {
         capture_latest_plan(session, &args).await;
     }
-    let ctx = build_tool_context(
+    let bot_guard = session.lock().await.bot_guard.clone();
+    let mut ctx = build_tool_context(
         runtime,
         session_id,
         cwd,
@@ -150,7 +171,17 @@ pub(super) async fn run_approved_tool(
         Some(user_steer),
         cancel,
     );
-    let out = tool.execute(call_id, args, ctx).await;
+    if let Some(ref bg) = bot_guard {
+        for (k, v) in bg.resolve_injected_env() {
+            if !ctx.extra_env.iter().any(|(ek, _)| ek == &k) {
+                ctx.extra_env.push((k, v));
+            }
+        }
+    }
+    let mut out = tool.execute(call_id, args, ctx).await;
+    if let Some(ref bg) = bot_guard {
+        bg.redact_tool_output(&mut out);
+    }
     emit_tool_finish(&runtime.event_tx, session_id, call_id, &out);
     out
 }

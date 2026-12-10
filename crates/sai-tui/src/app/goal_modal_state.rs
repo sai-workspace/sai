@@ -59,6 +59,7 @@ impl GoalViewState {
                 };
                 (format!("◎ Goal {usage}"), GoalBadgeTone::Active)
             }
+            ThreadGoalStatus::Sleeping => ("◷ Goal sleeping".into(), GoalBadgeTone::Paused),
             ThreadGoalStatus::Paused => ("‖ Goal paused".into(), GoalBadgeTone::Paused),
             ThreadGoalStatus::Blocked => ("△ Goal stalled".into(), GoalBadgeTone::Warning),
             ThreadGoalStatus::UsageLimited => {
@@ -184,7 +185,8 @@ impl GoalModalState {
                 actions.push(GoalManageAction::Edit);
                 actions.push(GoalManageAction::Clear);
             }
-            ThreadGoalStatus::Paused
+            ThreadGoalStatus::Sleeping
+            | ThreadGoalStatus::Paused
             | ThreadGoalStatus::Blocked
             | ThreadGoalStatus::UsageLimited => {
                 actions.push(GoalManageAction::Resume);
