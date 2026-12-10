@@ -459,6 +459,21 @@ impl App {
             None
         };
 
+        // 0.0 优先处理 Personal Agent 外部通道控制指令（/inbox、/bots、/schedule、/approve、/deny、/answer、/accept、/dismiss）
+        if images.is_empty()
+            && let Some(action) = sai_core::kernel::personal::parse_channel_inbox_command(&text)
+        {
+            let scheduler = sai_core::kernel::personal::BotRuntimeScheduler::default_scheduler();
+            let reply = match sai_core::kernel::personal::execute_channel_action(
+                &scheduler, action, "wechat",
+            ) {
+                Ok(msg) => msg,
+                Err(err) => format!("执行 Personal Agent 指令失败: {err}"),
+            };
+            self.send_wechat_direct(&from_user_id, context_token.as_deref(), reply);
+            return;
+        }
+
         // 0. `/stop` 随时优先中断当前生成或权限/提问等待；只读查询指令在等待卡片期间也可安全响应
         if let Some(ref cmd) = parsed_cmd
             && (*cmd == WechatCommand::Stop

@@ -158,6 +158,19 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
         return hits;
     }
 
+    // 0.3 `/bots`、`/inbox`、`/schedule` Personal Agent 全屏三标签控制中心
+    if let Some(hub) = view.personal_hub {
+        crate::personal::view::draw(frame, full, hub);
+        crate::sanitize::sanitize_buffer(frame.buffer_mut());
+        let screen_snapshot = ScreenSnapshot::capture(frame.buffer_mut(), full);
+        return FrameHits {
+            main_area: full,
+            body: full,
+            screen_snapshot,
+            ..FrameHits::default()
+        };
+    }
+
     // 0.2 `/tree` 全屏离屏交互分支树视图：独占整帧画布渲染
     if let Some(tree) = view.tree_viewer {
         let (tv_hits, cursor_pos, image_placements) =

@@ -239,6 +239,8 @@ pub struct App {
     pub knowledge_manager: Option<KnowledgeManagerState>,
     /// `/tree` 全屏离屏交互会话分支树视图状态
     pub tree_viewer: Option<TreeViewerState>,
+    /// `/bots`、`/inbox`、`/schedule` Personal Agent 全屏三标签控制中心状态
+    pub personal_hub: Option<crate::personal::PersonalHubState>,
     pub theme_preview_origin: Option<(String, bool)>,
     pub permission: Option<(PermissionRequest, usize)>,
     pub permission_detail_scroll: usize,
@@ -351,6 +353,7 @@ impl App {
             prompt_viewer: None,
             knowledge_manager: None,
             tree_viewer: None,
+            personal_hub: None,
             theme_preview_origin: None,
             permission: None,
             permission_detail_scroll: 0,
@@ -704,6 +707,7 @@ impl App {
             prompt_viewer: self.prompt_viewer.as_ref(),
             knowledge_manager: self.knowledge_manager.as_ref(),
             tree_viewer: self.tree_viewer.as_ref(),
+            personal_hub: self.personal_hub.as_ref(),
             permission,
             permission_detail_scroll: self.permission_detail_scroll,
             elicitation: self.elicitation.as_ref(),

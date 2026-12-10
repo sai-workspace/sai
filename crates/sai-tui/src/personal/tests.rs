@@ -1,0 +1,202 @@
+//! 【Personal Agent】【M3 TUI/CLI/微信适配器单测】验证 CLI 命令闭环、全屏控制中心键盘状态迁移、
+//! ratatui 渲染冒烟，以及微信入站文本触发 `/inbox` 与 `/approve` 回写收件箱。
+
+use std::path::PathBuf;
+
+use chrono::Utc;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use sai_core::kernel::personal::{
+    BotConfig, BotPermissionMode, BotRuntimeScheduler, BotStore, InboxStore, SecretsBroker,
+    execute_channel_action, parse_channel_inbox_command, short_inbox_id,
+};
+
+use super::cli::{
+    BotCliAction, BotCliArgs, InboxCliAction, InboxCliArgs, ScheduleCliArgs, execute_bot_cli,
+    execute_inbox_cli, execute_schedule_cli,
+};
+use super::input::handle_personal_hub_key;
+use super::state::{PersonalHubState, PersonalTab};
+use super::view;
+
+fn temp_tui_personal_dir(tag: &str) -> PathBuf {
+    let mut bytes = [0u8; 4];
+    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut bytes);
+    let dir = std::env::temp_dir().join(format!("sai-tui-personal-{tag}-{}", hex::encode(bytes)));
+    std::fs::create_dir_all(&dir).expect("创建测试目录");
+    dir
+}
+
+fn make_scheduler(dir: &std::path::Path) -> BotRuntimeScheduler {
+    BotRuntimeScheduler::new(
+        BotStore::new(dir.join("bots")),
+        InboxStore::new(dir.join("inbox.json")),
+        SecretsBroker::new(dir.join("secrets.json")),
+    )
+}
+
+#[test]
+fn cli_bot_import_secrets_inbox_and_schedule_end_to_end() {
+    let dir = temp_tui_personal_dir("cli-e2e");
+    let sched = make_scheduler(&dir);
+
+    // 1. 通过 CLI 创建 Bot 并确认默认 Ask 安全模式
+    let created = execute_bot_cli(
+        &sched,
+        BotCliArgs {
+            action: BotCliAction::Create {
+                id: "daily-helper".into(),
+                name: Some("Daily Helper".into()),
+                desc: "日常巡检助手".into(),
+            },
+        },
+    )
+    .unwrap();
+    assert!(created.contains("Ask"));
+
+    // 2. 写入隔离密钥并校验列表绝不回显明文
+    let secret_msg = execute_bot_cli(
+        &sched,
+        BotCliArgs {
+            action: BotCliAction::SecretSet {
+                scope: "daily-helper".into(),
+                key: "GH_TOKEN".into(),
+                value: "ghp_supersecretvalue123456".into(),
+            },
+        },
+    )
+    .unwrap();
+    assert!(!secret_msg.contains("ghp_supersecretvalue"));
+    let list_msg = execute_bot_cli(
+        &sched,
+        BotCliArgs {
+            action: BotCliAction::SecretList {
+                scope: Some("daily-helper".into()),
+            },
+        },
+    )
+    .unwrap();
+    assert!(list_msg.contains("GH_TOKEN"));
+    assert!(!list_msg.contains("ghp_supersecretvalue"));
+
+    // 3. 投递一条只读巡检建议并用 CLI 采纳
+    let item = sched
+        .enqueue_look_around_suggestion(
+            "daily-helper",
+            "Daily Helper",
+            "发现过期的依赖锁文件",
+            "建议执行依赖检查",
+            None,
+        )
+        .unwrap();
+    let short = short_inbox_id(&item.id).to_owned();
+    let inbox_out = execute_inbox_cli(
+        &sched,
+        InboxCliArgs {
+            action: Some(InboxCliAction::List {
+                bot: None,
+                cards: true,
+            }),
+        },
+    )
+    .unwrap();
+    assert!(inbox_out.contains(&short));
+
+    let accept_out = execute_inbox_cli(
+        &sched,
+        InboxCliArgs {
+            action: Some(InboxCliAction::Accept { id: short }),
+        },
+    )
+    .unwrap();
+    assert!(accept_out.contains("已处理"));
+    assert!(sched.inbox.list_pending(None, Utc::now()).unwrap().is_empty());
+
+    // 4. 查询 Up Next 队列（默认启用 Look around / Memory upkeep）
+    let schedule_out = execute_schedule_cli(&sched, ScheduleCliArgs { due_only: false }).unwrap();
+    assert!(schedule_out.contains("Daily Helper"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn tui_hub_keyboard_state_transitions_and_render_smoke() {
+    let dir = temp_tui_personal_dir("hub-ui");
+    let sched = make_scheduler(&dir);
+    let mut cfg = BotConfig::new_safe("code-bot", "Code Bot", "代码助手").unwrap();
+    cfg.look_around.enabled = true;
+    sched.bots.create_bot(cfg, "你负责代码审查", "初始记忆").unwrap();
+    sched
+        .bots
+        .update_memory_with_backup("code-bot", "更新后的记忆", 5)
+        .unwrap();
+    sched
+        .enqueue_look_around_suggestion("code-bot", "Code Bot", "CI 存在警告", "建议修复", None)
+        .unwrap();
+
+    let mut hub = PersonalHubState::open_with_scheduler(sched.clone(), PersonalTab::Bots);
+    assert_eq!(hub.bots.len(), 1);
+    assert_eq!(hub.inbox_items.len(), 1);
+
+    // 1. 按 m 切换权限模式 Ask -> AcceptEdits，按 u 回滚记忆
+    assert!(!handle_personal_hub_key(
+        &mut hub,
+        KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE)
+    ));
+    assert_eq!(
+        hub.bots[0].config.permission_mode,
+        BotPermissionMode::AcceptEdits
+    );
+    assert!(!handle_personal_hub_key(
+        &mut hub,
+        KeyEvent::new(KeyCode::Char('u'), KeyModifiers::NONE)
+    ));
+    assert_eq!(hub.bots[0].memory.trim(), "初始记忆");
+
+    // 2. 按 Tab 切到 Needs You 并按 a 采纳建议
+    handle_personal_hub_key(&mut hub, KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    assert_eq!(hub.active_tab, PersonalTab::Inbox);
+
+    // 3. 离屏渲染冒烟（验证三标签渲染均不 panic 且无截断崩溃）
+    let backend = TestBackend::new(100, 28);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal
+        .draw(|f| view::draw(f, f.area(), &hub))
+        .expect("PersonalHub 渲染成功");
+
+    handle_personal_hub_key(
+        &mut hub,
+        KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
+    );
+    assert!(hub.inbox_items.is_empty());
+
+    // 4. 按 Esc 请求退出面板
+    assert!(handle_personal_hub_key(
+        &mut hub,
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn wechat_inbound_channel_commands_resolve_inbox() {
+    let dir = temp_tui_personal_dir("wx-channel");
+    let sched = make_scheduler(&dir);
+    let item = sched
+        .enqueue_look_around_suggestion("ops-bot", "Ops Bot", "磁盘占用高于 85%", "建议清理缓存", None)
+        .unwrap();
+    let short = short_inbox_id(&item.id).to_owned();
+
+    let list_action = parse_channel_inbox_command("/inbox").expect("识别 /inbox");
+    let list_reply = execute_channel_action(&sched, list_action, "wechat").unwrap();
+    assert!(list_reply.contains(&short));
+
+    let dismiss_action =
+        parse_channel_inbox_command(&format!("/dismiss {short}")).expect("识别 /dismiss");
+    let dismiss_reply = execute_channel_action(&sched, dismiss_action, "wechat").unwrap();
+    assert!(dismiss_reply.contains("已处理"));
+    assert!(sched.inbox.list_pending(None, Utc::now()).unwrap().is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

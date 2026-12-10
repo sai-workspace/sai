@@ -212,4 +212,5 @@ pub struct ViewState<'a> {
     pub prompt_viewer: Option<&'a PromptViewerState>,
     pub knowledge_manager: Option<&'a KnowledgeManagerState>,
     pub tree_viewer: Option<&'a TreeViewerState>,
+    pub personal_hub: Option<&'a crate::personal::PersonalHubState>,
 }

@@ -19,6 +19,7 @@ mod keyboard;
 mod linebreak;
 mod markdown;
 mod paste;
+mod personal;
 mod rich_media;
 mod sanitize;
 mod term_guard;
@@ -56,6 +57,9 @@ use crate::backend::BackendHandle;
 use crate::kernel::BuiltinLaunchConfig;
 use crate::term_input::{NONBLOCK_POLL_TIMEOUT, TerminalInputReader};
 use crate::ui::rows::ToolLabelStyle;
+use crate::personal::{
+    BotCliArgs, InboxCliArgs, ScheduleCliArgs, run_bot_cli, run_inbox_cli, run_schedule_cli,
+};
 use crate::wechat::{WechatEvent, cli::WechatCliArgs};
 use crate::worker::{WorkerControlCall, cli::WorkerCliArgs, server::WorkerControlServer};
 
@@ -65,6 +69,12 @@ enum RootCommand {
     Wechat(WechatCliArgs),
     /// 供运行中的 Agent 调用的 Worker 并行会话编排子命令（spawn / send / wait / backends / merge / list / status / cancel / close）
     Worker(WorkerCliArgs),
+    /// Personal Agent Bot 管理子命令（list / create / show / enable / disable / mode / import / undo-memory / secret-set / secret-list / delete）
+    Bot(BotCliArgs),
+    /// 全局 Needs You 收件箱子命令（list / approve / deny / answer / accept / dismiss）
+    Inbox(InboxCliArgs),
+    /// 查看全机 Up Next 自动化与巡检计划队列
+    Schedule(ScheduleCliArgs),
 }
 
 #[derive(Parser, Debug)]
@@ -158,6 +168,9 @@ async fn main() -> Result<()> {
         return match cmd {
             RootCommand::Wechat(wx_args) => wechat::cli::run_cli(wx_args).await,
             RootCommand::Worker(worker_args) => worker::cli::run_cli(worker_args).await,
+            RootCommand::Bot(bot_args) => run_bot_cli(bot_args).await,
+            RootCommand::Inbox(inbox_args) => run_inbox_cli(inbox_args).await,
+            RootCommand::Schedule(sched_args) => run_schedule_cli(sched_args).await,
         };
     }
     let prefs = UserPrefs::load();

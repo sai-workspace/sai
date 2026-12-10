@@ -106,6 +106,24 @@ impl App {
                 self.handle_worker_command(arg);
                 true
             }
+            "bots" | "bot" => {
+                self.personal_hub = Some(crate::personal::PersonalHubState::open_default(
+                    crate::personal::PersonalTab::Bots,
+                ));
+                true
+            }
+            "inbox" | "needs" | "needs-you" => {
+                self.personal_hub = Some(crate::personal::PersonalHubState::open_default(
+                    crate::personal::PersonalTab::Inbox,
+                ));
+                true
+            }
+            "schedule" | "up-next" => {
+                self.personal_hub = Some(crate::personal::PersonalHubState::open_default(
+                    crate::personal::PersonalTab::Schedule,
+                ));
+                true
+            }
             "btw" => self.handle_btw_command(arg),
             "model" => {
                 let title = crate::i18n::t(self.tool_labels, "选择模型", "Select Model");

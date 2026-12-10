@@ -46,6 +46,15 @@ impl App {
             return;
         }
 
+        // -0.7 `/bots`、`/inbox`、`/schedule` Personal Agent 全屏控制中心独占捕获全部按键
+        if let Some(hub) = self.personal_hub.as_mut() {
+            self.windows_paste.reset();
+            if crate::personal::input::handle_personal_hub_key(hub, key) {
+                self.personal_hub = None;
+            }
+            return;
+        }
+
         // 0. 微信扫码登录浮层优先捕获按键（Esc 关闭 / R 刷新 / 验证码输入）
         if self.wechat.login_overlay.is_some() {
             self.windows_paste.reset();
