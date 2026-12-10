@@ -173,6 +173,8 @@ pub fn apply_bot_to_session_with_tools(
 
     // 1. 解绑逻辑：清除安全守卫、人设并恢复绑定前的基础工具策略
     let Some(id) = target else {
+        let had_active_bot =
+            session.active_bot_id.is_some() || has_active_bot_binding_in_tree(&session.tree);
         session.active_bot_id = None;
         session.bot_persona_prompt = None;
         session.bot_guard = None;
@@ -182,9 +184,9 @@ pub fn apply_bot_to_session_with_tools(
         }
         if session.tree.entries.is_empty() {
             session.frozen_system_prompt = None;
-        } else {
+        } else if had_active_bot {
             let msg = crate::kernel::adapter_prompt_inspect::build_user_llm_message(
-                "<runtime-context>\nPersonal Bot binding cleared. Return to normal assistant mode.\n</runtime-context>".into(),
+                "<runtime-context kind=\"personal-bot\">\nPersonal Bot binding cleared. Return to normal assistant mode.\n</runtime-context>".into(),
                 Vec::new(),
             );
             session.tree.append(SessionEntryKind::Message { message: msg });
@@ -214,13 +216,13 @@ pub fn apply_bot_to_session_with_tools(
     session.bot_persona_prompt = Some(persona.clone());
     session.mode = map_bot_permission_to_execution_mode(profile.config.permission_mode);
 
-    // 4. 空会话直接刷新冻结前缀；已有历史的会话通过追加式 RuntimeContextUpdate 切换人设以保护 KV 缓存
+    // 4. 空会话直接刷新冻结前缀；已有历史仅在当前激活路径尚未生效同一份人设时追加增量，避免恢复/重启重复注入
     if session.tree.entries.is_empty() {
         session.frozen_system_prompt = None;
-    } else {
+    } else if !is_same_bot_persona_already_active(&session.tree, &persona) {
         let msg = crate::kernel::adapter_prompt_inspect::build_user_llm_message(
             format!(
-                "<runtime-context>\nActive Personal Bot switched to `{}` ({}, role_mode={:?}). Follow the persona, memory, and policies below:\n{}\n</runtime-context>",
+                "<runtime-context kind=\"personal-bot\">\nActive Personal Bot switched to `{}` ({}, role_mode={:?}). Follow the persona, memory, and policies below:\n{}\n</runtime-context>",
                 profile.config.name, profile.config.id, profile.config.role_mode, persona
             ),
             Vec::new(),
@@ -229,4 +231,89 @@ pub fn apply_bot_to_session_with_tools(
     }
 
     Ok(Some(profile))
+}
+
+/// 检查当前激活路径上最近生效的 Bot 人设是否已与 `persona` 完全一致，
+/// 防止守护进程重启或历史会话恢复时重复追加相同 `<runtime-context>`。
+///
+/// 参数:
+/// - `tree`: 当前会话树
+/// - `persona`: 最新装配的 `<personal-bot ...>...</personal-bot>` 文本
+///
+/// 返回:
+/// - 若已生效同一份人设返回 `true`
+fn is_same_bot_persona_already_active(
+    tree: &crate::kernel::session::SessionTree,
+    persona: &str,
+) -> bool {
+    let path = tree.path_to_leaf();
+    // 1. 先倒序检查最近一次显式 Bot 切换/解绑增量节点
+    for entry in path.iter().rev() {
+        if let SessionEntryKind::Message {
+            message: crate::kernel::ai::LlmMessage::User { content, .. },
+        } = &entry.kind
+        {
+            let text = content
+                .iter()
+                .filter_map(|b| match b {
+                    crate::kernel::ai::ContentBlock::Text { text } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let trimmed = text.trim_start();
+            if trimmed.starts_with("<runtime-context") {
+                if trimmed.contains("Personal Bot binding cleared.") {
+                    return false;
+                }
+                if trimmed.contains("Active Personal Bot switched to ") {
+                    return trimmed.contains(persona);
+                }
+            }
+        }
+    }
+    // 2. 若无显式切换增量，则检查首轮冻结系统提示词快照是否已内嵌同一份人设
+    for entry in path.iter().rev() {
+        if let SessionEntryKind::SystemPromptSnapshot { text, .. } = &entry.kind {
+            return text.contains(persona);
+        }
+    }
+    false
+}
+
+/// 判断当前激活路径上是否存在尚未解绑的 Bot 绑定记录。
+fn has_active_bot_binding_in_tree(tree: &crate::kernel::session::SessionTree) -> bool {
+    let path = tree.path_to_leaf();
+    for entry in path.iter().rev() {
+        match &entry.kind {
+            SessionEntryKind::Message {
+                message: crate::kernel::ai::LlmMessage::User { content, .. },
+            } => {
+                let text = content
+                    .iter()
+                    .filter_map(|b| match b {
+                        crate::kernel::ai::ContentBlock::Text { text } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let trimmed = text.trim_start();
+                if trimmed.starts_with("<runtime-context") {
+                    if trimmed.contains("Personal Bot binding cleared.") {
+                        return false;
+                    }
+                    if trimmed.contains("Active Personal Bot switched to ") {
+                        return true;
+                    }
+                }
+            }
+            SessionEntryKind::SystemPromptSnapshot { text, .. }
+                if text.contains("<personal-bot ") =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
 }

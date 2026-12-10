@@ -2,6 +2,7 @@
 
 pub mod auth;
 pub mod dto;
+pub mod host_bridge;
 pub mod stream;
 
 /// 远程协议版本号。

@@ -46,6 +46,8 @@ pub enum DaemonAttachEvent {
         bot_id: String,
         error: String,
     },
+    /// 来自 `sai daemon` 的外部宿主控制指令（用于 Bot 纳管或跨端驱动当前普通/ACP 会话）
+    HostCommand(sai_server::protocol::host_bridge::HostBridgeDownstream),
 }
 
 /// 启动后台低频 Bots 状态同步协程（每 5 秒非阻塞合并磁盘 BotStore 与本机 `sai daemon` 在线态）。
@@ -307,6 +309,9 @@ impl App {
                     slot.connecting = false;
                 }
                 self.toast(format!("接入 Bot `{bot_id}` 失败：{error}"), true);
+            }
+            DaemonAttachEvent::HostCommand(cmd) => {
+                self.handle_daemon_host_command(cmd);
             }
         }
     }

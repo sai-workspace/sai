@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use crate::acp::BackendHandle;
+use crate::acp::{AcpEvent, BackendHandle};
 use crate::transcript::Transcript;
 use crate::worker::{LiveSessionBrief, WorkerRpcRequest, WorkerRpcResponse};
 
@@ -45,4 +45,11 @@ pub trait SessionRegistryBridge: Send + Sync {
     /// - 成功时返回面向用户/模型的提示文案（含独立会话 ID）；失败时返回原因
     fn register_detached_session(&self, transfer: DetachedWorkerTransfer)
     -> Result<String, String>;
+
+    /// 将已脱离 Worker 编排的底层后端后续 `AcpEvent` 持续转发至宿主独立会话镜像。
+    ///
+    /// 参数:
+    /// - `session_id`: 脱离后分配的独立会话 ID
+    /// - `event`: 底层后端持续产出的实时事件
+    fn forward_detached_event(&self, _session_id: &str, _event: &AcpEvent) {}
 }

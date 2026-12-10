@@ -30,6 +30,10 @@ pub struct LiveSessionState {
     pub title: String,
     pub updated_at: String,
     pub desktop_attached: bool,
+    /// 若该会话镜像自外部宿主（如 `winc` / `sai-tui`），记录宿主唯一连接标识
+    pub host_id: Option<String>,
+    /// 外部宿主类别标签（如 `"winc"` / `"sai-tui"` / `"desktop"`）
+    pub host_kind: Option<String>,
     pub running: bool,
     pub last_error: Option<String>,
     pub transcript: Transcript,
@@ -63,6 +67,8 @@ impl LiveSessionState {
             title: String::new(),
             updated_at: Utc::now().to_rfc3339(),
             desktop_attached,
+            host_id: desktop_attached.then(|| "desktop".to_owned()),
+            host_kind: desktop_attached.then(|| "desktop".to_owned()),
             running: false,
             last_error: None,
             transcript,
@@ -175,6 +181,32 @@ impl LiveSessionState {
         } else {
             SessionActivityState::Idle
         }
+    }
+
+    /// 返回用于 Bot 协调器与 Worker 发现的细粒度活动态标签（`running` / `waiting_decision` / `waiting_input` / `error`）。
+    pub fn activity_label(&self) -> &'static str {
+        if !self.pending_permissions.is_empty() || !self.pending_elicitations.is_empty() {
+            "waiting_decision"
+        } else if self.running {
+            "running"
+        } else if self.last_error.is_some() {
+            "error"
+        } else {
+            "waiting_input"
+        }
+    }
+
+    /// 提取当前内存对话流中最近一条非空助手正文（供纳管后即时查询状态使用）。
+    pub fn latest_reply_text(&self) -> Option<String> {
+        for entry in self.transcript.entries.iter().rev() {
+            if matches!(entry.kind, EntryKind::Assistant { .. }) {
+                let trimmed = entry.text.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_owned());
+                }
+            }
+        }
+        None
     }
 
     /// 返回该会话当前待处理人工决策数（权限审批 + `ask_user`）。

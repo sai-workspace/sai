@@ -37,14 +37,22 @@ impl SessionHub {
         }
 
         let mut guard = self.inner.lock().expect("SessionHub 锁中毒");
-        let desktop_sink = guard.desktop_sink.clone();
-        let (backend_id, is_desktop) = {
+        let (backend_id, is_desktop, host_id) = {
             let session = guard
                 .sessions
                 .get(session_id)
                 .ok_or_else(|| anyhow::anyhow!("目标会话未处于活跃状态: {session_id}"))?;
-            (session.backend.clone(), session.desktop_attached)
+            (
+                session.backend.clone(),
+                session.desktop_attached,
+                session.host_id.clone(),
+            )
         };
+        let host_sink = host_id
+            .as_deref()
+            .and_then(|hid| guard.host_sinks.get(hid))
+            .or_else(|| is_desktop.then(|| guard.host_sinks.get("desktop")).flatten())
+            .cloned();
 
         match cmd {
             ClientSessionCommand::Prompt {
@@ -61,7 +69,7 @@ impl SessionHub {
                 if let Some(session) = guard.sessions.get_mut(session_id) {
                     session.record_user_prompt(text.clone(), labels);
                 }
-                if is_desktop && let Some(sink) = desktop_sink {
+                if is_desktop && let Some(sink) = host_sink {
                     sink.send(HostBridgeCommand::Prompt {
                         session_id: session_id.to_owned(),
                         backend: backend_id,
@@ -69,7 +77,7 @@ impl SessionHub {
                         images: core_images,
                         steer,
                     })
-                    .map_err(|_| anyhow::anyhow!("桌面宿主已断开"))?;
+                    .map_err(|_| anyhow::anyhow!("外部宿主已断开"))?;
                     return Ok(());
                 }
                 let prompt_id = self.next_prompt_id.fetch_add(1, Ordering::Relaxed);
@@ -95,7 +103,7 @@ impl SessionHub {
                 Ok(())
             }
             ClientSessionCommand::Cancel => {
-                if is_desktop && let Some(sink) = desktop_sink {
+                if is_desktop && let Some(sink) = host_sink {
                     let _ = sink.send(HostBridgeCommand::Cancel {
                         session_id: session_id.to_owned(),
                         backend: backend_id,
@@ -124,10 +132,17 @@ impl SessionHub {
                     .get_mut(session_id)
                     .and_then(|s| s.take_permission(&request_id))
                     .ok_or_else(|| anyhow::anyhow!("待审批请求已失效或已被处理: {request_id}"))?;
-                if is_desktop && let Some(sink) = desktop_sink {
+                if is_desktop && let Some(sink) = host_sink {
                     let _ = sink.send(HostBridgeCommand::AnswerPermission {
                         session_id: session_id.to_owned(),
                         backend: backend_id,
+                        rpc_id: req.rpc_id,
+                        option_id,
+                    });
+                    return Ok(());
+                }
+                if let Some(detached) = guard.detached_backends.get(session_id) {
+                    detached.send(AcpCommand::AnswerPermission {
                         rpc_id: req.rpc_id,
                         option_id,
                     });
@@ -151,10 +166,18 @@ impl SessionHub {
                     .get_mut(session_id)
                     .and_then(|s| s.take_elicitation(&request_id))
                     .ok_or_else(|| anyhow::anyhow!("待回答提问已失效或已被处理: {request_id}"))?;
-                if is_desktop && let Some(sink) = desktop_sink {
+                if is_desktop && let Some(sink) = host_sink {
                     let _ = sink.send(HostBridgeCommand::AnswerElicitation {
                         session_id: session_id.to_owned(),
                         backend: backend_id,
+                        rpc_id: req.rpc_id,
+                        action,
+                        content,
+                    });
+                    return Ok(());
+                }
+                if let Some(detached) = guard.detached_backends.get(session_id) {
+                    detached.send(AcpCommand::AnswerElicitation {
                         rpc_id: req.rpc_id,
                         action,
                         content,
@@ -171,10 +194,18 @@ impl SessionHub {
                 Ok(())
             }
             ClientSessionCommand::SetConfigOption { config_id, value } => {
-                if is_desktop && let Some(sink) = desktop_sink {
+                if is_desktop && let Some(sink) = host_sink {
                     let _ = sink.send(HostBridgeCommand::SetConfigOption {
                         session_id: session_id.to_owned(),
                         backend: backend_id,
+                        config_id,
+                        value,
+                    });
+                    return Ok(());
+                }
+                if let Some(detached) = guard.detached_backends.get(session_id) {
+                    detached.send(AcpCommand::SetConfigOption {
+                        session_id: session_id.to_owned(),
                         config_id,
                         value,
                     });
@@ -190,10 +221,17 @@ impl SessionHub {
                 Ok(())
             }
             ClientSessionCommand::SetMode { mode_id } => {
-                if is_desktop && let Some(sink) = desktop_sink {
+                if is_desktop && let Some(sink) = host_sink {
                     let _ = sink.send(HostBridgeCommand::SetMode {
                         session_id: session_id.to_owned(),
                         backend: backend_id,
+                        mode_id,
+                    });
+                    return Ok(());
+                }
+                if let Some(detached) = guard.detached_backends.get(session_id) {
+                    detached.send(AcpCommand::SetMode {
+                        session_id: session_id.to_owned(),
                         mode_id,
                     });
                     return Ok(());

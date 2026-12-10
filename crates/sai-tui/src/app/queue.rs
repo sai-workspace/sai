@@ -89,7 +89,7 @@ impl App {
     ///
     /// 参数:
     /// - `msg`: 待发送的消息载荷（含文本与附加图片）
-    pub(super) fn dispatch_prompt(&mut self, msg: QueuedMessage) {
+    pub(crate) fn dispatch_prompt(&mut self, msg: QueuedMessage) {
         if self.active_worker.as_ref().is_some_and(|w| w.closed) {
             self.toast(
                 crate::i18n::t(
@@ -164,6 +164,7 @@ impl App {
             });
             self.busy = true;
             self.sync_wechat_state();
+            self.mirror_primary_user_prompt(&sid, &prompt_text);
             if let Some(client) = self.active_client() {
                 client.send(AcpCommand::Prompt {
                     prompt_id,

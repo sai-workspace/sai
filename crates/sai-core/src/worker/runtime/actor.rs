@@ -44,6 +44,8 @@ pub(super) struct WorkerActorState {
     pub self_bridge: Arc<dyn WorkerHostBridge>,
     pub backend_ev_tx: mpsc::UnboundedSender<(String, AcpEvent)>,
     pub workers: HashMap<String, ManagedWorker>,
+    /// 已脱离编排的 Worker 事件路由表（`worker_id -> detached_session_id`），保证脱离后仍持续回推 `AcpEvent`
+    pub detached_event_routes: HashMap<String, String>,
     pub order: Vec<String>,
     pub next_worker_seq: u64,
     pub next_prompt_id: u64,
@@ -87,6 +89,7 @@ pub(super) async fn run_worker_actor(
         self_bridge,
         backend_ev_tx,
         workers: HashMap::new(),
+        detached_event_routes: HashMap::new(),
         order: Vec::new(),
         next_worker_seq: 0,
         next_prompt_id: 0,
@@ -437,10 +440,15 @@ impl WorkerActorState {
             Some(wt) => (Some(wt.worktree_path), Some(wt.branch)),
             None => (None, None),
         };
+        let detached_sid = w
+            .session_id
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("detached-{}", w.worker_id));
         let transfer = DetachedWorkerTransfer {
             worker_id: w.worker_id.clone(),
             name: w.name.clone(),
-            session_id: w.session_id.clone(),
+            session_id: Some(detached_sid.clone()),
             backend: w.acp.clone(),
             cwd: w.cwd.clone(),
             worktree_path: wt_path,
@@ -449,13 +457,16 @@ impl WorkerActorState {
             transcript: w.transcript,
         };
         match bridge.register_detached_session(transfer) {
-            Ok(msg) => WorkerRpcResponse::Ok {
-                message: msg,
-                worker: Some(Box::new(summary)),
-                workers: Vec::new(),
-                reply: None,
-                capabilities: None,
-            },
+            Ok(msg) => {
+                self.detached_event_routes.insert(wid, detached_sid);
+                WorkerRpcResponse::Ok {
+                    message: msg,
+                    worker: Some(Box::new(summary)),
+                    workers: Vec::new(),
+                    reply: None,
+                    capabilities: None,
+                }
+            }
             Err(err) => WorkerRpcResponse::Err { message: err },
         }
     }

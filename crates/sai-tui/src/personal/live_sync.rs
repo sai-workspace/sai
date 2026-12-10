@@ -45,6 +45,8 @@ pub struct PersonalLiveState {
     pub cached_bots: Vec<CachedBotEntry>,
     /// 后台常驻 Daemon 附着与状态刷新回传通道
     pub daemon_tx: Option<mpsc::UnboundedSender<DaemonAttachEvent>>,
+    /// 向本机 `sai daemon` 实时镜像普通/ACP 会话的非阻塞客户端
+    pub host_bridge: Option<sai_server::ipc::host_bridge_client::HostBridgeClient>,
 }
 
 impl App {

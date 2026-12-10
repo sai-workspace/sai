@@ -56,8 +56,8 @@ pub(super) struct HubInner {
     pub(super) default_cwd: PathBuf,
     pub(super) default_backend: String,
     pub(super) launch: BuiltinLaunchConfig,
-    /// 嵌入式桌面宿主（如 Winc）的指令接收端（未嵌入时为 `None`）
-    pub(super) desktop_sink: Option<HostBridgeSink>,
+    /// 外部宿主（Winc / sai-tui / 嵌入式桌面）的指令回传通道池（键为 `host_id`）
+    pub(super) host_sinks: HashMap<String, HostBridgeSink>,
     /// 所有在线活跃会话（含托管模式与桌面附着模式）
     pub(super) sessions: HashMap<String, LiveSessionState>,
     /// 托管模式下的后端实例池（键为规范后端标识）
@@ -109,7 +109,7 @@ impl SessionHub {
                 default_cwd,
                 default_backend: canonical_backend_id(&default_backend),
                 launch,
-                desktop_sink: None,
+                host_sinks: HashMap::new(),
                 sessions: HashMap::new(),
                 backends: HashMap::new(),
                 bot_sinks: HashMap::new(),
@@ -132,10 +132,222 @@ impl SessionHub {
         guard.launch = launch;
     }
 
-    /// 绑定嵌入式桌面宿主（如 Winc）的命令回传通道。
+    /// 绑定嵌入式桌面宿主（如 Winc）的默认命令回传通道（兼容单宿主旧接口）。
     pub fn attach_desktop_sink(&self, sink: HostBridgeSink) {
+        self.register_host_sink("desktop".to_owned(), sink);
+    }
+
+    /// 【多宿主桥接】【注册外部宿主命令回传通道】支持多个 `Winc` 与 `sai-tui` 实例同时挂载。
+    ///
+    /// 参数:
+    /// - `host_id`: 宿主连接唯一标识（如 `"winc-1"` / `"sai-tui-2"`）
+    /// - `sink`: 向该宿主下发 `HostBridgeCommand` 的非阻塞发送端
+    pub fn register_host_sink(&self, host_id: String, sink: HostBridgeSink) {
         let mut guard = self.inner.lock().expect("SessionHub 锁中毒");
-        guard.desktop_sink = Some(sink);
+        guard.host_sinks.insert(host_id, sink);
+    }
+
+    /// 【多宿主桥接】【注销断开的外部宿主】摘除其指令通道并清理其镜像会话，返回被移除的会话 ID 列表。
+    ///
+    /// 参数:
+    /// - `host_id`: 断开连接的宿主标识
+    ///
+    /// 返回:
+    /// - 随该宿主下线而被清理的会话 ID 列表
+    pub fn unregister_host_sink(&self, host_id: &str) -> Vec<String> {
+        let mut guard = self.inner.lock().expect("SessionHub 锁中毒");
+        guard.host_sinks.remove(host_id);
+        let removed: Vec<String> = guard
+            .sessions
+            .iter()
+            .filter(|(_, s)| s.host_id.as_deref() == Some(host_id))
+            .map(|(sid, _)| sid.clone())
+            .collect();
+        for sid in &removed {
+            guard.sessions.remove(sid);
+        }
+        removed
+    }
+
+    /// 【多宿主桥接】【同步活跃普通/ACP 会话快照】将 `Winc` 或 `sai-tui` 中的任意后端会话
+    /// （`builtin` / `agy` / `codex` / `claude`）实时登记或更新至 `SessionHub`。
+    ///
+    /// 参数:
+    /// - `host_id`: 宿主连接标识
+    /// - `host_kind`: 宿主类别（`"winc"` / `"sai-tui"` / `"desktop"`）
+    /// - `session_id`: 会话唯一 ID
+    /// - `backend`: 后端标识（如 `"agy"` / `"codex"` / `"claude"` / `"builtin"`）
+    /// - `cwd`: 工作区目录
+    /// - `title`: 会话标题
+    /// - `running`: 当前是否处于运行生成态
+    /// - `model`: 可选当前模型名称
+    /// - `mode`: 可选当前执行模式
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_host_session(
+        &self,
+        host_id: &str,
+        host_kind: &str,
+        session_id: &str,
+        backend: &str,
+        cwd: &str,
+        title: &str,
+        running: bool,
+        model: Option<String>,
+        mode: Option<String>,
+    ) {
+        if session_id.trim().is_empty() {
+            return;
+        }
+        let mut guard = self.inner.lock().expect("SessionHub 锁中毒");
+        if guard.bot_sinks.contains_key(session_id) {
+            return;
+        }
+        if !cwd.trim().is_empty() {
+            let pb = PathBuf::from(cwd);
+            if !guard.workspaces.contains(&pb) {
+                guard.workspaces.push(pb);
+            }
+        }
+        let canonical_backend = canonical_backend_id(backend);
+        let session = guard
+            .sessions
+            .entry(session_id.to_owned())
+            .or_insert_with(|| {
+                LiveSessionState::new(
+                    session_id.to_owned(),
+                    canonical_backend.clone(),
+                    cwd.to_owned(),
+                    true,
+                )
+            });
+        session.desktop_attached = true;
+        session.host_id = Some(host_id.to_owned());
+        session.host_kind = Some(host_kind.to_owned());
+        session.backend = canonical_backend;
+        if !cwd.trim().is_empty() {
+            session.cwd = cwd.to_owned();
+        }
+        if !title.trim().is_empty() {
+            session.title = title.to_owned();
+        }
+        session.running = running;
+        if model.is_some() {
+            session.current_model = model;
+        }
+        if mode.is_some() {
+            session.current_mode = mode;
+        }
+        session.updated_at = chrono::Utc::now().to_rfc3339();
+    }
+
+    /// 【多宿主桥接】【移除已关闭的外部宿主会话】当宿主关闭标签页或切换退出时同步摘除。
+    pub fn unregister_host_session(&self, host_id: &str, session_id: &str) -> bool {
+        let mut guard = self.inner.lock().expect("SessionHub 锁中毒");
+        let matches_host = guard
+            .sessions
+            .get(session_id)
+            .is_some_and(|s| s.host_id.as_deref() == Some(host_id));
+        if matches_host {
+            guard.sessions.remove(session_id);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 【多宿主桥接】【同步外部宿主实时事件】将指定宿主的 `AcpEvent` 投影到 `LiveSessionState` 并广播。
+    pub fn ingest_host_event(
+        &self,
+        host_id: &str,
+        host_kind: &str,
+        session_id: &str,
+        backend: &str,
+        cwd: &str,
+        event: &AcpEvent,
+    ) {
+        if session_id.trim().is_empty() {
+            return;
+        }
+        let pushes = {
+            let mut guard = self.inner.lock().expect("SessionHub 锁中毒");
+            if guard.bot_sinks.contains_key(session_id) {
+                return;
+            }
+            if !cwd.trim().is_empty() {
+                let pb = PathBuf::from(cwd);
+                if !guard.workspaces.contains(&pb) {
+                    guard.workspaces.push(pb);
+                }
+            }
+            let canonical_backend = canonical_backend_id(backend);
+            let session = guard
+                .sessions
+                .entry(session_id.to_owned())
+                .or_insert_with(|| {
+                    LiveSessionState::new(
+                        session_id.to_owned(),
+                        canonical_backend.clone(),
+                        cwd.to_owned(),
+                        true,
+                    )
+                });
+            session.desktop_attached = true;
+            session.host_id = Some(host_id.to_owned());
+            session.host_kind = Some(host_kind.to_owned());
+            if !backend.trim().is_empty() {
+                session.backend = canonical_backend;
+            }
+            if !cwd.trim().is_empty() {
+                session.cwd = cwd.to_owned();
+            }
+            session.apply_acp_event(event)
+        };
+        for push_event in pushes {
+            self.push.broadcast(push_event);
+        }
+    }
+
+    /// 【多宿主桥接】【同步外部宿主用户输入】保证本地端输入立即反映在 `SessionHub` 与所有订阅方。
+    #[allow(clippy::too_many_arguments)]
+    pub fn ingest_host_user_prompt(
+        &self,
+        host_id: &str,
+        host_kind: &str,
+        session_id: &str,
+        backend: &str,
+        cwd: &str,
+        text: String,
+        image_labels: Vec<String>,
+    ) {
+        if session_id.trim().is_empty() {
+            return;
+        }
+        let mut guard = self.inner.lock().expect("SessionHub 锁中毒");
+        if guard.bot_sinks.contains_key(session_id) {
+            return;
+        }
+        let canonical_backend = canonical_backend_id(backend);
+        let session = guard
+            .sessions
+            .entry(session_id.to_owned())
+            .or_insert_with(|| {
+                LiveSessionState::new(
+                    session_id.to_owned(),
+                    canonical_backend.clone(),
+                    cwd.to_owned(),
+                    true,
+                )
+            });
+        session.desktop_attached = true;
+        session.host_id = Some(host_id.to_owned());
+        session.host_kind = Some(host_kind.to_owned());
+        if !backend.trim().is_empty() {
+            session.backend = canonical_backend;
+        }
+        if !cwd.trim().is_empty() {
+            session.cwd = cwd.to_owned();
+        }
+        session.record_user_prompt(text, image_labels);
     }
 
     /// 由嵌入式桌面宿主推送一条活跃标签页的实时 `AcpEvent`，同步到手机端时间线与免 FCM 推送队列。
@@ -152,38 +364,7 @@ impl SessionHub {
         cwd: &str,
         event: &AcpEvent,
     ) {
-        if session_id.trim().is_empty() {
-            return;
-        }
-        let pushes = {
-            let mut guard = self.inner.lock().expect("SessionHub 锁中毒");
-            if !cwd.trim().is_empty() {
-                let pb = PathBuf::from(cwd);
-                if !guard.workspaces.contains(&pb) {
-                    guard.workspaces.push(pb);
-                }
-            }
-            let canonical_backend = canonical_backend_id(backend);
-            let session = guard
-                .sessions
-                .entry(session_id.to_owned())
-                .or_insert_with(|| {
-                    LiveSessionState::new(
-                        session_id.to_owned(),
-                        canonical_backend,
-                        cwd.to_owned(),
-                        true,
-                    )
-                });
-            session.desktop_attached = true;
-            if !cwd.trim().is_empty() {
-                session.cwd = cwd.to_owned();
-            }
-            session.apply_acp_event(event)
-        };
-        for push_event in pushes {
-            self.push.broadcast(push_event);
-        }
+        self.ingest_host_event("desktop", "desktop", session_id, backend, cwd, event);
     }
 
     /// 由嵌入式桌面宿主同步用户刚在电脑端发送的消息（确保手机端实时可见电脑端输入）。
@@ -194,24 +375,15 @@ impl SessionHub {
         cwd: &str,
         text: String,
     ) {
-        if session_id.trim().is_empty() {
-            return;
-        }
-        let mut guard = self.inner.lock().expect("SessionHub 锁中毒");
-        let canonical_backend = canonical_backend_id(backend);
-        let session = guard
-            .sessions
-            .entry(session_id.to_owned())
-            .or_insert_with(|| {
-                LiveSessionState::new(
-                    session_id.to_owned(),
-                    canonical_backend,
-                    cwd.to_owned(),
-                    true,
-                )
-            });
-        session.desktop_attached = true;
-        session.record_user_prompt(text, Vec::new());
+        self.ingest_host_user_prompt(
+            "desktop",
+            "desktop",
+            session_id,
+            backend,
+            cwd,
+            text,
+            Vec::new(),
+        );
     }
 
     /// 由嵌入式桌面宿主同步桌面侧已解决的权限审批或 `ask_user`，避免手机端残留过期卡片。

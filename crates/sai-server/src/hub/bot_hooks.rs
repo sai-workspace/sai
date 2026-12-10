@@ -2,7 +2,7 @@
 //! 提供单一真源镜像通道（`/ws/v1/sessions/bot:<id>` 多端同屏投影），并承接从 `WorkerRuntime`
 //! 零拷贝脱离的独立会话注册与活跃会话发现。
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use tokio::sync::mpsc;
@@ -25,6 +25,15 @@ use super::session::LiveSessionState;
 /// - 固定会话键 `bot_<bot_id>`
 pub fn bot_session_key(bot_id: &str) -> String {
     format!("bot_{}", bot_id.trim())
+}
+
+/// 在线会话细粒度活动态与上下文摘要（用于已纳管 Worker 状态投影）。
+#[derive(Debug, Clone)]
+pub struct LiveSessionDetail {
+    pub activity: String,
+    pub model: Option<String>,
+    pub latest_reply: Option<String>,
+    pub pending_permission_id: Option<String>,
 }
 
 impl SessionHub {
@@ -157,38 +166,66 @@ impl SessionHub {
     /// 【会话发现】【列出在线会话摘要】供 `WorkerRpcRequest::Sessions` 与协调器活账本使用。
     ///
     /// 参数:
-    /// - `adopted_ids`: 当前已被纳管为 Worker 的会话 ID 集合
+    /// - `adopted_map`: 当前已被纳管为 Worker 的映射（`session_id -> worker_id`）
     ///
     /// 返回:
-    /// - 当前所有在线活跃会话的 [`LiveSessionBrief`] 列表
-    pub fn list_live_session_briefs(&self, adopted_ids: &HashSet<String>) -> Vec<LiveSessionBrief> {
+    /// - 当前所有在线活跃会话的 [`LiveSessionBrief`] 列表（含运行中、待输入、待审批与外部 ACP 会话）
+    pub fn list_live_session_briefs(
+        &self,
+        adopted_map: &HashMap<String, String>,
+    ) -> Vec<LiveSessionBrief> {
         let guard = self.inner.lock().expect("SessionHub 锁中毒");
         let mut out: Vec<LiveSessionBrief> = guard
             .sessions
             .values()
             .map(|s| {
                 let source = if guard.bot_sinks.contains_key(&s.session_id) {
-                    "bot"
+                    "bot".to_owned()
+                } else if let Some(kind) = &s.host_kind {
+                    kind.clone()
                 } else if s.desktop_attached {
-                    "desktop"
+                    "desktop".to_owned()
                 } else if guard.detached_backends.contains_key(&s.session_id) {
-                    "detached_worker"
+                    "detached_worker".to_owned()
                 } else {
-                    "managed"
+                    "managed".to_owned()
                 };
+                let worker_id = adopted_map.get(&s.session_id).cloned();
                 LiveSessionBrief {
                     session_id: s.session_id.clone(),
                     backend: s.backend.clone(),
                     cwd: s.cwd.clone(),
                     title: s.title.clone(),
                     running: s.running,
-                    source: source.to_owned(),
-                    is_worker: adopted_ids.contains(&s.session_id),
+                    activity: s.activity_label().to_owned(),
+                    pending_decisions: s.pending_decision_count(),
+                    model: s.current_model.clone(),
+                    source,
+                    is_worker: worker_id.is_some(),
+                    worker_id,
                 }
             })
             .collect();
         out.sort_by(|a, b| a.session_id.cmp(&b.session_id));
         out
+    }
+
+    /// 【Worker -> Session】【镜像已脱离 Worker 的后续事件】保证脱离编排后的后端进程仍实时推送至 `SessionHub`。
+    ///
+    /// 参数:
+    /// - `session_id`: 脱离后注册的独立会话 ID
+    /// - `event`: 底层后端持续产出的 `AcpEvent`
+    pub fn ingest_detached_worker_event(&self, session_id: &str, event: &AcpEvent) {
+        let pushes = {
+            let mut guard = self.inner.lock().expect("SessionHub 锁中毒");
+            match guard.sessions.get_mut(session_id) {
+                Some(sess) => sess.apply_acp_event(event),
+                None => Vec::new(),
+            }
+        };
+        for p in pushes {
+            self.push.broadcast(p);
+        }
     }
 
     /// 【Worker -> Session】【接管已脱离的 Worker】保留其 `Transcript`、工作区（含 Worktree）
@@ -261,6 +298,28 @@ impl SessionHub {
             sess.running,
             is_bot,
         ))
+    }
+
+    /// 检查指定在线会话的细粒度活动状态、模型与最近一条助手回复（供已纳管 Worker 状态投影使用）。
+    ///
+    /// 参数:
+    /// - `session_id`: 目标会话 ID
+    ///
+    /// 返回:
+    /// - 在线时返回 `Some(LiveSessionDetail)`
+    pub fn inspect_live_session_detail(&self, session_id: &str) -> Option<LiveSessionDetail> {
+        let guard = self.inner.lock().expect("SessionHub 锁中毒");
+        let sess = guard.sessions.get(session_id)?;
+        let pending_permission_id = sess
+            .pending_permissions
+            .last()
+            .map(|(req_id, _)| req_id.clone());
+        Some(LiveSessionDetail {
+            activity: sess.activity_label().to_owned(),
+            model: sess.current_model.clone(),
+            latest_reply: sess.latest_reply_text(),
+            pending_permission_id,
+        })
     }
 
     /// 订阅指定在线会话的事件广播通道（供已纳管普通会话回传完工信号给父 Bot）。

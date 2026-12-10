@@ -251,14 +251,26 @@ impl App {
                 let mut sessions = Vec::new();
                 if let Some(sid) = self.transcript.session_id.clone() {
                     let (acp_label, _) = self.infer_slot_acp_info(self.active_backend_id);
+                    let activity = if self.permission.is_some() || self.elicitation.is_some() {
+                        "waiting_decision"
+                    } else if self.is_generating() {
+                        "running"
+                    } else {
+                        "waiting_input"
+                    };
                     sessions.push(crate::worker::LiveSessionBrief {
                         session_id: sid,
                         backend: acp_label,
                         cwd: self.cwd.clone(),
                         title: self.transcript.title.clone().unwrap_or_default(),
                         running: self.is_generating(),
+                        activity: activity.into(),
+                        pending_decisions: usize::from(self.permission.is_some())
+                            + usize::from(self.elicitation.is_some()),
+                        model: None,
                         source: "tui".into(),
                         is_worker: self.active_worker.is_some(),
+                        worker_id: self.active_worker.as_ref().map(|w| w.worker_id.clone()),
                     });
                 }
                 for slot in self.parallel_sessions.values() {
@@ -266,14 +278,26 @@ impl App {
                         continue;
                     }
                     let (acp_label, _) = self.infer_slot_acp_info(slot.backend_id);
+                    let activity = if slot.permission.is_some() || slot.elicitation.is_some() {
+                        "waiting_decision"
+                    } else if slot.is_generating() {
+                        "running"
+                    } else {
+                        "waiting_input"
+                    };
                     sessions.push(crate::worker::LiveSessionBrief {
                         session_id: slot.session_id.clone(),
                         backend: acp_label,
                         cwd: slot.cwd.clone(),
                         title: slot.transcript.title.clone().unwrap_or_default(),
                         running: slot.is_generating(),
+                        activity: activity.into(),
+                        pending_decisions: usize::from(slot.permission.is_some())
+                            + usize::from(slot.elicitation.is_some()),
+                        model: None,
                         source: "tui".into(),
                         is_worker: slot.worker.is_some(),
+                        worker_id: slot.worker.as_ref().map(|w| w.worker_id.clone()),
                     });
                 }
                 let msg = format!("发现 {} 个 TUI 在线会话", sessions.len());

@@ -381,3 +381,220 @@ async fn shutdown_completes_promptly_with_active_ws_and_long_poll_and_removes_lo
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn host_bridge_mirrors_agy_and_codex_sessions_for_bot_adopt_send_approve_and_detach() {
+    use sai_core::worker::bridge::WorkerHostBridge;
+    use sai_core::worker::{WorkerPermissionPolicy, WorkerRpcRequest, WorkerRpcResponse};
+
+    use crate::ipc::host_bridge_client::HostBridgeClient;
+    use crate::protocol::host_bridge::HostBridgeDownstream;
+
+    let tmp = std::env::temp_dir().join(format!("sai_srv_host_bridge_{}", random_secret(6)));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let lock_path = tmp.join("server.lock");
+
+    // 1. 启动带锁文件的测试网关
+    let server = SaiServerHandle::start(SaiServerConfig {
+        bind_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        port: 0,
+        enable_lan_relocate: false,
+        write_lock_file: true,
+        lock_path: Some(lock_path.clone()),
+        device_store_path: Some(tmp.join("devices.json")),
+        personal_root: Some(tmp.join("personal")),
+        h5_dir: None,
+        default_cwd: tmp.clone(),
+        ..SaiServerConfig::default()
+    })
+    .await
+    .expect("启动测试网关失败");
+
+    // 2. 启动模拟 Winc 宿主的 HostBridgeClient，并上报两个外部 ACP 会话（codex 运行中、agy 待输入）
+    let (host_client, mut down_rx) = HostBridgeClient::spawn("winc", Some(lock_path.clone()));
+    host_client.sync_session(
+        "codex-live-1".into(),
+        "codex".into(),
+        tmp.to_string_lossy().into_owned(),
+        "Codex 重构任务".into(),
+        true,
+        Some("gpt-5.3-codex".into()),
+        Some("default".into()),
+    );
+    host_client.sync_session(
+        "agy-live-2".into(),
+        "agy".into(),
+        tmp.to_string_lossy().into_owned(),
+        "Agy 调试会话".into(),
+        false,
+        Some("gemini-3".into()),
+        Some("default".into()),
+    );
+
+    // 3. 等待宿主 WS 完成握手与会话镜像，并验证 worker(action="sessions") 能发现 codex 与 agy 及精确活动态
+    let bridge = server.bot_supervisor().worker_bridge().clone();
+    let mut discovered = Vec::new();
+    for _ in 0..40 {
+        let list = bridge.list_live_sessions();
+        if list.iter().any(|s| s.session_id == "codex-live-1")
+            && list.iter().any(|s| s.session_id == "agy-live-2")
+        {
+            discovered = list;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let codex_brief = discovered
+        .iter()
+        .find(|s| s.session_id == "codex-live-1")
+        .expect("应发现 codex 活跃会话");
+    assert_eq!(codex_brief.backend, "codex");
+    assert_eq!(codex_brief.activity, "running");
+    assert_eq!(codex_brief.source, "winc");
+    let agy_brief = discovered
+        .iter()
+        .find(|s| s.session_id == "agy-live-2")
+        .expect("应发现 agy 待输入会话");
+    assert_eq!(agy_brief.backend, "agy");
+    assert_eq!(agy_brief.activity, "waiting_input");
+
+    // 4. Bot 将 agy 会话纳管为 Worker，并模拟后台宿主响应 Prompt + PermissionRequested + PromptFinished
+    let attach_resp = bridge
+        .dispatch(WorkerRpcRequest::Attach {
+            session_id: "agy-live-2".into(),
+            parent_session_id: Some("bot_dev".into()),
+            name: Some("agy-helper".into()),
+            role: Some("coder".into()),
+            group: None,
+            prompt: None,
+            permission: Some(WorkerPermissionPolicy::Ask),
+            readonly: false,
+            scope: None,
+            timeout_secs: None,
+            oneshot: false,
+            wait: false,
+            depth: 0,
+        })
+        .await;
+    let wid = match attach_resp {
+        WorkerRpcResponse::Ok {
+            worker: Some(w), ..
+        } => {
+            assert_eq!(w.acp, "agy");
+            w.worker_id
+        }
+        other => panic!("纳管 agy 会话应成功，实际: {other:?}"),
+    };
+
+    // 5. 启动模拟外部 agy 宿主处理下行指令：收到 Prompt 后请求权限，批准后返回正文并结束回合
+    let responder_client = host_client.clone();
+    let responder_cwd = tmp.to_string_lossy().into_owned();
+    let bridge_for_perm = bridge.clone();
+    let wid_for_perm = wid.clone();
+    let host_task = tokio::spawn(async move {
+        while let Some(cmd) = down_rx.recv().await {
+            match cmd {
+                HostBridgeDownstream::Prompt {
+                    session_id,
+                    backend,
+                    ..
+                } => {
+                    assert_eq!(session_id, "agy-live-2");
+                    assert_eq!(backend, "agy");
+                    responder_client.mirror_acp_event(
+                        &session_id,
+                        &backend,
+                        &responder_cwd,
+                        &AcpEvent::PermissionRequested(PermissionRequest {
+                            rpc_id: serde_json::json!(99),
+                            session_id: session_id.clone(),
+                            tool_call_id: "tc-agy-1".into(),
+                            title: "运行 pytest".into(),
+                            kind: "execute".into(),
+                            raw_input: None,
+                            options: vec![PermissionOption {
+                                option_id: "allow".into(),
+                                name: "允许".into(),
+                                kind: "allow_once".into(),
+                            }],
+                            audit_escalation: None,
+                        }),
+                    );
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                    bridge_for_perm.answer_permission(
+                        wid_for_perm.clone(),
+                        serde_json::json!(99),
+                        Some("allow".into()),
+                    );
+                }
+                HostBridgeDownstream::AnswerPermission {
+                    session_id,
+                    backend,
+                    option_id,
+                    ..
+                } => {
+                    assert_eq!(option_id.as_deref(), Some("allow"));
+                    responder_client.mirror_acp_event(
+                        &session_id,
+                        &backend,
+                        &responder_cwd,
+                        &AcpEvent::Update {
+                            session_id: session_id.clone(),
+                            update: sai_core::acp::SessionUpdate::AgentMessageChunk(
+                                "agy 已完成调试".into(),
+                            ),
+                        },
+                    );
+                    responder_client.mirror_acp_event(
+                        &session_id,
+                        &backend,
+                        &responder_cwd,
+                        &AcpEvent::PromptFinished {
+                            prompt_id: 1,
+                            stop_reason: "end_turn".into(),
+                            usage: None,
+                        },
+                    );
+                    break;
+                }
+                _ => {}
+            }
+        }
+    });
+
+    // 6. Bot 向已纳管的 agy Worker 发送带 wait=true 的指令，必须阻塞等待直到权限放行并拿到最终回复
+    let send_resp = bridge
+        .dispatch(WorkerRpcRequest::Send {
+            target: wid.clone(),
+            prompt: "排查测试失败原因".into(),
+            timeout_secs: Some(5),
+            wait: true,
+        })
+        .await;
+    match send_resp {
+        WorkerRpcResponse::Ok { reply, .. } => {
+            assert_eq!(reply.as_deref(), Some("agy 已完成调试"));
+        }
+        other => panic!("向纳管 agy Worker 发送 wait=true 应返回回复，实际: {other:?}"),
+    }
+    let _ = tokio::time::timeout(Duration::from_secs(2), host_task).await;
+
+    // 7. 解除纳管（Worker -> 普通会话）：原 agy 会话仍在线且 is_worker 恢复为 false
+    let detach_resp = bridge
+        .dispatch(WorkerRpcRequest::Detach {
+            target: Some(wid),
+        })
+        .await;
+    assert!(matches!(detach_resp, WorkerRpcResponse::Ok { .. }));
+    let after = bridge.list_live_sessions();
+    let agy_after = after
+        .iter()
+        .find(|s| s.session_id == "agy-live-2")
+        .expect("解除纳管后 agy 普通会话应继续保持在线");
+    assert!(!agy_after.is_worker);
+    assert_eq!(agy_after.worker_id, None);
+
+    host_client.shutdown();
+    server.shutdown().await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}

@@ -23,6 +23,15 @@ impl WorkerActorState {
     /// - `event`: 底层后端发来的 `AcpEvent`
     pub(super) fn handle_backend_event(&mut self, worker_id: &str, event: AcpEvent) {
         if !self.workers.contains_key(worker_id) {
+            // 若该 Worker 已通过 detach 转为宿主独立会话，持续将其底层事件转发给宿主会话池
+            if let Some(detached_sid) = self.detached_event_routes.get(worker_id).cloned() {
+                if let Some(bridge) = &self.session_bridge {
+                    bridge.forward_detached_event(&detached_sid, &event);
+                }
+                if matches!(event, AcpEvent::Disconnected(_)) {
+                    self.detached_event_routes.remove(worker_id);
+                }
+            }
             return;
         }
         let is_streaming_delta = matches!(

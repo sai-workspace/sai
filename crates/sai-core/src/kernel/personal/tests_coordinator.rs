@@ -258,8 +258,12 @@ async fn worker_tool_supports_sessions_and_attach_via_session_bridge() {
         cwd: "/tmp/repo".into(),
         title: "修复编译错误".into(),
         running: false,
+        activity: "waiting_input".into(),
+        pending_decisions: 0,
+        model: None,
         source: "managed".into(),
         is_worker: false,
+        worker_id: None,
     }]));
 
     let runtime = WorkerRuntimeHandle::spawn(WorkerRuntimeConfig {
@@ -387,5 +391,92 @@ fn daily_memory_flush_and_ledger_formatting_redact_secrets() {
     );
     assert!(ledger.contains("<coordinator-ledger>"));
     assert!(ledger.contains("branch=sai-worker/w-1"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reapplying_same_bot_on_resume_deduplicates_and_hides_runtime_context_from_replay() {
+    let dir = temp_coord_dir("dedup-resume");
+    let sched = BotRuntimeScheduler::new(
+        BotStore::new(dir.join("bots")),
+        InboxStore::new(dir.join("inbox.json")),
+        SecretsBroker::new(dir.join("secrets.json")),
+    );
+    let mut cfg = BotConfig::new_safe("resume-bot", "ResumeBot", "恢复去重测试").unwrap();
+    cfg.role_mode = BotRoleMode::Coordinator;
+    sched.bots.create_bot(cfg, "# SOUL\n严谨回答", "# MEMORY").unwrap();
+
+    // 1. 模拟已含旧版无属性 `<runtime-context>` 与真实用户消息的历史会话树
+    let mut tree = SessionTree::new(dir.to_string_lossy().into_owned(), None);
+    let real_user = crate::kernel::adapter_prompt_inspect::build_user_llm_message(
+        "检查仓库 PR".into(),
+        Vec::new(),
+    );
+    tree.append(crate::kernel::session::SessionEntryKind::Message { message: real_user });
+    let legacy_inject = crate::kernel::adapter_prompt_inspect::build_user_llm_message(
+        "<runtime-context>\nActive Personal Bot switched to `ResumeBot` (resume-bot, role_mode=Coordinator).\n</runtime-context>".into(),
+        Vec::new(),
+    );
+    tree.append(crate::kernel::session::SessionEntryKind::Message {
+        message: legacy_inject,
+    });
+
+    let tools = ToolRegistry::default_coding_tools();
+    let model = ModelRegistry::load(&BuiltinLaunchConfig {
+        models_path: Some(dir.join("models.json")),
+        ..BuiltinLaunchConfig::default()
+    })
+    .default_model();
+    let mut session = BuiltinSession::with_mode(
+        tree,
+        None,
+        dir.to_string_lossy().into_owned(),
+        model,
+        ThinkingLevel::Medium,
+        ExecutionMode::Default,
+    );
+
+    // 2. 首次在已有历史上绑定 Bot：仅追加 1 条带 kind="personal-bot" 的内部增量
+    let before = session.tree.entries.len();
+    apply_bot_to_session_with_tools(
+        &mut session,
+        &sched,
+        Some("resume-bot"),
+        AutomationKind::Routine,
+        None,
+        false,
+        &tools,
+    )
+    .unwrap();
+    let after_first = session.tree.entries.len();
+    assert_eq!(after_first, before + 1);
+
+    // 3. 模拟守护进程重启/会话恢复再次绑定同一 Bot 且人设未变：绝不重复追加
+    apply_bot_to_session_with_tools(
+        &mut session,
+        &sched,
+        Some("resume-bot"),
+        AutomationKind::Routine,
+        None,
+        false,
+        &tools,
+    )
+    .unwrap();
+    assert_eq!(
+        session.tree.entries.len(),
+        after_first,
+        "同 Bot 人设未变更时重复绑定不得再次写入 <runtime-context>"
+    );
+
+    // 4. 回放历史时间线时，旧版无属性 `<runtime-context>` 与新版 `<runtime-context kind=...>` 均不得作为用户气泡泄露
+    let updates = session.tree.replay_updates();
+    let visible_users: Vec<&str> = updates
+        .iter()
+        .filter_map(|u| match u {
+            crate::acp::SessionUpdate::UserMessageChunk { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(visible_users, vec!["检查仓库 PR"]);
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -1,6 +1,7 @@
 //! 【Personal Agent】【守护控制面服务层】统一聚合 `sai-core` 调度协调器、
 //! HMAC Webhook 离线事件队列与三向正交授权检查，供 HTTP 路由与后台调度循环共享。
 
+mod adopted_session_bridge;
 pub mod authz;
 pub mod bot_actor;
 mod bot_actor_loop;

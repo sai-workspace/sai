@@ -288,6 +288,11 @@ async fn main() -> Result<()> {
     let (daemon_tx, mut daemon_rx) =
         mpsc::unbounded_channel::<personal::daemon_attach::DaemonAttachEvent>();
     app.attach_daemon_tx(daemon_tx.clone());
+    if let Some(host_bridge) =
+        personal::host_mirror::spawn_tui_host_mirror(!cli.demo, daemon_tx.clone())
+    {
+        app.attach_host_bridge(host_bridge);
+    }
     personal::daemon_attach::spawn_bots_sidebar_watcher(!cli.demo, daemon_tx);
     if let Some(bot_id) = cli.bot.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         if cli.local || cli.demo {
@@ -344,6 +349,7 @@ async fn main() -> Result<()> {
         srv.shutdown();
     }
     app.workers.shutdown_all().await;
+    app.shutdown_host_bridge();
     app.shutdown_wechat();
     if let Some(client) = &app.client {
         client.shutdown().await;

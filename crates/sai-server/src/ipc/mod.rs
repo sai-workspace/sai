@@ -4,6 +4,7 @@
 pub mod attach;
 pub mod daemon_backend;
 mod daemon_convert;
+pub mod host_bridge_client;
 #[cfg(test)]
 mod daemon_backend_tests;
 

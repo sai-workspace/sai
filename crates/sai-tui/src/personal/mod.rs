@@ -8,6 +8,7 @@ pub mod cli;
 pub mod daemon_attach;
 pub mod daemon_ensure;
 pub mod daemon_wechat;
+pub mod host_mirror;
 pub mod input;
 pub mod live_sync;
 pub mod state;

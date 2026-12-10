@@ -21,9 +21,11 @@ use super::prompt::{
 /// 内部运行期上下文差异消息前缀（在 TUI 回放、标题推导、BM25 检索与原话锚点中统一跳过）。
 pub const INTERNAL_RUNTIME_CONTEXT_PREFIX: &str = "<runtime-context ";
 
-/// 判断一条用户文本是否属于内核自动追加的 `<runtime-context>` 内部差异消息。
+/// 判断一条用户文本是否属于内核自动追加的 `<runtime-context>` 内部差异消息
+/// （同时兼容带属性 `<runtime-context ...>` 与早期无属性 `<runtime-context>`）。
 pub fn is_internal_runtime_context(text: &str) -> bool {
-    text.trim_start().starts_with(INTERNAL_RUNTIME_CONTEXT_PREFIX)
+    let trimmed = text.trim_start();
+    trimmed.starts_with(INTERNAL_RUNTIME_CONTEXT_PREFIX) || trimmed.starts_with("<runtime-context>")
 }
 
 /// 统一判断一条用户文本是否属于内核内部上下文消息（覆盖 `<runtime-context>`、`<goal-context>` 与 `<jev-preselect>`）。

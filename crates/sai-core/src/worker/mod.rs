@@ -192,7 +192,7 @@ pub enum WorkerRpcRequest {
 pub struct LiveSessionBrief {
     /// 会话唯一 ID
     pub session_id: String,
-    /// 所属后端标识（如 `builtin` / `codex` / `claude`）
+    /// 所属后端标识（如 `builtin` / `agy` / `codex` / `claude`）
     pub backend: String,
     /// 工作目录绝对路径
     pub cwd: String,
@@ -200,11 +200,23 @@ pub struct LiveSessionBrief {
     pub title: String,
     /// 当前是否正在生成/执行回合
     pub running: bool,
-    /// 会话来源（`managed` / `desktop` / `tui` / `bot`）
+    /// 细粒度活动状态（`running` / `waiting_input` / `waiting_decision` / `error`）
+    #[serde(default)]
+    pub activity: String,
+    /// 当前挂起待审批/待回答决策数量
+    #[serde(default)]
+    pub pending_decisions: usize,
+    /// 当前激活模型名称（若可用）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// 会话来源（`winc` / `sai-tui` / `desktop` / `detached_worker` / `managed` / `bot`）
     pub source: String,
     /// 当前是否已被纳管为某个 Worker
     #[serde(default)]
     pub is_worker: bool,
+    /// 若已被纳管，对应的 Worker ID（如 `wa-1`）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_id: Option<String>,
 }
 
 /// 带鉴权令牌的本地 TCP 控制请求外层包。

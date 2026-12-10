@@ -4,6 +4,7 @@
 pub mod routes_bot_control;
 pub mod routes_control;
 pub mod routes_files;
+pub mod routes_host_bridge;
 pub mod routes_pair;
 pub mod routes_personal;
 pub mod routes_push;
@@ -216,6 +217,10 @@ pub fn build_control_router(state: Arc<ServerAppState>) -> Router {
         .route(
             "/api/v1/control/tunnel/stop",
             post(routes_control::stop_tunnel),
+        )
+        .route(
+            "/api/v1/control/host-bridge",
+            get(routes_host_bridge::host_bridge_ws),
         )
         .route(
             "/api/v1/control/shutdown",
