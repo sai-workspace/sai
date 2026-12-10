@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use tokio::sync::mpsc;
 
-use sai_core::acp::AcpEvent;
+use sai_core::acp::{AcpEvent, ConfigOption, SessionUpdate};
 use sai_core::worker::LiveSessionBrief;
 use sai_core::worker::runtime::DetachedWorkerTransfer;
 
@@ -58,6 +58,52 @@ impl SessionHub {
             entry.current_model = model;
         }
         guard.bot_sinks.insert(session_id, cmd_tx);
+    }
+
+    /// 【常驻 Bot】【水合持久化历史与配置】在 `BotActor` 启动读取既有 `bots/<id>/session.jsonl` 后，
+    /// 将历史时间线、模型/思考配置项与上下文窗口占用同步至 `SessionHub`，保证 TUI/Winc 附着即见完整历史。
+    ///
+    /// 参数:
+    /// - `session_id`: 规范 Bot 会话键（`bot_<id>`）
+    /// - `updates`: 持久化会话树回放出的历史 `SessionUpdate` 序列
+    /// - `config_options`: 当前可用模型/思考/模式配置项
+    /// - `current_mode`: 当前执行模式
+    /// - `current_model`: 当前激活模型名称
+    /// - `context_used`: 估算已用上下文 token
+    /// - `context_window`: 模型上下文窗口大小
+    #[allow(clippy::too_many_arguments)]
+    pub fn hydrate_bot_session_state(
+        &self,
+        session_id: &str,
+        updates: &[SessionUpdate],
+        config_options: Vec<ConfigOption>,
+        current_mode: Option<String>,
+        current_model: Option<String>,
+        context_used: u64,
+        context_window: u64,
+    ) {
+        let mut guard = self.inner.lock().expect("SessionHub 锁中毒");
+        let Some(sess) = guard.sessions.get_mut(session_id) else {
+            return;
+        };
+        if sess.transcript.entries.is_empty() && !updates.is_empty() {
+            sess.hydrate_updates(updates);
+        }
+        if !config_options.is_empty() {
+            sess.config_options = config_options;
+        }
+        if current_mode.is_some() {
+            sess.current_mode = current_mode;
+        }
+        if current_model.is_some() {
+            sess.current_model = current_model;
+        }
+        if context_used > 0 {
+            sess.transcript.context_used = context_used;
+        }
+        if context_window > 0 {
+            sess.transcript.context_window = context_window;
+        }
     }
 
     /// 【常驻 Bot】【注销在线主会话指令入口】停用 Bot 时摘除控制通道，保留会话镜像供回看。

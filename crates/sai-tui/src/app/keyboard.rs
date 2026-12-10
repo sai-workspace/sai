@@ -56,9 +56,7 @@ impl App {
                 }
                 crate::personal::input::PersonalHubOutcome::StartChat(bot_id) => {
                     self.personal_hub = None;
-                    if let Err(err) = self.bind_active_bot(Some(&bot_id)) {
-                        self.toast(err, true);
-                    }
+                    self.enter_daemon_bot_session(&bot_id);
                 }
             }
             return;

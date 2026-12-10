@@ -181,8 +181,6 @@ impl App {
             .or_else(|| trimmed.strip_prefix("USE "))
             .unwrap_or(trimmed)
             .trim();
-        if let Err(err) = self.bind_active_bot(Some(target)) {
-            self.toast(err, true);
-        }
+        self.enter_daemon_bot_session(target);
     }
 }

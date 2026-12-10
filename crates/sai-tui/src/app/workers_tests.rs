@@ -98,6 +98,7 @@ fn insert_test_worker(
         backend_id,
         worker: Some(meta),
         worktree: None,
+        active_bot: None,
         cwd: "/tmp/worker-proj".into(),
         transcript,
         editor: InputEditor::new(),

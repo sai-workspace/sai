@@ -94,6 +94,7 @@ fn inject_worker(
         backend_id: bid,
         worker: Some(meta),
         worktree: None,
+        active_bot: None,
         cwd: "/repo".into(),
         transcript,
         editor: InputEditor::new(),

@@ -107,7 +107,8 @@ pub use prompt_config_modal::PromptConfigModalState;
 pub use prompt_viewer::PromptViewerState;
 pub use queue::{InFlightPrompt, QueuedMessage, QueuedMode};
 pub use session_slot::{
-    SessionLiveStatus, SessionSlot, SidebarSessionItem, SidebarWorkerItem, WorkerMeta,
+    SessionLiveStatus, SessionSlot, SidebarBotItem, SidebarSessionItem, SidebarWorkerItem,
+    WorkerMeta,
 };
 pub use tree_viewer::TreeViewerState;
 pub use usage_modal::{UsageCacheState, UsageModalState};
@@ -647,21 +648,10 @@ impl App {
             .filter(|img| self.editor.text().contains(&img.label))
             .collect();
         let background_tasks = self.background.running_tasks();
-        let sidebar_workers = if need_sidebar {
-            self.build_sidebar_workers()
-        } else {
-            Vec::new()
-        };
-        let sidebar_sessions = if need_sidebar {
-            self.build_sidebar_sessions()
-        } else {
-            Vec::new()
-        };
-        let active_worker_header = if need_sidebar {
-            self.active_worker_header_info()
-        } else {
-            None
-        };
+        let sidebar_bots = if need_sidebar { self.build_sidebar_bots() } else { Vec::new() };
+        let sidebar_workers = if need_sidebar { self.build_sidebar_workers() } else { Vec::new() };
+        let sidebar_sessions = if need_sidebar { self.build_sidebar_sessions() } else { Vec::new() };
+        let active_worker_header = if need_sidebar { self.active_worker_header_info() } else { None };
         let parallel_count = self.parallel_session_count();
         let queued_head_preview = self.queued_messages.front().map(QueuedMessage::preview);
         let scroll_target_entry = self.pending_scroll_to_entry.take();
@@ -693,6 +683,7 @@ impl App {
             background_tasks: &background_tasks,
             subagents: &self.subagents.agents,
             recent_sessions: &self.recent_sessions,
+            sidebar_bots: &sidebar_bots,
             sidebar_workers: &sidebar_workers,
             sidebar_sessions: &sidebar_sessions,
             active_worker_header: active_worker_header.as_ref(),

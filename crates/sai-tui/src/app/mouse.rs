@@ -243,6 +243,9 @@ impl App {
             if side.changes.more_row == Some(row) {
                 return HoverTarget::SidebarChangesMore;
             }
+            if let Some((_, bid)) = side.bot_rows.iter().find(|(y, _)| *y == row) {
+                return HoverTarget::SidebarBot(bid.clone());
+            }
             if let Some((_, sid)) = side.session_rows.iter().find(|(y, _)| *y == row) {
                 return HoverTarget::SidebarSession(sid.clone());
             }
@@ -527,6 +530,17 @@ impl App {
                     self.auto_follow = false;
                     self.scroll = target_row;
                 }
+                return;
+            }
+            if let Some((_, bid)) = self
+                .last_hits
+                .sidebar
+                .bot_rows
+                .iter()
+                .find(|(y, _)| *y == row)
+                .cloned()
+            {
+                self.enter_daemon_bot_session(&bid);
                 return;
             }
             if let Some((_, sid)) = self

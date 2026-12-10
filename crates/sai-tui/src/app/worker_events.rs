@@ -33,15 +33,22 @@ impl App {
 
         match ev {
             AcpEvent::Initialized { .. } => {
-                let cwd = if is_fg {
-                    self.cwd.clone()
+                let (cwd, resume_sid) = if is_fg {
+                    (self.cwd.clone(), self.pending_resume.clone())
                 } else if let Some(slot) = self.parallel_sessions.get(&slot_key) {
-                    slot.cwd.clone()
+                    (slot.cwd.clone(), slot.pending_resume.clone())
                 } else {
                     return;
                 };
                 if let Some(client) = self.client_for_backend(backend_id) {
-                    client.send(AcpCommand::NewSession { cwd });
+                    if let Some(sid) = resume_sid {
+                        client.send(AcpCommand::LoadSession {
+                            session_id: sid,
+                            cwd,
+                        });
+                    } else {
+                        client.send(AcpCommand::NewSession { cwd });
+                    }
                 }
             }
             AcpEvent::SessionReady {
@@ -50,6 +57,7 @@ impl App {
                 modes,
                 current_mode,
                 current_model_name,
+                is_load,
                 ..
             } => {
                 self.on_worker_session_ready(
@@ -61,6 +69,7 @@ impl App {
                     modes,
                     current_mode,
                     current_model_name,
+                    is_load,
                 );
             }
             AcpEvent::SessionsListed(_) => {}
@@ -296,10 +305,12 @@ impl App {
         modes: Vec<ModeInfo>,
         current_mode: Option<String>,
         current_model_name: Option<String>,
+        is_load: bool,
     ) {
-        // 1. 将会话 ID 与能力列表写入前台或后台 Worker 槽位
+        // 1. 将会话 ID 与能力列表写入前台或后台 Worker/独立后端槽位
         let (req_model, req_effort, req_mode, opts_ref, modes_ref) = if is_fg {
             self.connecting = false;
+            self.pending_resume = None;
             self.transcript.session_id = Some(session_id.clone());
             if !config_options.is_empty() {
                 self.config_options = config_options;
@@ -313,6 +324,10 @@ impl App {
             if let Some(name) = current_model_name {
                 self.fallback_model_name = name;
             }
+            if is_load {
+                self.transcript.collapse_completed_turns();
+                self.auto_follow = true;
+            }
             let w = self.active_worker.as_ref();
             (
                 w.and_then(|x| x.requested_model.clone()),
@@ -323,6 +338,7 @@ impl App {
             )
         } else if let Some(slot) = self.parallel_sessions.get_mut(slot_key) {
             slot.connecting = false;
+            slot.pending_resume = None;
             slot.session_id = session_id.clone();
             slot.transcript.session_id = Some(session_id.clone());
             if !config_options.is_empty() {
@@ -336,6 +352,9 @@ impl App {
             }
             if let Some(name) = current_model_name {
                 slot.fallback_model_name = name;
+            }
+            if is_load {
+                slot.transcript.collapse_completed_turns();
             }
             let w = slot.worker.as_ref();
             (

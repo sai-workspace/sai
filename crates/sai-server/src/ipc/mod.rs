@@ -2,6 +2,10 @@
 //! 供 `sai --attach` 与桌面端/终端命令自动发现本机运行中的 `sai-server` 守护进程或 Winc 内嵌网关。
 
 pub mod attach;
+pub mod daemon_backend;
+mod daemon_convert;
+#[cfg(test)]
+mod daemon_backend_tests;
 
 use std::fs;
 use std::path::{Path, PathBuf};

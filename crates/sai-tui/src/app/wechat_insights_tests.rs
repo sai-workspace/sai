@@ -391,6 +391,7 @@ fn bg_pending_and_goal_work_safely_without_mutating_active_approval() {
         backend_id: 2,
         worker: Some(worker_meta),
         worktree: None,
+        active_bot: None,
         cwd: "/repo/sai-agent".into(),
         transcript: worker_transcript,
         editor: InputEditor::new(),

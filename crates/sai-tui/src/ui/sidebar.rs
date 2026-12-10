@@ -10,7 +10,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{GoalViewState, SessionLiveStatus, SidebarSessionItem, SidebarWorkerItem};
+use crate::app::{
+    GoalViewState, SessionLiveStatus, SidebarBotItem, SidebarSessionItem, SidebarWorkerItem,
+};
 use crate::background::BackgroundTask;
 use crate::linebreak;
 use crate::theme;
@@ -35,6 +37,7 @@ pub struct SidebarHits {
     pub bg_rows: Vec<(u16, u64)>,         // (screen_y, entry_id)
     pub subagent_rows: Vec<(u16, u64)>,
     pub changes: SidebarChangesHits,
+    pub bot_rows: Vec<(u16, String)>,     // (screen_y, bot_id)
     pub session_rows: Vec<(u16, String)>, // (screen_y, session_id)
     /// 侧边栏最大可滚动行数（`total_lines - visible_height`）
     pub max_scroll: usize,
@@ -50,6 +53,7 @@ pub struct SidebarData<'a> {
     pub background_tasks: &'a [BackgroundTask],
     pub subagents: &'a [crate::subagent::Agent],
     pub started_at: Instant,
+    pub sidebar_bots: &'a [SidebarBotItem],
     pub sidebar_workers: &'a [SidebarWorkerItem],
     pub sidebar_sessions: &'a [SidebarSessionItem],
     pub active_worker_header: Option<&'a (String, String, String, bool)>,
@@ -98,6 +102,7 @@ pub fn draw(frame: &mut Frame, area: Rect, data: &SidebarData<'_>) -> SidebarHit
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut bg_marks: Vec<(usize, u64)> = Vec::new();
     let mut subagent_marks: Vec<(usize, u64)> = Vec::new();
+    let mut bot_marks: Vec<(usize, String)> = Vec::new();
     let mut session_marks: Vec<(usize, String)> = Vec::new();
 
     // 1. 紧凑身份头（3 行）：主标题粗体 + 右对齐 #ID / 路径 / 模式与账号档位，消除与 Sessions 首行重复
@@ -341,9 +346,10 @@ pub fn draw(frame: &mut Frame, area: Rect, data: &SidebarData<'_>) -> SidebarHit
         hover_bg,
     );
 
-    // 4. 跨会话切换区（发丝线隔开当前会话与切换面板：Workers + Sessions）
-    let has_switch_sections =
-        !data.sidebar_workers.is_empty() || !data.sidebar_sessions.is_empty();
+    // 4. 跨会话切换区（发丝线隔开当前会话与切换面板：Bots + Workers + Sessions）
+    let has_switch_sections = !data.sidebar_bots.is_empty()
+        || !data.sidebar_workers.is_empty()
+        || !data.sidebar_sessions.is_empty();
     if has_switch_sections && lines.len() > 4 {
         // 矮视口且展示了改动单行摘要时紧贴分隔线，确保首屏可直达最近会话
         if inner.height >= 26 || changes_marks.header_row.is_none() {
@@ -351,6 +357,17 @@ pub fn draw(frame: &mut Frame, area: Rect, data: &SidebarData<'_>) -> SidebarHit
         }
         lines.push(divider_line);
     }
+
+    super::sidebar_bots::append_bots_section(
+        &mut lines,
+        &mut bot_marks,
+        data.sidebar_bots,
+        w,
+        bg_cell,
+        data.tool_labels,
+        data.hover,
+        hover_bg,
+    );
 
     super::sidebar_workers::append_workers_section(
         &mut lines,
@@ -621,6 +638,12 @@ pub fn draw(frame: &mut Frame, area: Rect, data: &SidebarData<'_>) -> SidebarHit
         }
     }
     hits.changes = changes_marks.project_to_hits(scroll, visible_end, inner.y);
+    for (row_idx, bid) in bot_marks {
+        if row_idx >= scroll && row_idx < visible_end {
+            hits.bot_rows
+                .push((inner.y + (row_idx - scroll) as u16, bid));
+        }
+    }
     for (row_idx, sid) in session_marks {
         if row_idx >= scroll && row_idx < visible_end {
             hits.session_rows

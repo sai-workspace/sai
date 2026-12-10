@@ -13,6 +13,7 @@ use sai_core::kernel::personal::{
 use tokio::sync::mpsc;
 
 use crate::app::App;
+use crate::personal::daemon_attach::{CachedBotEntry, DaemonAttachEvent};
 use crate::wechat::OutboundKind;
 
 /// 启动 TUI 后台 Personal Agent 巡检通道（非 demo 模式下每 10 秒轮询一次到期计划与收件箱变更）。
@@ -34,12 +35,16 @@ pub fn spawn_tui_personal_watcher(
 }
 
 /// 挂载在 `App` 上的 Personal Agent 实时状态快照（零渲染期磁盘 I/O）。
-#[derive(Debug, Default, Clone)]
+#[derive(Default, Clone)]
 pub struct PersonalLiveState {
     /// 当前待处理的 `Needs You` 条目总数（展示在 TUI 底栏）
     pub pending_inbox_count: usize,
     /// 最近一次已主动推送至微信的 `Needs You` 条目 ID（防止重复推送刷屏）
     pub last_pushed_inbox_id: Option<String>,
+    /// 供右侧边栏「Bots」独立分区零阻塞渲染的 Bot 与在线态缓存
+    pub cached_bots: Vec<CachedBotEntry>,
+    /// 后台常驻 Daemon 附着与状态刷新回传通道
+    pub daemon_tx: Option<mpsc::UnboundedSender<DaemonAttachEvent>>,
 }
 
 impl App {

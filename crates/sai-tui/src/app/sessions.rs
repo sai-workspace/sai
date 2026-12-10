@@ -80,13 +80,14 @@ impl App {
     ///
     /// 参数:
     /// - `keep_empty`: 为 `true` 时即使空会话也保留在池中；为 `false` 时仅保留有内容/运行中/待输入/有草稿的会话
-    pub(super) fn park_foreground_session(&mut self, keep_empty: bool) {
+    pub(crate) fn park_foreground_session(&mut self, keep_empty: bool) {
         let Some(slot_key) = self.active_slot_key() else {
             return;
         };
         let is_worker = self.active_worker.is_some();
         let has_state = keep_empty
             || is_worker
+            || self.active_bot.is_some()
             || self.active_worktree.is_some()
             || !self.transcript.entries.is_empty()
             || self.is_generating()
@@ -103,6 +104,7 @@ impl App {
         let backend_id = std::mem::take(&mut self.active_backend_id);
         let worker = self.active_worker.take();
         let worktree = self.active_worktree.take();
+        let active_bot = self.active_bot.take();
         let fresh_subagents = self.subagents.fresh_with_same_root();
         let mut fresh_transcript = Transcript::new();
         fresh_transcript.default_thought_display = if self.thought_compact {
@@ -116,6 +118,7 @@ impl App {
             backend_id,
             worker,
             worktree,
+            active_bot,
             cwd: self.cwd.clone(),
             transcript: std::mem::replace(&mut self.transcript, fresh_transcript),
             editor: std::mem::replace(&mut self.editor, InputEditor::new()),
@@ -155,6 +158,7 @@ impl App {
         self.active_backend_id = slot.backend_id;
         self.active_worker = slot.worker;
         self.active_worktree = slot.worktree;
+        self.active_bot = slot.active_bot;
         self.cwd = slot.cwd;
         self.transcript = slot.transcript;
         self.editor = slot.editor;
@@ -216,7 +220,7 @@ impl App {
     ///
     /// 参数:
     /// - `session_id`: 目标 ACP 会话 ID
-    pub(super) fn switch_or_load_session(&mut self, session_id: String) {
+    pub(crate) fn switch_or_load_session(&mut self, session_id: String) {
         // 1. 已位于目标会话或 Worker 时直接返回
         if self.active_slot_key().as_deref() == Some(session_id.as_str()) {
             return;
@@ -259,11 +263,16 @@ impl App {
         }
     }
 
-    fn clear_foreground_for_new_load(&mut self, pending_resume: Option<String>, target_cwd: String) {
+    pub(crate) fn clear_foreground_for_new_load(
+        &mut self,
+        pending_resume: Option<String>,
+        target_cwd: String,
+    ) {
         let fresh_subagents = self.subagents.fresh_with_same_root();
         self.active_backend_id = 0;
         self.active_worker = None;
         self.active_worktree = None;
+        self.active_bot = None;
         self.pending_resume = pending_resume;
         self.last_auto_applied_thought = None;
         self.transcript = Transcript::new();
@@ -614,9 +623,11 @@ impl App {
         let mut seen: HashSet<String> = HashSet::new();
         let mut live: Vec<(u8, bool, Instant, SidebarSessionItem)> = Vec::new();
 
-        // 1. 合入当前前台会话（Worker 由独立分区展示，尚未发送实质消息的空白草稿会话不提前占行）
+        // 1. 合入当前前台会话（Worker 与常驻 Bot 均由独立分区展示，尚未发送实质消息的空白草稿会话不提前占行）
         if self.active_worker.is_none()
+            && self.active_bot.is_none()
             && let Some(cur_sid) = self.transcript.session_id.as_deref()
+            && !cur_sid.starts_with("bot_")
         {
             let fg_materialized = !self.transcript.entries.is_empty()
                 || self
@@ -668,9 +679,13 @@ impl App {
             }
         }
 
-        // 2. 合入全部后台并行活跃会话（排除由独立分区展示的 Worker）
+        // 2. 合入全部后台并行活跃会话（排除由独立分区展示的 Worker 与常驻 Bot）
         for slot in self.parallel_sessions.values() {
-            if slot.worker.is_some() || !seen.insert(slot.session_id.clone()) {
+            if slot.worker.is_some()
+                || slot.active_bot.is_some()
+                || slot.session_id.starts_with("bot_")
+                || !seen.insert(slot.session_id.clone())
+            {
                 continue;
             }
             let status = slot.live_status();

@@ -126,6 +126,17 @@ pub struct SidebarWorkerItem {
     pub status: SessionLiveStatus,
 }
 
+/// 右侧边栏「Bots」独立分区单条展示快照（常驻 Personal Bot 名称、在线态与活跃 Worker 数）。
+#[derive(Debug, Clone)]
+pub struct SidebarBotItem {
+    pub bot_id: String,
+    pub name: String,
+    pub online: bool,
+    pub active_workers: usize,
+    pub is_current: bool,
+    pub status: SessionLiveStatus,
+}
+
 /// 右侧边栏「最近会话」单条展示快照（融合实时并行会话与历史冷会话）。
 #[derive(Debug, Clone)]
 pub struct SidebarSessionItem {
@@ -145,6 +156,8 @@ pub struct SessionSlot {
     pub worker: Option<WorkerMeta>,
     /// 若该会话绑定隔离 Git Worktree 则持有的工作树句柄（脱离 Worker 后保留）
     pub worktree: Option<WorktreeHandle>,
+    /// 若该槽位绑定常驻 Personal Bot，保留其 `(bot_id, bot_name)` 身份
+    pub active_bot: Option<(String, String)>,
     pub cwd: String,
     pub transcript: Transcript,
     pub editor: InputEditor,

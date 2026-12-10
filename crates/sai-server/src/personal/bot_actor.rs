@@ -180,7 +180,6 @@ impl BotActorHandle {
             let t = m.clamp_thinking(reg.default_thinking());
             (m, t)
         });
-        let model_name = model.id.clone();
         let tools = Arc::new(ToolRegistry::default_coding_tools());
         let mut session = BuiltinSession::with_runtime_policy(
             tree,
@@ -237,13 +236,34 @@ impl BotActorHandle {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<ActorCmd>();
         let (hub_cmd_tx, mut hub_cmd_rx) = mpsc::unbounded_channel::<ClientSessionCommand>();
 
-        // 4. 注册为 SessionHub 唯一真源会话（支持 WeChat / TUI / Winc / 手机多端同屏）
+        // 4. 注册为 SessionHub 唯一真源会话（支持 WeChat / TUI / Winc / 手机多端同屏）并水合持久化历史与配置
+        let replay_updates = if loaded_existing {
+            session.tree.replay_updates()
+        } else {
+            Vec::new()
+        };
+        let initial_mode = session.mode.as_str().to_owned();
+        let initial_opts = runtime.config.with_registry(|reg| {
+            reg.build_config_options(&session.model, session.thinking, &initial_mode)
+        });
+        let est_used = session.tree.estimate_context_tokens();
+        let ctx_window = session.model.effective_context_window();
+        let initial_model_label = session.model.name.clone();
         deps.hub.register_bot_session(
             session_id.clone(),
             deps.profile.config.name.clone(),
             cwd_str,
-            Some(model_name),
+            Some(initial_model_label.clone()),
             hub_cmd_tx,
+        );
+        deps.hub.hydrate_bot_session_state(
+            &session_id,
+            &replay_updates,
+            initial_opts,
+            Some(initial_mode),
+            Some(initial_model_label),
+            est_used,
+            ctx_window,
         );
 
         let route_slot = Arc::new(Mutex::new(ReplyRoute {

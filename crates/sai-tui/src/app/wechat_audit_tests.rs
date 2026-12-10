@@ -64,6 +64,7 @@ fn make_bg_slot(
         backend_id,
         worker,
         worktree: None,
+        active_bot: None,
         cwd: "/repo".into(),
         transcript,
         editor: InputEditor::new(),

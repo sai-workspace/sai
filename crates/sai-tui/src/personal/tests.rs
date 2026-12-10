@@ -331,3 +331,60 @@ fn cli_bot_lifecycle_subcommands_and_tui_sessions_rpc_work() {
         other => panic!("期望 Sessions 响应，实际: {other:?}"),
     }
 }
+
+#[test]
+fn sidebar_renders_dedicated_bots_section_with_hover_and_hit_rows() {
+    use crate::personal::daemon_attach::CachedBotEntry;
+    use crate::ui::HoverTarget;
+
+    let mut app = crate::app::App::new(None, "/tmp/demo-bots".into(), None, true, true);
+    app.transcript.session_id = Some("sess-regular".into());
+    app.transcript.push_user("hello".into(), Vec::new());
+    app.personal_live.cached_bots = vec![
+        CachedBotEntry {
+            bot_id: "sai-bot-01".into(),
+            name: "值守小助手".into(),
+            online: true,
+            active_workers: 2,
+        },
+        CachedBotEntry {
+            bot_id: "nightly-bot".into(),
+            name: "Nightly Bot".into(),
+            online: false,
+            active_workers: 0,
+        },
+    ];
+
+    let backend = TestBackend::new(140, 36);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| app.render(f)).expect("侧边栏渲染成功");
+
+    assert_eq!(
+        app.last_hits.sidebar.bot_rows.len(),
+        2,
+        "右侧边栏独立 Bots 分区应登记 2 条可点击行"
+    );
+    assert_eq!(app.last_hits.sidebar.bot_rows[0].1, "sai-bot-01");
+    assert_eq!(app.last_hits.sidebar.bot_rows[1].1, "nightly-bot");
+
+    // 1. 验证鼠标悬停第一条 Bot 行精准命中 HoverTarget::SidebarBot
+    let (bot_y, bot_id) = app.last_hits.sidebar.bot_rows[0].clone();
+    let side_x = app.last_hits.sidebar.area.x + 4;
+    let moved = crossterm::event::MouseEvent {
+        kind: crossterm::event::MouseEventKind::Moved,
+        column: side_x,
+        row: bot_y,
+        modifiers: KeyModifiers::NONE,
+    };
+    let _ = app.handle_mouse(moved);
+    assert_eq!(app.hover, HoverTarget::SidebarBot(bot_id));
+
+    // 2. 验证普通会话列表不重复列出 bot_<id> 会话
+    app.transcript.session_id = Some("bot_sai-bot-01".into());
+    app.active_bot = Some(("sai-bot-01".into(), "值守小助手".into()));
+    let sessions = app.build_sidebar_sessions();
+    assert!(
+        !sessions.iter().any(|s| s.session_id == "bot_sai-bot-01"),
+        "常驻 Bot 应在独立 Bots 分区展示，不得混入普通 Sessions 列表"
+    );
+}

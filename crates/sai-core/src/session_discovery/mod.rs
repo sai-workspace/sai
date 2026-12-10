@@ -58,6 +58,12 @@ pub fn canonical_backend_id(raw: &str) -> String {
     if trimmed.is_empty() {
         return "builtin".to_owned();
     }
+    if matches!(
+        trimmed.to_ascii_lowercase().as_str(),
+        "daemon" | "sai-daemon"
+    ) {
+        return "daemon".to_owned();
+    }
     crate::acp::resolve_acp_spec(Some(trimmed), "builtin").label
 }
 
@@ -67,10 +73,11 @@ pub fn canonical_backend_id(raw: &str) -> String {
 /// - `backend`: 后端规范标识
 ///
 /// 返回:
-/// - 适用于侧栏与选择器的短名称（如 `内置` / `AGY` / `Codex` / `Claude`）
+/// - 适用于侧栏与选择器的短名称（如 `内置` / `Daemon` / `AGY` / `Codex` / `Claude`）
 pub fn backend_display_badge(backend: &str) -> String {
     match canonical_backend_id(backend).as_str() {
         "builtin" => "内置".to_owned(),
+        "daemon" => "Daemon".to_owned(),
         "agy" => "AGY".to_owned(),
         "codex" => "Codex".to_owned(),
         "claude" => "Claude".to_owned(),

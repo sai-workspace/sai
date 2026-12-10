@@ -75,6 +75,90 @@ impl LiveSessionState {
         }
     }
 
+    /// 【远程网关】【离线历史回放水合】将持久化 `SessionTree::replay_updates()` 还原至内存 `Transcript`，
+    /// 不触发实时广播与推送，确保守护进程重启后新附着客户端立即可见完整历史上下文。
+    ///
+    /// 参数:
+    /// - `updates`: 从 JSONL 会话树还原出的历史 `SessionUpdate` 序列
+    pub fn hydrate_updates(&mut self, updates: &[SessionUpdate]) {
+        if updates.is_empty() {
+            return;
+        }
+        // 1. 仅还原可见对话与工具调用时间线至内存 Transcript，避免误将运行状态置为 true
+        self.transcript.entries.clear();
+        for update in updates {
+            match update {
+                SessionUpdate::UserMessageChunk { text, images } => {
+                    self.transcript.begin_turn();
+                    self.transcript.append_user_chunk(text, images.clone());
+                }
+                SessionUpdate::AgentMessageChunk(chunk) => {
+                    self.transcript.append_assistant(chunk);
+                }
+                SessionUpdate::AgentThoughtChunk(chunk) => {
+                    self.transcript.append_thought(chunk);
+                }
+                SessionUpdate::ToolCall {
+                    call_id,
+                    name,
+                    title,
+                    kind,
+                    status,
+                    raw_input,
+                    output,
+                    diffs,
+                    images,
+                } => {
+                    let entry_id = self.transcript.upsert_tool(
+                        call_id.clone(),
+                        Some(name.clone()),
+                        Some(title.clone()),
+                        Some(kind.clone()),
+                        Some(status.clone()),
+                        raw_input.clone(),
+                        output.clone(),
+                        diffs.clone(),
+                    );
+                    self.transcript.attach_tool_images(entry_id, images.clone());
+                }
+                SessionUpdate::ToolCallUpdate {
+                    call_id,
+                    name,
+                    title,
+                    kind,
+                    status,
+                    raw_input,
+                    output,
+                    diffs,
+                    images,
+                } => {
+                    let entry_id = self.transcript.upsert_tool(
+                        call_id.clone(),
+                        name.clone(),
+                        title.clone(),
+                        kind.clone(),
+                        status.clone(),
+                        raw_input.clone(),
+                        output.clone(),
+                        diffs.clone(),
+                    );
+                    self.transcript.attach_tool_images(entry_id, images.clone());
+                }
+                SessionUpdate::Plan(items) => {
+                    self.transcript.update_plan(items.clone());
+                }
+                SessionUpdate::Usage { used, size } => {
+                    self.transcript.context_used = *used;
+                    self.transcript.context_window = *size;
+                }
+                _ => {}
+            }
+        }
+        // 2. 历史回合全部收口为已完成态，确保初始 Snapshot 不会误报“运行中”
+        self.transcript.mark_loaded_turns_finished();
+        self.running = false;
+    }
+
     /// 订阅该会话的实时业务事件流。
     pub fn subscribe(&self) -> broadcast::Receiver<ServerSessionEvent> {
         self.events_tx.subscribe()

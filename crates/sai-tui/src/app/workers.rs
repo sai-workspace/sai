@@ -50,7 +50,7 @@ impl App {
     ///
     /// 返回:
     /// - 存在标识时返回 `Some(String)`
-    pub(super) fn active_slot_key(&self) -> Option<String> {
+    pub(crate) fn active_slot_key(&self) -> Option<String> {
         if let Some(w) = &self.active_worker {
             return Some(w.slot_key.clone());
         }
@@ -484,6 +484,7 @@ impl App {
             backend_id,
             worker: Some(meta),
             worktree: worktree_handle,
+            active_bot: None,
             cwd: effective_cwd,
             transcript,
             editor: InputEditor::new(),

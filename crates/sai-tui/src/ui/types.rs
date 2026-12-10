@@ -9,8 +9,8 @@ use crate::acp::{PermissionRequest, SessionSummary};
 use crate::app::{
     AcpConfigModalState, BtwModalState, ConnectModalState, ElicitationState, GoalModalState,
     GoalViewState, KnowledgeManagerState, ModelConfigModalState, PendingImage,
-    PromptConfigModalState, PromptViewerState, QueuedMode, SidebarSessionItem, SidebarWorkerItem,
-    TreeViewerState, UsageCacheState, UsageModalState, WechatLoginOverlay,
+    PromptConfigModalState, PromptViewerState, QueuedMode, SidebarBotItem, SidebarSessionItem,
+    SidebarWorkerItem, TreeViewerState, UsageCacheState, UsageModalState, WechatLoginOverlay,
 };
 use crate::background::BackgroundTask;
 use crate::completion::CompletionMenu;
@@ -50,6 +50,7 @@ pub enum HoverTarget {
         entry_id: u64,
         action: InlineAction,
     },
+    SidebarBot(String),
     SidebarSession(String),
     SidebarChangesHeader,
     SidebarChangeFile(usize),
@@ -184,6 +185,7 @@ pub struct ViewState<'a> {
     pub background_tasks: &'a [BackgroundTask],
     pub subagents: &'a [crate::subagent::Agent],
     pub recent_sessions: &'a [SessionSummary],
+    pub sidebar_bots: &'a [SidebarBotItem],
     pub sidebar_workers: &'a [SidebarWorkerItem],
     pub sidebar_sessions: &'a [SidebarSessionItem],
     pub active_worker_header: Option<&'a (String, String, String, bool)>,

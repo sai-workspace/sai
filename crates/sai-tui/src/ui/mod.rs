@@ -46,6 +46,7 @@ pub mod selection;
 #[cfg(test)]
 mod selection_tests;
 pub mod sidebar;
+mod sidebar_bots;
 pub mod sidebar_changes;
 #[cfg(test)]
 mod sidebar_changes_tests;
@@ -110,93 +111,38 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
         );
     }
 
-    // 0. `/system-prompt` 全屏离屏阅读器：独占整帧画布渲染，完全隔离首页、对话区与侧栏
+    // 0. 全屏离屏独占视图（/system-prompt、/skills、/memory、/jev、/bots、/tree）
     if let Some(viewer) = view.prompt_viewer {
-        let (pv_hits, cursor_pos, image_placements) =
+        let (pv_hits, cursor_pos, imgs) =
             prompt_viewer::draw(frame, full, viewer, view.hover, view.toast, view.tool_labels);
-        let clamped_cursor = cursor_pos.filter(|&(cx, cy)| {
-            cx >= full.x && cx < full.right() && cy >= full.y && cy < full.bottom()
-        });
-        if let Some((cx, cy)) = clamped_cursor {
-            frame.set_cursor_position((cx, cy));
-        }
-        crate::sanitize::sanitize_buffer(frame.buffer_mut());
-        let screen_snapshot = ScreenSnapshot::capture(frame.buffer_mut(), full);
-        let mut hits = FrameHits {
-            main_area: full,
-            body: full,
-            cursor_pos: clamped_cursor,
-            image_placements,
-            screen_snapshot,
-            ..FrameHits::default()
-        };
+        let mut hits = finish_fullscreen_overlay(frame, full, cursor_pos, imgs);
         hits.overlay.prompt_viewer = pv_hits;
         return hits;
     }
-
-    // 0.1 `/skills`、`/memory` 与 `/jev` 全屏离屏交互管理视图：独占整帧画布渲染
     if let Some(mgr) = view.knowledge_manager {
-        let (km_hits, cursor_pos, image_placements) =
+        let (km_hits, cursor_pos, imgs) =
             knowledge_manager::draw(frame, full, mgr, view.hover, view.toast, view.tool_labels);
-        let clamped_cursor = cursor_pos.filter(|&(cx, cy)| {
-            cx >= full.x && cx < full.right() && cy >= full.y && cy < full.bottom()
-        });
-        if let Some((cx, cy)) = clamped_cursor {
-            frame.set_cursor_position((cx, cy));
-        }
-        crate::sanitize::sanitize_buffer(frame.buffer_mut());
-        let screen_snapshot = ScreenSnapshot::capture(frame.buffer_mut(), full);
-        let mut hits = FrameHits {
-            main_area: full,
-            body: full,
-            cursor_pos: clamped_cursor,
-            image_placements,
-            screen_snapshot,
-            ..FrameHits::default()
-        };
+        let mut hits = finish_fullscreen_overlay(frame, full, cursor_pos, imgs);
         hits.overlay.knowledge_manager = km_hits;
         return hits;
     }
-
-    // 0.3 `/bots`、`/inbox`、`/schedule` Personal Agent 全屏三标签控制中心
     if let Some(hub) = view.personal_hub {
         crate::personal::view::draw(frame, full, hub);
-        crate::sanitize::sanitize_buffer(frame.buffer_mut());
-        let screen_snapshot = ScreenSnapshot::capture(frame.buffer_mut(), full);
-        return FrameHits {
-            main_area: full,
-            body: full,
-            screen_snapshot,
-            ..FrameHits::default()
-        };
+        return finish_fullscreen_overlay(frame, full, None, Vec::new());
     }
-
-    // 0.2 `/tree` 全屏离屏交互分支树视图：独占整帧画布渲染
     if let Some(tree) = view.tree_viewer {
-        let (tv_hits, cursor_pos, image_placements) =
+        let (tv_hits, cursor_pos, imgs) =
             tree_viewer::draw(frame, full, tree, view.hover, view.toast, view.tool_labels);
-        let clamped_cursor = cursor_pos.filter(|&(cx, cy)| {
-            cx >= full.x && cx < full.right() && cy >= full.y && cy < full.bottom()
-        });
-        if let Some((cx, cy)) = clamped_cursor {
-            frame.set_cursor_position((cx, cy));
-        }
-        crate::sanitize::sanitize_buffer(frame.buffer_mut());
-        let screen_snapshot = ScreenSnapshot::capture(frame.buffer_mut(), full);
-        let mut hits = FrameHits {
-            main_area: full,
-            body: full,
-            cursor_pos: clamped_cursor,
-            image_placements,
-            screen_snapshot,
-            ..FrameHits::default()
-        };
+        let mut hits = finish_fullscreen_overlay(frame, full, cursor_pos, imgs);
         hits.overlay.tree_viewer = tv_hits;
         return hits;
     }
 
-    // 当存在多个活跃并行会话时，即使新建的当前会话尚无消息也保留双栏对话视图，确保右侧边栏实时可见可切换
-    let is_home = view.transcript.entries.is_empty() && !view.busy && view.parallel_count <= 1;
+    // 多并行会话或常驻 Bot 视图始终保留双栏对话区与侧栏
+    let is_home = view.transcript.entries.is_empty()
+        && !view.busy
+        && view.parallel_count <= 1
+        && view.active_bot_label.is_none();
     if is_home {
         let mut hits = home::draw(frame, full, view);
         modals::draw_blocking_modal(
@@ -636,6 +582,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
                 background_tasks: view.background_tasks,
                 subagents: view.subagents,
                 started_at: view.started_at,
+                sidebar_bots: view.sidebar_bots,
                 sidebar_workers: view.sidebar_workers,
                 sidebar_sessions: view.sidebar_sessions,
                 active_worker_header: view.active_worker_header,
@@ -746,4 +693,29 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
 
 fn rects_intersect(a: Rect, b: Rect) -> bool {
     a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
+}
+
+/// 统一完成全屏离屏视图的光标钳制、宽字符清理与屏幕快照采集。
+fn finish_fullscreen_overlay(
+    frame: &mut Frame,
+    full: Rect,
+    cursor_pos: Option<(u16, u16)>,
+    image_placements: Vec<crate::term_image::ImagePlacement>,
+) -> FrameHits {
+    let clamped_cursor = cursor_pos.filter(|&(cx, cy)| {
+        cx >= full.x && cx < full.right() && cy >= full.y && cy < full.bottom()
+    });
+    if let Some((cx, cy)) = clamped_cursor {
+        frame.set_cursor_position((cx, cy));
+    }
+    crate::sanitize::sanitize_buffer(frame.buffer_mut());
+    let screen_snapshot = ScreenSnapshot::capture(frame.buffer_mut(), full);
+    FrameHits {
+        main_area: full,
+        body: full,
+        cursor_pos: clamped_cursor,
+        image_placements,
+        screen_snapshot,
+        ..FrameHits::default()
+    }
 }

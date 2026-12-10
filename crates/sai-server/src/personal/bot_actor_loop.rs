@@ -9,7 +9,8 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc, oneshot, watch};
 
-use sai_core::acp::PermissionRequest;
+use sai_core::acp::{AcpEvent, PermissionRequest, SessionUpdate};
+use sai_core::kernel::agent::hooks::ExecutionMode;
 use sai_core::kernel::agent::loop_runner::{LoopRuntime, run_agent_turn};
 use sai_core::kernel::agent::{ActiveTurnHandle, BuiltinSession, QueuedPromptEntry, TurnQueues};
 use sai_core::kernel::ai::{ContentBlock, LlmMessage, ThinkingLevel};
@@ -20,7 +21,7 @@ use sai_core::kernel::tools::background::BackgroundTaskCompleted;
 use sai_core::worker::runtime::WorkerRuntimeEvent;
 
 use crate::hub::SessionHub;
-use crate::protocol::stream::ClientSessionCommand;
+use crate::protocol::stream::{ClientImagePayload, ClientSessionCommand};
 
 use super::bot_actor::{BotInboundMessage, BotOutboundEvent, BotRuntimeStatus};
 use super::bot_mailbox::{
@@ -246,7 +247,7 @@ impl BotActorLoopState {
 
     async fn handle_hub_command(&mut self, cmd: ClientSessionCommand) {
         match cmd {
-            ClientSessionCommand::Prompt { text, .. } => {
+            ClientSessionCommand::Prompt { text, images, .. } => {
                 let msg = BotInboundMessage {
                     channel: "attach".into(),
                     sender_id: "local-owner".into(),
@@ -256,7 +257,7 @@ impl BotActorLoopState {
                     is_local_owner: true,
                 };
                 if self.handle_inbound_fast_path(&msg) {
-                    self.dispatch_user_message(msg).await;
+                    self.dispatch_user_message_with_images(msg, images).await;
                 }
             }
             ClientSessionCommand::Cancel => {
@@ -270,11 +271,82 @@ impl BotActorLoopState {
                 self.resolve_worker_approval(&request_id, allow, option_id);
             }
             ClientSessionCommand::SetConfigOption { config_id, value } => {
-                if config_id == "thinking"
-                    && let Some(level) = ThinkingLevel::parse(&value)
-                {
+                let mut changed = false;
+                let (opts, mode_str, model_label) = {
                     let mut guard = self.session.lock().await;
-                    guard.thinking = guard.model.clamp_thinking(level);
+                    match config_id.as_str() {
+                        "thinking" => {
+                            if let Some(level) = ThinkingLevel::parse(&value) {
+                                guard.thinking = guard.model.clamp_thinking(level);
+                                changed = true;
+                            }
+                        }
+                        "model" => {
+                            let found = self
+                                .runtime
+                                .config
+                                .with_registry(|reg| reg.find_or_derive(&value));
+                            if let Some(m) = found {
+                                guard.thinking = m.clamp_thinking(guard.thinking);
+                                guard.model = m;
+                                changed = true;
+                            }
+                        }
+                        "mode" => {
+                            if let Some(m) = ExecutionMode::parse(&value) {
+                                guard.mode = m;
+                                changed = true;
+                            }
+                        }
+                        _ => {}
+                    }
+                    let mode_s = guard.mode.as_str().to_owned();
+                    let opts = self.runtime.config.with_registry(|reg| {
+                        reg.build_config_options(&guard.model, guard.thinking, &mode_s)
+                    });
+                    (opts, mode_s, guard.model.name.clone())
+                };
+                if changed {
+                    self.hub
+                        .ingest_bot_event(&self.session_id, &AcpEvent::ConfigUpdated(opts));
+                    self.hub.ingest_bot_event(
+                        &self.session_id,
+                        &AcpEvent::Update {
+                            session_id: self.session_id.clone(),
+                            update: SessionUpdate::CurrentMode(mode_str.clone()),
+                        },
+                    );
+                    self.hub.hydrate_bot_session_state(
+                        &self.session_id,
+                        &[],
+                        Vec::new(),
+                        Some(mode_str),
+                        Some(model_label),
+                        0,
+                        0,
+                    );
+                }
+            }
+            ClientSessionCommand::SetMode { mode_id } => {
+                if let Some(m) = ExecutionMode::parse(&mode_id) {
+                    let (opts, mode_s) = {
+                        let mut guard = self.session.lock().await;
+                        guard.mode = m;
+                        let ms = guard.mode.as_str().to_owned();
+                        let opts = self.runtime.config.with_registry(|reg| {
+                            reg.build_config_options(&guard.model, guard.thinking, &ms)
+                        });
+                        (opts, ms)
+                    };
+                    self.hub
+                        .ingest_bot_event(&self.session_id, &AcpEvent::ConfigUpdated(opts));
+                    self.hub.ingest_bot_event(
+                        &self.session_id,
+                        &AcpEvent::Update {
+                            session_id: self.session_id.clone(),
+                            update: SessionUpdate::CurrentMode(mode_s),
+                        },
+                    );
                 }
             }
             _ => {}
@@ -282,6 +354,14 @@ impl BotActorLoopState {
     }
 
     async fn dispatch_user_message(&mut self, msg: BotInboundMessage) {
+        self.dispatch_user_message_with_images(msg, Vec::new()).await;
+    }
+
+    async fn dispatch_user_message_with_images(
+        &mut self,
+        msg: BotInboundMessage,
+        images: Vec<ClientImagePayload>,
+    ) {
         self.update_reply_route(&msg.channel, &msg.sender_id, msg.context_token.clone());
         let workers = self
             .worker_bridge
@@ -298,9 +378,14 @@ impl BotActorLoopState {
         } else {
             format!("{ledger_xml}\n\n{}", msg.text)
         };
+        let image_labels: Vec<String> = images
+            .iter()
+            .enumerate()
+            .map(|(i, img)| format!("图片#{} ({})", i + 1, img.mime_type))
+            .collect();
 
         self.hub
-            .ingest_bot_user_prompt(&self.session_id, msg.text.clone(), Vec::new());
+            .ingest_bot_user_prompt(&self.session_id, msg.text.clone(), image_labels);
 
         let is_busy = self.session.lock().await.active_turn.is_some();
         if is_busy {
@@ -315,7 +400,8 @@ impl BotActorLoopState {
                 ),
             });
         }
-        self.dispatch_raw_prompt(full_prompt).await;
+        self.dispatch_raw_prompt_with_images(full_prompt, images)
+            .await;
     }
 
     async fn handle_worker_event(&mut self, ev: WorkerRuntimeEvent) {
@@ -491,12 +577,35 @@ impl BotActorLoopState {
 
     /// 非阻塞投递一轮提示词：运行中走 `TurnQueues::push_steer`，空闲则后台驱动新回合（确保 `prompt_id >= 1` 以发出 `PromptFinished`）。
     async fn dispatch_raw_prompt(&mut self, text: String) {
+        self.dispatch_raw_prompt_with_images(text, Vec::new()).await;
+    }
+
+    /// 非阻塞投递带可选图片附件的一轮提示词。
+    async fn dispatch_raw_prompt_with_images(
+        &mut self,
+        text: String,
+        images: Vec<ClientImagePayload>,
+    ) {
         self.next_prompt_id = self.next_prompt_id.wrapping_add(1).max(1);
         let prompt_id = self.next_prompt_id;
+        let mut content = Vec::with_capacity(images.len() + 1);
+        for img in images {
+            if !img.base64_data.trim().is_empty() {
+                content.push(ContentBlock::Image {
+                    mime_type: if img.mime_type.trim().is_empty() {
+                        "image/png".to_owned()
+                    } else {
+                        img.mime_type
+                    },
+                    data: img.base64_data,
+                });
+            }
+        }
+        content.push(ContentBlock::Text { text });
         let entry = QueuedPromptEntry {
             prompt_id,
             message: LlmMessage::User {
-                content: vec![ContentBlock::Text { text }],
+                content,
                 timestamp: Utc::now().timestamp_millis(),
             },
         };

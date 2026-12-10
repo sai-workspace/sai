@@ -137,6 +137,32 @@ impl WorkerManager {
         self.event_tx = Some(event_tx);
     }
 
+    /// 为独立通道后端（如常驻 `sai daemon` Bot 附着会话）预分配唯一 `backend_id` 并登记槽位映射。
+    ///
+    /// 参数:
+    /// - `slot_key`: 目标并行会话槽位键（如 `bot_<id>`）
+    /// - `label`: 展示短标签（如 `"daemon"`）
+    /// - `cmd`: 描述命令串
+    ///
+    /// 返回:
+    /// - 新分配的 `backend_id`（`>= 1`）
+    pub fn alloc_backend_id_for_slot(&mut self, slot_key: String, label: String, cmd: String) -> u64 {
+        let backend_id = self.next_backend_id;
+        self.next_backend_id = self.next_backend_id.saturating_add(1);
+        self.backend_to_slot.insert(backend_id, slot_key);
+        self.backend_info.insert(backend_id, (label, cmd));
+        backend_id
+    }
+
+    /// 挂接后台异步就绪的自定义后端句柄（例如 `sai daemon` WebSocket 附着后端）。
+    ///
+    /// 参数:
+    /// - `backend_id`: 通过 [`Self::alloc_backend_id_for_slot`] 分配的后端编号
+    /// - `handle`: 已启动的 [`BackendHandle`]
+    pub fn register_custom_backend(&mut self, backend_id: u64, handle: BackendHandle) {
+        self.clients.insert(backend_id, handle);
+    }
+
     /// 分配下一个单调递增的 Worker ID 与默认可读名称（如 `("w-1", "worker-1")`）。
     ///
     /// 返回:

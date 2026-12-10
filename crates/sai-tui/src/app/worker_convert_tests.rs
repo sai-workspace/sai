@@ -65,6 +65,7 @@ fn make_slot(
         backend_id,
         worker,
         worktree,
+        active_bot: None,
         cwd: "/repo".into(),
         transcript,
         editor: InputEditor::new(),

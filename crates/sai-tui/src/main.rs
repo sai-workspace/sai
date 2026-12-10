@@ -110,12 +110,6 @@ async fn main() -> Result<()> {
         )
         .await;
     }
-    if let Some(bot_id) = cli.bot.as_deref().map(str::trim).filter(|s| !s.is_empty())
-        && !cli.local
-        && !cli.demo
-    {
-        return attach_bot::run_bot_attach(bot_id, cli.cwd.clone()).await;
-    }
     let prefs = UserPrefs::load();
 
     let requested_theme = cli.theme.as_deref().unwrap_or(&prefs.theme);
@@ -289,7 +283,17 @@ async fn main() -> Result<()> {
         prefs.wechat_enabled
     };
     app.init_wechat(wechat_tx, !cli.demo && wechat_enabled, prefs.wechat_enabled);
-    app.set_initial_bot(cli.bot.clone());
+    let (daemon_tx, mut daemon_rx) =
+        mpsc::unbounded_channel::<personal::daemon_attach::DaemonAttachEvent>();
+    app.attach_daemon_tx(daemon_tx.clone());
+    personal::daemon_attach::spawn_bots_sidebar_watcher(!cli.demo, daemon_tx);
+    if let Some(bot_id) = cli.bot.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if cli.local || cli.demo {
+            app.set_initial_bot(Some(bot_id.to_owned()));
+        } else {
+            app.enter_daemon_bot_session(bot_id);
+        }
+    }
     let (mut personal_runner, mut personal_rx) = personal::live_sync::spawn_tui_personal_watcher(!cli.demo);
 
     // 终端初始化与 panic 还原保护
@@ -325,6 +329,7 @@ async fn main() -> Result<()> {
         &mut completion_rx,
         &mut git_changes_rx,
         &mut personal_rx,
+        &mut daemon_rx,
         initial_events,
     )
     .await;
@@ -412,6 +417,7 @@ async fn run_loop(
     completion_rx: &mut mpsc::UnboundedReceiver<CompletionIndexEvent>,
     git_changes_rx: &mut mpsc::UnboundedReceiver<GitChangesEvent>,
     personal_rx: &mut mpsc::UnboundedReceiver<sai_core::kernel::personal::PersonalRuntimeEvent>,
+    daemon_rx: &mut mpsc::UnboundedReceiver<personal::daemon_attach::DaemonAttachEvent>,
     initial_events: Vec<Event>,
 ) -> Result<()> {
     let mut term_input = TerminalInputReader::spawn();
@@ -496,6 +502,10 @@ async fn run_loop(
         }
         while let Ok(ev) = personal_rx.try_recv() {
             app.handle_personal_runtime_event(ev);
+            dirty = true;
+        }
+        while let Ok(ev) = daemon_rx.try_recv() {
+            app.handle_daemon_attach_event(ev);
             dirty = true;
         }
 
@@ -664,6 +674,15 @@ async fn run_loop(
                     dirty = true;
                     while let Ok(next_ev) = personal_rx.try_recv() {
                         app.handle_personal_runtime_event(next_ev);
+                    }
+                }
+            }
+            maybe_daemon = daemon_rx.recv() => {
+                if let Some(ev) = maybe_daemon {
+                    app.handle_daemon_attach_event(ev);
+                    dirty = true;
+                    while let Ok(next_ev) = daemon_rx.try_recv() {
+                        app.handle_daemon_attach_event(next_ev);
                     }
                 }
             }

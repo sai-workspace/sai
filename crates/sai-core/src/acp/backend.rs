@@ -25,15 +25,56 @@ pub struct ResolvedAcpSpec {
     pub is_builtin: bool,
 }
 
-/// 统一的 Agent 后端驱动句柄（屏蔽外置 ACP 子进程与进程内内置内核的传输差异）。
+/// 自定义异步通道驱动后端（供 `sai daemon` WebSocket 附着后端等跨进程/远端传输复用统一 `BackendHandle`）。
+pub struct ChannelBackend {
+    cmd_tx: mpsc::UnboundedSender<AcpCommand>,
+}
+
+impl ChannelBackend {
+    /// 基于命令通道构造自定义异步后端句柄。
+    ///
+    /// 参数:
+    /// - `cmd_tx`: 发往后台驱动任务的无界 `AcpCommand` 发送端
+    ///
+    /// 返回:
+    /// - 轻量可转发命令的 [`ChannelBackend`]
+    pub fn new(cmd_tx: mpsc::UnboundedSender<AcpCommand>) -> Self {
+        Self { cmd_tx }
+    }
+
+    /// 投递一条 ACP 协议命令（非阻塞）。
+    pub fn send(&self, cmd: AcpCommand) {
+        let _ = self.cmd_tx.send(cmd);
+    }
+
+    /// 通知后台通道任务优雅退出（仅断开客户端连接，不终止远端守护进程）。
+    pub async fn shutdown(&self) {
+        let _ = self.cmd_tx.send(AcpCommand::Shutdown);
+    }
+}
+
+/// 统一的 Agent 后端驱动句柄（屏蔽外置 ACP 子进程、进程内内置内核与通道附着后端的传输差异）。
 pub enum BackendHandle {
     /// 外部基于 stdio JSON-RPC 2.0 的标准 ACP v1 子进程后端
     External(AcpClient),
     /// 进程内原生运行的内置 Agent 内核后端
     Builtin(BuiltinBackend),
+    /// 自定义通道驱动后端（例如附着到本机常驻 `sai daemon` 的多会话 WebSocket 后端）
+    Channel(ChannelBackend),
 }
 
 impl BackendHandle {
+    /// 基于自定义命令通道构造统一 `BackendHandle`（用于 `sai daemon` 附着等非 stdio 后端）。
+    ///
+    /// 参数:
+    /// - `cmd_tx`: 后台驱动任务的无界 `AcpCommand` 发送端
+    ///
+    /// 返回:
+    /// - 封装后的 `BackendHandle::Channel`
+    pub fn from_channel(cmd_tx: mpsc::UnboundedSender<AcpCommand>) -> Self {
+        Self::Channel(ChannelBackend::new(cmd_tx))
+    }
+
     /// 启动外置 ACP v1 子进程后端。
     ///
     /// # Errors
@@ -70,6 +111,7 @@ impl BackendHandle {
         match self {
             Self::External(client) => client.send(cmd),
             Self::Builtin(backend) => backend.send(cmd),
+            Self::Channel(ch) => ch.send(cmd),
         }
     }
 
@@ -78,12 +120,18 @@ impl BackendHandle {
         match self {
             Self::External(client) => client.shutdown().await,
             Self::Builtin(backend) => backend.shutdown().await,
+            Self::Channel(ch) => ch.shutdown().await,
         }
     }
 
     /// 判断当前后端句柄是否为进程内内置内核。
     pub fn is_builtin(&self) -> bool {
         matches!(self, Self::Builtin(_))
+    }
+
+    /// 判断当前后端句柄是否为自定义通道后端（如 `sai daemon` 附着后端）。
+    pub fn is_channel(&self) -> bool {
+        matches!(self, Self::Channel(_))
     }
 
     /// 构造测试用桩句柄。
