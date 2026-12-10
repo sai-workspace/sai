@@ -16,34 +16,14 @@ use sai_core::worker::runtime::{
     WorkerDetailSnapshot, WorkerRuntimeConfig, WorkerRuntimeEvent, WorkerRuntimeHandle,
 };
 use sai_core::worker::{
-    LiveSessionBrief, WorkerPermissionPolicy, WorkerRpcRequest, WorkerRpcResponse, WorkerSummary,
+    LiveSessionBrief, WorkerRpcRequest, WorkerRpcResponse, WorkerSummary,
 };
 use tokio::sync::broadcast;
 
 use crate::hub::SessionHub;
 use crate::protocol::stream::ClientSessionCommand;
 
-use super::adopted_session_bridge::HubSessionBridgeAdapter;
-
-/// 已由某父会话通过 `attach` 纳管为 Worker 的 `SessionHub` 活跃会话记录。
-#[derive(Debug, Clone)]
-pub(super) struct AdoptedSession {
-    pub(super) worker_id: String,
-    pub(super) session_id: String,
-    pub(super) parent_session_id: String,
-    pub(super) name: String,
-    pub(super) backend: String,
-    pub(super) cwd: String,
-    pub(super) role: Option<String>,
-    pub(super) group: Option<String>,
-    pub(super) permission: WorkerPermissionPolicy,
-    pub(super) turns_completed: usize,
-    pub(super) last_reply: Option<String>,
-    /// 若该已纳管会话当前处于待权限审批态，记录 `(request_id, rpc_id)` 供 `answer_permission` 转发
-    pub(super) pending_permission: Option<(String, serde_json::Value)>,
-    /// 若纳管时外部 ACP 正在运行中暂无法并发发消息，暂存待回合结束或下次 `Send` 时一次性注入的 `<worker-protocol>` 规范
-    pub(super) pending_protocol: Option<String>,
-}
+use super::adopted_session_bridge::{AdoptedSession, HubSessionBridgeAdapter};
 
 /// 统一 `WorkerRuntime + SessionHub` 协调桥接器（作为 `WorkerHostBridge` 注入每个常驻 `BotActor`）。
 #[derive(Clone)]
@@ -215,6 +195,7 @@ impl UnifiedWorkerBridge {
             keys.retain(|(sid, _)| !session_ids.iter().any(|s| s == sid));
         }
         for a in released {
+            let recent_user_messages: Vec<String> = a.recent_human_messages.into_iter().collect();
             let _ = self.events_tx.send(WorkerRuntimeEvent::TurnFinished {
                 worker_id: a.worker_id,
                 parent_session_id: a.parent_session_id,
@@ -225,6 +206,7 @@ impl UnifiedWorkerBridge {
                 changed_files: Vec::new(),
                 diff_stat: None,
                 artifact_path: None,
+                recent_user_messages,
             });
         }
     }
@@ -237,6 +219,24 @@ impl UnifiedWorkerBridge {
         {
             a.last_reply = Some(format!("[{kind}] {message}"));
         }
+    }
+
+    /// 取出指定已纳管 Worker 自上次汇报以来收到的近期用户直接接管消息。
+    ///
+    /// 参数:
+    /// - `worker_id`: Worker 短 ID、名称或会话 ID
+    ///
+    /// 返回:
+    /// - 按时间升序排列的近期人工接管消息列表（已脱敏）
+    pub fn take_recent_human_messages(&self, worker_id: &str) -> Vec<String> {
+        let Some(wid) = self.find_adopted_id(worker_id) else {
+            return Vec::new();
+        };
+        self.adopted
+            .lock()
+            .ok()
+            .and_then(|mut g| g.get_mut(&wid).map(AdoptedSession::take_recent_human_messages))
+            .unwrap_or_default()
     }
 
     /// 优雅停机并释放全部托管 Worker。
@@ -328,6 +328,7 @@ impl UnifiedWorkerBridge {
             .cloned()
             .collect();
 
+        let mut takeover_by_wid: HashMap<String, Vec<String>> = HashMap::new();
         if !remaining.is_empty() {
             let limit = Duration::from_secs(timeout_secs.unwrap_or(180).clamp(1, 900));
             let deadline = tokio::time::Instant::now() + limit;
@@ -337,7 +338,14 @@ impl UnifiedWorkerBridge {
                     break;
                 }
                 match tokio::time::timeout(deadline - now, rx.recv()).await {
-                    Ok(Ok(WorkerRuntimeEvent::TurnFinished { worker_id, .. })) => {
+                    Ok(Ok(WorkerRuntimeEvent::TurnFinished {
+                        worker_id,
+                        recent_user_messages,
+                        ..
+                    })) => {
+                        if !recent_user_messages.is_empty() {
+                            takeover_by_wid.insert(worker_id.clone(), recent_user_messages);
+                        }
                         remaining.retain(|id| id != &worker_id);
                     }
                     Ok(Ok(_)) => continue,
@@ -353,7 +361,29 @@ impl UnifiedWorkerBridge {
             .filter_map(|wid| guard.get(wid).map(|a| self.adopted_to_summary(a)))
             .collect();
         let single = (summaries.len() == 1).then(|| summaries[0].clone());
-        let reply = single.as_ref().and_then(|s| s.last_reply.clone());
+        let reply = single.as_ref().and_then(|s| {
+            let base = s.last_reply.clone();
+            let user_msgs = takeover_by_wid.get(&s.worker_id);
+            match (user_msgs, base) {
+                (Some(msgs), Some(text)) if !msgs.is_empty() => {
+                    let bullets = msgs
+                        .iter()
+                        .map(|m| format!("- {m}"))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    Some(format!("[近期用户直接接管消息]\n{bullets}\n\n{text}"))
+                }
+                (Some(msgs), None) if !msgs.is_empty() => {
+                    let bullets = msgs
+                        .iter()
+                        .map(|m| format!("- {m}"))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    Some(format!("[近期用户直接接管消息]\n{bullets}"))
+                }
+                (_, text) => text,
+            }
+        });
         let timed_out = !remaining.is_empty();
         WorkerRpcResponse::Ok {
             message: if timed_out {
@@ -405,22 +435,28 @@ impl WorkerHostBridge for UnifiedWorkerBridge {
                             let mut guard = self.adopted.lock().expect("adopted 锁中毒");
                             guard.get_mut(&wid).map(|a| {
                                 let pending_proto = a.pending_protocol.take();
-                                (a.clone(), pending_proto)
+                                let effective_prompt = match pending_proto {
+                                    Some(proto) => format!("{proto}\n\n{prompt}"),
+                                    None => prompt.clone(),
+                                };
+                                a.record_bot_prompt(&effective_prompt);
+                                (a.clone(), effective_prompt)
                             })
                         };
-                        if let Some((a, pending_proto)) = entry {
-                            let effective_prompt = match pending_proto {
-                                Some(proto) => format!("{proto}\n\n{prompt}"),
-                                None => prompt.clone(),
-                            };
+                        if let Some((a, effective_prompt)) = entry {
                             if let Err(err) = self.hub.dispatch_command(
                                 &a.session_id,
                                 ClientSessionCommand::Prompt {
-                                    text: effective_prompt,
+                                    text: effective_prompt.clone(),
                                     images: Vec::new(),
                                     steer: true,
                                 },
                             ) {
+                                if let Ok(mut guard) = self.adopted.lock()
+                                    && let Some(slot) = guard.get_mut(&wid)
+                                {
+                                    slot.rollback_bot_prompt(&effective_prompt);
+                                }
                                 return WorkerRpcResponse::Err {
                                     message: format!("投递至纳管会话失败: {err}"),
                                 };

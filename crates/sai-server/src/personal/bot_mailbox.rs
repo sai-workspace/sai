@@ -83,6 +83,8 @@ pub struct DeliveryRecord {
     pub diff_stat: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artifact_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_user_messages: Vec<String>,
     pub state: DeliveryState,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,

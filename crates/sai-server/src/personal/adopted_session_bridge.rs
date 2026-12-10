@@ -2,7 +2,7 @@
 //! 负责将 `SessionHub` 中任意在线会话（`builtin` / `agy` / `codex` / `claude`，无论运行中、待输入或待审批）
 //! 纳管为受控 Worker（`wa-*`），并监听其回合完成、错误与权限审批事件异步回推父 Bot。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -21,7 +21,140 @@ use tokio::sync::broadcast;
 use crate::hub::SessionHub;
 use crate::protocol::stream::{ClientSessionCommand, ServerSessionEvent};
 
-use super::worker_bridge::AdoptedSession;
+/// 单个已纳管会话保留的 Bot 近期指令指纹上限（用于区分 Bot 下发与用户直接接管）。
+const MAX_BOT_SENT_PROMPTS: usize = 16;
+/// 回报父 Bot 时最多附带的近期用户直接接管消息条数。
+const MAX_RECENT_HUMAN_MESSAGES: usize = 5;
+/// 单条用户接管消息最大保留字符数。
+const MAX_HUMAN_MESSAGE_CHARS: usize = 400;
+
+/// 已由某父会话通过 `attach` 纳管为 Worker 的 `SessionHub` 活跃会话记录。
+#[derive(Debug, Clone)]
+pub(super) struct AdoptedSession {
+    pub(super) worker_id: String,
+    pub(super) session_id: String,
+    pub(super) parent_session_id: String,
+    pub(super) name: String,
+    pub(super) backend: String,
+    pub(super) cwd: String,
+    pub(super) role: Option<String>,
+    pub(super) group: Option<String>,
+    pub(super) permission: WorkerPermissionPolicy,
+    pub(super) turns_completed: usize,
+    pub(super) last_reply: Option<String>,
+    /// 若该已纳管会话当前处于待权限审批态，记录 `(request_id, rpc_id)` 供 `answer_permission` 转发
+    pub(super) pending_permission: Option<(String, serde_json::Value)>,
+    /// 若纳管时外部 ACP 正在运行中暂无法并发发消息，暂存待回合结束或下次 `Send` 时一次性注入的 `<worker-protocol>` 规范
+    pub(super) pending_protocol: Option<String>,
+    /// 由父 Bot 主动下发的提示词指纹队列，用于过滤 `ServerSessionEvent::UserMessage` 回显
+    pub(super) bot_sent_prompts: VecDeque<String>,
+    /// 本轮最近一次匹配消化的 Bot 指令指纹（防止外部 ACP 二次回放 `UserMessageChunk` 误判为人工接管）
+    pub(super) last_bot_prompt: Option<String>,
+    /// 用户直接在该 Worker 会话发出的近期人工接管消息（已脱敏与裁剪）
+    pub(super) recent_human_messages: VecDeque<String>,
+}
+
+impl AdoptedSession {
+    /// 登记一条由父 Bot 主动下发给该纳管会话的指令，避免被误记为用户自行接管消息。
+    ///
+    /// 参数:
+    /// - `raw`: 实际派发的原始指令文本（可含 `<worker-protocol>` 前缀）
+    pub(super) fn record_bot_prompt(&mut self, raw: &str) {
+        let Some(norm) = normalize_human_message(raw, &[]) else {
+            return;
+        };
+        if self.bot_sent_prompts.len() >= MAX_BOT_SENT_PROMPTS {
+            self.bot_sent_prompts.pop_front();
+        }
+        self.bot_sent_prompts.push_back(norm);
+    }
+
+    /// 派发失败时回滚刚登记的 Bot 指令指纹。
+    pub(super) fn rollback_bot_prompt(&mut self, raw: &str) {
+        let Some(norm) = normalize_human_message(raw, &[]) else {
+            return;
+        };
+        if let Some(pos) = self.bot_sent_prompts.iter().rposition(|p| p == &norm) {
+            self.bot_sent_prompts.remove(pos);
+        }
+    }
+
+    /// 观测到一条 `ServerSessionEvent::UserMessage`：过滤 Bot 指令与回显，仅保留真实用户接管发言。
+    ///
+    /// 参数:
+    /// - `raw`: 收到的用户消息正文
+    /// - `image_labels`: 可选附带图片标签列表
+    pub(super) fn observe_user_message(&mut self, raw: &str, image_labels: &[String]) {
+        let Some(display) = normalize_human_message(raw, image_labels) else {
+            return;
+        };
+        // 1. 若命中 Bot 下发队列或本轮刚消化的 Bot 指令回显，不记为人工接管
+        if let Some(pos) = self.bot_sent_prompts.iter().position(|p| p == &display) {
+            self.bot_sent_prompts.remove(pos);
+            self.last_bot_prompt = Some(display);
+            return;
+        }
+        if self.last_bot_prompt.as_deref() == Some(display.as_str()) {
+            return;
+        }
+        // 2. 对真实人工接管消息执行凭据脱敏、长度裁剪及相邻重复去重
+        let redacted = sai_core::kernel::personal::redact_secrets(&display);
+        let mut clipped: String = redacted.chars().take(MAX_HUMAN_MESSAGE_CHARS).collect();
+        if redacted.chars().count() > MAX_HUMAN_MESSAGE_CHARS {
+            clipped.push_str("...");
+        }
+        if self.recent_human_messages.back().map(String::as_str) == Some(clipped.as_str()) {
+            return;
+        }
+        if self.recent_human_messages.len() >= MAX_RECENT_HUMAN_MESSAGES {
+            self.recent_human_messages.pop_front();
+        }
+        self.recent_human_messages.push_back(clipped);
+    }
+
+    /// 取出并清空当前累积的近期用户接管消息（用于中期汇报或异常中断上报）。
+    pub(super) fn take_recent_human_messages(&mut self) -> Vec<String> {
+        self.recent_human_messages.drain(..).collect()
+    }
+
+    /// 回合收尾时重置本轮 Bot 回显记忆并取出近期用户接管消息。
+    pub(super) fn finish_turn_and_take_human_messages(&mut self) -> Vec<String> {
+        self.last_bot_prompt = None;
+        self.take_recent_human_messages()
+    }
+}
+
+/// 剥离内部控制信封并规整用户消息文本，纯控制报文返回 `None`。
+fn normalize_human_message(raw: &str, image_labels: &[String]) -> Option<String> {
+    let mut rest = raw.trim();
+    loop {
+        if rest.starts_with("<worker-protocol")
+            && let Some(end) = rest.find("</worker-protocol>")
+        {
+            rest = rest[end + "</worker-protocol>".len()..].trim();
+            continue;
+        }
+        if rest.starts_with("<runtime-context")
+            && let Some(end) = rest.find("</runtime-context>")
+        {
+            rest = rest[end + "</runtime-context>".len()..].trim();
+            continue;
+        }
+        break;
+    }
+    let single = rest.split_whitespace().collect::<Vec<_>>().join(" ");
+    if single.is_empty() {
+        if image_labels.is_empty() {
+            None
+        } else {
+            Some(format!("[附带图片: {}]", image_labels.join(", ")))
+        }
+    } else if image_labels.is_empty() {
+        Some(single)
+    } else {
+        Some(format!("{single} [附带 {} 张图片]", image_labels.len()))
+    }
+}
 
 /// `SessionHub` 与无头 `WorkerRuntime` 之间的会话注册与双向互转桥接适配器。
 pub(super) struct HubSessionBridgeAdapter {
@@ -88,23 +221,25 @@ impl SessionRegistryBridge for HubSessionBridgeAdapter {
             };
         };
         let detail = self.hub.inspect_live_session_detail(&target_sid);
-        let (initial_status, initial_model, initial_reply, initial_perm) = match detail {
-            Some(d) => {
-                let status = match d.activity.as_str() {
-                    "waiting_decision" => "waiting_permission",
-                    "running" => "running",
-                    "error" => "error",
-                    _ => "idle",
-                };
-                (
-                    status.to_owned(),
-                    d.model.unwrap_or_default(),
-                    d.latest_reply,
-                    d.pending_permission_id,
-                )
-            }
-            None => ("idle".to_owned(), String::new(), None, None),
-        };
+        let (initial_status, initial_model, initial_reply, initial_user_prompt, initial_perm) =
+            match detail {
+                Some(d) => {
+                    let status = match d.activity.as_str() {
+                        "waiting_decision" => "waiting_permission",
+                        "running" => "running",
+                        "error" => "error",
+                        _ => "idle",
+                    };
+                    (
+                        status.to_owned(),
+                        d.model.unwrap_or_default(),
+                        d.latest_reply,
+                        d.latest_user_prompt,
+                        d.pending_permission_id,
+                    )
+                }
+                None => ("idle".to_owned(), String::new(), None, None, None),
+            };
 
         // 2. 防止重复纳管并分配独立 Worker ID
         let mut guard = self.adopted.lock().expect("adopted 锁中毒");
@@ -182,7 +317,7 @@ impl SessionRegistryBridge for HubSessionBridgeAdapter {
                 (initial_prompt_trimmed.map(ToOwned::to_owned), None)
             };
 
-        let entry = AdoptedSession {
+        let mut entry = AdoptedSession {
             worker_id: worker_id.clone(),
             session_id: target_sid.clone(),
             parent_session_id: parent.clone(),
@@ -196,7 +331,20 @@ impl SessionRegistryBridge for HubSessionBridgeAdapter {
             last_reply: initial_reply.clone(),
             pending_permission: initial_perm.map(|id| (id, serde_json::Value::Null)),
             pending_protocol: deferred_protocol,
+            bot_sent_prompts: VecDeque::new(),
+            last_bot_prompt: None,
+            recent_human_messages: VecDeque::new(),
         };
+        // 若纳管瞬间原会话正在执行一轮人工指令，先补采当前最新用户消息供本轮完工回报附带
+        if initial_status == "running"
+            && immediate_prompt.is_none()
+            && let Some(up) = initial_user_prompt.as_deref()
+        {
+            entry.observe_user_message(up, &[]);
+        }
+        if let Some(text) = immediate_prompt.as_deref() {
+            entry.record_bot_prompt(text);
+        }
         guard.insert(worker_id.clone(), entry);
         drop(guard);
 
@@ -220,6 +368,13 @@ impl SessionRegistryBridge for HubSessionBridgeAdapter {
                         break;
                     }
                     match ev {
+                        ServerSessionEvent::UserMessage { text, image_labels } => {
+                            if let Ok(mut g) = adopted_ref.lock()
+                                && let Some(a) = g.get_mut(&wid_c)
+                            {
+                                a.observe_user_message(&text, &image_labels);
+                            }
+                        }
                         ServerSessionEvent::AgentMessageChunk { text } => acc.push_str(&text),
                         ServerSessionEvent::PermissionRequested { request } => {
                             if let Ok(mut g) = adopted_ref.lock()
@@ -260,16 +415,22 @@ impl SessionRegistryBridge for HubSessionBridgeAdapter {
                         }
                         ServerSessionEvent::PromptFinished { stop_reason, .. } => {
                             let summary = std::mem::take(&mut acc);
-                            let deferred_proto = if let Ok(mut g) = adopted_ref.lock()
-                                && let Some(a) = g.get_mut(&wid_c)
-                            {
-                                a.turns_completed += 1;
-                                a.pending_permission = None;
-                                a.last_reply = Some(summary.clone());
-                                a.pending_protocol.take()
-                            } else {
-                                None
-                            };
+                            let (deferred_proto, recent_user_messages) =
+                                if let Ok(mut g) = adopted_ref.lock()
+                                    && let Some(a) = g.get_mut(&wid_c)
+                                {
+                                    a.turns_completed += 1;
+                                    a.pending_permission = None;
+                                    a.last_reply = Some(summary.clone());
+                                    let msgs = a.finish_turn_and_take_human_messages();
+                                    let proto = a.pending_protocol.take();
+                                    if let Some(p) = proto.as_deref() {
+                                        a.record_bot_prompt(p);
+                                    }
+                                    (proto, msgs)
+                                } else {
+                                    (None, Vec::new())
+                                };
                             if let Some(proto) = deferred_proto {
                                 let _ = hub_ref.dispatch_command(
                                     &sid_c,
@@ -290,9 +451,18 @@ impl SessionRegistryBridge for HubSessionBridgeAdapter {
                                 changed_files: Vec::new(),
                                 diff_stat: None,
                                 artifact_path: None,
+                                recent_user_messages,
                             });
                         }
                         ServerSessionEvent::Error { message } => {
+                            let recent_user_messages = adopted_ref
+                                .lock()
+                                .ok()
+                                .and_then(|mut g| {
+                                    g.get_mut(&wid_c)
+                                        .map(AdoptedSession::finish_turn_and_take_human_messages)
+                                })
+                                .unwrap_or_default();
                             let _ = ev_tx.send(WorkerRuntimeEvent::TurnFinished {
                                 worker_id: wid_c.clone(),
                                 parent_session_id: parent_c.clone(),
@@ -303,6 +473,7 @@ impl SessionRegistryBridge for HubSessionBridgeAdapter {
                                 changed_files: Vec::new(),
                                 diff_stat: None,
                                 artifact_path: None,
+                                recent_user_messages,
                             });
                         }
                         _ => {}

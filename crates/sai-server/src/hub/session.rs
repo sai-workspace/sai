@@ -209,6 +209,19 @@ impl LiveSessionState {
         None
     }
 
+    /// 提取当前内存对话流中最近一条非空用户消息（供纳管进行中人工回合时补采上下文）。
+    pub fn latest_user_prompt_text(&self) -> Option<String> {
+        for entry in self.transcript.entries.iter().rev() {
+            if matches!(entry.kind, EntryKind::User { .. }) {
+                let trimmed = entry.text.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_owned());
+                }
+            }
+        }
+        None
+    }
+
     /// 返回该会话当前待处理人工决策数（权限审批 + `ask_user`）。
     pub fn pending_decision_count(&self) -> usize {
         self.pending_permissions.len() + self.pending_elicitations.len()

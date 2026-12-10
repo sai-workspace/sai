@@ -60,6 +60,7 @@ pub(super) enum ActorCmd {
         message: String,
         changed_files: Vec<String>,
         artifact_path: Option<String>,
+        recent_user_messages: Vec<String>,
     },
     HubCmd(ClientSessionCommand),
     AnswerApproval {
@@ -173,6 +174,7 @@ pub(super) async fn run_actor_loop(
                         message,
                         changed_files,
                         artifact_path,
+                        recent_user_messages,
                     } => {
                         st.handle_worker_mid_turn_report(
                             worker_id,
@@ -181,6 +183,7 @@ pub(super) async fn run_actor_loop(
                             message,
                             changed_files,
                             artifact_path,
+                            recent_user_messages,
                         )
                         .await;
                     }
@@ -445,6 +448,7 @@ impl BotActorLoopState {
                 changed_files,
                 diff_stat,
                 artifact_path,
+                recent_user_messages,
                 ..
             } => {
                 self.pending_approvals.remove(&worker_id);
@@ -485,6 +489,7 @@ impl BotActorLoopState {
                     changed_files,
                     diff_stat,
                     artifact_path,
+                    recent_user_messages,
                     state: DeliveryState::Pending,
                     created_at: Utc::now(),
                     updated_at: Utc::now(),
@@ -498,6 +503,7 @@ impl BotActorLoopState {
 
     /// 【Personal Agent】【轮次中实时汇报交付】接收外部 ACP/纳管 Worker 经 `sai bot report` 发来的
     /// 中途进展、提问或阻塞事件：通过 Commit-Before-LLM 持久入账并实时唤醒/插话父 Bot，不触发失败熔断。
+    #[allow(clippy::too_many_arguments)]
     async fn handle_worker_mid_turn_report(
         &mut self,
         worker_id: String,
@@ -506,6 +512,7 @@ impl BotActorLoopState {
         message: String,
         changed_files: Vec<String>,
         artifact_path: Option<String>,
+        recent_user_messages: Vec<String>,
     ) {
         let norm_kind = match kind.trim().to_ascii_lowercase().as_str() {
             "question" | "blocker" | "done" | "error" | "progress" => {
@@ -526,6 +533,7 @@ impl BotActorLoopState {
             changed_files,
             diff_stat: None,
             artifact_path,
+            recent_user_messages,
             state: DeliveryState::Pending,
             created_at: Utc::now(),
             updated_at: Utc::now(),
@@ -653,6 +661,7 @@ impl BotActorLoopState {
                 &rec.changed_files,
                 rec.diff_stat.as_deref(),
                 rec.artifact_path.as_deref(),
+                &rec.recent_user_messages,
             );
             let _ = self.ledger.mark_state(&rec.id, DeliveryState::Committed);
             self.dispatch_raw_prompt(wakeup).await;

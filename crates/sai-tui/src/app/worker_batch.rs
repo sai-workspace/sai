@@ -14,6 +14,7 @@ use super::App;
 use super::acp_pool::{
     BarrierWaiter, CallbackBatchKey, PendingCallbackBatch, PendingCallbackEntry,
 };
+use super::worker_callback_fmt::format_callback_envelope;
 
 /// 未分组并行 Worker 完成时的短窗口合批去抖时长（毫秒）。
 const UNGROUPED_DEBOUNCE_MS: u64 = 1200;
@@ -699,48 +700,4 @@ impl App {
         }
         false
     }
-}
-
-/// 将单条或多条 Worker 回执格式化为送达父会话的统一信封文本。
-fn format_callback_envelope(entries: &[PendingCallbackEntry], group: Option<&str>) -> String {
-    if entries.len() == 1 {
-        let e = &entries[0];
-        let mut header = format!(
-            "[Worker 回复] name={} id={} acp={} model={} status={}",
-            e.name, e.worker_id, e.acp_label, e.model_label, e.status_word
-        );
-        if let Some(ms) = e.duration_ms {
-            header.push_str(&format!(" duration={ms}ms"));
-        }
-        if !e.changed_files.is_empty() {
-            header.push_str(&format!(" changed={}", e.changed_files.join(",")));
-        }
-        if let Some(art) = &e.artifact_path {
-            header.push_str(&format!(" artifact={art}"));
-        }
-        return format!("{header}\n{}", e.body);
-    }
-
-    let group_tag = group
-        .map(|g| format!(" group={g}"))
-        .unwrap_or_default();
-    let mut out = format!("[Worker 汇总] count={}{group_tag}", entries.len());
-    for e in entries {
-        out.push_str(&format!(
-            "\n\n--- {} ({}) [acp={} model={} status={}",
-            e.name, e.worker_id, e.acp_label, e.model_label, e.status_word
-        ));
-        if let Some(ms) = e.duration_ms {
-            out.push_str(&format!(" duration={ms}ms"));
-        }
-        if !e.changed_files.is_empty() {
-            out.push_str(&format!(" changed={}", e.changed_files.join(",")));
-        }
-        if let Some(art) = &e.artifact_path {
-            out.push_str(&format!(" artifact={art}"));
-        }
-        out.push_str("] ---\n");
-        out.push_str(&e.body);
-    }
-    out
 }

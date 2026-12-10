@@ -15,6 +15,8 @@ pub struct QueuedMessage {
     pub images: Vec<PendingImage>,
     /// 并发插话被后端拒绝并回退队列后若已插入记录，不再重复写入一条用户气泡
     pub already_displayed: bool,
+    /// 是否由用户通过输入框或微信直接主动提交（用于区分人工接管 Worker 与父会话/Bot 下发指令）
+    pub from_user: bool,
 }
 
 impl QueuedMessage {
@@ -143,10 +145,15 @@ impl App {
             self.transcript.begin_turn();
         }
 
-        // 3. 写入对话用户消息记录（拒绝回滚保留条目时不重复追加）
+        // 3. 写入对话用户消息记录（拒绝回滚保留条目时不重复追加），若为用户直接接管 Worker 则记录近期人工消息
         let user_entry_id = if msg.already_displayed {
             None
         } else {
+            if msg.from_user
+                && let Some(w) = &mut self.active_worker
+            {
+                w.record_human_takeover(&display_text);
+            }
             self.transcript.push_user(display_text, chips);
             self.transcript.entries.last().map(|e| e.id)
         };

@@ -55,6 +55,7 @@ fn insert_test_worker(
             text: p.to_string(),
             images: Vec::new(),
             already_displayed: false,
+            from_user: false,
         });
     }
     let meta = WorkerMeta {
@@ -90,6 +91,7 @@ fn insert_test_worker(
         current_action: None,
         last_reply: None,
         last_error: None,
+        recent_human_messages: Vec::new(),
     };
     let mut transcript = Transcript::new();
     transcript.title = Some(name.to_string());
@@ -555,4 +557,116 @@ fn worker_wait_and_oneshot_do_not_duplicate_parent_reply() {
     let slot = app.parallel_sessions.get(&slot_key).unwrap();
     assert!(slot.worker.as_ref().unwrap().closed);
     assert_eq!(slot.live_status(), SessionLiveStatus::Inactive);
+}
+
+#[test]
+fn direct_user_takeover_in_worker_tab_attaches_recent_user_messages_to_parent_callback() {
+    let (primary_tx, mut primary_rx) = mpsc::unbounded_channel::<AcpCommand>();
+    let mut app = App::new(
+        Some(BackendHandle::dummy_for_test(primary_tx)),
+        "/tmp/main-repo".into(),
+        None,
+        true,
+        false,
+    );
+    app.handle_acp_event(AcpEvent::SessionReady {
+        session_id: "sess-main".into(),
+        config_options: Vec::new(),
+        modes: Vec::new(),
+        current_mode: None,
+        current_model_name: None,
+        tier: None,
+        is_load: false,
+    });
+    while primary_rx.try_recv().is_ok() {}
+    let (wid, slot_key, backend_id, mut worker_rx) = insert_test_worker(
+        &mut app,
+        "coder",
+        "codex",
+        None,
+        "sess-main",
+        WorkerPermissionPolicy::Ask,
+        false,
+        None,
+    );
+    app.handle_worker_acp_event(
+        backend_id,
+        AcpEvent::SessionReady {
+            session_id: "codex-sess-1".into(),
+            config_options: Vec::new(),
+            modes: Vec::new(),
+            current_mode: None,
+            current_model_name: Some("Codex".into()),
+            tier: None,
+            is_load: false,
+        },
+    );
+
+    // 1. 父会话经 RPC Send 下发任务完成：不应误附带用户接管消息区块
+    let (tx, _rx) = oneshot::channel();
+    app.handle_worker_control_call(WorkerControlCall {
+        request: WorkerRpcRequest::Send {
+            target: wid,
+            prompt: "按原计划实现接口".into(),
+            timeout_secs: None,
+            wait: false,
+        },
+        reply: tx,
+    });
+    let pid1 = match worker_rx.try_recv().unwrap() {
+        AcpCommand::Prompt { prompt_id, .. } => prompt_id,
+        other => panic!("expected Prompt, got {other:?}"),
+    };
+    app.handle_worker_acp_event(
+        backend_id,
+        AcpEvent::Update {
+            session_id: "codex-sess-1".into(),
+            update: SessionUpdate::AgentMessageChunk("接口已完成".into()),
+        },
+    );
+    app.handle_worker_acp_event(
+        backend_id,
+        AcpEvent::PromptFinished {
+            prompt_id: pid1,
+            stop_reason: "end_turn".into(),
+            usage: None,
+        },
+    );
+    let rpc_callback = match primary_rx.try_recv().expect("父会话应收到首轮回调") {
+        AcpCommand::Prompt { text, .. } => text,
+        other => panic!("expected Prompt callback, got {other:?}"),
+    };
+    assert!(!rpc_callback.contains("近期用户直接接管消息"));
+    app.in_flight_prompts.clear();
+    app.busy = false;
+
+    // 2. 用户切入 Worker 标签页直接发送人工指令并完成回合：回传父会话必须附带该近期用户消息
+    app.switch_or_load_session(slot_key);
+    app.submit_text("先别改登录了，帮我查支付回调超时日志".into());
+    let pid2 = match worker_rx.try_recv().unwrap() {
+        AcpCommand::Prompt { prompt_id, .. } => prompt_id,
+        other => panic!("expected user takeover Prompt, got {other:?}"),
+    };
+    app.handle_worker_acp_event(
+        backend_id,
+        AcpEvent::Update {
+            session_id: "codex-sess-1".into(),
+            update: SessionUpdate::AgentMessageChunk("已定位到支付回调超时原因".into()),
+        },
+    );
+    app.handle_worker_acp_event(
+        backend_id,
+        AcpEvent::PromptFinished {
+            prompt_id: pid2,
+            stop_reason: "end_turn".into(),
+            usage: None,
+        },
+    );
+    let parent_msg = match primary_rx.try_recv().expect("父会话应收到用户接管后的 Worker 回执") {
+        AcpCommand::Prompt { text, .. } => text,
+        other => panic!("expected Prompt callback, got {other:?}"),
+    };
+    assert!(parent_msg.contains("近期用户直接接管消息"));
+    assert!(parent_msg.contains("先别改登录了，帮我查支付回调超时日志"));
+    assert!(parent_msg.contains("已定位到支付回调超时原因"));
 }

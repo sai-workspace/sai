@@ -178,6 +178,7 @@ impl App {
                         text,
                         images: Vec::new(),
                         already_displayed: false,
+                        from_user: false,
                     });
                     self.personal_live.suppress_mirror_prompt = false;
                     return;
@@ -203,6 +204,7 @@ impl App {
                             text: text.clone(),
                             images: Vec::new(),
                             already_displayed: false,
+                            from_user: false,
                         },
                         user_entry_id,
                         was_concurrent,

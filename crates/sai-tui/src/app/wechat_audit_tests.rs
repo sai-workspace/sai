@@ -323,6 +323,7 @@ fn background_worker_audit_escalation_forwards_to_wechat_and_answers_worker_back
         current_action: None,
         last_reply: None,
         last_error: None,
+        recent_human_messages: Vec::new(),
     };
     let worker_slot = make_bg_slot(&app, "sess-worker", worker_bid, "reviewer", Some(meta));
     app.parallel_sessions.insert(slot_key.clone(), worker_slot);

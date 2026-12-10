@@ -563,6 +563,7 @@ impl App {
         let user_entry_id = if msg.already_displayed {
             None
         } else {
+            slot.record_user_takeover_if_worker(&display_text, msg.from_user);
             slot.transcript.push_user(display_text, chips);
             slot.transcript.entries.last().map(|e| e.id)
         };

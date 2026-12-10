@@ -33,6 +33,7 @@ pub struct LiveSessionDetail {
     pub activity: String,
     pub model: Option<String>,
     pub latest_reply: Option<String>,
+    pub latest_user_prompt: Option<String>,
     pub pending_permission_id: Option<String>,
 }
 
@@ -318,6 +319,7 @@ impl SessionHub {
             activity: sess.activity_label().to_owned(),
             model: sess.current_model.clone(),
             latest_reply: sess.latest_reply_text(),
+            latest_user_prompt: sess.latest_user_prompt_text(),
             pending_permission_id,
         })
     }

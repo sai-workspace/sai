@@ -123,6 +123,7 @@ fn mailbox_dedup_delivery_ledger_breaker_and_natural_approval_work() {
             changed_files: vec!["src/lib.rs".into()],
             diff_stat: Some("1 file changed".into()),
             artifact_path: None,
+            recent_user_messages: vec!["先帮我跑一下单元测试".into()],
             state: DeliveryState::Pending,
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),

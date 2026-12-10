@@ -42,6 +42,7 @@ pub type WorkerBackendFactory = Arc<
 
 /// `WorkerRuntime` 对宿主发出的异步状态变更通知。
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
 pub enum WorkerRuntimeEvent {
     /// 托管 Worker 列表或任意条目状态/对话/改动摘要发生变化
     SnapshotsChanged(Vec<WorkerDetailSnapshot>),
@@ -61,6 +62,8 @@ pub enum WorkerRuntimeEvent {
         changed_files: Vec<String>,
         diff_stat: Option<String>,
         artifact_path: Option<String>,
+        /// 用户直接接管该 Worker 时发出的近期人工消息（已脱敏与裁剪），供父 Bot 理解方向变化
+        recent_user_messages: Vec<String>,
     },
 }
 

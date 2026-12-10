@@ -614,6 +614,7 @@ impl App {
             text,
             images: attached,
             already_displayed: false,
+            from_user: true,
         };
         if self.is_generating() {
             if self.queued_mode == QueuedMode::SendImmediately {

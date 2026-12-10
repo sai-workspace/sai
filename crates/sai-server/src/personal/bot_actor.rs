@@ -415,9 +415,11 @@ impl BotActorHandle {
     /// - `message`: 已脱敏的汇报正文
     /// - `changed_files`: 可选改动文件列表
     /// - `artifact_path`: 可选产物路径
+    /// - `recent_user_messages`: 用户直接接管该 Worker 时发出的近期人工消息列表
     ///
     /// 返回:
     /// - 成功投递返回 `true`
+    #[allow(clippy::too_many_arguments)]
     pub fn report_worker_mid_turn(
         &self,
         worker_id: String,
@@ -426,6 +428,7 @@ impl BotActorHandle {
         message: String,
         changed_files: Vec<String>,
         artifact_path: Option<String>,
+        recent_user_messages: Vec<String>,
     ) -> bool {
         self.cmd_tx
             .send(ActorCmd::WorkerMidTurnReport {
@@ -435,6 +438,7 @@ impl BotActorHandle {
                 message,
                 changed_files,
                 artifact_path,
+                recent_user_messages,
             })
             .is_ok()
     }

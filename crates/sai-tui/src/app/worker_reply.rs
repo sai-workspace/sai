@@ -13,6 +13,7 @@ use super::acp_pool::PendingCallbackEntry;
 use super::session_slot::{
     SessionLiveStatus, SidebarWorkerItem, has_active_command_tool, last_turn_assistant_text,
 };
+use super::worker_callback_fmt::format_human_takeover_block;
 use super::{App, QueuedMessage};
 
 impl App {
@@ -137,6 +138,10 @@ impl App {
 
         // 3. 若有 `--wait` 同步等待者，直接返回完整正文结果并标记已消费，抑制重复推送
         let summary = self.worker_summary_for_key(slot_key, true).map(Box::new);
+        let wait_reply = match format_human_takeover_block(&extracted.recent_user_messages) {
+            Some(block) => format!("{block}\n\n[Worker 输出]\n{body}"),
+            None => body.clone(),
+        };
         let wait_resp = if let Some(err) = error_msg {
             WorkerRpcResponse::Err {
                 message: format!("Worker {} ({}) 执行失败: {err}", extracted.worker_id, extracted.name),
@@ -146,7 +151,7 @@ impl App {
                 message: format!("Worker {} ({}) 已完成", extracted.worker_id, extracted.name),
                 worker: summary,
                 workers: Vec::new(),
-                reply: Some(body.clone()),
+                reply: Some(wait_reply),
                 capabilities: None,
             }
         };
@@ -175,6 +180,7 @@ impl App {
                 changed_files: extracted.changed_files,
                 artifact_path: artifact_path_str,
                 body: compact_body,
+                recent_user_messages: extracted.recent_user_messages,
             };
             self.enqueue_or_deliver_async_callback(&extracted.parent_key, extracted.group, entry);
         }
@@ -203,12 +209,14 @@ impl App {
                     text: message,
                     images: Vec::new(),
                     already_displayed: false,
+                    from_user: false,
                 });
             } else {
                 self.dispatch_prompt(QueuedMessage {
                     text: message,
                     images: Vec::new(),
                     already_displayed: false,
+                    from_user: false,
                 });
             }
             return true;
@@ -219,6 +227,7 @@ impl App {
                 text: message,
                 images: Vec::new(),
                 already_displayed: false,
+                from_user: false,
             });
             self.dispatch_background_queued_prompts();
             return true;
@@ -491,6 +500,7 @@ struct FinishedTurnSnapshot {
     changed_files: Vec<String>,
     diff_stat: Option<String>,
     reply_text: Option<String>,
+    recent_user_messages: Vec<String>,
 }
 
 fn finalize_worker_meta(
@@ -524,6 +534,7 @@ fn finalize_worker_meta(
         w.changed_files = diff.changed_files;
         w.diff_stat = diff.diff_stat;
     }
+    let recent_user_messages = std::mem::take(&mut w.recent_human_messages);
     FinishedTurnSnapshot {
         worker_id: w.worker_id.clone(),
         name: w.name.clone(),
@@ -540,6 +551,7 @@ fn finalize_worker_meta(
         changed_files: w.changed_files.clone(),
         diff_stat: w.diff_stat.clone(),
         reply_text,
+        recent_user_messages,
     }
 }
 

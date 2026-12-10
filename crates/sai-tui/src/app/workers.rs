@@ -459,6 +459,7 @@ impl App {
                 text,
                 images: Vec::new(),
                 already_displayed: false,
+                from_user: false,
             });
         }
         let fallback_model = eff_model
@@ -500,6 +501,7 @@ impl App {
             current_action: None,
             last_reply: None,
             last_error: None,
+            recent_human_messages: Vec::new(),
         };
         let mut transcript = Transcript::new();
         transcript.title = Some(worker_name.clone());
@@ -622,12 +624,14 @@ impl App {
                     text: prompt,
                     images: Vec::new(),
                     already_displayed: false,
+                    from_user: false,
                 });
             } else {
                 self.dispatch_prompt(QueuedMessage {
                     text: prompt,
                     images: Vec::new(),
                     already_displayed: false,
+                    from_user: false,
                 });
             }
         } else if let Some(slot) = self.parallel_sessions.get_mut(&slot_key) {
@@ -652,6 +656,7 @@ impl App {
                 text: prompt,
                 images: Vec::new(),
                 already_displayed: false,
+                from_user: false,
             });
             self.dispatch_background_queued_prompts();
         } else {

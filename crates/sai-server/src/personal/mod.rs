@@ -15,6 +15,8 @@ pub mod worker_bridge;
 mod tests;
 #[cfg(test)]
 mod tests_bot_actor;
+#[cfg(test)]
+mod tests_worker_takeover;
 
 use std::path::PathBuf;
 

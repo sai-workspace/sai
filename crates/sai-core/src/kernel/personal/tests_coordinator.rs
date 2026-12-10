@@ -353,9 +353,29 @@ fn daily_memory_flush_and_ledger_formatting_redact_secrets() {
         &["src/lib.rs".into()],
         Some("1 file changed"),
         None,
+        &[],
     );
     assert!(wakeup.contains("<worker-event worker_id=\"w-1\""));
     assert!(!wakeup.contains("ghp_1234567890abcdefghij1234567890abcd"));
+    assert!(!wakeup.contains("Recent direct user messages"));
+
+    let takeover_wakeup = format_worker_event_wakeup(
+        "wa-1",
+        "agy-session",
+        "completed",
+        "已按要求改为排查支付回调超时",
+        &[],
+        None,
+        None,
+        &[
+            "先别改登录逻辑，改查支付回调超时".into(),
+            "附带排查令牌 sk-1234567890abcdef1234567890".into(),
+        ],
+    );
+    assert!(takeover_wakeup.contains("Recent direct user messages to this worker"));
+    assert!(takeover_wakeup.contains("先别改登录逻辑，改查支付回调超时"));
+    assert!(takeover_wakeup.contains("user interacted directly with this worker"));
+    assert!(!takeover_wakeup.contains("sk-1234567890abcdef1234567890"));
 
     let ledger = format_active_workers_ledger(
         &[crate::worker::WorkerSummary {

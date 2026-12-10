@@ -284,6 +284,7 @@ impl App {
             current_action: None,
             last_reply: None,
             last_error: None,
+            recent_human_messages: Vec::new(),
         };
         if target_is_fg {
             self.active_worker = Some(meta);
@@ -298,6 +299,7 @@ impl App {
                 text,
                 images: Vec::new(),
                 already_displayed: false,
+                from_user: false,
             };
             if target_is_fg {
                 if self.is_generating() {

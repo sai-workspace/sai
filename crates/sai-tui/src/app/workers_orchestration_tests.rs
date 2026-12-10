@@ -51,6 +51,7 @@ fn inject_worker(
             text: p.to_string(),
             images: Vec::new(),
             already_displayed: false,
+            from_user: false,
         });
     }
     let meta = WorkerMeta {
@@ -86,6 +87,7 @@ fn inject_worker(
         current_action: None,
         last_reply: None,
         last_error: None,
+        recent_human_messages: Vec::new(),
     };
     let mut transcript = Transcript::new();
     transcript.title = Some(name.to_string());

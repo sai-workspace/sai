@@ -412,6 +412,7 @@ impl WorkerActorState {
                     .artifact_path
                     .as_ref()
                     .map(|p| p.to_string_lossy().into_owned()),
+                recent_user_messages: Vec::new(),
             };
             // oneshot 且未带未合并的 worktree 时关闭底层后端释放资源（保留记录供回看直到 close）
             let close_backend = w.oneshot;

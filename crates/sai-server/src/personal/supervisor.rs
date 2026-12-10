@@ -154,6 +154,7 @@ impl BotSupervisor {
                     changed_files: w.changed_files,
                     diff_stat: w.diff_stat,
                     artifact_path: w.artifact_path,
+                    recent_user_messages: Vec::new(),
                 });
             }
         }
@@ -321,9 +322,10 @@ impl BotSupervisor {
             _ => "progress".to_owned(),
         };
 
-        // 3. 同步更新已纳管 Worker 的最新中期汇报预览，随后非阻塞唤醒父 Bot
+        // 3. 同步更新已纳管 Worker 的最新中期汇报预览，取出近期人工接管消息并立即非阻塞唤醒父 Bot
         self.worker_bridge
             .record_mid_turn_report(&clean_wid, &norm_kind, &redacted);
+        let recent_user_messages = self.worker_bridge.take_recent_human_messages(&clean_wid);
         if !actor.report_worker_mid_turn(
             clean_wid.clone(),
             resolved_name.clone(),
@@ -331,6 +333,7 @@ impl BotSupervisor {
             redacted,
             changed_files,
             artifact_path,
+            recent_user_messages,
         ) {
             bail!("目标 Bot `{clean_bot}` 信箱已关闭");
         }

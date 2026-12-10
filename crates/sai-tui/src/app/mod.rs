@@ -76,6 +76,7 @@ mod wechat_sessions;
 mod wechat_tests;
 mod worker_batch;
 pub mod worker_bridge;
+mod worker_callback_fmt;
 mod worker_commands;
 mod worker_config_match;
 mod worker_convert;

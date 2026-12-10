@@ -385,6 +385,7 @@ fn bg_pending_and_goal_work_safely_without_mutating_active_approval() {
         current_action: Some("检查 git diff".into()),
         last_reply: None,
         last_error: None,
+        recent_human_messages: Vec::new(),
     };
     let mut bg_slot = SessionSlot {
         session_id: "sess-worker-1".into(),

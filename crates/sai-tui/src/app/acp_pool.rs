@@ -49,6 +49,8 @@ pub struct PendingCallbackEntry {
     pub changed_files: Vec<String>,
     pub artifact_path: Option<String>,
     pub body: String,
+    /// 用户直接接管该 Worker 标签页发言时的近期人工消息（已脱敏与裁剪）
+    pub recent_user_messages: Vec<String>,
 }
 
 /// 正在蓄积合批推送的回调批次。

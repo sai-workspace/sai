@@ -157,6 +157,7 @@ fn register_spawned_worker(
         current_action: None,
         last_reply: None,
         last_error: None,
+        recent_human_messages: Vec::new(),
     };
     let mut slot = make_slot(app, acp_sid, name, bid, Some(meta), worktree, connecting);
     slot.busy = !connecting;
@@ -386,6 +387,7 @@ fn attach_foreground_busy_session_supports_wait_and_blocks_wait_with_prompt() {
             text: "深度分析日志".into(),
             images: Vec::new(),
             already_displayed: false,
+            from_user: false,
         },
         user_entry_id: None,
         was_concurrent: false,
@@ -546,6 +548,7 @@ fn detach_worker_preserves_backend_worktree_children_and_wakes_waiters() {
                 changed_files: Vec::new(),
                 artifact_path: None,
                 body: "旧回执".into(),
+                recent_user_messages: Vec::new(),
             }],
             flush_at: Instant::now() + Duration::from_secs(60),
         },

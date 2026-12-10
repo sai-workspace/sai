@@ -187,9 +187,11 @@ pub fn format_active_workers_ledger(
 /// - `changed_files`: 可选改动文件列表
 /// - `diff_stat`: 可选 Diff 统计摘要
 /// - `artifact_path`: 可选完整输出落盘路径
+/// - `recent_user_messages`: 用户直接接管该 Worker 时发送的近期人工消息列表（为空时省略该区段）
 ///
 /// 返回:
 /// - 已脱敏的 `<worker-event>` 文本
+#[allow(clippy::too_many_arguments)]
 pub fn format_worker_event_wakeup(
     worker_id: &str,
     name: &str,
@@ -198,6 +200,7 @@ pub fn format_worker_event_wakeup(
     changed_files: &[String],
     diff_stat: Option<&str>,
     artifact_path: Option<&str>,
+    recent_user_messages: &[String],
 ) -> String {
     let clean_summary = redact_secrets(summary.trim());
     let clipped: String = clean_summary.chars().take(2400).collect();
@@ -205,6 +208,32 @@ pub fn format_worker_event_wakeup(
         "<worker-event worker_id=\"{}\" name=\"{}\" kind=\"{}\">\n",
         worker_id, name, kind
     );
+    // 1. 若用户曾直接接管该 Worker 发言，先脱敏并附带近期人工消息，避免父 Bot 对任务转向产生疑惑
+    let sanitized_user_msgs: Vec<String> = recent_user_messages
+        .iter()
+        .filter_map(|raw| {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let single = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
+            let redacted = redact_secrets(&single);
+            let mut clipped_msg: String = redacted.chars().take(400).collect();
+            if redacted.chars().count() > 400 {
+                clipped_msg.push_str("...");
+            }
+            Some(clipped_msg)
+        })
+        .take(5)
+        .collect();
+    if !sanitized_user_msgs.is_empty() {
+        body.push_str(
+            "Recent direct user messages to this worker (the user directly intervened / took over):\n",
+        );
+        for msg in &sanitized_user_msgs {
+            body.push_str(&format!("- {msg}\n"));
+        }
+    }
     if !clipped.is_empty() {
         body.push_str(&format!("Summary:\n{clipped}\n"));
     }
@@ -218,11 +247,20 @@ pub fn format_worker_event_wakeup(
     if let Some(path) = artifact_path.map(str::trim).filter(|s| !s.is_empty()) {
         body.push_str(&format!("Artifact: {path}\n"));
     }
-    body.push_str(
-        "Action: Synthesize a concise, actionable update for the user in your normal tone. \
+    if sanitized_user_msgs.is_empty() {
+        body.push_str(
+            "Action: Synthesize a concise, actionable update for the user in your normal tone. \
 Do not dump raw logs. If approval is needed, explain what the worker wants to do and ask the user to approve or reject.\n\
 </worker-event>",
-    );
+        );
+    } else {
+        body.push_str(
+            "Action: Note that the user interacted directly with this worker (see recent direct user messages above); \
+incorporate that context so any direction change makes sense, and synthesize a concise, actionable update for the user in your normal tone. \
+Do not dump raw logs. If approval is needed, explain what the worker wants to do and ask the user to approve or reject.\n\
+</worker-event>",
+        );
+    }
     body
 }
 

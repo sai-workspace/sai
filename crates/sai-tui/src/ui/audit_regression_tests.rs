@@ -225,6 +225,7 @@ fn footer_queue_mode_and_count_have_distinct_non_overlapping_hitboxes() {
         text: "后续问题".into(),
         images: Vec::<PendingImage>::new(),
         already_displayed: false,
+        from_user: true,
     });
 
     let mut term = Terminal::new(TestBackend::new(110, 24)).unwrap();

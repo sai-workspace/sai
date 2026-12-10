@@ -107,6 +107,33 @@ pub struct WorkerMeta {
     pub current_action: Option<String>,
     pub last_reply: Option<String>,
     pub last_error: Option<String>,
+    /// 用户直接接管该 Worker 标签页发言时的近期人工消息（已脱敏与裁剪，最多保留 5 条）
+    pub recent_human_messages: Vec<String>,
+}
+
+impl WorkerMeta {
+    /// 记录一条用户直接向该 Worker 标签页发送的人工接管消息（自动脱敏、单行裁剪与相邻去重）。
+    ///
+    /// 参数:
+    /// - `raw`: 用户发送的原始展示文本
+    pub(super) fn record_human_takeover(&mut self, raw: &str) {
+        let single = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        if single.is_empty() {
+            return;
+        }
+        let redacted = sai_core::kernel::personal::redact_secrets(&single);
+        let mut clipped: String = redacted.chars().take(400).collect();
+        if redacted.chars().count() > 400 {
+            clipped.push_str("...");
+        }
+        if self.recent_human_messages.last().map(String::as_str) == Some(clipped.as_str()) {
+            return;
+        }
+        if self.recent_human_messages.len() >= 5 {
+            self.recent_human_messages.remove(0);
+        }
+        self.recent_human_messages.push(clipped);
+    }
 }
 
 /// 右侧边栏「Workers」独立分区单条展示快照。
@@ -236,6 +263,13 @@ impl SessionSlot {
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned)
             .unwrap_or_else(|| format!("#{}", short_id(&self.session_id)))
+    }
+
+    /// 当后台槽位属于 Worker 且该消息来自用户主动输入时，登记近期人工接管消息。
+    pub(super) fn record_user_takeover_if_worker(&mut self, display_text: &str, is_user: bool) {
+        if is_user && let Some(w) = &mut self.worker {
+            w.record_human_takeover(display_text);
+        }
     }
 
     pub(super) fn model_label(&self) -> String {
