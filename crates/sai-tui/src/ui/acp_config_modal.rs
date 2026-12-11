@@ -45,7 +45,7 @@ pub fn draw(
     let h = area
         .height
         .saturating_sub(4)
-        .clamp(14.min(max_h), 23.min(max_h));
+        .clamp(14.min(max_h), 25.min(max_h));
     let x = area.x + area.width.saturating_sub(w) / 2;
     let y = area.y + area.height.saturating_sub(h) / 2;
     let popup = Rect::new(x, y, w, h);
@@ -401,6 +401,30 @@ fn draw_editor_form(
             false,
             t(lang, "例如 acp / -y @agentclientprotocol/codex-acp", "e.g. acp / -y @agentclientprotocol/codex-acp"),
             AcpConfigFocus::LaunchField,
+            hits,
+        );
+        cursor = cursor.or(c);
+        y += 2;
+    }
+
+    if y + 1 < rect.bottom() {
+        let c = draw_single_input_row(
+            frame,
+            Rect::new(x, y, w, 2),
+            t(
+                lang,
+                "环境变量 Env (可选，KEY=VALUE 用分号 ; 分隔):",
+                "Environment Variables (optional, KEY=VALUE separated by ;):",
+            ),
+            &modal.env_input,
+            modal.focused == AcpConfigFocus::EnvField,
+            false,
+            t(
+                lang,
+                "例如 HTTP_PROXY=http://127.0.0.1:7890; API_KEY=sk-xxx",
+                "e.g. HTTP_PROXY=http://127.0.0.1:7890; API_KEY=sk-xxx",
+            ),
+            AcpConfigFocus::EnvField,
             hits,
         );
         cursor = cursor.or(c);

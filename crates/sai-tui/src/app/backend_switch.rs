@@ -4,7 +4,9 @@
 
 use tokio::sync::mpsc;
 
-use crate::acp::{AcpCommand, AcpConfig, AcpEvent, resolve_acp_spec_with_config};
+use crate::acp::{
+    AcpCommand, AcpConfig, AcpEvent, merge_acp_env, resolve_acp_spec_with_config,
+};
 use crate::backend::BackendHandle;
 use crate::kernel::BuiltinLaunchConfig;
 use crate::kernel::config_store::load_acp_config;
@@ -118,15 +120,22 @@ impl App {
                 format!("{} ({})", row.label, row.effective_cmd)
             };
             let desc = if row.is_customized {
+                let env_suffix = if row.env.is_empty() {
+                    String::new()
+                } else if is_en(lang) {
+                    format!(" · Env: {}", row.env.len())
+                } else {
+                    format!(" · 环境变量: {} 项", row.env.len())
+                };
                 if is_en(lang) {
                     format!(
-                        "Entry: {} · Launch: {}",
+                        "Entry: {} · Launch: {}{env_suffix}",
                         if row.entry_command.is_empty() { "-" } else { &row.entry_command },
                         if row.launch_command.is_empty() { "-" } else { &row.launch_command }
                     )
                 } else {
                     format!(
-                        "入口：{} · 启动：{}",
+                        "入口：{} · 启动：{}{env_suffix}",
                         if row.entry_command.is_empty() { "-" } else { &row.entry_command },
                         if row.launch_command.is_empty() { "-" } else { &row.launch_command }
                     )
@@ -226,11 +235,12 @@ impl App {
                 raw_tx,
             )
         } else {
+            let spawn_env = merge_acp_env(self.primary_host.env.clone(), &resolved.env);
             BackendHandle::spawn_external_with_env(
                 resolved.program.clone(),
                 resolved.args.clone(),
                 self.cwd.clone(),
-                self.primary_host.env.clone(),
+                spawn_env,
                 raw_tx,
             )
         };

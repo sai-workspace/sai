@@ -355,7 +355,15 @@ impl App {
         let Some(m) = &mut self.acp_config_modal else {
             return false;
         };
-        let cleaned = text.replace(['\r', '\n'], " ");
+        let cleaned = if m.focused == AcpConfigFocus::EnvField {
+            text.lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty() && !line.starts_with('#'))
+                .collect::<Vec<_>>()
+                .join("; ")
+        } else {
+            text.replace(['\r', '\n'], " ")
+        };
         if let Some(ed) = m.focused_editor_mut() {
             ed.insert_str(&cleaned);
             m.status_note = None;

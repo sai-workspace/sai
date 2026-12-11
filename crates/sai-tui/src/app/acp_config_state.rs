@@ -4,8 +4,8 @@
 use std::path::PathBuf;
 
 use crate::acp::{
-    AcpConfig, EffectiveAcpBackend, combine_entry_and_launch, is_builtin_preset_id,
-    normalize_backend_key, program_exists,
+    AcpConfig, EffectiveAcpBackend, combine_entry_and_launch, format_acp_env_inline,
+    is_builtin_preset_id, normalize_backend_key, parse_acp_env_text, program_exists,
 };
 use crate::i18n::{UiLang, is_en, t};
 use crate::input::InputEditor;
@@ -27,6 +27,8 @@ pub enum AcpConfigFocus {
     EntryField,
     /// 右侧表单：ACP 启动命令
     LaunchField,
+    /// 右侧表单：环境变量（`KEY=VALUE; KEY2=VALUE2`）
+    EnvField,
 }
 
 /// 弹窗内后端列表中供选择的一行条目。
@@ -62,6 +64,8 @@ pub struct AcpConfigModalState {
     pub entry_input: InputEditor,
     /// 启动命令输入框
     pub launch_input: InputEditor,
+    /// 环境变量输入框（`KEY=VALUE; KEY2=VALUE2`）
+    pub env_input: InputEditor,
     /// 内联状态提示 `(消息, 是否错误)`
     pub status_note: Option<(String, bool)>,
 }
@@ -88,6 +92,7 @@ impl AcpConfigModalState {
             label_input: InputEditor::new(),
             entry_input: InputEditor::new(),
             launch_input: InputEditor::new(),
+            env_input: InputEditor::new(),
             status_note: None,
         };
         st.rebuild_items(initial_backend_id);
@@ -126,6 +131,7 @@ impl AcpConfigModalState {
         self.label_input.clear();
         self.entry_input.clear();
         self.launch_input.clear();
+        self.env_input.clear();
 
         if self.adding_custom {
             return;
@@ -140,6 +146,7 @@ impl AcpConfigModalState {
                 self.label_input.insert_str(&row.label);
                 self.entry_input.insert_str(&row.entry_command);
                 self.launch_input.insert_str(&row.launch_command);
+                self.env_input.insert_str(&format_acp_env_inline(&row.env));
             }
             Some(AcpListItem::AddCustom) | None => {}
         }
@@ -178,6 +185,7 @@ impl AcpConfigModalState {
         self.label_input.clear();
         self.entry_input.clear();
         self.launch_input.clear();
+        self.env_input.clear();
         self.focused = AcpConfigFocus::IdField;
         self.status_note = None;
     }
@@ -197,6 +205,7 @@ impl AcpConfigModalState {
                 AcpConfigFocus::LabelField,
                 AcpConfigFocus::EntryField,
                 AcpConfigFocus::LaunchField,
+                AcpConfigFocus::EnvField,
             ]
         } else if self.can_edit_form() {
             vec![
@@ -204,6 +213,7 @@ impl AcpConfigModalState {
                 AcpConfigFocus::LabelField,
                 AcpConfigFocus::EntryField,
                 AcpConfigFocus::LaunchField,
+                AcpConfigFocus::EnvField,
             ]
         } else {
             vec![AcpConfigFocus::BackendList]
@@ -217,6 +227,7 @@ impl AcpConfigModalState {
             AcpConfigFocus::LabelField if self.can_edit_form() => Some(&mut self.label_input),
             AcpConfigFocus::EntryField if self.can_edit_form() => Some(&mut self.entry_input),
             AcpConfigFocus::LaunchField if self.can_edit_form() => Some(&mut self.launch_input),
+            AcpConfigFocus::EnvField if self.can_edit_form() => Some(&mut self.env_input),
             _ => None,
         }
     }
@@ -266,7 +277,8 @@ impl AcpConfigModalState {
             let label = Some(self.label_input.text().trim().to_string());
             let entry = Some(self.entry_input.text().trim().to_string());
             let launch = Some(self.launch_input.text().trim().to_string());
-            next.upsert_backend(&norm_id, label, entry, launch);
+            let env = parse_acp_env_text(self.env_input.text())?;
+            next.upsert_backend(&norm_id, label, entry, launch, env);
             norm_id
         } else {
             "builtin".into()

@@ -8,6 +8,7 @@ pub mod config;
 #[cfg(test)]
 mod config_tests;
 mod elicitation_parse;
+pub mod env;
 mod incoming;
 mod parse;
 mod process;
@@ -29,6 +30,10 @@ pub use config::{
     AcpBackendEntry, AcpConfig, BUILTIN_ACP_PRESET_IDS, EffectiveAcpBackend,
     builtin_acp_preset_defaults, combine_entry_and_launch, format_command_preview,
     is_builtin_kernel_alias, is_builtin_preset_id, normalize_backend_key,
+};
+pub use env::{
+    format_acp_env_inline, format_acp_env_multiline, merge_acp_env, normalize_acp_env_map,
+    parse_acp_env_text, validate_acp_env_map,
 };
 pub use parse::decode_acp_cwd;
 pub use session_tree::{

@@ -436,6 +436,7 @@ impl App {
             self.workers.spawn_backend(
                 resolved_acp.program,
                 resolved_acp.args,
+                resolved_acp.env,
                 resolved_acp.label.clone(),
                 resolved_acp.raw_cmd.clone(),
                 effective_cwd.clone(),

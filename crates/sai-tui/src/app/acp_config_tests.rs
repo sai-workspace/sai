@@ -76,14 +76,28 @@ fn acp_config_modal_edits_entry_launch_adds_custom_and_persists() {
     );
     app.handle_key(press_ctrl('u'));
     type_str(&mut app, "-y @agentclientprotocol/codex-acp");
+    app.handle_key(press(KeyCode::Tab));
+    assert_eq!(
+        app.acp_config_modal.as_ref().unwrap().focused,
+        AcpConfigFocus::EnvField
+    );
+    app.handle_key(press_ctrl('u'));
+    type_str(&mut app, "OPENAI_BASE_URL=https://proxy.example/v1; HTTP_PROXY=http://127.0.0.1:7890");
     app.handle_key(press(KeyCode::Enter));
 
     let saved = load_acp_config(Some(&tmp));
     let resolved = resolve_acp_spec_with_config(Some("codex"), "builtin", &saved);
     assert_eq!(resolved.program, "npx");
     assert_eq!(resolved.args, vec!["-y", "@agentclientprotocol/codex-acp"]);
+    assert_eq!(
+        resolved.env,
+        vec![
+            ("HTTP_PROXY".into(), "http://127.0.0.1:7890".into()),
+            ("OPENAI_BASE_URL".into(), "https://proxy.example/v1".into()),
+        ]
+    );
 
-    // 2. 新增自定义 ACP 后端并设为默认启动后端
+    // 2. 新增自定义 ACP 后端（含环境变量）并设为默认启动后端
     app.acp_config_modal.as_mut().unwrap().begin_add_custom();
     type_str(&mut app, "kimi");
     app.handle_key(press(KeyCode::Tab));
@@ -92,6 +106,8 @@ fn acp_config_modal_edits_entry_launch_adds_custom_and_persists() {
     type_str(&mut app, "/usr/local/bin/kimi");
     app.handle_key(press(KeyCode::Tab));
     type_str(&mut app, "acp --stdio");
+    app.handle_key(press(KeyCode::Tab));
+    type_str(&mut app, "KIMI_API_KEY=sk-kimi");
     app.handle_key(press_ctrl('d'));
 
     let saved2 = load_acp_config(Some(&tmp));
@@ -100,6 +116,7 @@ fn acp_config_modal_edits_entry_launch_adds_custom_and_persists() {
     assert_eq!(kimi.label, "kimi");
     assert_eq!(kimi.program, "/usr/local/bin/kimi");
     assert_eq!(kimi.args, vec!["acp", "--stdio"]);
+    assert_eq!(kimi.env, vec![("KIMI_API_KEY".into(), "sk-kimi".into())]);
 
     // 3. 删除自定义后端后默认后端安全回退为 builtin
     app.handle_key(press_ctrl('r'));
@@ -140,6 +157,7 @@ fn acp_picker_contains_config_entry_and_english_modal_has_zero_cjk() {
     );
     assert!(wide_screen.contains("ACP Entry Command"));
     assert!(wide_screen.contains("ACP Launch Command"));
+    assert!(wide_screen.contains("Environment Variables"));
 
     let narrow_screen = render_to_string(&mut app, 44, 16);
     assert!(!narrow_screen.is_empty());

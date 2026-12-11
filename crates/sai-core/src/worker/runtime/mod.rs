@@ -17,7 +17,7 @@ use anyhow::Result;
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::acp::{AcpEvent, BackendHandle, PermissionRequest, ResolvedAcpSpec};
+use crate::acp::{AcpEvent, BackendHandle, PermissionRequest, ResolvedAcpSpec, merge_acp_env};
 use crate::kernel::BuiltinLaunchConfig;
 use crate::worker::bridge::{WorkerBridgeFuture, WorkerHostBridge};
 use crate::worker::{
@@ -271,11 +271,12 @@ pub(super) fn default_backend_factory(
     if spec.is_builtin {
         BackendHandle::spawn_builtin(cwd, extra_env, launch, event_tx)
     } else {
+        let merged_env = merge_acp_env(extra_env, &spec.env);
         BackendHandle::spawn_external_with_env(
             spec.program.clone(),
             spec.args.clone(),
             cwd,
-            extra_env,
+            merged_env,
             event_tx,
         )
     }

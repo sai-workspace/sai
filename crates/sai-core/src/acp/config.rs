@@ -2,11 +2,14 @@
 //! 支持自定义每个 ACP 后端的「入口命令（entryCommand）」与「启动命令（launchCommand）」，
 //! 新增任意自定义 ACP 后端，以及配置默认启动后端（`defaultBackend`）。
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use super::backend::{
     ResolvedAcpSpec, infer_acp_label, parse_command_line, program_exists, split_command_tokens,
 };
+use super::env::{normalize_acp_env_map, validate_acp_env_map};
 
 /// 内置可配置的外部 ACP 后端预设 ID 列表（按展示顺序排列）。
 pub const BUILTIN_ACP_PRESET_IDS: [&str; 5] = ["agy", "codex", "claude", "gemini", "opencode"];
@@ -36,7 +39,10 @@ pub struct AcpConfig {
         skip_serializing_if = "Option::is_none"
     )]
     pub launch_command: Option<String>,
-    /// 各 ACP 后端的入口命令与启动命令覆盖项及用户新增自定义后端
+    /// 可选全局自定义 ACP 环境变量映射（作用于 `custom` 根级项）
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+    /// 各 ACP 后端的入口命令、启动命令与环境变量覆盖项及用户新增自定义后端
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub backends: Vec<AcpBackendEntry>,
 }
@@ -64,6 +70,9 @@ pub struct AcpBackendEntry {
         skip_serializing_if = "Option::is_none"
     )]
     pub launch_command: Option<String>,
+    /// 启动该 ACP 子进程时注入的环境变量键值对
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
 }
 
 /// 面向 UI 展示与编辑的有效 ACP 后端行视图（合并内置默认值与用户覆盖配置）。
@@ -83,6 +92,8 @@ pub struct EffectiveAcpBackend {
     pub program: String,
     /// 解析出的命令行参数列表
     pub args: Vec<String>,
+    /// 启动子进程时注入的环境变量映射
+    pub env: BTreeMap<String, String>,
     /// 是否属于内置预设 ID（`agy`/`codex`/`claude`/`gemini`/`opencode`）
     pub is_builtin_preset: bool,
     /// 是否已被用户自定义覆盖（或属于用户新增项）
@@ -102,6 +113,7 @@ impl AcpConfig {
             .filter(|s| !s.is_empty() && s != "builtin");
         let entry_command = normalize_opt_str(self.entry_command.as_deref());
         let launch_command = normalize_opt_str(self.launch_command.as_deref());
+        let env = normalize_acp_env_map(&self.env);
 
         let mut backends: Vec<AcpBackendEntry> = Vec::new();
         for item in &self.backends {
@@ -112,15 +124,16 @@ impl AcpConfig {
             let entry_cmd = normalize_opt_str(item.entry_command.as_deref());
             let launch_cmd = normalize_opt_str(item.launch_command.as_deref());
             let label = normalize_opt_str(item.label.as_deref());
+            let item_env = normalize_acp_env_map(&item.env);
 
-            // 1. 内置预设若入口命令、启动命令与标签均等同默认，则无需落盘冗余项
+            // 1. 内置预设若入口命令、启动命令、标签均等同默认且未设环境变量，则无需落盘冗余项
             if let Some((def_label, def_entry, def_launch)) = builtin_acp_preset_defaults(&id) {
                 let eff_entry = entry_cmd.as_deref().unwrap_or("");
                 let eff_launch = launch_cmd.as_deref().unwrap_or("");
                 let label_same = label.as_deref().is_none_or(|l| l == def_label);
                 let entry_same = entry_cmd.is_none() || eff_entry == def_entry;
                 let launch_same = launch_cmd.is_none() || eff_launch == def_launch;
-                if label_same && entry_same && launch_same {
+                if label_same && entry_same && launch_same && item_env.is_empty() {
                     continue;
                 }
             } else if entry_cmd.is_none() && launch_cmd.is_none() {
@@ -136,6 +149,7 @@ impl AcpConfig {
                 }),
                 entry_command: entry_cmd,
                 launch_command: launch_cmd,
+                env: item_env,
             };
             if let Some(existing) = backends.iter_mut().find(|b| b.id == id) {
                 *existing = cleaned;
@@ -148,15 +162,17 @@ impl AcpConfig {
             default_backend,
             entry_command,
             launch_command,
+            env,
             backends,
         }
     }
 
-    /// 校验配置合法性（检查自定义后端 ID 格式与非空执行命令）。
+    /// 校验配置合法性（检查自定义后端 ID 格式、非空执行命令与环境变量键名）。
     ///
     /// 返回:
     /// - 全部合法返回 `Ok(())`，否则返回明确中文校验错误
     pub fn validate(&self) -> Result<(), String> {
+        validate_acp_env_map(&self.env)?;
         for entry in &self.backends {
             let id = entry.id.trim();
             if id.is_empty() {
@@ -175,6 +191,7 @@ impl AcpConfig {
                     "自定义 ACP 后端 `{id}` 必须至少配置「入口命令」或「启动命令」"
                 ));
             }
+            validate_acp_env_map(&entry.env)?;
         }
         Ok(())
     }
@@ -194,10 +211,11 @@ impl AcpConfig {
         norm.default_backend.is_none()
             && norm.entry_command.is_none()
             && norm.launch_command.is_none()
+            && norm.env.is_empty()
             && norm.backends.is_empty()
     }
 
-    /// 按规范 ID 或别名查找已配置的条目（支持 `"custom"` 回退到根级 `entry_command`/`launch_command`）。
+    /// 按规范 ID 或别名查找已配置的条目（支持 `"custom"` 回退到根级 `entry_command`/`launch_command`/`env`）。
     ///
     /// 参数:
     /// - `raw_id`: 用户输入的后端 ID 或别名
@@ -225,6 +243,7 @@ impl AcpConfig {
                 label: Some("Custom ACP".into()),
                 entry_command: self.entry_command.clone(),
                 launch_command: self.launch_command.clone(),
+                env: normalize_acp_env_map(&self.env),
             });
         }
         None
@@ -243,20 +262,38 @@ impl AcpConfig {
                 .as_ref()
                 .and_then(|e| normalize_opt_str(e.label.as_deref()))
                 .unwrap_or_else(|| def_label.to_string());
-            let (entry_command, launch_command, is_customized) = match override_entry {
+            let (entry_command, launch_command, env, is_customized) = match override_entry {
                 Some(e) => {
-                    let ec = e.entry_command.unwrap_or_default().trim().to_string();
-                    let lc = e.launch_command.unwrap_or_default().trim().to_string();
-                    let changed = ec != def_entry || lc != def_launch || label != def_label;
-                    (ec, lc, changed)
+                    let has_cmd_override = normalize_opt_str(e.entry_command.as_deref()).is_some()
+                        || normalize_opt_str(e.launch_command.as_deref()).is_some();
+                    let (ec, lc) = if has_cmd_override {
+                        (
+                            e.entry_command.unwrap_or_default().trim().to_string(),
+                            e.launch_command.unwrap_or_default().trim().to_string(),
+                        )
+                    } else {
+                        (def_entry.to_string(), def_launch.to_string())
+                    };
+                    let env_map = normalize_acp_env_map(&e.env);
+                    let changed = ec != def_entry
+                        || lc != def_launch
+                        || label != def_label
+                        || !env_map.is_empty();
+                    (ec, lc, env_map, changed)
                 }
-                None => (def_entry.to_string(), def_launch.to_string(), false),
+                None => (
+                    def_entry.to_string(),
+                    def_launch.to_string(),
+                    BTreeMap::new(),
+                    false,
+                ),
             };
             rows.push(build_effective_row(
                 preset_id.to_string(),
                 label,
                 entry_command,
                 launch_command,
+                env,
                 true,
                 is_customized,
             ));
@@ -276,6 +313,7 @@ impl AcpConfig {
                 "Custom ACP".into(),
                 self.entry_command.clone().unwrap_or_default().trim().to_string(),
                 self.launch_command.clone().unwrap_or_default().trim().to_string(),
+                normalize_acp_env_map(&self.env),
                 false,
                 true,
             ));
@@ -296,6 +334,7 @@ impl AcpConfig {
                 label,
                 entry.entry_command.clone().unwrap_or_default().trim().to_string(),
                 entry.launch_command.clone().unwrap_or_default().trim().to_string(),
+                normalize_acp_env_map(&entry.env),
                 false,
                 true,
             ));
@@ -304,29 +343,33 @@ impl AcpConfig {
         rows
     }
 
-    /// 按配置更新或插入指定后端的入口命令与启动命令。
+    /// 按配置更新或插入指定后端的入口命令、启动命令与环境变量。
     ///
     /// 参数:
     /// - `id`: 后端 ID
     /// - `label`: 可选显示名
     /// - `entry_command`: 入口命令
     /// - `launch_command`: 启动命令
+    /// - `env`: 附加环境变量映射
     pub fn upsert_backend(
         &mut self,
         id: &str,
         label: Option<String>,
         entry_command: Option<String>,
         launch_command: Option<String>,
+        env: BTreeMap<String, String>,
     ) {
         let key = normalize_backend_key(id);
         if key.is_empty() || is_builtin_kernel_alias(&key) {
             return;
         }
+        let cleaned_env = normalize_acp_env_map(&env);
         let item = AcpBackendEntry {
             id: key.clone(),
             label: normalize_opt_str(label.as_deref()),
             entry_command: normalize_opt_str(entry_command.as_deref()),
             launch_command: normalize_opt_str(launch_command.as_deref()),
+            env: cleaned_env.clone(),
         };
         if let Some(existing) = self
             .backends
@@ -340,6 +383,7 @@ impl AcpConfig {
         if key == "custom" {
             self.entry_command = normalize_opt_str(entry_command.as_deref());
             self.launch_command = normalize_opt_str(launch_command.as_deref());
+            self.env = cleaned_env;
         }
     }
 
@@ -355,9 +399,14 @@ impl AcpConfig {
         let before = self.backends.len();
         self.backends.retain(|b| normalize_backend_key(&b.id) != key);
         let mut changed = self.backends.len() != before;
-        if key == "custom" && (self.entry_command.is_some() || self.launch_command.is_some()) {
+        if key == "custom"
+            && (self.entry_command.is_some()
+                || self.launch_command.is_some()
+                || !self.env.is_empty())
+        {
             self.entry_command = None;
             self.launch_command = None;
+            self.env.clear();
             changed = true;
         }
         if !is_builtin_preset_id(&key)
@@ -384,15 +433,22 @@ impl AcpConfig {
         let (program, args, raw_cmd) = combine_entry_and_launch(
             entry.entry_command.as_deref(),
             entry.launch_command.as_deref(),
-        )?;
+        )
+        .or_else(|| {
+            // 内置预设仅覆盖 env（未改入口/启动命令）时，回退使用内置预设默认命令并保留 env
+            let (_, def_entry, def_launch) = builtin_acp_preset_defaults(&key)?;
+            combine_entry_and_launch(Some(def_entry), Some(def_launch))
+        })?;
         let label = if key.is_empty() {
             infer_acp_label(&program)
         } else {
             key
         };
+        let env: Vec<(String, String)> = normalize_acp_env_map(&entry.env).into_iter().collect();
         Some(ResolvedAcpSpec {
             program,
             args,
+            env,
             label,
             raw_cmd,
             is_builtin: false,
@@ -531,6 +587,7 @@ fn build_effective_row(
     label: String,
     entry_command: String,
     launch_command: String,
+    env: BTreeMap<String, String>,
     is_builtin_preset: bool,
     is_customized: bool,
 ) -> EffectiveAcpBackend {
@@ -546,6 +603,7 @@ fn build_effective_row(
         effective_cmd,
         program,
         args,
+        env,
         is_builtin_preset,
         is_customized,
         available,

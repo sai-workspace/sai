@@ -216,11 +216,12 @@ async fn main() -> Result<()> {
                 raw_ev_tx,
             )?)
         } else {
+            let spawn_env = acp::merge_acp_env(primary_env.clone(), &resolved.env);
             Some(BackendHandle::spawn_external_with_env(
                 resolved.program.clone(),
                 resolved.args.clone(),
                 cwd.clone(),
-                primary_env.clone(),
+                spawn_env,
                 raw_ev_tx,
             )?)
         }

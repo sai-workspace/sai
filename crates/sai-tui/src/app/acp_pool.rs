@@ -8,7 +8,7 @@ use std::time::Instant;
 use anyhow::Result;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::acp::{AcpCommand, AcpEvent};
+use crate::acp::{AcpCommand, AcpEvent, merge_acp_env};
 use crate::backend::BackendHandle;
 use crate::kernel::BuiltinLaunchConfig;
 use crate::worker::artifacts::new_run_id;
@@ -206,10 +206,12 @@ impl WorkerManager {
     ///
     /// 返回:
     /// - 成功时返回新分配的 `backend_id`
+    #[allow(clippy::too_many_arguments)]
     pub fn spawn_backend(
         &mut self,
         program: String,
         args: Vec<String>,
+        configured_env: Vec<(String, String)>,
         acp_label: String,
         acp_cmd: String,
         cwd: String,
@@ -220,7 +222,7 @@ impl WorkerManager {
         self.next_backend_id = self.next_backend_id.saturating_add(1);
 
         let (raw_tx, mut raw_rx) = mpsc::unbounded_channel::<AcpEvent>();
-        let env = self.build_worker_env(&slot_key, depth);
+        let env = merge_acp_env(self.build_worker_env(&slot_key, depth), &configured_env);
         let client = BackendHandle::spawn_external_with_env(program, args, cwd, env, raw_tx)?;
 
         if let Some(agg_tx) = self.event_tx.clone() {

@@ -284,7 +284,7 @@ impl SessionHub {
                 spec.program.clone(),
                 spec.args.clone(),
                 cwd.to_owned(),
-                Vec::new(),
+                spec.env.clone(),
                 event_tx,
             )?
         };

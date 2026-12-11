@@ -10,13 +10,15 @@ use crate::kernel::{BuiltinBackend, BuiltinLaunchConfig};
 use super::config::AcpConfig;
 use super::{AcpClient, AcpCommand, AcpEvent};
 
-/// 解析后的 ACP 后端启动规格（可执行程序、参数、短标签及是否内置内核）。
+/// 解析后的 ACP 后端启动规格（可执行程序、参数、环境变量、短标签及是否内置内核）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedAcpSpec {
     /// 启动程序名或 `"builtin"`
     pub program: String,
     /// 启动命令行参数列表
     pub args: Vec<String>,
+    /// 为该 ACP 后端配置的附加环境变量键值对
+    pub env: Vec<(String, String)>,
     /// UI 展示短标签（如 `"builtin"` / `"agy"` / `"codex"`）
     pub label: String,
     /// 原始规范命令字符串
@@ -201,6 +203,7 @@ pub fn resolve_acp_spec_with_config(
         "builtin" | "internal" | "native" | "sai" | "sai-kernel" => ResolvedAcpSpec {
             program: "builtin".into(),
             args: Vec::new(),
+            env: Vec::new(),
             label: "builtin".into(),
             raw_cmd: "builtin".into(),
             is_builtin: true,
@@ -208,6 +211,7 @@ pub fn resolve_acp_spec_with_config(
         "agy" | "antigravity" => ResolvedAcpSpec {
             program: "agy".into(),
             args: vec!["acp".into()],
+            env: Vec::new(),
             label: "agy".into(),
             raw_cmd: "agy acp".into(),
             is_builtin: false,
@@ -215,6 +219,7 @@ pub fn resolve_acp_spec_with_config(
         "codex" | "codex-acp" => ResolvedAcpSpec {
             program: "codex-acp".into(),
             args: Vec::new(),
+            env: Vec::new(),
             label: "codex".into(),
             raw_cmd: "codex-acp".into(),
             is_builtin: false,
@@ -233,6 +238,7 @@ pub fn resolve_acp_spec_with_config(
                 raw_cmd: bin.clone(),
                 program: bin,
                 args: Vec::new(),
+                env: Vec::new(),
                 label: "claude".into(),
                 is_builtin: false,
             }
@@ -240,6 +246,7 @@ pub fn resolve_acp_spec_with_config(
         "gemini" | "gemini-acp" => ResolvedAcpSpec {
             program: "gemini".into(),
             args: vec!["--acp".into()],
+            env: Vec::new(),
             label: "gemini".into(),
             raw_cmd: "gemini --acp".into(),
             is_builtin: false,
@@ -247,6 +254,7 @@ pub fn resolve_acp_spec_with_config(
         "opencode" | "opencode-acp" => ResolvedAcpSpec {
             program: "opencode".into(),
             args: vec!["acp".into()],
+            env: Vec::new(),
             label: "opencode".into(),
             raw_cmd: "opencode acp".into(),
             is_builtin: false,
@@ -257,6 +265,7 @@ pub fn resolve_acp_spec_with_config(
             ResolvedAcpSpec {
                 program,
                 args,
+                env: Vec::new(),
                 label,
                 raw_cmd: raw.to_string(),
                 is_builtin: false,
