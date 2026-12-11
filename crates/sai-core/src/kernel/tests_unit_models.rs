@@ -676,3 +676,86 @@ fn context_budget_parsing_clamping_persistence_and_compaction_threshold() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn build_config_options_excludes_unconfigured_models() {
+    let dir = std::env::temp_dir().join(format!(
+        "sai-configured-models-only-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let models_path = dir.join("models.json");
+    std::fs::write(
+        &models_path,
+        r#"{
+  "defaultProvider": "magpie",
+  "defaultModel": "deepseek-v4",
+  "providers": {
+    "magpie": {
+      "api": "openai-completions",
+      "baseUrl": "https://api.magpie.example/v1",
+      "apiKey": "sk-configured-key",
+      "models": [
+        { "id": "deepseek-v4", "name": "DeepSeek-V4", "reasoning": true }
+      ]
+    },
+    "unconfigured": {
+      "api": "openai-completions",
+      "baseUrl": "https://api.unconfigured.example/v1",
+      "models": [
+        { "id": "ghost-model", "name": "Ghost Model" }
+      ]
+    },
+    "local": {
+      "api": "openai-completions",
+      "baseUrl": "http://127.0.0.1:11434/v1",
+      "models": [
+        { "id": "qwen-local", "name": "Qwen Local" }
+      ]
+    }
+  }
+}"#,
+    )
+    .unwrap();
+
+    let launch = BuiltinLaunchConfig {
+        models_path: Some(models_path),
+        ..BuiltinLaunchConfig::default()
+    };
+    let reg = ModelRegistry::load(&launch);
+    let active = reg.find("magpie/deepseek-v4").unwrap();
+    let opts = reg.build_config_options(active, ThinkingLevel::Off, "default");
+    let model_opt = opts.iter().find(|c| c.id == "model").unwrap();
+
+    assert!(
+        model_opt
+            .options
+            .iter()
+            .any(|o| o.value == "magpie/deepseek-v4"),
+        "已配置凭据的模型应保留在模型选择器中"
+    );
+    assert!(
+        model_opt
+            .options
+            .iter()
+            .any(|o| o.value == "local/qwen-local"),
+        "本机回环地址模型应保留在模型选择器中"
+    );
+    assert!(
+        !model_opt
+            .options
+            .iter()
+            .any(|o| o.value == "unconfigured/ghost-model"),
+        "未配置凭据的模型不应出现在模型选择器中"
+    );
+    assert!(
+        model_opt
+            .options
+            .iter()
+            .all(|o| !o.description.contains("未配置凭据")),
+        "模型选择器中不应包含任何未配置凭据条目"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+

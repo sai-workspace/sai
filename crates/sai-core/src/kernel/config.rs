@@ -319,26 +319,12 @@ impl ModelRegistry {
         current_thinking: ThinkingLevel,
         current_mode: &str,
     ) -> Vec<ConfigOption> {
-        // 1. 将已配置凭据的模型排在前列，方便通过 /connect 新接入的模型置顶可见
-        let mut sorted_models: Vec<&ModelSpec> = self.models.iter().collect();
-        sorted_models.sort_by_key(|m| {
-            let authed = m.resolve_api_key().is_some()
-                || m.base_url.contains("127.0.0.1")
-                || m.base_url.contains("localhost");
-            !authed
-        });
-
-        let model_choices: Vec<ConfigChoice> = sorted_models
-            .into_iter()
+        // 1. 仅展示已配置凭据（或本机回环地址）的可用模型，隐藏未配置凭据的内置预设
+        let model_choices: Vec<ConfigChoice> = self
+            .models
+            .iter()
+            .filter(|m| m.is_configured())
             .map(|m| {
-                let auth_tag = if m.resolve_api_key().is_some()
-                    || m.base_url.contains("127.0.0.1")
-                    || m.base_url.contains("localhost")
-                {
-                    "可用"
-                } else {
-                    "未配置凭据"
-                };
                 let think_tag = if m.reasoning { " · 思考" } else { "" };
                 let ctx_tag = match m.context_limit.filter(|&v| v > 0) {
                     Some(lim) if lim < m.context_window => format!(
@@ -352,10 +338,9 @@ impl ModelRegistry {
                     value: m.full_key(),
                     name: m.name.clone(),
                     description: format!(
-                        "{} [{}] · {ctx_tag}{think_tag} · {}",
+                        "{} [{}] · {ctx_tag}{think_tag} · 可用",
                         m.provider,
                         m.api.as_str(),
-                        auth_tag
                     ),
                 }
             })

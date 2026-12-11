@@ -316,16 +316,12 @@ impl App {
             };
             let registry = ModelRegistry::load(&launch);
             for m in registry.sorted_models() {
+                if !m.is_configured() {
+                    continue;
+                }
                 let key = m.full_key();
                 let active = current_override.is_some_and(|cur| cur.eq_ignore_ascii_case(&key));
-                let authed = m.resolve_api_key().is_some()
-                    || m.base_url.contains("127.0.0.1")
-                    || m.base_url.contains("localhost");
-                let auth_tag = if authed {
-                    t(lang, "可用", "Ready")
-                } else {
-                    t(lang, "未配置凭据", "No API Key")
-                };
+                let auth_tag = t(lang, "可用", "Ready");
                 let desc = format!("{} [{}] · {auth_tag}", m.provider, m.api.as_str());
                 items.push(PickerItem::simple(key, m.name.clone(), desc, active));
             }

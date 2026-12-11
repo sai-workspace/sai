@@ -428,6 +428,17 @@ impl App {
                 )
             })
             .collect();
+        if items.is_empty() && kind == PickerKind::Model {
+            self.toast(
+                t(
+                    lang,
+                    "暂无已配置凭据的模型，请先运行 /connect 接入供应商",
+                    "No configured models available; run /connect to add a provider first",
+                ),
+                true,
+            );
+            return;
+        }
         let selected = items.iter().position(|i| i.active).unwrap_or(0);
         self.picker = Some(PickerState::new(kind, title, items, selected));
     }

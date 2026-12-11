@@ -259,6 +259,16 @@ impl ModelSpec {
         None
     }
 
+    /// 判断当前模型是否已配置可用凭据（含本机回环地址免密部署）。
+    ///
+    /// 返回:
+    /// - 已配置 API Key 或指向 `127.0.0.1` / `localhost` 返回 `true`
+    pub fn is_configured(&self) -> bool {
+        self.resolve_api_key().is_some()
+            || self.base_url.contains("127.0.0.1")
+            || self.base_url.contains("localhost")
+    }
+
     /// 返回当前模型实际可选的思考变体列表（非思考模型返回 `[Off]`，未枚举变体则开放全档）。
     pub fn effective_thinking_levels(&self) -> Vec<ThinkingLevel> {
         if !self.reasoning && self.thinking_levels.is_empty() {
