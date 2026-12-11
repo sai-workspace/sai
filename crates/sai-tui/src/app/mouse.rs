@@ -21,6 +21,9 @@ impl App {
             return redraw;
         }
 
+        if let Some(changed) = self.handle_child_mouse(mouse) {
+            return changed;
+        }
         match mouse.kind {
             MouseEventKind::Moved => {
                 if self.dragging || self.dragging_scrollbar {
@@ -434,6 +437,10 @@ impl App {
             return;
         }
         if let HoverTarget::SidebarSubagent(entry) = self.resolve_hover_target(col, row) {
+            if self.open_bot_subagent(entry) {
+                return;
+            }
+            self.select_child_tab(None);
             self.transcript.set_entry_expanded(entry, true);
             if let Some(start) = self.last_hits.entry_starts.get(&entry) {
                 self.scroll = *start;
@@ -540,6 +547,7 @@ impl App {
                 .find(|(y, _)| *y == row)
                 .cloned()
             {
+                self.select_child_tab(None);
                 self.enter_daemon_bot_session(&bid);
                 return;
             }

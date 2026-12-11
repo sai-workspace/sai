@@ -62,6 +62,9 @@ impl App {
         if self.picker.is_some() {
             return Some(self.handle_picker_mouse(mouse));
         }
+        if self.child_tabs.active.is_some() {
+            return None;
+        }
         if self.permission.is_some() {
             return self.handle_permission_mouse(mouse);
         }

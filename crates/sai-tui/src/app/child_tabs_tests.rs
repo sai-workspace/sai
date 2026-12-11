@@ -1,0 +1,219 @@
+//! 【侧边栏】【子会话回归】从终端点击事件验证子标签、Markdown 时间线与主会话隔离。
+
+use super::*;
+use crate::personal::child_sync::ChildSnapshot;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use sai_core::worker::runtime::WorkerDetailSnapshot;
+use std::sync::Arc;
+
+/// 【侧边栏】【验证点击】构造归属同一 Bot 的子代理和守护进程 Worker，返回两者的侧栏坐标及应用
+fn bot_sidebar() -> (App, u16, u16) {
+    use sai_core::acp::{AcpEvent, SessionUpdate};
+    theme::init(ThemePreset::MiyuLavender, true);
+    let mut app = App::new(None, "/workspace/sandbox".into(), None, true, false);
+    app.connecting = false;
+    app.active_bot = Some(("alpha".into(), "Alpha Bot".into()));
+    app.transcript.session_id = Some("bot_alpha".into());
+    app.editor.set_text("未发送的主会话草稿");
+    app.handle_acp_event(AcpEvent::Update {
+        session_id: "bot_alpha".into(),
+        update: SessionUpdate::ToolCall {
+            call_id: "spawn".into(),
+            name: "worker".into(),
+            title: "worker spawn winc-fixer".into(),
+            kind: "other".into(),
+            status: "completed".into(),
+            raw_input: Some(serde_json::json!({"action":"spawn", "name":"winc-fixer"})),
+            output: Some("已启动 Worker `winc-fixer` (w-1) [codex]".into()),
+            diffs: vec![],
+            images: vec![],
+        },
+    });
+    app.handle_daemon_attach_event(DaemonAttachEvent::SingleBotWorkersRefreshed {
+        bot_id: "alpha".into(),
+        workers: vec![make_worker_summary(
+            "w-1",
+            "winc-fixer",
+            "bot_alpha",
+            "/workspace/Winc",
+            Some("sess-w1-live"),
+            "running",
+        )],
+    });
+    let mut term = Terminal::new(TestBackend::new(160, 55)).unwrap();
+    term.draw(|f| app.render(f)).unwrap();
+    let sidebar = &app.last_hits.sidebar;
+    let key = daemon_worker_slot_key("alpha", "w-1");
+    let worker = sidebar
+        .session_rows
+        .iter()
+        .find(|(_, s)| s == &key)
+        .expect("Worker 行")
+        .0;
+    let sub = sidebar.subagent_rows.first().expect("子代理行").0;
+    (app, worker, sub)
+}
+
+/// 【侧边栏】【验证点击】模拟在应用 app 的侧栏第 row 行单击
+fn click_row(app: &mut App, row: u16) {
+    click_at(app, app.last_hits.sidebar.area.x + 2, row);
+}
+
+/// 【侧边栏】【验证点击】模拟单击应用 app 中 column 列、row 行的目标
+fn click_at(app: &mut App, column: u16, row: u16) {
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    for kind in [
+        MouseEventKind::Moved,
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        app.handle_mouse(MouseEvent {
+            kind,
+            row,
+            column,
+            modifiers: KeyModifiers::NONE,
+        });
+    }
+}
+
+/// 【侧边栏】【模拟快照】根据请求编号 generation 和父会话 parent 构造包含 Markdown 正文的子会话事件
+fn snapshot(generation: u64, parent: &str) -> DaemonAttachEvent {
+    let mut tr = sai_core::transcript::Transcript::new();
+    tr.session_id = Some("sess-w1-live".into());
+    tr.append_assistant("## 子任务结论\n\n**文本已渲染**\n\n```rust\nfn verify() {}\n```");
+    DaemonAttachEvent::ChildSnapshot(Box::new(ChildSnapshot {
+        generation,
+        result: Ok(Some(WorkerDetailSnapshot {
+            summary: make_worker_summary(
+                "w-1",
+                "winc-fixer",
+                parent,
+                "/workspace/Winc",
+                Some("sess-w1-live"),
+                "running",
+            ),
+            busy: true,
+            pending_permission: None,
+            recent_lines: vec![],
+            transcript: Arc::new(tr),
+        })),
+    }))
+}
+
+/// 【侧边栏】【子标签导航】验证 Worker 和子代理都能打开子标签，返回和关闭不改变主会话
+#[test]
+fn sidebar_rows_share_read_only_child_tab_and_render_markdown() {
+    for use_subagent in [true, false] {
+        let (mut app, worker, sub) = bot_sidebar();
+        click_row(&mut app, if use_subagent { sub } else { worker });
+        assert_eq!(app.child_tabs.current().unwrap().title, "winc-fixer");
+        assert_eq!(app.child_tabs.tabs.len(), 1);
+        app.handle_daemon_attach_event(snapshot(app.child_tabs.generation, "bot_alpha"));
+        let mut term = Terminal::new(TestBackend::new(160, 55)).unwrap();
+        term.draw(|f| app.render(f)).unwrap();
+        let text = buffer_text(&term);
+        assert!(
+            text.contains("子会话 · winc-fixer")
+                && text.contains("文本已渲染")
+                && text.contains("verify"),
+            "{text}"
+        );
+        assert!(!text.contains("**文本已渲染**"));
+        assert_eq!(
+            app.child_tabs
+                .current()
+                .unwrap()
+                .transcript
+                .session_id
+                .as_deref(),
+            Some("sess-w1-live")
+        );
+        assert_eq!(app.transcript.session_id.as_deref(), Some("bot_alpha"));
+        app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE));
+        app.handle_paste("不应输入".into());
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(app.editor.text(), "未发送的主会话草稿");
+        click_row(&mut app, if use_subagent { worker } else { sub });
+        assert_eq!(app.child_tabs.tabs.len(), 1);
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.child_tabs.current().is_none());
+        term.draw(|f| app.render(f)).unwrap();
+        assert!(buffer_text(&term).contains("未发送的主会话草稿"));
+        app.handle_key(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::ALT));
+        assert_eq!(app.child_tabs.current().unwrap().title, "winc-fixer");
+        app.handle_key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL));
+        assert!(app.child_tabs.tabs.is_empty());
+        assert_eq!(app.build_sidebar_workers().len(), 1);
+    }
+}
+
+/// 【侧边栏】【快照隔离】拒绝其他 Bot 的快照以及关闭后迟到的旧响应
+#[test]
+fn stale_and_foreign_snapshots_cannot_replace_child() {
+    let (mut app, worker, _) = bot_sidebar();
+    click_row(&mut app, worker);
+    let old = app.child_tabs.generation;
+    app.select_child_tab(None);
+    app.select_child_tab(Some(0));
+    app.handle_daemon_attach_event(snapshot(old, "bot_alpha"));
+    app.handle_daemon_attach_event(snapshot(app.child_tabs.generation, "bot_beta"));
+    assert!(
+        app.child_tabs
+            .current()
+            .unwrap()
+            .transcript
+            .entries
+            .is_empty()
+    );
+    app.handle_daemon_attach_event(snapshot(app.child_tabs.generation, "bot_alpha"));
+    assert!(
+        !app.child_tabs
+            .current()
+            .unwrap()
+            .transcript
+            .entries
+            .is_empty()
+    );
+    app.active_bot = Some(("beta".into(), "Beta".into()));
+    let mut term = Terminal::new(TestBackend::new(56, 20)).unwrap();
+    term.draw(|f| app.render(f)).unwrap();
+    assert!(app.child_tabs.tabs.is_empty());
+    assert!(!buffer_text(&term).contains("文本已渲染"));
+}
+
+/// 【侧边栏】【多标签导航】验证同一 Bot 下多个 Worker 之间的鼠标切换和标签关闭
+#[test]
+fn mouse_can_return_to_parent_switch_and_close_child_tabs() {
+    let (mut app, worker, _) = bot_sidebar();
+    click_row(&mut app, worker);
+    app.handle_daemon_attach_event(snapshot(app.child_tabs.generation, "bot_alpha"));
+    app.personal_live
+        .cached_bot_workers
+        .get_mut("alpha")
+        .unwrap()
+        .push(make_worker_summary(
+            "w-2",
+            "review",
+            "bot_alpha",
+            "/other",
+            None,
+            "starting",
+        ));
+    app.switch_or_load_session(daemon_worker_slot_key("alpha", "w-2"));
+    assert_eq!(app.child_tabs.tabs.len(), 2);
+    let mut term = Terminal::new(TestBackend::new(100, 25)).unwrap();
+    term.draw(|f| app.render(f)).unwrap();
+    assert!(!buffer_text(&term).contains("文本已渲染"));
+    let pos = app.last_hits.child_tab_hits[1].0;
+    click_at(&mut app, pos.x, pos.y);
+    term.draw(|f| app.render(f)).unwrap();
+    assert!(buffer_text(&term).contains("文本已渲染"));
+    let close = app.last_hits.child_tab_hits[4].0;
+    click_at(&mut app, close.x, close.y);
+    assert_eq!(app.child_tabs.tabs.len(), 1);
+    assert_eq!(app.child_tabs.active, Some(0));
+    let parent = app.last_hits.child_tab_hits[0].0;
+    click_at(&mut app, parent.x, parent.y);
+    assert!(app.child_tabs.current().is_none());
+    assert_eq!(app.transcript.session_id.as_deref(), Some("bot_alpha"));
+}

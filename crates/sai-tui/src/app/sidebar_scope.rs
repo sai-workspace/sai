@@ -393,53 +393,6 @@ impl App {
         }
         out
     }
-
-    /// 【侧边栏】【点击守护进程 Worker】命中本进程槽位时直接热切换，否则展示该子代理的运行状态与目录摘要。
-    ///
-    /// 参数:
-    /// - `slot_key`: 点击的侧边栏槽位键
-    ///
-    /// 返回:
-    /// - 已作为守护进程 Worker 槽位处理返回 `true`，交由普通会话切换流程返回 `false`
-    pub(crate) fn try_handle_daemon_worker_click(&mut self, slot_key: &str) -> bool {
-        let Some((bot_id, worker_id)) = parse_daemon_worker_slot_key(slot_key) else {
-            return false;
-        };
-        let found = self
-            .personal_live
-            .cached_bot_workers
-            .get(&bot_id.to_ascii_lowercase())
-            .and_then(|list| list.iter().find(|w| w.worker_id == worker_id))
-            .cloned();
-        let Some(w) = found else {
-            self.toast(format!("未找到守护进程 Worker `{worker_id}` 的最新状态"), true);
-            return true;
-        };
-        // 1. 若该 Worker 对应的会话已存在于本进程并行池，直接零延迟切入
-        if let Some(sid) = w.session_id.as_deref().filter(|s| !s.trim().is_empty())
-            && self.parallel_sessions.contains_key(sid)
-        {
-            self.switch_or_load_session(sid.to_owned());
-            return true;
-        }
-        // 2. 否则反馈紧凑运行状态与工作目录摘要，避免向主后端发送无效 LoadSession
-        let cwd_tail = crate::paths::collapse_home_dir(w.cwd.trim());
-        let suffix = w
-            .last_error
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|e| format!(" · 错误: {e}"))
-            .unwrap_or_default();
-        self.toast(
-            format!(
-                "Bot Worker {} ({}) [{}] · {}{suffix}",
-                w.name, w.worker_id, w.status, cwd_tail
-            ),
-            w.last_error.is_some(),
-        );
-        true
-    }
 }
 
 /// 沿 `parent -> grandparent` 边表向上追溯（带环检测），判断节点是否归属 `owners`。

@@ -5,6 +5,7 @@
 
 pub mod bot_chat;
 pub mod cli;
+pub(crate) mod child_sync;
 pub mod daemon_attach;
 pub mod daemon_ensure;
 pub mod daemon_wechat;

@@ -55,7 +55,11 @@ pub mod prompt_viewer;
 mod prompt_viewer_tests;
 mod queue;
 mod session_slot;
+mod render;
 mod sessions;
+mod sidebar_sessions;
+pub(crate) mod child_tabs;
+mod child_input;
 #[cfg(test)]
 mod sessions_tests;
 mod sidebar_scope;
@@ -140,7 +144,7 @@ use crate::paste::WindowsPasteState;
 use crate::transcript::Transcript;
 use crate::ui::overlay::PickerState;
 use crate::ui::rows::{MdCache, ToolLabelStyle};
-use crate::ui::{FrameHits, HoverTarget, TextSelection, ViewState};
+use crate::ui::{FrameHits, HoverTarget, TextSelection};
 use crate::worker::worktree::WorktreeHandle;
 
 #[derive(Debug, Clone)]
@@ -205,6 +209,7 @@ pub struct App {
     pub connecting: bool,
     pub scroll: usize,
     pub pending_scroll_to_entry: Option<u64>,
+    pub(crate) child_tabs: child_tabs::ChildTabs,
     pub sidebar_scroll: usize,
     pub sidebar_changes: crate::ui::sidebar_changes::SidebarChangesState,
     pub auto_follow: bool,
@@ -330,6 +335,7 @@ impl App {
             connecting: !demo,
             scroll: 0,
             pending_scroll_to_entry: None,
+            child_tabs: Default::default(),
             sidebar_scroll: 0,
             sidebar_changes: Default::default(),
             auto_follow: true,
@@ -611,137 +617,5 @@ impl App {
             .find(|m| m.id == self.current_mode)
             .map(|m| m.name.clone())
             .unwrap_or_else(|| self.current_mode.clone())
-    }
-
-    pub fn render(&mut self, frame: &mut ratatui::Frame) {
-        if let Some(viewer) = &mut self.prompt_viewer {
-            let text_w = crate::ui::prompt_viewer::compute_text_width(frame.area());
-            viewer.ensure_rendered_styled(text_w, self.tool_labels);
-        }
-        if let Some(mgr) = &mut self.knowledge_manager {
-            let text_w = crate::ui::knowledge_manager::compute_preview_text_width(frame.area());
-            mgr.ensure_preview_rendered_styled(text_w, self.tool_labels);
-        }
-        if let Some(tree) = &mut self.tree_viewer {
-            let text_w = crate::ui::tree_viewer::compute_preview_text_width(frame.area());
-            tree.ensure_preview_rendered(text_w);
-        }
-        let completion_menu = self.active_completion_menu();
-        if let Some(menu) = &completion_menu {
-            self.completion_selected = self
-                .completion_selected
-                .min(menu.items.len().saturating_sub(1));
-        } else {
-            self.completion_selected = 0;
-        }
-        let git_branch = self.current_git_branch();
-        let need_sidebar = self.show_sidebar && frame.area().width >= 115;
-        let sidebar_changes_items = if need_sidebar {
-            self.resolve_sidebar_changes()
-        } else {
-            Vec::new()
-        };
-        let model = self.model_label();
-        let effort = self.effort_label();
-        let mode = self.mode_label();
-        let code_mode_badge = codemode_config_ui::sidebar_badge_for_mode(self.current_code_mode());
-        let toast = self.toast.as_ref().and_then(|(m, err, at)| {
-            (at.elapsed() < Duration::from_secs(3)).then_some((m.as_str(), *err))
-        });
-        let permission = self.permission.as_ref().map(|(r, s)| (r, *s));
-        let active_pending_images: Vec<&PendingImage> = self
-            .pending_images
-            .iter()
-            .filter(|img| self.editor.text().contains(&img.label))
-            .collect();
-        let background_tasks = self.background.running_tasks();
-        let sidebar_bots = if need_sidebar { self.build_sidebar_bots() } else { Vec::new() };
-        let sidebar_workers = if need_sidebar { self.build_sidebar_workers() } else { Vec::new() };
-        let sidebar_sessions = if need_sidebar { self.build_sidebar_sessions() } else { Vec::new() };
-        let active_worker_header = if need_sidebar { self.active_worker_header_info() } else { None };
-        let parallel_count = self.parallel_session_count();
-        let queued_head_preview = self.queued_messages.front().map(QueuedMessage::preview);
-        let scroll_target_entry = self.pending_scroll_to_entry.take();
-        let view = ViewState {
-            transcript: &self.transcript,
-            editor: &self.editor,
-            cwd: &self.cwd,
-            git_branch: git_branch.as_deref(),
-            agent_banner: &self.agent_banner,
-            model_label: &model,
-            effort_label: &effort,
-            mode_label: &mode,
-            code_mode_badge,
-            tier: self.tier.as_deref(),
-            busy: self.is_generating(),
-            connecting: self.connecting,
-            scroll: self.scroll,
-            scroll_target_entry,
-            sidebar_scroll: self.sidebar_scroll,
-            sidebar_changes: self.sidebar_changes,
-            sidebar_changes_items: &sidebar_changes_items,
-            auto_follow: self.auto_follow,
-            show_sidebar: self.show_sidebar,
-            todo_bar_expanded: self.todo_bar_expanded,
-            dragging_scrollbar: self.dragging_scrollbar,
-            tool_labels: self.tool_labels,
-            started_at: self.started_at,
-            toast,
-            background_tasks: &background_tasks,
-            subagents: &self.subagents.agents,
-            recent_sessions: &self.recent_sessions,
-            sidebar_bots: &sidebar_bots,
-            sidebar_workers: &sidebar_workers,
-            sidebar_sessions: &sidebar_sessions,
-            active_worker_header: active_worker_header.as_ref(),
-            parallel_count,
-            completion_menu: completion_menu.as_ref(),
-            completion_selected: self.completion_selected,
-            pending_images: &active_pending_images,
-            queued_mode: self.queued_mode,
-            queued_count: self.queued_messages.len(),
-            queued_head_preview: queued_head_preview.as_deref(),
-            selection: self.selection,
-            hover: &self.hover,
-            picker: self.picker.as_ref(),
-            model_config_modal: self.model_config_modal.as_ref(),
-            acp_config_modal: self.acp_config_modal.as_ref(),
-            prompt_config_modal: self.prompt_config_modal.as_ref(),
-            usage_modal: self.usage_modal.as_ref().map(|m| (m, &self.usage_cache)),
-            btw_modal: self.btw_modal.as_ref(),
-            current_goal: self.current_goal.as_ref(),
-            goal_modal: self.goal_modal.as_ref(),
-            connect_modal: self.connect_modal.as_ref(),
-            prompt_viewer: self.prompt_viewer.as_ref(),
-            knowledge_manager: self.knowledge_manager.as_ref(),
-            tree_viewer: self.tree_viewer.as_ref(),
-            personal_hub: self.personal_hub.as_ref(),
-            active_bot_label: self.active_bot.as_ref().map(|(_, name)| name.as_str()),
-            personal_inbox_pending: self.personal_live.pending_inbox_count,
-            permission,
-            permission_detail_scroll: self.permission_detail_scroll,
-            elicitation: self.elicitation.as_ref(),
-            wechat_login: self.wechat.login_overlay.as_ref(),
-        };
-        let hits = crate::ui::draw(frame, &view, &mut self.md_cache);
-        let max_s = hits
-            .total_body_rows
-            .saturating_sub(hits.visible_body_rows);
-        if let Some(target_row) = scroll_target_entry
-            .and_then(|eid| hits.entry_starts.get(&eid).copied())
-        {
-            self.scroll = target_row.min(max_s);
-            self.auto_follow = false;
-        } else if self.auto_follow {
-            self.scroll = max_s;
-        } else {
-            self.scroll = self.scroll.min(max_s);
-        }
-        self.sidebar_scroll = self.sidebar_scroll.min(hits.sidebar.max_scroll);
-        self.permission_detail_scroll = self
-            .permission_detail_scroll
-            .min(hits.overlay.permission.detail_max_scroll);
-        self.sync_overlay_scroll_bounds(&hits);
-        self.last_hits = hits;
     }
 }

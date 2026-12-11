@@ -84,6 +84,7 @@ pub enum HoverTarget {
 pub struct FrameHits {
     /// 主对话栏区域（不含右侧边栏及其分隔竖线）
     pub main_area: Rect,
+    pub(crate) child_tab_hits: Vec<(Rect, super::child_tabs::TabAction)>,
     pub body: Rect,
     /// 正文区纯文字区域（不含右侧滚动条列）
     pub body_text: Rect,
@@ -158,6 +159,7 @@ impl FrameHits {
 
 /// 传递给 `ui::draw` 的单帧只读视图快照。
 pub struct ViewState<'a> {
+    pub(crate) child_tabs: &'a crate::app::child_tabs::ChildTabs,
     pub transcript: &'a Transcript,
     pub editor: &'a InputEditor,
     pub cwd: &'a str,

@@ -30,6 +30,8 @@ pub struct CachedBotEntry {
 
 /// 后台守护进程附着与侧栏状态刷新事件。
 pub enum DaemonAttachEvent {
+    /// 【常驻 Bot】【只读子会话】当前打开的 Worker 增量快照
+    ChildSnapshot(Box<super::child_sync::ChildSnapshot>),
     /// 后台轮询产出的最新 Bots 清单与守护进程在线状态
     BotsRefreshed(Vec<CachedBotEntry>),
     /// 后台轮询产出的在线 Bot 下属守护进程 Worker 快照（按小写 `bot_id` 索引）
@@ -293,6 +295,7 @@ impl App {
     /// 消费后台常驻 Bot 附着与侧栏刷新事件。
     pub fn handle_daemon_attach_event(&mut self, ev: DaemonAttachEvent) {
         match ev {
+            DaemonAttachEvent::ChildSnapshot(update) => self.apply_child_snapshot(*update),
             DaemonAttachEvent::BotsRefreshed(list) => {
                 self.personal_live.cached_bots = list;
             }

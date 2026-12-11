@@ -4,6 +4,7 @@ mod acp_config_form;
 mod acp_config_modal;
 pub mod activity;
 mod btw_modal;
+pub(crate) mod child_tabs;
 mod codemode_config_panel;
 mod connect_modal;
 mod connect_modal_catalog;
@@ -140,7 +141,8 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     }
 
     // 多并行会话或常驻 Bot 视图始终保留双栏对话区与侧栏
-    let is_home = view.transcript.entries.is_empty()
+    let is_home = view.child_tabs.tabs.is_empty()
+        && view.transcript.entries.is_empty()
         && !view.busy
         && view.parallel_count <= 1
         && view.active_bot_label.is_none();
@@ -177,6 +179,10 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     let main_area = Rect::new(full.x, full.y, full.width.saturating_sub(side_w), full.height);
     let side_area = Rect::new(full.right().saturating_sub(side_w), full.y, side_w, full.height);
 
+    // 【终端界面】【子会话】侧栏保留主会话归属，正文复用同一个 Markdown 与工具卡片渲染器
+    let (main_area, child_tab_hits) = child_tabs::draw_tabs(frame, main_area, view.child_tabs);
+    let child = view.child_tabs.current();
+    let transcript = child.map_or(view.transcript, |t| t.transcript.as_ref());
     // 主栏左右优雅留白，超宽屏限制舒适阅读行宽上限（<= 116 列）
     let content_w = if main_area.width >= 86 {
         (((u32::from(main_area.width) * 92) / 100) as u16).min(116)
@@ -192,7 +198,9 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     let footer_h = 1u16;
     let footer_y = main_area.bottom().saturating_sub(footer_h);
 
-    let (box_area, pulse_y, input_text_w) = if let Some((req, _)) = view.permission {
+    let (box_area, pulse_y, input_text_w) = if child.is_some() {
+        (Rect::default(), footer_y, input_text_width(content_w))
+    } else if let Some((req, _)) = view.permission {
         let max_dh = ((u32::from(main_area.height) * 3) / 5)
             .min(u32::from(main_area.height.saturating_sub(3)))
             .max(1) as u16;
@@ -234,11 +242,15 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     let body_top = main_area.y + 1;
     // 至少为正文区保底 3 行可读空间 + 1 行呼吸空白，防止矮屏下 todo_bar 将正文压没至 0 行
     let avail_for_todo = pulse_y.saturating_sub(body_top.saturating_add(4));
-    let raw_todo_h = todo_bar::measure_height(
-        &view.transcript.latest_plan,
-        view.todo_bar_expanded,
-        main_area.height,
-    );
+    let raw_todo_h = if child.is_some() {
+        0
+    } else {
+        todo_bar::measure_height(
+            &view.transcript.latest_plan,
+            view.todo_bar_expanded,
+            main_area.height,
+        )
+    };
     // 剩余高度不足以展开完整任务栏时自动降级为 1 行紧凑条，避免整栏凭空消失
     let todo_bar_h = if raw_todo_h == 0 || avail_for_todo == 0 {
         0
@@ -269,10 +281,10 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     // 1. 构建正文时间线，并根据当前滚动位置决定是否在主视图顶部黏住上条用户消息
     let elapsed_ms = motion::elapsed_ms(view.started_at.elapsed());
     let built = build_body(
-        view.transcript,
-        view.subagents,
+        transcript,
+        if child.is_some() { &[] } else { view.subagents },
         text_room,
-        view.busy,
+        child.map_or(view.busy, |t| t.busy),
         elapsed_ms,
         view.tool_labels,
         cache,
@@ -283,19 +295,21 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     let sticky_visible = usize::from(body_bottom.saturating_sub(sticky_body_top));
     let sticky_max_scroll = total_rows.saturating_sub(sticky_visible);
     // 仅当内容超过一屏可滚动且高度足够时启用顶部黏性条，并用实际滚动偏移判定避免底部临界闪烁
-    let sticky_data = if body_bottom >= main_area.y.saturating_add(6) && total_rows > base_visible {
+    let sticky_data = if child.is_none()
+        && body_bottom >= main_area.y.saturating_add(6)
+        && total_rows > base_visible
+    {
         let probe_scroll = if view.auto_follow {
             sticky_max_scroll
         } else {
             view.scroll.min(sticky_max_scroll)
         };
-        sticky_prompt::resolve(view.transcript, &built.entry_starts, probe_scroll)
+        sticky_prompt::resolve(transcript, &built.entry_starts, probe_scroll)
     } else {
         None
     };
 
-    let user_prompt_count = view
-        .transcript
+    let user_prompt_count = transcript
         .entries
         .iter()
         .filter(|e| matches!(e.kind, crate::transcript::EntryKind::User { .. }) && !e.text.trim().is_empty())
@@ -303,7 +317,9 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
 
     // 宽屏（>= 115 列）在正文顶部最右侧提供侧边栏显隐切换小按钮 `[◂]` / `[▸]`
     let sidebar_toggle = (full.width >= 115).then_some(side_w > 0);
-    let (actual_body_top, sticky_hit) = if let Some((eid, raw_text)) = sticky_data {
+    let (actual_body_top, sticky_hit) = if child.is_some() {
+        (body_top, sticky_prompt::StickyPromptHit::default())
+    } else if let Some((eid, raw_text)) = sticky_data {
         // 顶部保留 1 行呼吸上边距（与右侧边栏顶沿齐平），黏性条下方再留 1 行空白分隔正文
         let sticky_area = Rect::new(content_x, main_area.y.saturating_add(1), content_w, 1);
         let hit = sticky_prompt::draw(
@@ -515,7 +531,9 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
 
     // 3. 权限审批抽屉 / 代理提问抽屉 / 圆角输入框
     let mut overlay_hits = OverlayHits::default();
-    let mut input_layout = if let Some((req, sel)) = view.permission {
+    let mut input_layout = if child.is_some() {
+        InputBoxLayout::default()
+    } else if let Some((req, sel)) = view.permission {
         overlay_hits.permission = overlay::draw_permission_drawer(
             frame,
             box_area,
@@ -561,12 +579,14 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     image_placements.extend(input_layout.image_placements);
 
     // 4. 极简底栏（左侧可点击配置芯片，右下角分层着色展示用量、工作目录与 Git 分支）
-    let footer_hits = footer::draw(
-        frame,
-        Rect::new(content_x + 1, footer_y, content_w.saturating_sub(2), 1),
-        view,
-        true,
-    );
+    let footer_area = Rect::new(content_x + 1, footer_y, content_w.saturating_sub(2), 1);
+    let footer_hits = if let Some(tab) = child {
+        let waiting = view.permission.is_some() || view.elicitation.is_some();
+        child_tabs::draw_footer(frame, footer_area, tab, waiting);
+        Default::default()
+    } else {
+        footer::draw(frame, footer_area, view, true)
+    };
 
     // 5. 右侧边栏
     let sidebar_hits = if side_w > 0 {
@@ -658,6 +678,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     );
 
     FrameHits {
+        child_tab_hits,
         main_area,
         body: body_area,
         body_text,

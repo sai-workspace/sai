@@ -233,18 +233,16 @@ fn daemon_bot_cross_cwd_workers_appear_only_for_active_bot_and_handle_click_safe
         "重复 Worker 会话与无关跨目录会话均不应出现在 Sessions 分区"
     );
 
-    // 4. 点击守护进程 Worker 展示运行状态提示，绝不向主后端发送无效 LoadSession
+    // 4. 【侧边栏】【打开子标签】保留主会话，禁止向主后端发送无效 LoadSession
     app.switch_or_load_session(workers[0].slot_key.clone());
     assert!(
         rx.try_recv().is_err(),
         "点击守护进程托管 Worker 不应向主后端发送 LoadSession"
     );
-    assert!(
-        app.toast
-            .as_ref()
-            .is_some_and(|(msg, _, _)| msg.contains("winc-fixer") && msg.contains("Winc")),
-        "点击守护进程 Worker 应弹出包含名称与目录的状态提示"
-    );
+    let child = app.child_tabs.current().expect("应打开只读子标签");
+    assert_eq!(child.title, "winc-fixer");
+    assert!(child.status.contains("Winc"));
+    assert_eq!(app.transcript.session_id.as_deref(), Some("bot_alpha"));
 
     // 5. 切离 Bot 回到普通非 Bot 会话后，原 Bot 的守护进程 Worker 不再泄露到侧边栏
     app.active_bot = None;
@@ -336,3 +334,6 @@ fn nested_grandchild_and_normal_session_cross_cwd_children_respect_strict_owners
         ]
     );
 }
+
+#[path = "child_tabs_tests.rs"]
+mod child_tabs_tests;
