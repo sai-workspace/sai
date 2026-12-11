@@ -209,9 +209,11 @@ impl SaiServerHandle {
             .context("读取本机控制端口失败")?
             .port();
 
-        // 3. 按需在 gateway_port + 1 启动局域网地址重定位监听
-        let lan_relocate = if config.enable_lan_relocate && gateway_port < u16::MAX {
-            LanRelocateHandle::try_start(gateway_port + 1, Arc::clone(&auth)).await
+        // 3. 按需在系统分配的空闲端口启动局域网地址重定位监听
+        // 不使用固定的 gateway_port + 1：Windows 允许 0.0.0.0 与已被具体地址占用的端口重复绑定，
+        // 固定端口在端口复用场景下会被其他监听器接管，导致重定位请求收到空响应
+        let lan_relocate = if config.enable_lan_relocate {
+            LanRelocateHandle::try_start(0, Arc::clone(&auth)).await
         } else {
             None
         };

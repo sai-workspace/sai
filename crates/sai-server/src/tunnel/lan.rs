@@ -1,5 +1,5 @@
 //! 【远程网关】【局域网地址枚举与重定位监听】探测本机私网/Tailnet IPv4 地址，
-//! 并在 `gateway_port + 1` 上启动轻量级 `0.0.0.0` 重定位监听器（仅响应 `/api/v1/public-access/locate`）。
+//! 并在系统分配的 `0.0.0.0` 端口上启动轻量级重定位监听器（仅响应 `/api/v1/public-access/locate`）。
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -69,7 +69,7 @@ impl LanRelocateHandle {
     /// 若端口被占用返回 `None`，不影响主网关运行。
     ///
     /// 参数:
-    /// - `port`: 目标监听端口（通常为 `gateway_port + 1`）
+    /// - `port`: 目标监听端口，传 `0` 表示由系统分配空闲端口
     /// - `auth`: 共享认证管理器
     ///
     /// 返回:
