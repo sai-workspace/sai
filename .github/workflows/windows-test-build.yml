@@ -69,6 +69,10 @@ jobs:
           shared-key: windows-build-x86_64-pc-windows-msvc
           cache-on-failure: true
 
+      - name: Generate Cargo lockfile when tests are skipped
+        if: ${{ github.event_name == 'workflow_dispatch' && !inputs.run_tests }}
+        run: cargo generate-lockfile
+
       - name: Run unit tests
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_tests }}
         run: |
