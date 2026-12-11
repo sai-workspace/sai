@@ -232,6 +232,18 @@ pub fn draw_picker(
             ],
             hover,
         )
+    } else if picker.kind == PickerKind::AcpBackend {
+        build_right_hint_line(
+            popup,
+            bottom_y,
+            &[
+                (t(lang, "Tab 配置 · ", "Tab Edit · "), None),
+                (t(lang, "Enter 切换", "Enter Switch"), Some(OverlayFooterAction::Confirm)),
+                (" · ", None),
+                ("Esc", Some(OverlayFooterAction::Close)),
+            ],
+            hover,
+        )
     } else {
         build_right_hint_line(
             popup,

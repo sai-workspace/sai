@@ -103,6 +103,12 @@ impl App {
                 self.dismiss_picker();
                 return;
             }
+            KeyCode::Tab | KeyCode::Right if picker.kind == PickerKind::AcpBackend => {
+                if let Some(id) = picker.selected_item().map(|item| item.id.clone()) {
+                    self.open_acp_config_modal_for_backend(&id);
+                }
+                return;
+            }
             KeyCode::Tab | KeyCode::BackTab if picker.kind == PickerKind::Resume => {
                 picker.toggle_scope();
             }

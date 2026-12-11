@@ -22,6 +22,25 @@ impl App {
         self.open_acp_config_modal_with_path(models_path);
     }
 
+    /// 【TUI ACP 配置】【打开所选后端】定位选择器中的后端并将焦点移至可编辑入口命令
+    ///
+    /// 参数:
+    /// - `backend_id`: 所选后端 ID；配置入口保留 ID 使用默认定位
+    ///
+    /// 返回:
+    /// - 无返回值，更新当前配置弹窗与键盘焦点
+    pub(super) fn open_acp_config_modal_for_backend(&mut self, backend_id: &str) {
+        self.open_acp_config_modal();
+        if backend_id != ACP_PICKER_OPEN_CONFIG_ID
+            && let Some(modal) = &mut self.acp_config_modal
+        {
+            modal.rebuild_items(Some(backend_id));
+            if modal.can_edit_form() {
+                modal.focused = AcpConfigFocus::EntryField;
+            }
+        }
+    }
+
     /// 使用显式 `models.json` 路径打开 ACP 配置弹窗（供常规命令与离线测试共用）。
     ///
     /// 参数:
