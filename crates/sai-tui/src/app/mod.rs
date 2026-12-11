@@ -5,6 +5,7 @@ mod acp_config_state;
 #[cfg(test)]
 mod acp_config_tests;
 mod acp_pool;
+pub(crate) mod backend_prefs;
 mod backend_switch;
 pub mod btw;
 #[cfg(test)]
@@ -157,6 +158,16 @@ pub struct App {
     pub client: Option<BackendHandle>,
     /// 主后端宿主上下文（支持 `/acp` 热切换与 `/connect` 写盘热重载）
     pub primary_host: PrimaryBackendHost,
+    /// 【后端偏好】【当前主后端】独立于 Worker、命令预览和会话 ID 的配置键
+    backend_key: String,
+    preferred_model: Option<String>,
+    restore_model: bool,
+    /// 恢复历史会话时禁用后续异步配置中的偏好回放
+    preserve_session_config: bool,
+    /// 后端省略模型信息时，仅使用同一主连接最近确认的名称
+    primary_model_label: Option<String>,
+    pub(crate) lang_override: bool,
+    pub(crate) bg_override: bool,
     /// 当前前台会话所绑定的 ACP 后端编号（`0` 为宿主默认后端，`>0` 为 Worker 独立后端）
     pub active_backend_id: u64,
     /// 当前前台若正在查看 Worker 会话则携带其编排元数据
@@ -282,6 +293,13 @@ impl App {
     ) -> Self {
         let mut app = Self {
             client,
+            backend_key: "builtin".into(),
+            preferred_model: None,
+            restore_model: false,
+            preserve_session_config: false,
+            primary_model_label: None,
+            lang_override: false,
+            bg_override: false,
             primary_host: PrimaryBackendHost {
                 current_spec: "builtin".into(),
                 is_builtin: true,
@@ -591,7 +609,7 @@ impl App {
         if let Some(opt) = self
             .config_options
             .iter()
-            .find(|c| c.id == "thought_level" || c.category == "thought_level")
+            .find(|c| c.id == "thought_level" || c.category == "thought_level" || c.id == "reasoning_effort")
         {
             if let Some(choice) = opt.options.iter().find(|o| o.value == opt.current_value) {
                 return choice.name.clone();

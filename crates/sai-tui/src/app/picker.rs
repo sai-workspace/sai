@@ -129,8 +129,11 @@ impl App {
                 selection_moved = true;
             }
             KeyCode::Char('y' | 'Y') if picker.kind == PickerKind::YoloConfirm => {
+                let confirm = picker.items.iter().find(|item| item.id != "cancel").cloned();
                 self.picker = None;
-                self.commit_mode_switch("yolo");
+                if let Some(item) = confirm {
+                    self.apply_picker_choice(PickerKind::YoloConfirm, item);
+                }
                 return;
             }
             KeyCode::Char('n' | 'N') if picker.kind == PickerKind::YoloConfirm => {
@@ -275,8 +278,8 @@ impl App {
                 self.request_mode_switch(&item.id);
             }
             PickerKind::YoloConfirm => {
-                if item.id == "confirm_yolo" {
-                    self.commit_mode_switch("yolo");
+                if item.id != "cancel" {
+                    self.commit_mode_switch(&item.id);
                 } else {
                     self.toast(
                         t(self.tool_labels, "已取消切换 YOLO 模式", "Cancelled YOLO mode switch"),
@@ -407,7 +410,8 @@ impl App {
         let Some(opt) = self
             .config_options
             .iter()
-            .find(|c| c.id == config_id || c.category == config_id)
+            .find(|c| c.id == config_id || c.category == config_id
+                || (config_id == "thought_level" && c.id == "reasoning_effort"))
         else {
             let msg = if is_en(lang) {
                 format!("Current ACP backend does not provide {title} options")
@@ -484,7 +488,8 @@ impl App {
     }
 
     /// 打开切入 YOLO 全自动模式的二次确认弹窗（默认光标落于取消项，防止连按回车误触）。
-    pub(super) fn open_yolo_confirm_picker(&mut self) {
+    /// 参数 mode_id 为确认后下发的后端原始标识，结果展示在当前选择器中。
+    pub(super) fn open_yolo_confirm_picker(&mut self, mode_id: &str) {
         let lang = self.tool_labels;
         let items = vec![
             PickerItem::simple(
@@ -498,7 +503,7 @@ impl App {
                 false,
             ),
             PickerItem::simple(
-                "confirm_yolo",
+                mode_id,
                 t(lang, "确认进入 YOLO 全自动模式", "Confirm YOLO auto-approve mode"),
                 t(
                     lang,

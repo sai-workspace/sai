@@ -7,18 +7,43 @@ use crate::theme;
 use super::App;
 
 impl App {
+    /// 【界面偏好】【同步显示】根据 global 刷新跨终端共享的语言和背景，保留命令行临时覆盖。
+    pub(super) fn sync_global_display(&mut self, global: &UserPrefs) {
+        if !self.lang_override {
+            self.tool_labels = global.tool_labels;
+        }
+        if !self.bg_override && theme::paint_bg() != global.paint_bg {
+            theme::restore_state(&theme::current_theme_id(), global.paint_bg);
+        }
+    }
+
+    /// 【界面偏好】【保存显示】只应用 edit 指定的变更，避免其他终端的语言或背景设置被覆盖。
+    pub(super) fn save_display_pref(&self, edit: impl FnOnce(&mut UserPrefs)) {
+        if cfg!(test) {
+            return;
+        }
+        let mut prefs = UserPrefs::load();
+        edit(&mut prefs);
+        prefs.save();
+    }
+
     /// 将当前界面与会话偏好持久化写入共享 `prefs.json`。
     pub(super) fn save_prefs(&self) {
+        if cfg!(test) {
+            return;
+        }
+        // 【界面偏好】【兼容旧配置】保留共享文件原有字段，避免把当前 ACP 的选项传给其他后端
+        let stored = UserPrefs::load();
         let prefs = UserPrefs {
             theme: theme::current_theme_id(),
-            paint_bg: theme::paint_bg(),
+            paint_bg: stored.paint_bg,
             show_sidebar: self.show_sidebar,
             queued_mode: self.queued_mode,
-            tool_labels: self.tool_labels,
+            tool_labels: stored.tool_labels,
             thought_compact: self.thought_compact,
             todos_compact: self.todos_compact,
-            thought_level: self.preferred_thought_level.clone(),
-            execution_mode: self.preferred_mode.clone(),
+            thought_level: stored.thought_level,
+            execution_mode: stored.execution_mode,
             wechat_enabled: self.wechat.persisted_enabled,
             instruction_file: self.instruction_file.clone(),
         };

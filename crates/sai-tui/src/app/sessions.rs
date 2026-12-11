@@ -163,14 +163,14 @@ impl App {
         self.editor = slot.editor;
         self.pending_images = slot.pending_images;
         self.image_seq = slot.image_seq;
-        if !slot.config_options.is_empty() {
-            self.config_options = slot.config_options;
-        }
-        if !slot.modes.is_empty() {
-            self.modes = slot.modes;
-        }
+        self.config_options = slot.config_options;
+        self.modes = slot.modes;
+        self.restore_model = false;
+        self.preserve_session_config = true;
+        self.last_auto_applied_mode = self.transcript.session_id.clone();
         self.current_mode = slot.current_mode;
         self.fallback_model_name = slot.fallback_model_name;
+        self.last_auto_applied_thought = self.current_session_model_key();
         self.background = slot.background;
         self.subagents = slot.subagents;
         self.todo_call_ids = slot.todo_call_ids;
@@ -282,6 +282,13 @@ impl App {
         self.active_bot = None;
         self.pending_resume = pending_resume;
         self.last_auto_applied_thought = None;
+        self.last_auto_applied_mode = None;
+        self.restore_model = false;
+        self.config_options.clear();
+        self.modes.clear();
+        self.current_mode = "default".into();
+        self.fallback_model_name = "—".into();
+        self.tier = None;
         self.transcript = Transcript::new();
         self.transcript.default_thought_display = if self.thought_compact {
             crate::transcript::ThoughtDisplay::Collapsed

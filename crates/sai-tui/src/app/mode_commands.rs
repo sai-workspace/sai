@@ -1,5 +1,5 @@
 //! 【执行模式】【斜杠命令与安全确认】处理 `/mode [id]`、`/yolo [on|off|toggle]` 与 `/plan [on|off|toggle]`
-//! 命令；所有模式切换自动持久化至 `prefs.json`，切入 `yolo` 全自动免审批模式时强制弹出二次确认。
+//! 命令；所有模式切换自动持久化至 `backend-prefs.json`，切入 `yolo` 全自动免审批模式时强制弹出二次确认。
 
 use crate::acp::AcpCommand;
 use crate::kernel::agent::hooks::ExecutionMode;
@@ -17,10 +17,7 @@ impl App {
             self.open_mode_picker();
             return;
         }
-        let target = ExecutionMode::parse(trimmed)
-            .map(|m| m.as_str().to_string())
-            .unwrap_or_else(|| trimmed.to_string());
-        self.request_mode_switch(&target);
+        self.request_mode_switch(trimmed);
     }
 
     /// 处理 `/yolo [on|off|toggle]` 快捷命令（缺省在 YOLO 全自动模式与 Default 间切换）。
@@ -78,19 +75,28 @@ impl App {
     /// 参数:
     /// - `mode_id`: 目标模式标识或别名
     pub(super) fn request_mode_switch(&mut self, mode_id: &str) {
-        let normalized = ExecutionMode::parse(mode_id)
-            .map(ExecutionMode::as_str)
-            .unwrap_or(mode_id);
-        if normalized.eq_ignore_ascii_case("yolo")
-            && !self.current_mode.eq_ignore_ascii_case("yolo")
+        // 【执行模式】【匹配后端】外部后端声明的原始标识优先，避免 ask、auto 等值被内核别名替换
+        let declared = self.modes.iter().any(|m| m.id == mode_id)
+            || self.config_options.iter().any(|opt| {
+                (opt.id == "mode" || opt.category == "mode")
+                    && opt.options.iter().any(|o| o.value == mode_id)
+            });
+        let parsed = ExecutionMode::parse(mode_id);
+        let normalized = if declared {
+            mode_id
+        } else {
+            parsed.map(ExecutionMode::as_str).unwrap_or(mode_id)
+        };
+        if matches!(parsed, Some(ExecutionMode::Yolo))
+            && !self.current_mode.eq_ignore_ascii_case(normalized)
         {
-            self.open_yolo_confirm_picker();
+            self.open_yolo_confirm_picker(normalized);
             return;
         }
         self.commit_mode_switch(normalized);
     }
 
-    /// 【执行模式】【提交模式切换】真正应用模式到当前会话、持久化至 `prefs.json` 并展示提示。
+    /// 【执行模式】【提交模式切换】真正应用模式到当前会话、持久化至 `backend-prefs.json` 并展示提示。
     ///
     /// 参数:
     /// - `mode_id`: 规范化后的模式标识
@@ -152,10 +158,6 @@ impl App {
         if self.last_auto_applied_mode.as_deref() == Some(sid.as_str()) {
             return;
         }
-        self.last_auto_applied_mode = Some(sid.clone());
-        if self.current_mode.eq_ignore_ascii_case(pref) {
-            return;
-        }
         // 仅当后端声明支持该模式标识时下发同步，避免对不支持的外部后端发送无效配置
         let supported = self
             .config_options
@@ -176,6 +178,10 @@ impl App {
         let Some(target) = supported else {
             return;
         };
+        self.last_auto_applied_mode = Some(sid.clone());
+        if self.current_mode.eq_ignore_ascii_case(pref) {
+            return;
+        }
         self.current_mode = target.clone();
         if self
             .config_options
@@ -191,7 +197,7 @@ impl App {
         }
     }
 
-    /// 应用目标执行模式，主后端切换时同步写入 `prefs.json` 与默认启动配置实现跨重启持久化。
+    /// 应用目标执行模式，主后端切换时同步写入 `backend-prefs.json` 与默认启动配置实现跨重启持久化。
     ///
     /// 参数:
     /// - `mode_id`: 目标模式标识
@@ -199,11 +205,12 @@ impl App {
         self.current_mode = mode_id.to_string();
         if self.active_backend_id == 0 {
             self.preferred_mode = Some(mode_id.to_string());
-            if let Some(parsed) = ExecutionMode::parse(mode_id) {
+            self.last_auto_applied_mode = self.transcript.session_id.clone();
+            if self.primary_host.is_builtin && let Some(parsed) = ExecutionMode::parse(mode_id) {
                 self.primary_host.builtin_launch.default_mode = Some(parsed);
                 self.workers.builtin_launch.default_mode = Some(parsed);
             }
-            self.save_prefs();
+            self.remember_backend_choice(|prefs| prefs.execution_mode = Some(mode_id.into()));
         }
         if self
             .config_options

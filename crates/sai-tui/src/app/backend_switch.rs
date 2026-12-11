@@ -5,7 +5,7 @@
 use tokio::sync::mpsc;
 
 use crate::acp::{
-    AcpCommand, AcpConfig, AcpEvent, merge_acp_env, resolve_acp_spec_with_config,
+    AcpCommand, AcpConfig, AcpEvent, merge_acp_env,
 };
 use crate::backend::BackendHandle;
 use crate::kernel::BuiltinLaunchConfig;
@@ -15,6 +15,7 @@ use crate::ui::overlay::{PickerItem, PickerKind, PickerState};
 use crate::worker::resolve_acp_spec;
 
 use super::App;
+use super::backend_prefs::{backend_key, BackendPrefs};
 use super::acp_config_modal::ACP_PICKER_OPEN_CONFIG_ID;
 
 /// 挂载在 `App` 上的主后端宿主上下文（支持运行期热切换与 `/connect` 热重载）。
@@ -75,7 +76,6 @@ impl App {
         };
         let def_backend = acp_config.effective_default_backend().to_string();
         let cur = self.primary_host.current_spec.trim();
-        let cur_resolved = resolve_acp_spec_with_config(Some(cur), "builtin", &acp_config);
 
         let effective_rows = acp_config.effective_backends();
         let mut items: Vec<PickerItem> = Vec::with_capacity(effective_rows.len() + 3);
@@ -109,7 +109,7 @@ impl App {
         // 2. 合并展示内置预设（含自定义覆盖）与用户新增的自定义 ACP 后端
         for row in effective_rows {
             let is_cur = !self.primary_host.is_builtin
-                && cur_resolved.label.eq_ignore_ascii_case(&row.id);
+                && self.backend_key.eq_ignore_ascii_case(&row.id);
             if is_cur {
                 active_idx = items.len();
                 matched_known = true;
@@ -223,15 +223,21 @@ impl App {
             return false;
         };
         let resolved = resolve_acp_spec(Some(raw_spec), "builtin");
+        let key = backend_key(raw_spec, &resolved);
+        let global = super::UserPrefs::load();
+        let selected = BackendPrefs::load(&key, &global);
         let next_epoch = self.primary_host.epoch.saturating_add(1);
         let (raw_tx, mut raw_rx) = mpsc::unbounded_channel::<AcpEvent>();
 
         // 1. 先尝试启动目标后端；若启动失败不破坏现有连接
         let spawn_res = if resolved.is_builtin {
+            let mut launch = self.primary_host.builtin_launch.clone();
+            launch.default_mode = selected.execution_mode.as_deref()
+                .and_then(crate::kernel::agent::hooks::ExecutionMode::parse);
             BackendHandle::spawn_builtin(
                 self.cwd.clone(),
                 self.primary_host.env.clone(),
-                self.primary_host.builtin_launch.clone(),
+                launch,
                 raw_tx,
             )
         } else {
@@ -274,6 +280,8 @@ impl App {
         self.parallel_sessions.retain(|_, s| s.backend_id != 0);
 
         // 4. 更新主后端状态、Worker 默认命令与本地 agy 子代理监视器
+        self.sync_global_display(&global);
+        self.bind_backend_prefs(key, selected);
         self.primary_host.epoch = next_epoch;
         self.primary_host.current_spec = resolved.raw_cmd.clone();
         self.primary_host.is_builtin = resolved.is_builtin;
@@ -294,6 +302,11 @@ impl App {
 
         // 5. 重置前台主会话进入建连握手态，等待新后端返回 Initialized + SessionReady
         self.active_backend_id = 0;
+        self.picker = None;
+        self.pending_resume = None;
+        self.active_bot = None;
+        self.pending_bot_bind = None;
+        self.current_mode = "default".into();
         self.active_worker = None;
         self.active_worktree = None;
         self.connecting = true;
@@ -318,11 +331,13 @@ impl App {
         self.available_commands.clear();
         self.last_auto_applied_thought = None;
         self.agent_banner = if resolved.is_builtin {
-            "sai-kernel (内置内核)".into()
+            crate::i18n::t(self.tool_labels, "sai-kernel (内置内核)", "sai-kernel (built-in)").into()
+        } else if crate::i18n::is_en(self.tool_labels) {
+            format!("Connecting to {}…", resolved.label)
         } else {
             format!("正在连接 {}…", resolved.label)
         };
-        self.fallback_model_name = "连接中…".into();
+        self.fallback_model_name = crate::i18n::t(self.tool_labels, "连接中…", "Connecting…").into();
         self.tier = None;
         self.transcript = Transcript::new();
         self.transcript.default_thought_display = if self.thought_compact {
@@ -334,7 +349,9 @@ impl App {
         self.reset_transient_view_state();
 
         let notice = if resolved.is_builtin {
-            "已切换至内置内核 (sai-kernel)".to_string()
+            crate::i18n::t(self.tool_labels, "已切换至内置内核 (sai-kernel)", "Switched to built-in kernel (sai-kernel)").to_string()
+        } else if crate::i18n::is_en(self.tool_labels) {
+            format!("Switched to ACP backend: {} ({})", resolved.label, resolved.raw_cmd)
         } else {
             format!("已切换至 ACP 后端：{} ({})", resolved.label, resolved.raw_cmd)
         };

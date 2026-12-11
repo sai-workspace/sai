@@ -54,6 +54,7 @@ use ratatui::backend::CrosstermBackend;
 use tokio::sync::mpsc;
 
 use crate::acp::AcpEvent;
+use crate::app::backend_prefs::{BackendPrefs, backend_key};
 use crate::app::completion_async::CompletionIndexEvent;
 use crate::app::git_changes::GitChangesEvent;
 use crate::app::{App, ConnectEvent, UserPrefs};
@@ -139,7 +140,23 @@ async fn main() -> Result<()> {
 
     let (primary_ev_tx, mut event_rx) = mpsc::unbounded_channel::<(u64, AcpEvent)>();
     let (connect_tx, mut connect_rx) = mpsc::unbounded_channel::<ConnectEvent>();
-    let default_mode = if cli.yolo {
+    let acp_config = kernel::config_store::load_acp_config(None);
+    let requested_spec = if cli.builtin {
+        Some("builtin")
+    } else {
+        cli.acp.as_deref().or(cli.cmd.as_deref())
+    };
+    let resolved = worker::resolve_acp_spec_with_config(
+        requested_spec,
+        acp_config.effective_default_backend(),
+        &acp_config,
+    );
+    let backend_id = backend_key(
+        requested_spec.filter(|s| !s.trim().is_empty()).unwrap_or(acp_config.effective_default_backend()),
+        &resolved,
+    );
+    let mut selected = BackendPrefs::load(&backend_id, &prefs);
+    let cli_mode = if cli.yolo {
         Some(kernel::agent::hooks::ExecutionMode::Yolo)
     } else if cli.plan {
         Some(kernel::agent::hooks::ExecutionMode::Plan)
@@ -151,9 +168,16 @@ async fn main() -> Result<()> {
         })?;
         Some(parsed)
     } else {
-        prefs
-            .execution_mode
-            .as_deref()
+        None
+    };
+    if let Some(mode) = cli_mode {
+        selected.execution_mode = Some(mode.as_str().to_string());
+    }
+    // 【后端偏好】【隔离启动参数】外部 ACP 的模式不得传入内置内核或 Worker
+    let builtin_mode = if resolved.is_builtin {
+        selected.execution_mode.as_deref().and_then(kernel::agent::hooks::ExecutionMode::parse)
+    } else {
+        BackendPrefs::load("builtin", &prefs).execution_mode.as_deref()
             .and_then(kernel::agent::hooks::ExecutionMode::parse)
     };
     let fallback_instruction_file = prefs
@@ -171,24 +195,13 @@ async fn main() -> Result<()> {
     let builtin_launch = BuiltinLaunchConfig {
         provider: cli.provider.clone(),
         model: cli.model.clone(),
-        default_mode,
+        default_mode: builtin_mode,
         instruction_file: cli.instruction_file.clone(),
         fallback_instruction_file,
         worker_bridge: tui_worker_bridge,
         default_bot_id: cli.bot.clone(),
         ..BuiltinLaunchConfig::default()
     };
-    let acp_config = kernel::config_store::load_acp_config(None);
-    let requested_spec = if cli.builtin {
-        Some("builtin")
-    } else {
-        cli.acp.as_deref().or(cli.cmd.as_deref())
-    };
-    let resolved = worker::resolve_acp_spec_with_config(
-        requested_spec,
-        acp_config.effective_default_backend(),
-        &acp_config,
-    );
     let local_agy = !cli.demo
         && !resolved.is_builtin
         && resolved.args.first().is_some_and(|arg| arg == "acp")
@@ -258,16 +271,15 @@ async fn main() -> Result<()> {
         app.workers.event_tx = Some(worker_event_tx);
     }
     app.queued_mode = prefs.queued_mode;
+    app.lang_override = cli.lang.as_deref().and_then(ToolLabelStyle::parse).is_some();
+    app.bg_override = cli.transparent;
     app.tool_labels = cli
         .lang
         .as_deref()
         .and_then(ToolLabelStyle::parse)
         .unwrap_or(prefs.tool_labels);
     app.apply_display_prefs(prefs.thought_compact, prefs.todos_compact);
-    app.preferred_thought_level = prefs.thought_level.clone();
-    app.preferred_mode = default_mode
-        .map(|m| m.as_str().to_string())
-        .or_else(|| prefs.execution_mode.clone());
+    app.bind_backend_prefs(backend_id, selected);
     app.instruction_file = prefs.instruction_file.clone();
     app.completion_cache.set_include_agy_builtin_skills(local_agy);
     if local_agy && let Some(root) = paths::agy_brain_dir() { app.subagents.enable_local(root); }

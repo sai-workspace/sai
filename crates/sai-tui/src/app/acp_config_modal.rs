@@ -51,7 +51,7 @@ impl App {
         let cur = if self.primary_host.is_builtin {
             None
         } else {
-            Some(self.primary_host.current_spec.as_str())
+            Some(self.backend_key.as_str())
         };
         self.acp_config_modal = Some(AcpConfigModalState::load(models_path, cur));
     }

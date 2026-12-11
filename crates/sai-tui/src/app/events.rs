@@ -7,6 +7,17 @@ use crate::ui::overlay::parse_timestamp_secs;
 use super::App;
 
 impl App {
+    /// 【主后端】【同步选项】用 opts 替换当前连接的能力列表，缓存该连接已经确认的模式和模型。
+    fn replace_primary_options(&mut self, opts: Vec<crate::acp::ConfigOption>) {
+        self.config_options = opts;
+        if let Some(mode) = self.config_options.iter().find(|o| o.id == "mode" || o.category == "mode") {
+            self.current_mode = mode.current_value.clone();
+        }
+        if self.config_options.iter().any(|o| (o.id == "model" || o.category == "model") && !o.current_value.is_empty()) {
+            self.primary_model_label = Some(self.model_label());
+        }
+    }
+
     pub fn handle_acp_event(&mut self, ev: AcpEvent) {
         match ev {
             AcpEvent::Initialized {
@@ -57,22 +68,20 @@ impl App {
                 self.async_turn_last_event = None;
                 self.async_turn_saw_usage = false;
                 self.transcript.session_id = Some(session_id.clone());
-                let has_new_config = !config_options.is_empty();
-                if has_new_config {
-                    self.config_options = config_options;
-                }
-                if !modes.is_empty() {
-                    self.modes = modes;
-                }
-                if let Some(m) = current_mode {
-                    self.current_mode = m;
+                // 1. 【会话切换】【替换能力】空列表也属于目标会话，不能复用前一后端的选择
+                self.current_mode = "default".into();
+                self.replace_primary_options(config_options);
+                self.modes = modes;
+                if let Some(mode) = current_mode {
+                    self.current_mode = mode;
                 }
                 if let Some(name) = current_model_name {
-                    self.fallback_model_name = name;
+                    self.primary_model_label = Some(name);
                 }
-                if tier.is_some() {
-                    self.tier = tier;
-                }
+                self.fallback_model_name = self.primary_model_label.clone().unwrap_or_else(|| "—".into());
+                self.preserve_session_config = is_load;
+                self.tier = tier;
+                self.restore_model = !is_load && self.preferred_model.is_some();
                 if is_load {
                     self.transcript.collapse_completed_turns();
                     self.subagents.on_session_loaded(Some(&session_id));
@@ -87,10 +96,13 @@ impl App {
                 } else {
                     self.current_goal = None;
                 }
-                if has_new_config {
-                    self.apply_preferred_thought_level_if_needed();
+                // 2. 【会话切换】【恢复偏好】历史会话以自身配置为准
+                if is_load {
+                    self.last_auto_applied_mode = Some(session_id.clone());
+                    self.last_auto_applied_thought = self.current_session_model_key();
+                } else {
+                    self.restore_backend_choices();
                 }
-                self.apply_preferred_mode_if_needed();
                 self.flush_pending_bot_bind();
                 if let Some(client) = &self.client {
                     client.send(AcpCommand::ListSessions { cwd: None });
@@ -229,14 +241,7 @@ impl App {
             }
             AcpEvent::ConfigUpdated(opts) => {
                 if self.active_backend_id == 0 && !opts.is_empty() {
-                    self.config_options = opts;
-                    if let Some(m) = self
-                        .config_options
-                        .iter()
-                        .find(|c| c.id == "mode" || c.category == "mode")
-                    {
-                        self.current_mode = m.current_value.clone();
-                    }
+                    self.replace_primary_options(opts);
                     if let Some(followup) = self.pending_model_config_followup.take() {
                         // 标记已处理本模型思考等级同步，交由随后的交互配置弹窗决定，避免后台并发抢写
                         self.last_auto_applied_thought = self.current_session_model_key();
@@ -247,7 +252,7 @@ impl App {
                         };
                         self.open_post_model_config(&label);
                     } else {
-                        self.apply_preferred_thought_level_if_needed();
+                        self.restore_backend_choices();
                     }
                 }
                 self.sync_wechat_state();
@@ -559,11 +564,17 @@ impl App {
             }
             SessionUpdate::ConfigOptions(opts) => {
                 if !opts.is_empty() {
-                    self.config_options = opts;
+                    self.replace_primary_options(opts);
+                    self.restore_backend_choices();
                     self.sync_wechat_state();
                 }
             }
             SessionUpdate::CurrentMode(mode) => {
+                if let Some(opt) = self.config_options.iter_mut()
+                    .find(|opt| opt.id == "mode" || opt.category == "mode")
+                {
+                    opt.current_value = mode.clone();
+                }
                 self.current_mode = mode;
             }
             SessionUpdate::SessionTitle(title) => {
@@ -646,8 +657,10 @@ impl App {
         self.queued_mode = prefs.queued_mode;
         self.tool_labels = prefs.tool_labels;
         self.apply_display_prefs(prefs.thought_compact, prefs.todos_compact);
-        self.preferred_thought_level = prefs.thought_level;
-        self.preferred_mode = prefs.execution_mode;
+        let selected = super::backend_prefs::BackendPrefs::load(&self.backend_key, &prefs);
+        self.preferred_model = selected.model;
+        self.preferred_thought_level = selected.thought_level;
+        self.preferred_mode = selected.execution_mode;
         self.instruction_file = prefs.instruction_file;
 
         // 3. 同步微信接入状态（已运行桥接时同步热刷登录凭证，开关变化时按需启停）

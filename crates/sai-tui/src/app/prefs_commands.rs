@@ -147,7 +147,8 @@ impl App {
     /// - `style`: 目标语言与工具描述风格
     pub(super) fn set_tool_labels_style(&mut self, style: ToolLabelStyle) {
         self.tool_labels = style;
-        self.save_prefs();
+        self.lang_override = false;
+        self.save_display_pref(|prefs| prefs.tool_labels = style);
         let msg = if is_en(style) {
             format!("Language switched to: {}", style.label_styled(style))
         } else {

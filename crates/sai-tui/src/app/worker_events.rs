@@ -323,18 +323,10 @@ impl App {
             self.connecting = false;
             self.pending_resume = None;
             self.transcript.session_id = Some(session_id.clone());
-            if !config_options.is_empty() {
-                self.config_options = config_options;
-            }
-            if !modes.is_empty() {
-                self.modes = modes;
-            }
-            if let Some(m) = current_mode {
-                self.current_mode = m;
-            }
-            if let Some(name) = current_model_name {
-                self.fallback_model_name = name;
-            }
+            self.config_options = config_options;
+            self.modes = modes;
+            self.current_mode = current_mode.unwrap_or_else(|| "default".into());
+            self.fallback_model_name = current_model_name.unwrap_or_else(|| "—".into());
             if is_load {
                 self.transcript.collapse_completed_turns();
                 self.auto_follow = true;
@@ -357,18 +349,10 @@ impl App {
             slot.pending_resume = None;
             slot.session_id = session_id.clone();
             slot.transcript.session_id = Some(session_id.clone());
-            if !config_options.is_empty() {
-                slot.config_options = config_options;
-            }
-            if !modes.is_empty() {
-                slot.modes = modes;
-            }
-            if let Some(m) = current_mode {
-                slot.current_mode = m;
-            }
-            if let Some(name) = current_model_name {
-                slot.fallback_model_name = name;
-            }
+            slot.config_options = config_options;
+            slot.modes = modes;
+            slot.current_mode = current_mode.unwrap_or_else(|| "default".into());
+            slot.fallback_model_name = current_model_name.unwrap_or_else(|| "—".into());
             if is_load {
                 slot.transcript.collapse_completed_turns();
             }

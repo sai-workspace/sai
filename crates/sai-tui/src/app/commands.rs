@@ -271,7 +271,8 @@ impl App {
             }
             "bg" => {
                 let on = theme::toggle_bg();
-                self.save_prefs();
+                self.bg_override = false;
+                self.save_display_pref(|prefs| prefs.paint_bg = on);
                 let lang = self.tool_labels;
                 self.toast(
                     if on {
@@ -405,7 +406,7 @@ impl App {
         if is_thought && self.active_backend_id == 0 && !value.trim().is_empty() {
             self.preferred_thought_level = Some(value.to_string());
             self.last_auto_applied_thought = self.current_session_model_key();
-            self.save_prefs();
+            self.remember_backend_choice(|prefs| prefs.thought_level = Some(value.into()));
         }
         // 3. 主后端为内置内核且显式切换模型时，清空旧的启动覆盖项，避免重新切回内置内核时覆盖持久化模型
         let is_model = config_id == "model"
@@ -413,6 +414,11 @@ impl App {
                 .config_options
                 .iter()
                 .any(|c| (c.id == config_id || c.category == config_id) && (c.id == "model" || c.category == "model"));
+        if is_model && self.active_backend_id == 0 && !self.primary_host.is_builtin && !value.trim().is_empty() {
+            self.restore_model = false;
+            self.preferred_model = Some(value.to_owned());
+            self.remember_backend_choice(|prefs| prefs.model = Some(value.into()));
+        }
         if is_model && self.active_backend_id == 0 && self.primary_host.is_builtin {
             self.primary_host.builtin_launch.provider = None;
             self.primary_host.builtin_launch.model = None;
