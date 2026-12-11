@@ -49,7 +49,7 @@ pub fn inspect_capabilities(
     let (default_prog, _) = parse_command_line(default_trimmed);
 
     // 1. 载入共享 ACP 配置并汇总内置内核与全部有效 ACP 后端（含自定义覆盖与新增条目）
-    let acp_config = if cfg!(test) {
+    let acp_config = if cfg!(any(test, feature = "test-support")) {
         AcpConfig::default()
     } else {
         crate::kernel::config_store::load_acp_config(None)

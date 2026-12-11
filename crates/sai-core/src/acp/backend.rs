@@ -158,7 +158,8 @@ impl From<AcpClient> for BackendHandle {
 /// 返回:
 /// - 解析后的可执行 `ResolvedAcpSpec`
 pub fn resolve_acp_spec(spec: Option<&str>, default_cmd: &str) -> ResolvedAcpSpec {
-    let config = if cfg!(test) {
+    // 依赖方以测试构建启用 `test-support` 时同样隔离宿主真实配置，保证别名解析结果确定
+    let config = if cfg!(any(test, feature = "test-support")) {
         AcpConfig::default()
     } else {
         crate::kernel::config_store::load_acp_config(None)
