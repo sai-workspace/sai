@@ -146,7 +146,7 @@ pub fn parse_wechat_command(raw: &str) -> Option<WechatCommand> {
         "status" | "info" | "状态" => Some(WechatCommand::Status),
         "model" | "models" | "模型" => Some(WechatCommand::Model(arg)),
         "effort" | "think" | "thinking" | "思考" => Some(WechatCommand::Effort(arg)),
-        "mode" | "modes" | "模式" => Some(WechatCommand::Mode(arg)),
+        "perm" | "mode" | "modes" | "模式" => Some(WechatCommand::Mode(arg)),
         "new" | "clear" | "新会话" | "新建" => Some(WechatCommand::NewSession(arg)),
         "ws" | "workspace" | "workspaces" | "cd" | "dir" | "工作区" => {
             Some(WechatCommand::Workspace(arg))

@@ -422,4 +422,9 @@ fn yolo_plan_and_mode_slash_commands_toggle_and_render_badge() {
     app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     assert_eq!(app.current_mode, "yolo");
     assert_eq!(app.preferred_mode.as_deref(), Some("yolo"));
+
+    // 5. `/perm` 主命令同样支持切换执行权限模式
+    app.submit_text("/perm default".into());
+    assert_eq!(app.current_mode, "default");
+    assert_eq!(app.preferred_mode.as_deref(), Some("default"));
 }
