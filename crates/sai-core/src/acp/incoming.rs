@@ -2,10 +2,12 @@
 
 use std::collections::HashMap;
 
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::PendingKind;
+use super::quota::{QuotaError, QuotaStatus, QuotaTransport};
 use super::elicitation_parse::parse_elicitation_request;
 use super::parse::{decode_acp_cwd, extract_timestamp_field, parse_config_options, parse_session_update};
 use super::process::send_json;
@@ -19,11 +21,13 @@ pub(super) async fn handle_incoming(
     legacy_model_option: &mut Option<ConfigOption>,
     writer: &mut tokio::process::ChildStdin,
     event_tx: &mpsc::UnboundedSender<AcpEvent>,
+    quota: &QuotaTransport,
 ) {
     let method = msg.get("method").and_then(Value::as_str);
     let id = msg.get("id");
 
     match (method, id) {
+        (Some("quota/status_update"), None) => quota.publish(&msg["params"]),
         (Some("session/update"), None) => {
             let params = &msg["params"];
             let sid = params["sessionId"].as_str().unwrap_or("").to_string();
@@ -50,6 +54,9 @@ pub(super) async fn handle_incoming(
                     .unwrap_or("未知 RPC 错误")
                     .to_string();
                 match kind {
+                    PendingKind::QuotaStatus(reply) => {
+                        let _ = reply.send(Err(QuotaError::from_rpc(err)));
+                    }
                     PendingKind::Prompt { prompt_id } => {
                         let _ = event_tx.send(AcpEvent::PromptRejected { prompt_id, message });
                     }
@@ -58,6 +65,9 @@ pub(super) async fn handle_incoming(
                     }
                 }
                 return;
+            }
+            if matches!(kind, PendingKind::Initialize) {
+                quota.initialize(&msg["result"]);
             }
             handle_rpc_result(kind, &msg["result"], legacy_model_option, event_tx);
         }
@@ -154,6 +164,10 @@ fn handle_rpc_result(
                 stop_reason,
                 usage,
             });
+        }
+        PendingKind::QuotaStatus(reply) => {
+            let status = QuotaStatus::deserialize(result).map_err(|_| QuotaError::InvalidResponse);
+            let _ = reply.send(status);
         }
         PendingKind::SetConfigOption => {
             let opts = parse_config_options(&result["configOptions"]);

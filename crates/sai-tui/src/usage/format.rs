@@ -1,4 +1,4 @@
-//! 【AGY 额度查询】【双语展示与剪贴板格式化】负责将额度余量、周期标签、本地化重置时间、
+//! 【账号额度】【双语展示与剪贴板格式化】负责将额度余量、周期标签、本地化重置时间、
 //! 倒计时与缓存新鲜度整理为紧凑双语文本及可复制摘要。
 
 use std::time::Duration;
@@ -7,7 +7,54 @@ use chrono::{DateTime, Datelike, Local, Utc};
 
 use crate::i18n::{UiLang, is_en, t};
 
-use super::{UsageBucket, UsageSnapshot, UsageSource, UsageWindow};
+use super::{UsageBucket, UsageDetail, UsageProvider, UsageSnapshot, UsageSource, UsageWindow};
+
+impl UsageProvider {
+    /// 【账号额度】【面板标题】按 lang 返回当前后端的标题，明确百分比表示剩余量。
+    pub fn heading(self, lang: UiLang) -> &'static str {
+        match self {
+            Self::Codex => t(lang, "Codex 剩余额度", "Codex Quota Remaining"),
+            Self::Agy => t(lang, "AGY 账号额度", "AGY Account Quota"),
+        }
+    }
+}
+
+/// 【账号额度】【分组标题】根据 lang 翻译已知分组 name，保留后端的自定义名称。
+pub fn group_title(name: &str, lang: UiLang) -> &str {
+    match name {
+        "Credits" => t(lang, "积分", "Credits"),
+        _ => name,
+    }
+}
+
+/// 【账号额度】【格式化明细】按 lang 展示 detail 的余额、计费上限或明确状态。
+pub fn format_detail(detail: &UsageDetail, lang: UiLang) -> String {
+    let unit_label = |unit: &str| match unit {
+        "credits" => t(lang, "积分", "credits").to_owned(),
+        _ => unit.to_owned(),
+    };
+    match detail {
+        UsageDetail::Balance(value, unit) => format!(
+            "{} {value} {}",
+            t(lang, "剩余", "Remaining"),
+            unit_label(unit)
+        ),
+        UsageDetail::Spend(used, limit, unit) => {
+            let amount = match limit {
+                Some(limit) => format!("{used} / {limit}"),
+                None => used.to_string(),
+            };
+            format!(
+                "{} {amount} {}",
+                t(lang, "本月已用", "Spent this month"),
+                unit_label(unit)
+            )
+        }
+        UsageDetail::Available => t(lang, "可用", "Available").into(),
+        UsageDetail::Exhausted => t(lang, "已用完", "Exhausted").into(),
+        UsageDetail::Unavailable => t(lang, "不可用", "Unavailable").into(),
+    }
+}
 
 /// 将 `0.0..=1.0` 的剩余比例格式化为紧凑百分比（极低余量保留 1 位小数，避免误报 0%）。
 ///
@@ -37,6 +84,9 @@ pub fn format_window_label(bucket: &UsageBucket, lang: UiLang) -> String {
     match &bucket.window {
         UsageWindow::Weekly => t(lang, "每周额度", "Weekly").to_string(),
         UsageWindow::FiveHour => t(lang, "5小时额度", "5-Hour").to_string(),
+        UsageWindow::Monthly => t(lang, "每月额度", "Monthly").into(),
+        UsageWindow::Primary => t(lang, "主额度", "Primary").into(),
+        UsageWindow::Secondary => t(lang, "次额度", "Secondary").into(),
         UsageWindow::Other(other) => {
             if other.is_empty() {
                 bucket.name.clone()
@@ -78,10 +128,7 @@ pub fn format_reset_summary(
         return (raw.clone(), false);
     }
     if bucket.remaining_fraction >= 0.995 {
-        return (
-            t(lang, "满额 · 未计周期", "Full · idle").to_string(),
-            true,
-        );
+        return (t(lang, "满额 · 未计周期", "Full · idle").to_string(), true);
     }
     ("—".to_string(), false)
 }
@@ -161,6 +208,7 @@ pub fn format_freshness(elapsed: Duration, lang: UiLang) -> String {
 /// 返回采集来源对应的简短标注。
 pub fn format_source_tag(source: UsageSource) -> &'static str {
     match source {
+        UsageSource::CodexAcp => "Codex ACP · quota/status",
         UsageSource::JsonSubcommand => "agy usage --json",
         UsageSource::PrintJson => "agy -p /usage (json)",
         UsageSource::PrintText => "agy -p /usage",
@@ -182,7 +230,14 @@ pub fn format_clipboard_summary(
     lang: UiLang,
 ) -> String {
     let mut lines = Vec::new();
-    let header = if is_en(lang) {
+    let header = if snapshot.source == UsageSource::CodexAcp {
+        let heading = UsageProvider::Codex.heading(lang);
+        format!(
+            "{heading} ({} {})",
+            t(lang, "更新于", "updated"),
+            snapshot.fetched_wall.format("%H:%M:%S")
+        )
+    } else if is_en(lang) {
         format!(
             "AGY Quota (updated {})",
             snapshot.fetched_wall.format("%H:%M:%S")
@@ -195,12 +250,15 @@ pub fn format_clipboard_summary(
     };
     lines.push(header);
     for group in &snapshot.groups {
-        lines.push(format!("\n{}", group.name));
+        lines.push(format!("\n{}", group_title(&group.name, lang)));
         for bucket in &group.buckets {
             let win = format_window_label(bucket, lang);
             let pct = format_percent(bucket.remaining_fraction);
             let (reset, _) = format_reset_summary(bucket, now_utc, lang);
             lines.push(format!("  {win}: {pct}  ({reset})"));
+        }
+        for detail in &group.details {
+            lines.push(format!("  {}", format_detail(detail, lang)));
         }
     }
     lines.join("\n")

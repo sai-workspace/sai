@@ -1,5 +1,8 @@
-//! 【AGY 额度查询】【异步采集引擎】非阻塞查询账号额度，优先调用 `agy usage --json`
-//! 获取精确浮点余量、模型分组与 UTC 重置时间，旧版 CLI 自动降级至 `agy -p "/usage"` 文本解析。
+//! 【账号额度】【异步采集】Codex 通过现有 ACP 连接查询，AGY 兼容 CLI 的 JSON 与文本输出。
+
+pub mod codex;
+#[cfg(test)]
+mod codex_tests;
 
 pub mod format;
 pub mod parse;
@@ -19,9 +22,19 @@ const USAGE_QUERY_TIMEOUT: Duration = Duration::from_secs(15);
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// 当前额度查询来源，保持非 Codex 会话原有的 AGY 查询路径。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UsageProvider {
+    #[default]
+    Agy,
+    Codex,
+}
+
 /// 额度数据采集来源（便于诊断和底栏展示）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UsageSource {
+    /// 当前 Codex ACP 会话的账号额度
+    CodexAcp,
     /// 优先路径：`agy usage --json`
     JsonSubcommand,
     /// 次级回退：`agy -p "/usage" --output-format json`
@@ -37,6 +50,9 @@ pub enum UsageWindow {
     Weekly,
     /// 5 小时滑动周期额度
     FiveHour,
+    Monthly,
+    Primary,
+    Secondary,
     /// 其他服务端扩展周期
     Other(String),
 }
@@ -60,6 +76,16 @@ pub struct UsageBucket {
     pub description: Option<String>,
 }
 
+/// 额度组的补充信息，余额与用量不使用百分比进度条。
+#[derive(Debug, Clone, PartialEq)]
+pub enum UsageDetail {
+    Balance(f64, String),
+    Spend(f64, Option<f64>, String),
+    Available,
+    Exhausted,
+    Unavailable,
+}
+
 /// 按模型家族聚合的额度分组。
 #[derive(Debug, Clone, PartialEq)]
 pub struct UsageGroup {
@@ -69,6 +95,7 @@ pub struct UsageGroup {
     pub models: Vec<String>,
     /// 该组下的各个周期额度桶
     pub buckets: Vec<UsageBucket>,
+    pub details: Vec<UsageDetail>,
 }
 
 /// 一次完整的账号额度快照。
@@ -88,7 +115,7 @@ pub struct UsageSnapshot {
 
 /// 解析当前环境应调用的 `agy` 可执行程序名或自定义路径。
 ///
-/// 优先尊重共享 `models.json -> acp` 中针对 `agy` 配置的自定义入口命令，未配置时回退 `"agy"`。
+/// 优先尊重共享 `acp.json` 中针对 `agy` 配置的自定义入口命令，未配置时回退 `"agy"`。
 ///
 /// 返回:
 /// - 可执行程序名或完整路径字符串

@@ -191,7 +191,7 @@ impl App {
         ));
         items.push(PickerItem::simple(
             "usage",
-            t(lang, "查看 AGY 账号额度 (/usage)", "Check AGY Account Quota (/usage)"),
+            format!("{} {} (/usage)", t(lang, "查看", "Check"), self.usage_provider().heading(lang)),
             self.status_usage_detail(),
             false,
         ));

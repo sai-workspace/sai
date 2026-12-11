@@ -109,7 +109,7 @@ fn formatting_is_bilingual_and_hides_epoch_zero() {
     assert!(!summary.contains("1970"));
 }
 
-fn render_screen(app: &mut crate::app::App, width: u16, height: u16) -> String {
+pub(super) fn render_screen(app: &mut crate::app::App, width: u16, height: u16) -> String {
     use unicode_width::UnicodeWidthStr;
     let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height))
         .expect("init test terminal");

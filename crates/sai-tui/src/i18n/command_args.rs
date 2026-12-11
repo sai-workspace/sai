@@ -278,7 +278,7 @@ const CODEMODE_ARGS: &[SlashArgSpec] = &[
 ];
 
 const USAGE_ARGS: &[SlashArgSpec] = &[
-    SlashArgSpec::leaf("refresh", "忽略缓存强制重新查询 AGY 额度", "Force refresh AGY quota bypassing cache"),
+    SlashArgSpec::leaf("refresh", "忽略缓存重新查询当前账号额度", "Refresh account quota without using the cache"),
     SlashArgSpec::leaf("copy", "复制当前额度摘要到剪贴板", "Copy quota summary to clipboard"),
 ];
 

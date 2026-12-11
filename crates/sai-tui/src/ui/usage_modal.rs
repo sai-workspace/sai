@@ -21,7 +21,7 @@ use crate::theme;
 use crate::usage::format::{
     format_freshness, format_percent, format_reset_summary, format_source_tag, format_window_label,
 };
-use crate::usage::{UsageBucket, UsageGroup, UsageSnapshot};
+use crate::usage::{UsageBucket, UsageGroup, UsageProvider, UsageSnapshot};
 
 use super::HoverTarget;
 use super::motion;
@@ -167,9 +167,9 @@ fn build_title_line(
     budget: u16,
     lang: UiLang,
 ) -> Line<'static> {
-    let base = t(lang, "AGY 账号额度 (/usage)", "AGY Account Quota (/usage)");
+    let base = format!("{} (/usage)", cache.provider.heading(lang));
     let mut spans = vec![Span::styled(
-        format!(" {} ", linebreak::clip(base, budget.saturating_sub(12).max(12))),
+        format!(" {} ", linebreak::clip(&base, budget.saturating_sub(12).max(12))),
         theme::accent_bold(),
     )];
     if cache.loading {
@@ -203,18 +203,20 @@ fn build_body_lines(
             let mut probe = motion::probe_spans(elapsed_ms);
             probe.push(Span::raw("  "));
             probe.push(Span::styled(
-                t(lang, "正在查询 AGY 账号额度…", "Fetching AGY account quota…"),
+                match cache.provider {
+                    UsageProvider::Agy => t(lang, "正在查询 AGY 账号额度…", "Fetching AGY account quota…"),
+                    UsageProvider::Codex => t(lang, "正在查询 Codex 账号额度…", "Fetching Codex account quota…"),
+                },
                 theme::text(),
             ));
             lines.push(Line::from(probe));
             lines.push(Line::default());
             lines.push(Line::from(vec![Span::styled(
                 linebreak::clip(
-                    t(
-                        lang,
-                        "后台异步执行（优先 agy usage --json），不阻塞终端；可随时按 Esc 返回",
-                        "Running asynchronously (agy usage --json); press Esc anytime to return",
-                    ),
+                    match cache.provider {
+                        UsageProvider::Agy => t(lang, "正在后台运行 agy usage，按 Esc 返回", "Running agy usage in the background. Press Esc to return."),
+                        UsageProvider::Codex => t(lang, "使用当前 Codex ACP 连接，按 Esc 返回", "Using the current Codex ACP connection. Press Esc to return."),
+                    },
                     w,
                 ),
                 theme::dim(),
@@ -239,11 +241,10 @@ fn build_body_lines(
             lines.push(Line::default());
             lines.push(Line::from(Span::styled(
                 linebreak::clip(
-                    t(
-                        lang,
-                        "请确认已登录 agy CLI 或在 /acp config 配置入口命令，按 R 重试",
-                        "Verify agy CLI login or path in /acp config, then press R to retry",
-                    ),
+                    match cache.provider {
+                        UsageProvider::Agy => t(lang, "请确认已登录 agy CLI 或在 /acp config 配置入口命令，按 R 重试", "Verify agy CLI login or path in /acp config, then press R to retry"),
+                        UsageProvider::Codex => t(lang, "按 R 重试，按 Esc 返回", "Press R to retry or Esc to return."),
+                    },
                     w,
                 ),
                 theme::dim(),
@@ -296,7 +297,7 @@ fn append_group_lines(
     lines.push(Line::from(vec![
         Span::styled("◆ ", theme::accent()),
         Span::styled(
-            linebreak::clip(&group.name, width.saturating_sub(2).max(8)),
+            linebreak::clip(crate::usage::format::group_title(&group.name, lang), width.saturating_sub(2).max(8)),
             theme::accent_bold(),
         ),
     ]));
@@ -316,6 +317,13 @@ fn append_group_lines(
     // 3. 每个周期额度桶：自适应宽窄终端排布进度条、百分比与重置倒计时
     for bucket in &group.buckets {
         append_bucket_lines(lines, bucket, now_utc, width, lang);
+    }
+    for detail in &group.details {
+        let text = crate::usage::format::format_detail(detail, lang);
+        lines.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled(linebreak::clip(&text, width.saturating_sub(2)), theme::dim()),
+        ]));
     }
 }
 

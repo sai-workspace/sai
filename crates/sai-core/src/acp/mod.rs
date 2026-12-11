@@ -12,6 +12,7 @@ pub mod env;
 mod incoming;
 mod parse;
 mod process;
+pub mod quota;
 pub mod session_tree;
 pub mod system_prompt;
 pub mod tool_images;
@@ -50,6 +51,7 @@ pub(super) enum PendingKind {
     ListSessions,
     Prompt { prompt_id: u64 },
     SetConfigOption,
+    QuotaStatus(quota::QuotaReply),
     SetLegacyModel { model_id: String },
     SetMode,
 }

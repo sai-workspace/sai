@@ -96,6 +96,7 @@ pub fn parse_usage_json(raw: &str) -> Result<ParsedUsage, String> {
                     name: g.name.trim().to_string(),
                     models,
                     buckets,
+                    details: Vec::new(),
                 });
             }
         }
@@ -147,6 +148,7 @@ pub fn parse_usage_text(raw: &str) -> Result<ParsedUsage, String> {
                 name: group_name,
                 models: Vec::new(),
                 buckets: vec![bucket],
+                details: Vec::new(),
             });
         }
     }

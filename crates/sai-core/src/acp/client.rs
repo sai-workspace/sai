@@ -10,6 +10,7 @@ use tokio::io::AsyncBufReadExt;
 use tokio::sync::mpsc;
 
 use super::PendingKind;
+use super::quota::{self, QuotaClient, QuotaError};
 use super::incoming::handle_incoming;
 use super::process::{
     send_json, spawn_child, terminate_process_group, terminate_process_tree_async,
@@ -18,6 +19,8 @@ use super::types::*;
 
 /// 基于 stdio JSON-RPC 2.0 传输的外部 ACP v1 客户端。
 pub struct AcpClient {
+    /// 当前进程的账号额度查询与通知通道
+    pub quota: QuotaClient,
     cmd_tx: mpsc::UnboundedSender<AcpCommand>,
     /// 原子持有的子进程 PID（`0` 表示无子进程或已清理，避免重复终止或误杀复用 PID）
     child_pid: Arc<AtomicU32>,
@@ -55,6 +58,8 @@ impl AcpClient {
         let child_pid = Arc::new(AtomicU32::new(spawned.child_pid.unwrap_or(0)));
         let loop_pid = Arc::clone(&child_pid);
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<AcpCommand>();
+
+        let (quota, mut quota_link) = quota::channel();
 
         tokio::spawn(async move {
             let mut writer = spawned.stdin;
@@ -94,7 +99,7 @@ impl AcpClient {
                 return;
             }
 
-            // 2. 双路复用：发出客户端命令 & 接收后端响应和通知
+            // 2. 【ACP】【复用连接】会话命令与账号额度查询共享请求序号，独立接收响应
             loop {
                 tokio::select! {
                     maybe_cmd = cmd_rx.recv() => {
@@ -114,6 +119,25 @@ impl AcpClient {
                         )
                         .await;
                     }
+                    Some(reply) = quota_link.requests.recv(), if quota_link.ready() => {
+                        if !quota_link.supported() {
+                            let _ = reply.send(Err(QuotaError::Unsupported));
+                            continue;
+                        }
+                        // 【ACP】【清理超时请求】丢弃接收端已关闭的请求，避免无响应时持续积累
+                        pending.retain(|_, kind| !matches!(kind, PendingKind::QuotaStatus(tx) if tx.is_closed()));
+                        if reply.is_closed() {
+                            continue;
+                        }
+                        let id = next_id;
+                        next_id += 1;
+                        let request = json!({"jsonrpc":"2.0","id":id,"method":"quota/status","params":{}});
+                        if send_json(&mut writer, &request).await.is_ok() {
+                            pending.insert(id, PendingKind::QuotaStatus(reply));
+                        } else {
+                            let _ = reply.send(Err(QuotaError::Disconnected));
+                        }
+                    }
                     line_res = reader.next_line() => {
                         match line_res {
                             Ok(Some(line)) => {
@@ -130,6 +154,7 @@ impl AcpClient {
                                     &mut legacy_model_option,
                                     &mut writer,
                                     &event_tx,
+                                    &quota_link,
                                 )
                                 .await;
                             }
@@ -157,7 +182,7 @@ impl AcpClient {
             }
         });
 
-        Ok(Self { cmd_tx, child_pid })
+        Ok(Self { cmd_tx, child_pid, quota })
     }
 
     /// 投递协议命令给外部 ACP 子进程。
@@ -171,6 +196,7 @@ impl AcpClient {
         Self {
             cmd_tx,
             child_pid: Arc::new(AtomicU32::new(0)),
+            quota: quota::channel().0,
         }
     }
 
