@@ -48,7 +48,7 @@ pub struct Cli {
     pub command: Option<RootCommand>,
 
     /// 启动时接入外部 ACP v1 后端别名或命令（如 agy / codex / claude / gemini / opencode / "agy acp --sandbox"）
-    #[arg(long)]
+    #[arg(long, alias = "ACP")]
     pub acp: Option<String>,
 
     /// 自定义 ACP 后端命令（兼容旧版参数，等价于 --acp）
@@ -130,4 +130,13 @@ pub struct Cli {
     /// 离线预览渲染效果（不启动后端，直接展示复杂表格/代码块/思考折叠样例）
     #[arg(long)]
     pub demo: bool,
+}
+
+/// 【终端入口】【后端参数】验证两种大小写均将同一后端传给 ACP 启动流程。
+#[test]
+fn accepts_both_acp_spellings() {
+    for flag in ["--acp", "--ACP"] {
+        let cli = Cli::try_parse_from(["sai", flag, "codex"]).unwrap();
+        assert_eq!(cli.acp.as_deref(), Some("codex"));
+    }
 }
