@@ -1,5 +1,5 @@
 //! 【TUI ACP 配置】【模态表单状态机】维护 `/acp config` 弹窗的后端列表、草稿编辑框、
-//! 入口/启动命令实时预览、校验与共享 `models.json -> acp` 落盘逻辑。
+//! 入口/启动命令实时预览、校验与共享 `acp.json` 落盘逻辑。
 
 use std::path::PathBuf;
 
@@ -259,7 +259,7 @@ impl AcpConfigModalState {
         }
     }
 
-    /// 将当前表单变更应用到 `self.config` 并持久化写入 `models.json`。
+    /// 将当前表单变更应用到 `self.config` 并持久化写入 `acp.json`。
     ///
     /// 参数:
     /// - `lang`: 当前界面语言

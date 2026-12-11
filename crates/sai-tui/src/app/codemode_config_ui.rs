@@ -1,6 +1,6 @@
 //! 【知识与能力管理】【Code Mode 交互配置状态机与键盘处理】承载 `[CodeMode]` 标签页的
 //! 工具模式切换（`Direct` / `CodeMode` / `CodeModeOnly`）、非核心工具延迟开关、单次 `exec`
-//! yield 等待时长编辑、Markdown 预览渲染、`models.json -> tools` 持久化与内核热重载。
+//! yield 等待时长编辑、Markdown 预览渲染、`agent.json -> tools` 持久化与内核热重载。
 
 use std::path::PathBuf;
 
@@ -148,7 +148,7 @@ pub struct CodeModeConfigPanelState {
 }
 
 impl CodeModeConfigPanelState {
-    /// 从 `models.json` 重新加载 `ToolPolicyConfig`。
+    /// 从 `agent.json` 重新加载 `ToolPolicyConfig`。
     pub fn reload_from(&mut self, models_path: Option<&PathBuf>) {
         self.config = load_tool_policy(models_path.map(PathBuf::as_path));
         self.editor = None;
@@ -213,7 +213,7 @@ impl CodeModeConfigPanelState {
         ))
     }
 
-    /// 校验并提交内联编辑框内容到 `models.json`。
+    /// 校验并提交内联编辑框内容到 `agent.json`。
     pub fn commit_editor(
         &mut self,
         models_path: Option<&PathBuf>,
@@ -292,7 +292,7 @@ impl CodeModeConfigPanelState {
         ))
     }
 
-    /// 构造右侧详情区双语 Markdown 说明与实时 `models.json -> tools` 预览片段。
+    /// 构造右侧详情区双语 Markdown 说明与实时 `agent.json -> tools` 预览片段。
     pub fn build_preview_markdown_styled(
         &self,
         selected: Option<CodeModeSettingField>,
@@ -332,7 +332,7 @@ impl CodeModeConfigPanelState {
                  - `CodeMode`: Exposes `exec` / `wait` persistent QuickJS sandbox alongside direct tools.\n\
                  - `CodeModeOnly`: Top-level keeps only `exec` / `wait` & interactive tools; business tools run inside JS cells.\n\
                  - Slash shortcuts: `/codemode off` · `/codemode on` · `/codemode only` · `/codemode status`\n\n\
-                 #### Effective `models.json -> tools`\n\n```json\n{pretty}\n```\n"
+                 #### Effective `agent.json -> tools`\n\n```json\n{pretty}\n```\n"
             ));
         } else {
             md.push_str(&format!(
@@ -341,7 +341,7 @@ impl CodeModeConfigPanelState {
                  - `CodeMode`（混合并存）：同时暴露 `exec` / `wait` 持久 QuickJS 沙箱与直连业务工具。\n\
                  - `CodeModeOnly`（纯沙箱）：顶层仅保留 `exec` / `wait` 与交互发现工具，业务工具统一在 JS Cell 内并发编排。\n\
                  - 快捷指令：`/codemode off` · `/codemode on` · `/codemode only` · `/codemode status`\n\n\
-                 #### 当前生效 `models.json -> tools`\n\n```json\n{pretty}\n```\n"
+                 #### 当前生效 `agent.json -> tools`\n\n```json\n{pretty}\n```\n"
             ));
         }
         md
@@ -355,7 +355,7 @@ impl CodeModeConfigPanelState {
         let path = models_path
             .cloned()
             .or_else(crate::paths::kernel_models_path)
-            .ok_or_else(|| "无法定位 models.json 配置路径".to_string())?;
+            .ok_or_else(|| "无法定位 agent.json 配置路径".to_string())?;
         let saved = save_tool_policy(&path, &next).map_err(|e| e.to_string())?;
         self.config = saved;
         Ok(())

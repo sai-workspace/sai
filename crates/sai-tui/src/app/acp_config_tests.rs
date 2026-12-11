@@ -1,5 +1,5 @@
 //! 【TUI ACP 配置】【交互与渲染回归测试】验证 `/acp config` 弹窗编辑入口命令/启动命令、
-//! 新增自定义后端、设为默认启动后端、持久化共享 `models.json` 及英文模式零中文泄漏。
+//! 新增自定义后端、设为默认启动后端、持久化共享 `acp.json` 及英文模式零中文泄漏。
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Terminal;
@@ -151,6 +151,7 @@ fn acp_picker_edit_saves_commands_without_switching_backend() {
     app.handle_key(press_ctrl('u'));
     type_str(&mut app, "--stdio");
     app.handle_key(press(KeyCode::Tab));
+    app.handle_key(press_ctrl('u'));
     app.handle_paste("ACP_TEST=enabled\nHTTP_PROXY=http://127.0.0.1:7890".into());
     app.handle_key(press_ctrl('s'));
     app.handle_key(press(KeyCode::Esc));

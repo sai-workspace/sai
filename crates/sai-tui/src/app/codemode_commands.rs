@@ -11,7 +11,7 @@ use super::codemode_config_ui::format_tool_mode_short;
 use super::knowledge_manager::KnowledgeTab;
 
 impl App {
-    /// 读取当前有效 `models.json -> tools` 中的 `ToolMode`（用于侧栏与 `/status` 状态展示）。
+    /// 读取当前有效 `agent.json -> tools` 中的 `ToolMode`（用于侧栏与 `/status` 状态展示）。
     pub fn current_code_mode(&self) -> ToolMode {
         if !self.active_backend_is_builtin() {
             return ToolMode::Direct;
@@ -19,7 +19,7 @@ impl App {
         load_tool_policy(self.effective_models_path().as_deref()).mode
     }
 
-    /// 通知内置内核热重载 `models.json -> tools`（重建路由器并在切回 `Direct` 时关闭活跃 JS Cell）。
+    /// 通知内置内核热重载 `agent.json -> tools`（重建路由器并在切回 `Direct` 时关闭活跃 JS Cell）。
     pub(super) fn notify_kernel_tools_reloaded(&mut self) {
         if self.active_backend_is_builtin()
             && let (Some(client), Some(sid)) =
@@ -80,7 +80,7 @@ impl App {
             return true;
         }
 
-        // 3. `off` / `on` / `only` 等模式快捷切换：校验、落盘 `models.json -> tools` 并热重载内核
+        // 3. `off` / `on` / `only` 等模式快捷切换：校验、落盘 `agent.json -> tools` 并热重载内核
         let Some(target_mode) = ToolMode::parse(&lower) else {
             self.toast(
                 t(
@@ -95,7 +95,7 @@ impl App {
 
         let Some(path) = self.effective_models_path() else {
             self.toast(
-                t(lang, "无法定位 models.json 配置路径", "Unable to locate models.json"),
+                t(lang, "无法定位 agent.json 配置路径", "Unable to locate agent.json"),
                 true,
             );
             return true;

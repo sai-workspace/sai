@@ -638,7 +638,7 @@ fn handle_memory_distill_subcommand(runtime: &LoopRuntime, rest: &str) -> String
     });
     if let Some(path) = save_path {
         match save_memory_distill_config(&path, &normalized) {
-            Ok(_) => format!("{summary}，已持久化至 `{}` 并即时生效。", path.display()),
+            Ok(_) => format!("{summary}，已持久化至 `{}` 并即时生效。", crate::kernel::config_store::agent_config_path(&path).display()),
             Err(err) => format!("{summary}（仅当前会话生效，写盘失败：{err}）。"),
         }
     } else {
@@ -693,7 +693,7 @@ async fn apply_and_persist_skill_policy(
         match save_skill_policy(&path, &next_policy) {
             Ok(()) => {
                 let _ = runtime.config.reload_from_disk(false);
-                format!("，已持久化至 `{}` 并热生效。", path.display())
+                format!("，已持久化至 `{}` 并热生效。", crate::kernel::config_store::agent_config_path(&path).display())
             }
             Err(err) => format!("（仅当前会话生效，写盘失败：{err}）。"),
         }

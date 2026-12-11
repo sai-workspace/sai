@@ -8,7 +8,7 @@ use std::sync::{Arc, RwLock};
 use crate::prefs::UserPrefs;
 use crate::kernel::BuiltinLaunchConfig;
 use crate::kernel::config::ModelRegistry;
-use crate::kernel::config_store::parse_models_file_strict;
+use crate::kernel::config_store::load_config_checked;
 use crate::kernel::jev::JevConfig;
 use crate::kernel::session::memory_distill_config::MemoryDistillConfig;
 use crate::kernel::session::title_config::SessionTitleConfig;
@@ -50,7 +50,7 @@ pub struct ReloadConfigReport {
 }
 
 impl RuntimeConfigState {
-    /// 【内置内核】【从启动参数与磁盘构建初始配置状态】合并 CLI 覆盖与 `models.json` 默认配置。
+    /// 【内置内核】【从启动参数与磁盘构建初始配置状态】合并 CLI 覆盖与共享配置。
     ///
     /// 参数:
     /// - `launch`: 内核启动覆盖配置
@@ -243,7 +243,7 @@ impl SharedRuntimeConfig {
         guard.session_title = cfg.normalized();
     }
 
-    /// 【内置内核】【校验并热重载磁盘配置】先严格校验 `models.json`、`prefs.json` 与
+    /// 【内置内核】【校验并热重载磁盘配置】先严格校验共享配置、`prefs.json` 与
     /// `worker-roles.json` 语法，全部通过后按需原子替换运行期状态。
     ///
     /// 参数:
@@ -255,18 +255,19 @@ impl SharedRuntimeConfig {
         &self,
         validate_only: bool,
     ) -> Result<(ReloadConfigReport, RuntimeConfigState), String> {
-        // 1. 严格校验 models.json（若磁盘文件存在）
+        // 1. 【共享配置】【热重载】即使没有模型文件，也要校验独立的行为和后端配置
         let models_path = self.launch.models_path.clone().or_else(|| {
             (!self.launch.ephemeral)
                 .then(crate::paths::kernel_models_path)
                 .flatten()
         });
         let models_file_exists = models_path.as_ref().is_some_and(|p| p.is_file());
-        if let Some(path) = &models_path
-            && models_file_exists
-        {
-            let _ = parse_models_file_strict(path)?;
-        }
+        let checked = models_path
+            .as_deref()
+            .map(load_config_checked)
+            .transpose()
+            .map_err(|e| format!("{e:#}"))?
+            .flatten();
 
         // 2. 非临时模式下同步严格校验 prefs.json 与 worker-roles.json
         let (prefs_path, prefs_file_exists, prefs_instruction) = if !self.launch.ephemeral {
@@ -309,7 +310,12 @@ impl SharedRuntimeConfig {
 
         // 3. 构造新的 ModelRegistry 与派生策略快照
         let prev_default = self.with_registry(|reg| reg.default_model());
-        let mut new_registry = ModelRegistry::load(&self.launch);
+        let mut new_registry = if models_path.is_some() {
+            ModelRegistry::from_config(&self.launch, checked)
+        } else {
+            // 【共享配置】【临时会话】未显式指定路径时沿用启动时的默认配置读取方式
+            ModelRegistry::load(&self.launch)
+        };
         // 临时模式且未指定磁盘路径时保留运行期切换过的默认模型，避免热重载回退为初始默认值
         if self.launch.ephemeral
             && self.launch.models_path.is_none()
@@ -403,7 +409,7 @@ impl SharedRuntimeConfig {
     }
 }
 
-/// 按优先级解析最终生效的单个指令文件路径（CLI `--instruction-file` > `models.json` > `prefs.json`）。
+/// 按优先级解析最终生效的单个指令文件路径（CLI `--instruction-file` > `agent.json` > `prefs.json`）。
 fn resolve_effective_instruction_file(
     launch: &BuiltinLaunchConfig,
     registry: &ModelRegistry,

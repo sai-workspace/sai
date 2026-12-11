@@ -558,7 +558,7 @@ async fn handle_jev_slash(
         format!("已连接（{} · model={}）", info.endpoint, info.model)
     } else {
         format!(
-            "未配置密钥（{} · model={} · 可设置 TYPESAFE_API_KEY 或 models.json jev.apiKey）",
+            "未配置密钥（{} · model={} · 可设置 TYPESAFE_API_KEY 或 agent.json jev.apiKey）",
             info.endpoint, info.model
         )
     };
@@ -635,7 +635,7 @@ fn persist_kernel_jev_config(
     match crate::kernel::config_store::save_jev_config(&path, cfg) {
         Ok(()) => {
             let _ = runtime.config.reload_from_disk(false);
-            format!("，已持久化至 `{}`", path.display())
+            format!("，已持久化至 `{}`", crate::kernel::config_store::agent_config_path(&path).display())
         }
         Err(err) => format!("（仅当前会话生效，写盘失败：{err}）"),
     }
@@ -717,7 +717,7 @@ fn persist_kernel_tool_policy(
     match crate::kernel::config_store::save_tool_policy(&path, policy) {
         Ok(_) => {
             let _ = runtime.config.reload_from_disk(false);
-            format!("，已持久化至 `{}`", path.display())
+            format!("，已持久化至 `{}`", crate::kernel::config_store::agent_config_path(&path).display())
         }
         Err(err) => format!("（仅当前会话生效，写盘失败：{err}）"),
     }

@@ -190,8 +190,8 @@ impl App {
             ),
             t(
                 lang,
-                "编辑各后端入口/启动命令、新增自定义 ACP 或设置默认启动后端（共享保存至 models.json）",
-                "Edit entry/launch commands, add custom ACP backends, or set default startup backend (shared models.json)",
+                "编辑各后端入口/启动命令、新增自定义 ACP 或设置默认启动后端（共享保存至 acp.json）",
+                "Edit entry/launch commands, add custom ACP backends, or set default startup backend (shared acp.json)",
             ),
             false,
         );

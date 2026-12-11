@@ -11,6 +11,7 @@ mod app;
 mod attach;
 mod attach_bot;
 mod cli_args;
+mod config_cli;
 mod clipboard;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod clipboard_unix;
@@ -71,6 +72,7 @@ async fn main() -> Result<()> {
     // 1. 若指定了子命令（serve / wechat / worker）或 --attach，执行对应模式后直接退出，不进入 TUI 备用屏
     if let Some(cmd) = cli.command {
         return match cmd {
+            RootCommand::Config(command) => config_cli::run(command),
             RootCommand::Serve(serve_args) => {
                 let launch = BuiltinLaunchConfig {
                     provider: cli.provider.clone(),

@@ -10,7 +10,18 @@ use crate::wechat::cli::WechatCliArgs;
 use crate::worker::cli::WorkerCliArgs;
 
 #[derive(Subcommand, Debug)]
+pub enum ConfigCommand {
+    /// 检查模型、Agent 和 ACP 配置，不修改文件
+    Check,
+    /// 备份并拆分旧版 models.json，保留已存在的独立设置
+    Migrate,
+}
+
+#[derive(Subcommand, Debug)]
 pub enum RootCommand {
+    /// 校验或迁移共享配置
+    #[command(subcommand)]
+    Config(ConfigCommand),
     /// 启动常驻远程移动与 Personal Agent 控制面守护进程（别名 `sai daemon`）
     #[command(visible_alias = "daemon")]
     Serve(sai_server::cli::ServeCliArgs),

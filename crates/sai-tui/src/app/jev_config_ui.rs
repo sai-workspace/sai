@@ -29,7 +29,7 @@ pub struct JevConfigPanelState {
 }
 
 impl JevConfigPanelState {
-    /// 从 `models.json` 重新加载 `JevConfig`。
+    /// 从 `agent.json` 重新加载 `JevConfig`。
     pub fn reload_from(&mut self, models_path: Option<&PathBuf>) {
         self.config = models_path
             .and_then(|p| read_models_file(p))
@@ -62,7 +62,7 @@ impl JevConfigPanelState {
         self.editor = Some(JevFieldEditorState { field, input });
     }
 
-    /// 校验并持久化当前内联编辑框内容到 `models.json`。
+    /// 校验并持久化当前内联编辑框内容到 `agent.json`。
     pub fn commit_editor(&mut self, models_path: Option<&PathBuf>) -> Result<String, String> {
         let Some(ed) = self.editor.as_ref() else {
             return Err("当前未处于字段编辑态".into());
@@ -114,7 +114,7 @@ impl JevConfigPanelState {
         ))
     }
 
-    /// 按当前界面语言构造右侧详情区 Markdown 预览文档（含当前字段说明、生效策略与脱敏 `models.json -> jev` 片段）。
+    /// 按当前界面语言构造右侧详情区 Markdown 预览文档（含当前字段说明、生效策略与脱敏 `agent.json -> jev` 片段）。
     pub fn build_preview_markdown_styled(
         &self,
         selected: Option<JevSettingField>,

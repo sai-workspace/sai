@@ -120,9 +120,9 @@ pub fn draw(
         t(lang, "开头提示词：内核默认", "Opening: Built-in Default")
     };
     let summary = if is_en(lang) {
-        format!(" {base_tag}  ·  Shared: models.json (TUI & Winc, KV-safe hot reload)")
+        format!(" {base_tag}  ·  Shared: agent.json (TUI & Winc, KV-safe hot reload)")
     } else {
-        format!(" {base_tag}  ·  共享：models.json（TUI 与 Winc 同步，新会话直用/旧会话增量生效）")
+        format!(" {base_tag}  ·  共享：agent.json（TUI 与 Winc 同步，新会话直用/旧会话增量生效）")
     };
     frame.render_widget(
         Paragraph::new(Line::styled(

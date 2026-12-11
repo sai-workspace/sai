@@ -16,7 +16,7 @@ use super::App;
 use super::mouse::rect_contains;
 
 impl App {
-    /// 打开 `/acp config` 共享 ACP 入口与启动命令配置弹窗（使用默认 `models.json`）。
+    /// 打开 `/acp config` 共享 ACP 入口与启动命令配置弹窗（使用默认 `acp.json`）。
     pub fn open_acp_config_modal(&mut self) {
         let models_path = crate::paths::kernel_models_path();
         self.open_acp_config_modal_with_path(models_path);
@@ -72,7 +72,7 @@ impl App {
         let tail = parts.next().unwrap_or("").trim();
         let Some(path) = crate::paths::kernel_models_path() else {
             self.toast(
-                t(lang, "无法定位 models.json 配置路径", "Cannot locate models.json path"),
+                t(lang, "无法定位 acp.json 配置路径", "Cannot locate acp.json path"),
                 true,
             );
             return;
@@ -116,7 +116,7 @@ impl App {
                 }
                 match save_acp_config(&path, &cfg) {
                     Ok(()) => self.toast(
-                        t(lang, "已重置 ACP 配置并写入 models.json", "Reset ACP config in models.json"),
+                        t(lang, "已重置 ACP 配置并写入 acp.json", "Reset ACP config in acp.json"),
                         false,
                     ),
                     Err(err) => self.toast(err.to_string(), true),

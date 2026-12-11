@@ -1,4 +1,4 @@
-//! 【会话标题】【持久化配置】封装 `models.json -> title` 中的自动命名开关与独立标题模型配置，
+//! 【会话标题】【持久化配置】封装 `agent.json -> title` 中的自动命名开关与独立标题模型配置，
 //! 提供规范化校验与不破坏其他配置段的增量读写能力。
 
 use std::path::Path;
@@ -6,7 +6,7 @@ use std::path::Path;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-use crate::kernel::config_store::{load_models_file_for_update, read_models_file, write_models_file};
+use crate::kernel::config_store::{ConfigUpdate, read_models_file};
 
 /// 返回自动命名默认开关值（生产默认开启）。
 const fn default_auto_title_enabled() -> bool {
@@ -101,7 +101,7 @@ pub fn parse_auto_title_toggle(raw: &str) -> Option<bool> {
     }
 }
 
-/// 【会话标题】【加载共享标题配置】从指定或默认 `models.json` 读取 `title` 配置段。
+/// 【会话标题】【加载共享标题配置】从指定或默认 `agent.json` 读取 `title` 配置段。
 ///
 /// 参数:
 /// - `path`: 可选显式 `models.json` 路径；为空时自动定位 `sai-agent/models.json`
@@ -121,7 +121,7 @@ pub fn load_session_title_config(path: Option<&Path>) -> SessionTitleConfig {
         .normalized()
 }
 
-/// 【会话标题】【持久化共享标题配置】将 `SessionTitleConfig` 增量写回 `models.json`，
+/// 【会话标题】【持久化共享标题配置】将 `SessionTitleConfig` 增量写回 `agent.json`，
 /// 完整保留既有供应商、模型、上下文上限、提示词、技能、Jev、ACP 与工具配置；全默认时自动清理 `title` 键。
 ///
 /// 参数:
@@ -135,8 +135,8 @@ pub fn save_session_title_config(
     cfg: &SessionTitleConfig,
 ) -> Result<SessionTitleConfig> {
     let normalized = cfg.normalized();
-    let mut doc = load_models_file_for_update(path);
-    doc.title = (!normalized.is_default()).then(|| normalized.clone());
-    write_models_file(path, &doc)?;
+    let mut update = ConfigUpdate::open(path)?;
+    update.config.title = (!normalized.is_default()).then(|| normalized.clone());
+    update.save()?;
     Ok(normalized)
 }

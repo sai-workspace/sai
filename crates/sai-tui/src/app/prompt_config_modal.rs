@@ -16,7 +16,7 @@ use super::App;
 use super::mouse::rect_contains;
 
 impl App {
-    /// 打开 `/prompt-config` 内置提示词配置弹窗（读取默认 `models.json`）。
+    /// 打开 `/prompt-config` 内置提示词配置弹窗（读取默认 `agent.json`）。
     pub fn open_prompt_config_modal(&mut self) {
         let models_path = crate::paths::kernel_models_path();
         self.open_prompt_config_modal_with_path(models_path);
@@ -53,7 +53,7 @@ impl App {
         let tail = parts.next().unwrap_or("").trim();
         let Some(path) = crate::paths::kernel_models_path() else {
             self.toast(
-                t(lang, "无法定位 models.json 配置路径", "Cannot locate models.json path"),
+                t(lang, "无法定位 agent.json 配置路径", "Cannot locate agent.json path"),
                 true,
             );
             return;
@@ -452,7 +452,7 @@ impl App {
         }
     }
 
-    /// 校验并持久化当前 `/prompt-config` 弹窗表单至 `models.json`，随后原地热重载内置内核。
+    /// 校验并持久化当前 `/prompt-config` 弹窗表单至 `agent.json`，随后原地热重载内置内核。
     pub(super) fn prompt_config_save(&mut self) {
         let lang = self.tool_labels;
         let res = match &mut self.prompt_config_modal {

@@ -14,7 +14,7 @@ use super::env::{normalize_acp_env_map, validate_acp_env_map};
 /// 内置可配置的外部 ACP 后端预设 ID 列表（按展示顺序排列）。
 pub const BUILTIN_ACP_PRESET_IDS: [&str; 5] = ["agy", "codex", "claude", "gemini", "opencode"];
 
-/// 持久化于 `models.json -> acp` 的统一 ACP 配置结构。
+/// 持久化于 `acp.json` 的统一 ACP 配置结构。
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpConfig {

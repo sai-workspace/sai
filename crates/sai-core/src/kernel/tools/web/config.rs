@@ -1,4 +1,4 @@
-//! 【内置内核】【网络搜索与抓取配置】定义 `models.json -> web` 的多供应商配置结构：
+//! 【内置内核】【网络搜索与抓取配置】定义 `agent.json -> web` 的多供应商配置结构：
 //! 支持默认搜索/抓取供应商选择、有序回退链、自定义供应商扩展槽（含任意扩展参数 `extra`）以及环境变量 `$VAR` 密钥解析。
 
 use std::collections::{BTreeMap, HashMap};
@@ -116,7 +116,7 @@ impl WebProviderEntry {
     }
 }
 
-/// 持久化于 `models.json -> web` 的网络搜索与抓取总配置。
+/// 持久化于 `agent.json -> web` 的网络搜索与抓取总配置。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct WebConfig {

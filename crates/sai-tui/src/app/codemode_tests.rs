@@ -50,7 +50,7 @@ fn codemode_panel_roundtrip_persists_and_renders_bilingual() {
     ));
     let _ = std::fs::create_dir_all(&root);
     let models_path = root.join("models.json");
-    std::fs::write(&models_path, r#"{"providers":[]}"#).unwrap();
+    std::fs::write(&models_path, r#"{"providers":{}}"#).unwrap();
 
     let mut app = App::new(None, root.display().to_string(), None, true, false);
     app.primary_host.is_builtin = true;
@@ -68,7 +68,7 @@ fn codemode_panel_roundtrip_persists_and_renders_bilingual() {
     assert!(zh_frame.contains("CodeMode"), "expected CodeMode tab in frame");
     assert!(zh_frame.contains("tools.mode"), "expected tools.mode preview");
 
-    // 2. Space 循环切换 Direct -> CodeMode -> CodeModeOnly 并实时持久化到 models.json
+    // 2. Space 循环切换 Direct -> CodeMode -> CodeModeOnly 并实时持久化到 agent.json
     app.handle_key(key(KeyCode::Char(' ')));
     assert_eq!(load_tool_policy(Some(&models_path)).mode, ToolMode::CodeMode);
     assert_eq!(sidebar_badge_for_mode(app.current_code_mode()), Some("CM"));
@@ -125,7 +125,7 @@ fn codemode_panel_roundtrip_persists_and_renders_bilingual() {
     );
     let _ = render_text(&mut app, 70, 22);
 
-    // 6. 重置全部字段后 models.json -> tools 自动清理为 None
+    // 6. 重置全部字段后 agent.json -> tools 自动清理为 None
     app.handle_key(key(KeyCode::Char('0')));
     app.handle_key(key(KeyCode::Up));
     app.handle_key(key(KeyCode::Char('0')));

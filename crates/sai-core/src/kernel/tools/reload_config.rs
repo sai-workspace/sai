@@ -1,5 +1,5 @@
 //! 【内置内核】【配置校验与热重载工具】提供延迟工具 `reload_config`，让模型在修改
-//! `models.json`、`prefs.json`、`worker-roles.json`、自定义主题或指令文件后，
+//! `models.json`、`agent.json`、`acp.json`、`prefs.json`、`worker-roles.json`、自定义主题或指令文件后，
 //! 无需重启 `sai` 即可校验 JSON 合法性并热重载内核与 TUI 宿主状态。
 
 use serde_json::{Value, json};
@@ -18,7 +18,7 @@ impl KernelTool for ReloadConfigTool {
     }
 
     fn description(&self) -> &'static str {
-        "Validate and hot-reload sai configuration files (`models.json`, `prefs.json`, `worker-roles.json`, custom themes, instruction file, Jev config, and tool policy) without restarting sai. Call this after editing any sai config file so changes take effect immediately."
+        "Validate sai configuration and reload models.json (providers and models), agent.json (instructions, Jev, tools, skills, title, memory, web), preferences and worker roles. ACP settings in acp.json are validated and apply when the backend next starts."
     }
 
     fn parameters(&self) -> Value {
@@ -63,6 +63,8 @@ impl KernelTool for ReloadConfigTool {
                 "config",
                 "configuration",
                 "models.json",
+                "agent.json",
+                "acp.json",
                 "prefs.json",
                 "worker-roles",
                 "theme",

@@ -112,9 +112,9 @@ pub fn draw(
     // 1. 顶部共享状态摘要栏（默认启动后端 + 共享文件提示）
     let def_id = modal.config.effective_default_backend();
     let header_text = if is_en(lang) {
-        format!(" Default Backend: {def_id}   ·   Shared: models.json -> acp (TUI & Winc)")
+        format!(" Default Backend: {def_id}   ·   Shared: acp.json (TUI & Winc)")
     } else {
-        format!(" 默认启动后端：{def_id}   ·   共享配置：models.json -> acp（TUI 与 Winc 互通）")
+        format!(" 默认启动后端：{def_id}   ·   共享配置：acp.json（TUI 与 Winc 互通）")
     };
     frame.render_widget(
         Paragraph::new(Line::styled(

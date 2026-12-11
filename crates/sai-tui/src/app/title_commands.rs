@@ -1,6 +1,6 @@
 //! 【会话标题】【TUI 配置与重命名命令】提供 `/title`（别名 `/title-config`、`/auto-title`）
 //! 与 `/rename` 交互控制：支持交互式开关自动命名、可搜索标题模型选择器、快捷子命令、
-//! `models.json -> title` 持久化以及内置内核零中断热重载。
+//! `agent.json -> title` 持久化以及内置内核零中断热重载。
 
 use crate::acp::AcpCommand;
 use crate::i18n::{is_en, localize_builtin_choice_desc, t};
@@ -18,7 +18,7 @@ use super::App;
 pub(super) const TITLE_MODEL_FOLLOW_CURRENT_ID: &str = "__follow_current__";
 
 impl App {
-    /// 读取当前有效 `models.json -> title` 中的会话标题配置。
+    /// 读取当前有效 `agent.json -> title` 中的会话标题配置。
     ///
     /// 返回:
     /// - 规范化后的 [`SessionTitleConfig`]
@@ -50,7 +50,7 @@ impl App {
         }
     }
 
-    /// 通知内置内核热重载 `models.json -> title`（不扰动主会话 KV Cache）。
+    /// 通知内置内核热重载 `agent.json -> title`（不扰动主会话 KV Cache）。
     pub(super) fn notify_kernel_title_reloaded(&mut self) {
         if self.active_backend_is_builtin()
             && let (Some(client), Some(sid)) =
@@ -418,13 +418,13 @@ impl App {
         self.persist_session_title_config(cfg);
     }
 
-    /// 将 `SessionTitleConfig` 持久化写入共享 `models.json`、热重载内置内核并弹出双语提示。
+    /// 将 `SessionTitleConfig` 持久化写入共享 `agent.json`、热重载内置内核并弹出双语提示。
     fn persist_session_title_config(&mut self, cfg: SessionTitleConfig) {
         let lang = self.tool_labels;
         let en = is_en(lang);
         let Some(path) = self.effective_models_path() else {
             self.toast(
-                t(lang, "无法定位 models.json 配置路径", "Unable to locate models.json"),
+                t(lang, "无法定位 agent.json 配置路径", "Unable to locate agent.json"),
                 true,
             );
             return;

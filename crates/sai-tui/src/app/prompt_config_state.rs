@@ -1,5 +1,5 @@
 //! 【TUI 内置提示词配置】【弹窗状态模型】管理外部指令文件路径（`instructionFile`）与
-//! 可编辑开头内置提示词（`basePrompt`）的加载、实时磁盘校验、默认还原与 `models.json` 持久化。
+//! 可编辑开头内置提示词（`basePrompt`）的加载、实时磁盘校验、默认还原与 `agent.json` 持久化。
 
 use std::path::{Path, PathBuf};
 
@@ -62,7 +62,7 @@ pub struct PromptConfigModalState {
 }
 
 impl PromptConfigModalState {
-    /// 从 `models.json`（及可选遗留 `prefs.json` 指令路径回退）初始化弹窗表单。
+    /// 从 `agent.json`（及可选遗留 `prefs.json` 指令路径回退）初始化弹窗表单。
     ///
     /// 参数:
     /// - `models_path`: 目标 `models.json` 路径
@@ -150,7 +150,7 @@ impl PromptConfigModalState {
         .normalized()
     }
 
-    /// 将当前表单持久化写入 `models.json`。
+    /// 将当前表单持久化写入 `agent.json`。
     ///
     /// 返回:
     /// - 成功返回规范化后的 [`PromptConfig`]，失败返回错误文案
@@ -160,7 +160,7 @@ impl PromptConfigModalState {
             .clone()
             .or_else(crate::paths::kernel_models_path)
         else {
-            return Err("无法定位 models.json 配置路径".to_string());
+            return Err("无法定位 agent.json 配置路径".to_string());
         };
         let cfg = self.build_config();
         let saved = save_prompt_config(&path, &cfg).map_err(|e| e.to_string())?;

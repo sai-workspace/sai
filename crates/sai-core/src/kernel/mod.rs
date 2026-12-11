@@ -122,9 +122,9 @@ pub struct BuiltinLaunchConfig {
     pub default_mode: Option<agent::hooks::ExecutionMode>,
     /// 可选显式指定的单个指令文件路径（来自 `--instruction-file`，优先级高于配置文件）
     pub instruction_file: Option<PathBuf>,
-    /// 可选来自 `prefs.json` 的指令文件路径回退（仅当 CLI 与 `models.json` 均未配置时生效）
+    /// 可选来自 `prefs.json` 的指令文件路径回退（仅当 CLI 与 `agent.json` 均未配置时生效）
     pub fallback_instruction_file: Option<PathBuf>,
-    /// 可选自定义 `models.json` 路径（缺省读取用户配置目录）
+    /// 可选模型文件路径，行为和 ACP 设置按该路径定位，缺省读取用户配置目录
     pub models_path: Option<PathBuf>,
     /// 可选自定义会话落盘根目录（缺省读取用户配置会话目录）
     pub sessions_dir: Option<PathBuf>,

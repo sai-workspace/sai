@@ -1,4 +1,4 @@
-//! 【知识与能力管理】【Jev 配置字段元数据与校验规则】定义 `models.json -> jev` 全部 15 个可配置字段的
+//! 【知识与能力管理】【Jev 配置字段元数据与校验规则】定义 `agent.json -> jev` 全部 15 个可配置字段的
 //! 分组、中文名称、JSON 键路径、控件类型、脱敏展示、步进微调、解析校验与默认值重置规则。
 
 use crate::kernel::jev::JevConfig;
@@ -135,7 +135,7 @@ impl JevSettingField {
         }
     }
 
-    /// 返回对应的 `models.json` 键路径。
+    /// 返回对应的 `agent.json` 键路径。
     pub const fn json_path(self) -> &'static str {
         match self {
             Self::Endpoint => "jev.endpoint",

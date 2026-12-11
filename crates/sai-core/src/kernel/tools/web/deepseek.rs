@@ -84,7 +84,7 @@ impl DeepSeekWebProvider {
                 &self.id,
                 WebErrorKind::NotConfigured,
                 None,
-                "未配置 DeepSeek API Key。请设置环境变量 `DEEPSEEK_API_KEY`（或 `DEEPSEEK_SEARCH_API_KEY`），或在 `models.json` 中配置 `providers.deepseek.apiKey` / `web.providers.deepseek.apiKey`。",
+                "未配置 DeepSeek API Key。请设置环境变量 `DEEPSEEK_API_KEY`（或 `DEEPSEEK_SEARCH_API_KEY`），或在 `models.json` 中配置 `providers.deepseek.apiKey`，或在 `agent.json` 中配置 `web.providers.deepseek.apiKey`。",
             ));
         };
         let mut headers = HeaderMap::new();

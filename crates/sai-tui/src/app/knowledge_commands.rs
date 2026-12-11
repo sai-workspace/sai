@@ -84,7 +84,7 @@ impl App {
         self.knowledge_manager = Some(mgr);
     }
 
-    /// 通知内置内核热重载 `models.json` 中的最新技能策略并刷新前端补全缓存。
+    /// 通知内置内核热重载 `agent.json` 中的最新技能策略并刷新前端补全缓存。
     pub(super) fn notify_kernel_skills_reloaded(&mut self) {
         self.completion_cache.invalidate();
         if self.active_backend_is_builtin()
@@ -99,7 +99,7 @@ impl App {
         }
     }
 
-    /// 通知内置内核热重载 `models.json` 中的最新 Jev 配置并重建工具路由器。
+    /// 通知内置内核热重载 `agent.json` 中的最新 Jev 配置并重建工具路由器。
     pub(super) fn notify_kernel_jev_reloaded(&mut self) {
         if self.active_backend_is_builtin()
             && let (Some(client), Some(sid)) =
@@ -113,7 +113,7 @@ impl App {
         }
     }
 
-    /// 通知内置内核热重载 `models.json -> memory` 中的压缩后记忆提炼开关与模型配置。
+    /// 通知内置内核热重载 `agent.json -> memory` 中的压缩后记忆提炼开关与模型配置。
     pub(super) fn notify_kernel_memory_reloaded(&mut self) {
         if self.active_backend_is_builtin()
             && let (Some(client), Some(sid)) =
@@ -128,7 +128,7 @@ impl App {
     }
 
     /// 【知识管理】【TUI `/jev` 双模式入口】无参或 `ui` 打开全屏离屏 Jev 配置界面；
-    /// 带参时空闲内置内核直通内核执行，其余场景本地修改 `models.json` 并热同步。
+    /// 带参时空闲内置内核直通内核执行，其余场景本地修改 `agent.json` 并热同步。
     ///
     /// 参数:
     /// - `arg`: `/jev` 之后的用户输入参数
@@ -207,14 +207,14 @@ impl App {
             }
         };
         let Some(p) = models_path else {
-            self.toast("无法解析 models.json 路径", true);
+            self.toast("无法解析 agent.json 路径", true);
             return;
         };
         match save_jev_config(&p, &cfg) {
             Ok(()) => {
                 self.notify_kernel_jev_reloaded();
                 self.transcript
-                    .push_notice(format!("{label}（已写入 `{}`）", p.display()), false);
+                    .push_notice(format!("{label}（已写入 `{}`）", crate::kernel::config_store::agent_config_path(&p).display()), false);
                 self.toast(label, false);
             }
             Err(err) => self.toast(format!("保存 Jev 配置失败: {err}"), true),
@@ -429,14 +429,14 @@ impl App {
         ok_msg: String,
     ) {
         let Some(p) = path else {
-            self.toast("无法解析 models.json 路径", true);
+            self.toast("无法解析 agent.json 路径", true);
             return;
         };
         match save_skill_policy(p, policy) {
             Ok(()) => {
                 self.notify_kernel_skills_reloaded();
                 self.transcript
-                    .push_notice(format!("{ok_msg}（已写入 `{}`）", p.display()), false);
+                    .push_notice(format!("{ok_msg}（已写入 `{}`）", crate::kernel::config_store::agent_config_path(p).display()), false);
                 self.toast(ok_msg, false);
             }
             Err(err) => self.toast(format!("保存技能策略失败: {err}"), true),
@@ -540,7 +540,7 @@ impl App {
                     Err(err) => self.toast(format!("保存记忆提炼配置失败: {err}"), true),
                 }
             } else {
-                self.toast("无法解析 models.json 路径", true);
+                self.toast("无法解析 agent.json 路径", true);
             }
             return;
         }

@@ -9,7 +9,7 @@ use super::BuiltinLaunchConfig;
 use super::agent::prompt::normalize_base_prompt_override;
 use super::ai::{CacheRetention, ModelSpec, ThinkingLevel, WireApi};
 use super::config_catalog::{builtin_catalog, default_base_url_for};
-use super::config_store::{ProviderFileEntry, read_models_file};
+use super::config_store::{ModelsFile, ProviderFileEntry, read_models_file};
 use super::context_budget::{CONTEXT_PRESETS, effective_context_tokens, format_context_tokens};
 use super::jev::JevConfig;
 use super::session::memory_distill_config::MemoryDistillConfig;
@@ -43,6 +43,17 @@ impl ModelRegistry {
     /// 返回:
     /// - 初始化完成的 `ModelRegistry`
     pub fn load(launch: &BuiltinLaunchConfig) -> Self {
+        let config = launch
+            .models_path
+            .clone()
+            .or_else(crate::paths::kernel_models_path)
+            .as_deref()
+            .and_then(read_models_file);
+        Self::from_config(launch, config)
+    }
+
+    /// 【内置内核】【创建注册表】将启动项 launch 与已读取的 config 合并，返回模型和行为设置。
+    pub(crate) fn from_config(launch: &BuiltinLaunchConfig, config: Option<ModelsFile>) -> Self {
         let mut models = builtin_catalog();
         let mut file_default_provider: Option<String> = None;
         let mut file_default_model: Option<String> = None;
@@ -55,24 +66,8 @@ impl ModelRegistry {
         let mut file_memory_distill = MemoryDistillConfig::default();
         let mut file_web_config = WebConfig::default();
 
-        // 1. 叠加读取用户 `models.json`，支持新增供应商、覆写默认地址/凭据与可选单文件指令路径
-        let config_path = launch
-            .models_path
-            .clone()
-            .or_else(|| {
-                let primary = crate::paths::kernel_models_path();
-                if primary.as_ref().is_some_and(|p| p.is_file()) {
-                    primary
-                } else {
-                    crate::paths::legacy_kernel_models_paths()
-                        .into_iter()
-                        .find(|p| p.is_file())
-                        .or(primary)
-                }
-            });
-        if let Some(path) = config_path
-            && let Some(parsed) = read_models_file(&path)
-        {
+        // 1. 【内置内核】【应用配置】使用同一份快照加载供应商与行为设置
+        if let Some(parsed) = config {
             file_default_provider = parsed.default_provider;
             file_default_model = parsed.default_model;
             file_instruction_file = parsed
