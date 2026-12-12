@@ -142,6 +142,14 @@ mod tests {
         .unwrap();
         let base = format!("http://127.0.0.1:{}", server.gateway_port());
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        // 【远程网关】【本机配对】直接访问签发的链接，不改写主机名或端口
+        let issued = server.issue_pairing();
+        assert!(server.status().lan_urls.is_empty());
+        assert!(issued.lan_pair_url.is_none());
+        assert!(issued.pair_url.starts_with(&format!("{base}/m/#pair=")));
+        let page = client.get(&issued.pair_url).send().await.unwrap();
+        assert_eq!(page.status(), 200);
+        assert!(page.text().await.unwrap().contains("/m/_expo/"));
         for (path, prefix) in [
             ("/", "/web/assets/"),
             ("/web/bots/a.b", "/web/assets/"),

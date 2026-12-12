@@ -13,6 +13,7 @@ pub mod routes_sessions;
 mod routes_web;
 pub mod routes_ws;
 
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -44,6 +45,7 @@ pub struct ServerAppState {
     pub personal: Arc<PersonalDaemonService>,
     pub bot_supervisor: Arc<BotSupervisor>,
     pub h5_dir: Option<PathBuf>,
+    pub gateway_ip: IpAddr,
     pub ports: Mutex<BoundPorts>,
 }
 
@@ -63,13 +65,7 @@ impl ServerAppState {
         let (pending, devices, active_pair_expires_at, active_pair_url) =
             self.auth.snapshot_views();
         let (active_sessions, pending_decisions) = self.hub.stats();
-        let lan_urls = match ports.gateway_port {
-            Some(p) => enumerate_private_ipv4()
-                .into_iter()
-                .map(|ip| format!("http://{ip}:{p}"))
-                .collect(),
-            None => Vec::new(),
-        };
+        let lan_urls = ports.gateway_port.map(|port| self.lan_urls(port)).unwrap_or_default();
         GatewayStatusSnapshot {
             enabled: ports.gateway_port.is_some(),
             gateway_port: ports.gateway_port,
@@ -90,22 +86,36 @@ impl ServerAppState {
         }
     }
 
-    /// 解析当前用于签发配对二维码的首选 Origin（公网优先，缺省回退首个局域网地址或回环地址）与备用局域网 Origin。
-    pub fn preferred_pair_origins(&self) -> (String, Option<String>) {
-        let ports = self.ports.lock().expect("BoundPorts 锁中毒").clone();
-        let port = ports.gateway_port.unwrap_or(0);
-        let lan = enumerate_private_ipv4()
-            .into_iter()
-            .next()
-            .map(|ip| format!("http://{ip}:{port}"));
-        let tun = self.tunnel.snapshot();
-        if let Some(pub_url) = tun.public_url {
-            (pub_url, lan)
-        } else if let Some(lan_url) = lan {
-            (lan_url, None)
-        } else {
-            (format!("http://127.0.0.1:{port}"), None)
+    /// 【远程网关】【局域网地址】接收业务端口 port，仅返回当前监听地址覆盖的局域网入口。
+    fn lan_urls(&self, port: u16) -> Vec<String> {
+        match self.gateway_ip {
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED) => enumerate_private_ipv4()
+                .into_iter()
+                .map(|ip| format!("http://{ip}:{port}"))
+                .collect(),
+            ip if ip.is_loopback() || ip.is_unspecified() => Vec::new(),
+            ip => vec![format!("http://{}", SocketAddr::new(ip, port))],
         }
+    }
+
+    /// 【远程网关】【签发配对】无参数，返回首选地址和可选的局域网备用地址。
+    pub fn preferred_pair_origins(&self) -> (String, Option<String>) {
+        let port = self.ports.lock().expect("BoundPorts 锁中毒").gateway_port.unwrap_or(0);
+        let lan = self.lan_urls(port).into_iter().next();
+        // 1. 【远程网关】【隧道入口】优先保留公网入口，回环监听时不附带局域网链接
+        if let Some(public) = self.tunnel.snapshot().public_url {
+            return (public, lan);
+        }
+        // 2. 【远程网关】【本机入口】无局域网地址时按监听地址族回退到本机
+        let primary = lan.unwrap_or_else(|| {
+            let ip = match self.gateway_ip {
+                IpAddr::V4(Ipv4Addr::UNSPECIFIED) => IpAddr::V4(Ipv4Addr::LOCALHOST),
+                IpAddr::V6(Ipv6Addr::UNSPECIFIED) => IpAddr::V6(Ipv6Addr::LOCALHOST),
+                ip => ip,
+            };
+            format!("http://{}", SocketAddr::new(ip, port))
+        });
+        (primary, None)
     }
 }
 

@@ -109,6 +109,7 @@ where
             IpAddr::V4(Ipv4Addr::UNSPECIFIED)
         },
         port: args.port,
+        enable_lan_relocate: !args.loopback_only,
         h5_dir: args.h5_dir,
         default_cwd: cwd,
         default_backend: args.backend,
@@ -400,6 +401,7 @@ fn print_status_and_qr(handle: &SaiServerHandle, issue_new_qr: bool) {
     if let Some(err) = &st.tunnel_error {
         println!("隧道提示: {err}");
     }
+    println!("本机主页: http://127.0.0.1:{}/web/", handle.gateway_port());
     if !st.lan_urls.is_empty() {
         println!("局域网地址: {}", st.lan_urls.join(" , "));
     }
@@ -415,6 +417,9 @@ fn print_status_and_qr(handle: &SaiServerHandle, issue_new_qr: bool) {
     }
     if issue_new_qr {
         let issued = handle.issue_pairing();
+        if issued.pair_url.starts_with("http://127.0.0.1:") {
+            println!("此配对链接仅可在运行网关的电脑上打开。");
+        }
         println!("\n5 分钟一次性配对链接:\n  {}", issued.pair_url);
         if let Some(lan) = &issued.lan_pair_url {
             println!("局域网备用链接:\n  {lan}");

@@ -180,6 +180,12 @@ impl SaiServerHandle {
         );
         let _auto_started = bot_supervisor.start_auto_bots();
 
+        // 2. 绑定业务网关端口与仅回环本机控制面端口
+        let gateway_listener = TcpListener::bind(SocketAddr::new(config.bind_addr, config.port))
+            .await
+            .with_context(|| format!("绑定远程网关端口 {}:{} 失败", config.bind_addr, config.port))?;
+        let gateway_addr = gateway_listener.local_addr().context("读取网关监听地址失败")?;
+        let gateway_port = gateway_addr.port();
         let state = Arc::new(ServerAppState {
             auth: Arc::clone(&auth),
             hub: Arc::clone(&hub),
@@ -189,17 +195,9 @@ impl SaiServerHandle {
             personal: Arc::clone(&personal),
             bot_supervisor: Arc::clone(&bot_supervisor),
             h5_dir: config.h5_dir.clone(),
+            gateway_ip: gateway_addr.ip(),
             ports: std::sync::Mutex::new(BoundPorts::default()),
         });
-
-        // 2. 绑定业务网关端口与仅回环本机控制面端口
-        let gateway_listener = TcpListener::bind(SocketAddr::new(config.bind_addr, config.port))
-            .await
-            .with_context(|| format!("绑定远程网关端口 {}:{} 失败", config.bind_addr, config.port))?;
-        let gateway_port = gateway_listener
-            .local_addr()
-            .context("读取网关监听端口失败")?
-            .port();
 
         let control_listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
             .await
