@@ -15,6 +15,11 @@ pub type WorkerBridgeFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>
 /// - `WorkerRuntimeHandle`（`sai-core` 统一无头运行时，供 Winc 桌面端与无头宿主直接使用）
 /// - `sai-tui` 宿主控制通道适配器（复用于终端 TUI 现有 Worker 管理器与右侧栏状态）
 pub trait WorkerHostBridge: Send + Sync {
+    /// 【个人助手】【继承授权】接收派发请求与父级权限，返回启动结果。无法传递权限的宿主必须拒绝派发。
+    fn spawn_for_bot<'a>(&'a self, _request: WorkerRpcRequest, _guard: std::sync::Arc<crate::kernel::personal::BotExecutionGuard>) -> WorkerBridgeFuture<'a,WorkerRpcResponse>{
+        Box::pin(async {WorkerRpcResponse::Err{message:"当前宿主无法传递 Bot 权限，请使用支持权限继承的内置后端".into()}})
+    }
+
     /// 异步派发一条 Worker 控制请求并等待结构化结果返回。
     ///
     /// 参数:

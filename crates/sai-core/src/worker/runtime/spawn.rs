@@ -1,0 +1,400 @@
+//! 【子代理】【启动】解析角色、工作区与权限后，创建并登记子代理后端。
+
+use super::actor::WorkerActorState;
+use super::state::{ManagedWorker, PendingWaiter};
+use crate::acp::{AcpEvent, resolve_acp_spec};
+use crate::kernel::personal::{
+    BotPermissionMode, ENV_SAI_BOT_ID, ENV_SAI_WORKER_ID, ENV_SAI_WORKER_NAME,
+    build_worker_protocol_instruction, extract_bot_id_from_session_key,
+};
+use crate::worker::artifacts::{WorkerTimelineEvent, append_timeline_event};
+use crate::worker::roles::{apply_role_prompt, resolve_role_preset};
+use crate::worker::worktree::{create_worktree_in_root, remove_worktree};
+use crate::worker::{
+    ENV_CALLER_SESSION, ENV_WORKER_DEPTH, WorkerPermissionPolicy, WorkerRpcResponse,
+};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::{mpsc, oneshot};
+impl WorkerActorState {
+    /// 【Worker 编排】【派生新 Worker】校验配额、合并角色模板、可选创建 Worktree 并启动底层后端。
+    pub(super) fn handle_spawn(
+        &mut self,
+        mut args: SpawnArgs,
+        reply: oneshot::Sender<WorkerRpcResponse>,
+    ) {
+        // 1. 校验嵌套派生深度与并发存活上限
+        let next_depth = args.caller_depth.saturating_add(1);
+        if next_depth > self.max_depth {
+            let _ = reply.send(WorkerRpcResponse::Err {
+                message: format!(
+                    "超过 Worker 最大嵌套派生深度限制（max_depth={}）",
+                    self.max_depth
+                ),
+            });
+            return;
+        }
+        if self.count_alive() >= self.max_workers {
+            let _ = reply.send(WorkerRpcResponse::Err {
+                message: format!(
+                    "存活 Worker 数量已达上限（max_workers={}），请先 close 已完成的 Worker",
+                    self.max_workers
+                ),
+            });
+            return;
+        }
+
+        // 2. 解析角色模板并与显式参数合并（显式参数优先）
+        let role_preset = match args
+            .role
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(role_name) => match resolve_role_preset(role_name, None) {
+                Ok(preset) => Some(preset),
+                Err(err) => {
+                    let _ = reply.send(WorkerRpcResponse::Err { message: err });
+                    return;
+                }
+            },
+            None => None,
+        };
+        let eff_acp = args
+            .acp
+            .clone()
+            .or_else(|| role_preset.as_ref().and_then(|r| r.acp.clone()));
+        let eff_model = args
+            .model
+            .or_else(|| role_preset.as_ref().and_then(|r| r.model.clone()));
+        let eff_effort = args
+            .effort
+            .or_else(|| role_preset.as_ref().and_then(|r| r.effort.clone()));
+        let mut eff_mode = args
+            .mode
+            .or_else(|| role_preset.as_ref().and_then(|r| r.mode.clone()));
+        let eff_timeout = args
+            .timeout_secs
+            .or_else(|| role_preset.as_ref().and_then(|r| r.timeout_secs));
+        let eff_oneshot = args.oneshot || role_preset.as_ref().is_some_and(|r| r.oneshot);
+        let eff_worktree = args.worktree || role_preset.as_ref().is_some_and(|r| r.worktree);
+        let mut eff_permission = if args.readonly {
+            WorkerPermissionPolicy::Readonly
+        } else {
+            args.permission
+                .or_else(|| role_preset.as_ref().and_then(|r| r.permission))
+                .unwrap_or(WorkerPermissionPolicy::Ask)
+        };
+        let eff_prompt = apply_role_prompt(
+            role_preset
+                .as_ref()
+                .and_then(|r| r.system_prompt.as_deref()),
+            args.prompt,
+        );
+
+        // 3. 分配 ID、解析后端规格并按需创建隔离 Git Worktree
+        self.next_worker_seq += 1;
+        let worker_id = format!("w-{}", self.next_worker_seq);
+        let worker_name = args
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .or_else(|| {
+                role_preset
+                    .as_ref()
+                    .map(|r| format!("{}-{}", r.name, self.next_worker_seq))
+            })
+            .unwrap_or_else(|| worker_id.clone());
+
+        let spec = resolve_acp_spec(eff_acp.as_deref(), &self.default_acp_cmd);
+        let today = chrono::Utc::now().date_naive();
+        let bot_id = args.guard.as_ref().map(|g| g.bot_id.clone());
+        if let Some(parent) = args.guard.as_ref() {
+            let alive = self
+                .workers
+                .values()
+                .filter(|w| {
+                    w.is_alive() && Some(&w.parent_session_id) == args.parent_session_id.as_ref()
+                })
+                .count();
+            let used = self
+                .bot_spawns
+                .get(&parent.bot_id)
+                .filter(|(date, _)| *date == today)
+                .map_or(0, |(_, n)| *n);
+            if alive >= parent.max_concurrent_workers || used >= parent.max_daily_worker_spawns {
+                let _ = reply.send(WorkerRpcResponse::Err {
+                    message: "已达到当前 Bot 的并发或当日派发上限".into(),
+                });
+                return;
+            }
+            // 【个人助手】【角色上限】先合并角色预设，再收紧权限，避免角色默认值覆盖父级限制
+            if !spec.is_builtin
+                && (parent.policy.mode != BotPermissionMode::FullAccess
+                    || args.acp.as_deref() != Some(spec.raw_cmd.as_str()))
+            {
+                let _ = reply.send(WorkerRpcResponse::Err {
+                    message: "该外部后端无法继承当前权限范围".into(),
+                });
+                return;
+            }
+            if eff_permission == WorkerPermissionPolicy::Auto {
+                eff_permission = WorkerPermissionPolicy::Ask;
+            }
+            let readonly = parent.policy.mode == BotPermissionMode::ReadOnly
+                || eff_permission == WorkerPermissionPolicy::Readonly
+                || eff_mode.as_deref() == Some("plan");
+            if readonly && eff_worktree {
+                let _ = reply.send(WorkerRpcResponse::Err {
+                    message: "只读子代理不能新建工作树".into(),
+                });
+                return;
+            }
+            eff_mode = Some(if readonly { "plan" } else { "default" }.into());
+        }
+        let worktree = if eff_worktree {
+            match create_worktree_in_root(
+                Path::new(&args.cwd),
+                &self.worktrees_root,
+                &worker_id,
+                &worker_name,
+            ) {
+                Ok(wt) => Some(wt),
+                Err(err) => {
+                    let _ = reply.send(WorkerRpcResponse::Err {
+                        message: format!("创建隔离 Worktree 失败: {err}"),
+                    });
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let mut run_cwd = worktree
+            .as_ref()
+            .map(|wt| wt.worktree_path.to_string_lossy().into_owned())
+            .unwrap_or_else(|| args.cwd.clone());
+
+        // 4. 组装子后端启动配置与异步事件转发通道
+        let mut child_launch = self.base_launch.clone();
+        child_launch.ephemeral = true;
+        child_launch.worker_bridge = Some(Arc::clone(&self.self_bridge));
+        child_launch.worker_depth = next_depth;
+        if let Some(parent) = args.guard.take() {
+            let mut inherited = (*parent).clone();
+            if eff_mode.as_deref() == Some("plan") || eff_permission == WorkerPermissionPolicy::Deny
+            {
+                inherited.policy.mode = BotPermissionMode::ReadOnly;
+            }
+            // 【个人助手】【子代理范围】工作树属于当前子代理，禁止继承宿主的外发渠道和继续派生权限
+            let mut root = PathBuf::from(&run_cwd);
+            if let Some(scope) = &args.scope {
+                let Ok(relative) = Path::new(scope).strip_prefix(&args.cwd) else {
+                    if let Some(wt) = worktree {
+                        remove_worktree(&wt);
+                    }
+                    let _ = reply.send(WorkerRpcResponse::Err {
+                        message: "子代理范围无效".into(),
+                    });
+                    return;
+                };
+                root.push(relative);
+            }
+            if !root.is_dir() || !root.canonicalize().is_ok_and(|p| p.starts_with(&run_cwd)) {
+                if let Some(wt) = worktree {
+                    remove_worktree(&wt);
+                }
+                let _ = reply.send(WorkerRpcResponse::Err {
+                    message: "子代理工作目录无效".into(),
+                });
+                return;
+            }
+            run_cwd = root.to_string_lossy().into_owned();
+            args.scope = Some(run_cwd.clone());
+            inherited.workspaces = vec![root];
+            inherited.policy.grants.clear();
+            child_launch.worker_guard = Some(Arc::new(inherited));
+            child_launch.default_bot_id = None;
+            child_launch.worker_bridge = None;
+            child_launch.im_runtime = None;
+        }
+        if let Some(m) = &eff_model {
+            child_launch.model = Some(m.clone());
+        }
+        if let Some(mode_str) = &eff_mode
+            && let Some(parsed) = crate::kernel::agent::hooks::ExecutionMode::parse(mode_str)
+        {
+            child_launch.default_mode = Some(parsed);
+        }
+        let parent_sid = args.parent_session_id.clone().unwrap_or_default();
+        let parent_bot_id = extract_bot_id_from_session_key(&parent_sid);
+        child_launch.parent_session_id =
+            (!parent_sid.trim().is_empty()).then(|| parent_sid.clone());
+        let mut extra_env = vec![
+            (ENV_WORKER_DEPTH.to_string(), next_depth.to_string()),
+            (ENV_CALLER_SESSION.to_string(), parent_sid.clone()),
+            (ENV_SAI_WORKER_ID.to_string(), worker_id.clone()),
+            (ENV_SAI_WORKER_NAME.to_string(), worker_name.clone()),
+        ];
+        if let Some(bid) = &parent_bot_id {
+            extra_env.push((ENV_SAI_BOT_ID.to_string(), bid.clone()));
+        }
+
+        // 外部 ACP（如 agy / codex / claude）作为 Bot Worker 启动时一次性注入 sai CLI 通信规范
+        let eff_prompt = if !spec.is_builtin
+            && let Some(bid) = &parent_bot_id
+        {
+            match eff_prompt {
+                Some(p) => {
+                    let proto = build_worker_protocol_instruction(
+                        bid,
+                        &worker_id,
+                        &worker_name,
+                        &spec.label,
+                        args.role.as_deref(),
+                        false,
+                    );
+                    Some(format!("{proto}\n\n{p}"))
+                }
+                None => Some(build_worker_protocol_instruction(
+                    bid,
+                    &worker_id,
+                    &worker_name,
+                    &spec.label,
+                    args.role.as_deref(),
+                    true,
+                )),
+            }
+        } else {
+            eff_prompt
+        };
+
+        let (raw_ev_tx, mut raw_ev_rx) = mpsc::unbounded_channel::<AcpEvent>();
+        let handle = match (self.backend_factory)(
+            &spec,
+            run_cwd.clone(),
+            extra_env,
+            child_launch,
+            raw_ev_tx,
+        ) {
+            Ok(h) => h,
+            Err(err) => {
+                if let Some(wt) = worktree {
+                    remove_worktree(&wt);
+                }
+                let _ = reply.send(WorkerRpcResponse::Err {
+                    message: format!("启动 Worker 后端 `{}` 失败: {err}", spec.raw_cmd),
+                });
+                return;
+            }
+        };
+
+        if let Some(id) = bot_id {
+            let slot = self.bot_spawns.entry(id).or_insert((today, 0));
+            if slot.0 != today {
+                *slot = (today, 0);
+            }
+            slot.1 += 1;
+        }
+        let fwd_tx = self.backend_ev_tx.clone();
+        let fwd_wid = worker_id.clone();
+        tokio::spawn(async move {
+            while let Some(ev) = raw_ev_rx.recv().await {
+                if fwd_tx.send((fwd_wid.clone(), ev)).is_err() {
+                    break;
+                }
+            }
+        });
+
+        let wait_enabled = args.wait && eff_prompt.is_some();
+        let managed = ManagedWorker::new_starting(
+            worker_id.clone(),
+            worker_name.clone(),
+            spec.label.clone(),
+            spec.raw_cmd.clone(),
+            run_cwd,
+            parent_sid.clone(),
+            eff_permission,
+            eff_oneshot,
+            next_depth,
+            args.role.clone(),
+            args.group.clone(),
+            args.scope,
+            worktree,
+            eff_timeout,
+            eff_prompt,
+            eff_model,
+            eff_effort,
+            eff_mode,
+            handle,
+        );
+        let summary = managed.to_summary(false);
+        self.workers.insert(worker_id.clone(), managed);
+        self.order.push(worker_id.clone());
+
+        append_timeline_event(
+            &self.runs_root,
+            &WorkerTimelineEvent {
+                ts: chrono::Utc::now().to_rfc3339(),
+                run_id: self.run_id.clone(),
+                event: "spawned".into(),
+                worker_id: worker_id.clone(),
+                name: worker_name.clone(),
+                parent_session_id: parent_sid,
+                group: args.group,
+                role: args.role,
+                duration_ms: None,
+                exit_reason: None,
+                detail: Some(spec.raw_cmd),
+            },
+        );
+        self.publish_snapshots();
+
+        if wait_enabled {
+            let secs = eff_timeout.unwrap_or(600).max(1);
+            self.waiters.push(PendingWaiter {
+                targets: vec![worker_id.clone()],
+                single_target: Some(worker_id),
+                deadline: Instant::now() + Duration::from_secs(secs),
+                reply,
+            });
+        } else {
+            let _ = reply.send(WorkerRpcResponse::Ok {
+                message: format!(
+                    "已启动 Worker `{}` ({}) [{}]",
+                    summary.name, summary.worker_id, summary.acp
+                ),
+                worker: Some(Box::new(summary)),
+                workers: Vec::new(),
+                reply: None,
+                capabilities: None,
+            });
+        }
+    }
+}
+
+/// `handle_spawn` 的聚合入参结构体，避免超长函数参数列表。
+pub(super) struct SpawnArgs {
+    pub(super) guard: Option<Arc<crate::kernel::personal::BotExecutionGuard>>,
+    pub(super) cwd: String,
+    pub(super) acp: Option<String>,
+    pub(super) model: Option<String>,
+    pub(super) effort: Option<String>,
+    pub(super) mode: Option<String>,
+    pub(super) name: Option<String>,
+    pub(super) role: Option<String>,
+    pub(super) group: Option<String>,
+    pub(super) prompt: Option<String>,
+    pub(super) permission: Option<WorkerPermissionPolicy>,
+    pub(super) readonly: bool,
+    pub(super) scope: Option<String>,
+    pub(super) timeout_secs: Option<u64>,
+    pub(super) worktree: bool,
+    pub(super) oneshot: bool,
+    pub(super) wait: bool,
+    pub(super) parent_session_id: Option<String>,
+    pub(super) caller_depth: usize,
+}

@@ -275,6 +275,12 @@ pub(super) async fn run_approved_tool(
         cancel,
     );
     if let Some(ref bg) = bot_guard {
+        if name == "worker" && let Some(bridge) = ctx.worker_bridge.take() {
+            let readonly = session.lock().await.mode == super::hooks::ExecutionMode::Plan;
+            ctx.worker_bridge = Some(Arc::new(crate::kernel::personal::worker_access::ScopedWorkers {
+                bridge, guard: Arc::clone(bg), parent: session_id.to_owned(), cwd: ctx.cwd.clone(), readonly,
+            }));
+        }
         for (k, v) in bg.resolve_injected_env() {
             if !ctx.extra_env.iter().any(|(ek, _)| ek == &k) {
                 ctx.extra_env.push((k, v));

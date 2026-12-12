@@ -456,3 +456,41 @@ async fn send_reuses_readonly_session_and_rejects_closed_workers() {
     handle.shutdown_all();
     let _ = std::fs::remove_dir_all(tmp);
 }
+
+/// 【个人助手】【继承授权测试】无参数，验证请求自动模式不能突破只读上限，且同一 Bot 的并发限制生效。
+#[tokio::test]
+async fn bot_spawn_restricts_mode_and_keeps_scope() {
+    use crate::kernel::personal::{AutomationKind,BotConfig,BotStore,BotRuntimeScheduler,InboxStore,SecretsBroker,BotPermissionMode};
+    use crate::kernel::agent::hooks::ExecutionMode;
+    use crate::worker::bridge::WorkerHostBridge;
+    let root=temp_test_dir("worker-limits");
+    let workspace=root.join("project");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let scheduler=BotRuntimeScheduler::new(BotStore::new(root.join("bots")),InboxStore::new(root.join("inbox.json")),SecretsBroker::new(root.join("vault.json")));
+    let mut config=BotConfig::new_workspace("owner","Owner","").unwrap();
+    config.max_concurrent_workers=1;
+    config.permission_mode=BotPermissionMode::ReadOnly;
+    let profile=scheduler.bots.create_bot(config,"","").unwrap();
+    let guard=Arc::new(scheduler.build_guard_for_run(&profile,AutomationKind::Routine,None,false));
+    let fake=fake_backend_factory(false);
+    let handle=WorkerRuntimeHandle::spawn(WorkerRuntimeConfig {
+        backend_factory:Some(Arc::new(move |spec,cwd,env,launch,tx|{
+            let ceiling=launch.worker_guard.as_ref().unwrap();
+            assert_eq!(launch.default_mode,Some(ExecutionMode::Plan));
+            assert_eq!(ceiling.policy.mode,BotPermissionMode::ReadOnly);
+            assert_eq!(ceiling.workspaces,vec![PathBuf::from(&cwd)]);
+            assert!(launch.worker_bridge.is_none());
+            fake(spec,cwd,env,launch,tx)
+        })),
+        runs_root:Some(root.join("runs")),worktrees_root:Some(root.join("wt")),..Default::default()
+    });
+    let spawn=||WorkerRpcRequest::Spawn{
+        cwd:workspace.to_string_lossy().into_owned(),acp:Some("builtin".into()),model:None,effort:None,mode:Some("yolo".into()),
+        name:None,role:None,group:None,prompt:None,permission:Some(WorkerPermissionPolicy::Auto),readonly:false,
+        scope:None,timeout_secs:None,worktree:false,oneshot:false,wait:false,parent_session_id:Some("bot_owner".into()),depth:0,
+    };
+    assert!(matches!(handle.spawn_for_bot(spawn(),guard.clone()).await,WorkerRpcResponse::Ok{..}));
+    assert!(matches!(handle.spawn_for_bot(spawn(),guard).await,WorkerRpcResponse::Err{..}));
+    handle.shutdown_all();
+    let _=std::fs::remove_dir_all(root);
+}

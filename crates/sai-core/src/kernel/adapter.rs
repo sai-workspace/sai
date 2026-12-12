@@ -70,6 +70,7 @@ pub async fn run_builtin_kernel_with_clients(
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned);
     let default_bot_id = launch.default_bot_id.clone();
+    let worker_guard = launch.worker_guard.clone();
     let personal_scheduler = super::adapter_runtime::personal_scheduler(&launch);
     let runtime = super::adapter_runtime::build_loop_runtime(
         launch,
@@ -198,7 +199,9 @@ pub async fn run_builtin_kernel_with_clients(
                     let mut g = sess.lock().await;
                     g.goal_runtime = Some(goal_rt);
                     g.history_handle = Some(hist_handle);
-                    if let Some(ref bot_id) = default_bot_id
+                    if let Some(guard) = &worker_guard {
+                        g.bot_guard = Some(Arc::clone(guard));
+                    } else if let Some(ref bot_id) = default_bot_id
                         && let Err(err) = super::personal::apply_bot_to_session(
                             &mut g,
                             &personal_scheduler,
@@ -307,6 +310,7 @@ pub async fn run_builtin_kernel_with_clients(
                             let mut g = sess.lock().await;
                             g.goal_runtime = Some(goal_rt.clone());
                             g.history_handle = Some(hist_handle);
+                            g.bot_guard = worker_guard.clone();
                         }
                         goal_rt.restore_after_resume().await;
                         sessions.insert(real_sid.clone(), sess);

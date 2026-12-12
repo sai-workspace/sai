@@ -478,6 +478,11 @@ impl UnifiedWorkerBridge {
 }
 
 impl WorkerHostBridge for UnifiedWorkerBridge {
+    /// 【个人助手】【继承授权】将请求与父级权限转交统一运行时，返回异步启动结果。
+    fn spawn_for_bot<'a>(&'a self, request: WorkerRpcRequest, guard: Arc<sai_core::kernel::personal::BotExecutionGuard>) -> WorkerBridgeFuture<'a, WorkerRpcResponse> {
+        self.runtime.spawn_for_bot(request, guard)
+    }
+
     fn dispatch<'a>(&'a self, request: WorkerRpcRequest) -> WorkerBridgeFuture<'a, WorkerRpcResponse> {
         Box::pin(async move {
             match &request {

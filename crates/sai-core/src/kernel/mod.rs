@@ -157,6 +157,8 @@ pub struct BuiltinLaunchConfig {
     pub worker_bridge: Option<Arc<dyn crate::worker::bridge::WorkerHostBridge>>,
     /// 当前内核实例的 Worker 嵌套派生深度（主会话为 `0`，子 Worker 依次递增）
     pub worker_depth: usize,
+    /// 【个人助手】【子代理授权】仅宿主可设置的父级权限上限，不从 RPC 参数反序列化。
+    pub worker_guard: Option<Arc<personal::BotExecutionGuard>>,
     /// 若该内置内核实例由父会话或 Bot 作为子代理派生，记录其归属父会话 ID（写入 JSONL `parentSession`）
     pub parent_session_id: Option<String>,
     /// 可选启动时默认绑定的 Personal Bot ID（例如 `sai --bot daily-review`）

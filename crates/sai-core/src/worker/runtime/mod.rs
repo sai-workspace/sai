@@ -6,6 +6,7 @@ mod actor;
 mod events;
 mod ops;
 mod session_convert;
+mod spawn;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -110,6 +111,7 @@ impl Default for WorkerRuntimeConfig {
 pub(super) enum RuntimeCmd {
     Rpc {
         request: Box<WorkerRpcRequest>,
+        guard: Option<Arc<crate::kernel::personal::BotExecutionGuard>>,
         reply: oneshot::Sender<WorkerRpcResponse>,
     },
     AnswerPermission {
@@ -161,11 +163,17 @@ impl WorkerRuntimeHandle {
     /// 返回:
     /// - 结构化 `WorkerRpcResponse`
     pub async fn dispatch_rpc(&self, request: WorkerRpcRequest) -> WorkerRpcResponse {
+        self.dispatch_guarded(request, None).await
+    }
+
+    /// 【子代理】【受限派发】接收请求和可选父级权限，通过内部信箱返回操作结果。
+    async fn dispatch_guarded(&self, request: WorkerRpcRequest, guard: Option<Arc<crate::kernel::personal::BotExecutionGuard>>) -> WorkerRpcResponse {
         let (tx, rx) = oneshot::channel();
         if self
             .cmd_tx
             .send(RuntimeCmd::Rpc {
                 request: Box::new(request),
+                guard,
                 reply: tx,
             })
             .is_err()
@@ -194,6 +202,7 @@ impl WorkerRuntimeHandle {
             .cmd_tx
             .send(RuntimeCmd::Rpc {
                 request: Box::new(request),
+                guard: None,
                 reply: tx,
             })
             .is_err()
@@ -255,6 +264,11 @@ impl WorkerRuntimeHandle {
 }
 
 impl WorkerHostBridge for WorkerRuntimeHandle {
+    /// 【子代理】【继承授权】接收派发请求和权限上限，返回附带权限的运行时结果。
+    fn spawn_for_bot<'a>(&'a self, request: WorkerRpcRequest, guard: Arc<crate::kernel::personal::BotExecutionGuard>) -> WorkerBridgeFuture<'a, WorkerRpcResponse> {
+        Box::pin(self.dispatch_guarded(request, Some(guard)))
+    }
+
     fn dispatch<'a>(&'a self, request: WorkerRpcRequest) -> WorkerBridgeFuture<'a, WorkerRpcResponse> {
         Box::pin(async move { self.dispatch_rpc(request).await })
     }

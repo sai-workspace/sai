@@ -34,6 +34,8 @@ pub enum BotPreflightOutcome {
 pub struct BotExecutionGuard {
     pub bot_id: String,
     pub bot_name: String,
+    pub max_concurrent_workers: usize,
+    pub max_daily_worker_spawns: usize,
     pub workspaces: Vec<std::path::PathBuf>,
     pub state_root: Option<std::path::PathBuf>,
     pub routine_id: Option<String>,
