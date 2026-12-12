@@ -12,7 +12,7 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 
 use super::{SessionHub, session::LiveSessionState};
 use crate::protocol::dto::TimelineItemDto;
-use crate::protocol::stream::{ServerSessionEvent, SessionSnapshotDto};
+use crate::protocol::stream::{ClientSessionCommand, ServerSessionEvent, SessionSnapshotDto};
 
 const PAGE: usize = 50;
 
@@ -41,6 +41,7 @@ enum WriteRequest {
 #[derive(Default)]
 pub(super) struct BotHistory {
     records: Vec<Arc<Record>>,
+    receipts: crate::personal::bot_mailbox::IdempotencyRing,
     received: usize,
     streaming: bool,
     writer: Option<mpsc::UnboundedSender<WriteRequest>>,
@@ -254,6 +255,51 @@ fn body(record: &Record) -> &str {
 }
 
 impl SessionHub {
+    /// 【个人助手】【消息重试】接收 Bot 键、配对设备、消息编号和指令，返回投递结果。同一网关内跨连接去重。
+    pub(crate) fn dispatch_chat(
+        &self,
+        sid: &str,
+        device: &str,
+        message_id: Option<String>,
+        command: ClientSessionCommand,
+    ) -> Result<()> {
+        let mut guard = self.inner.lock().expect("会话锁中毒");
+        let sender = guard
+            .bot_sinks
+            .get(sid)
+            .filter(|s| !s.is_closed())
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("机器人已离线，消息未发送"))?;
+        let history = guard
+            .bot_history
+            .get_mut(sid)
+            .ok_or_else(|| anyhow::anyhow!("联系人不存在"))?;
+        // 1. 【个人助手】【消息重试】同一把锁保护查询、投递和登记，避免不同连接同时入队
+        let receipt = if matches!(command, ClientSessionCommand::Prompt { .. })
+            && let Some(id) = message_id
+        {
+            anyhow::ensure!(
+                id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit()),
+                "消息编号无效"
+            );
+            let key = format!("{device}:{id}");
+            if history.receipts.contains(&key) {
+                return Ok(());
+            }
+            Some(key)
+        } else {
+            None
+        };
+        // 2. 【个人助手】【消息重试】只在成功入队后登记，发送失败仍可使用原编号重试
+        sender
+            .send(command)
+            .map_err(|_| anyhow::anyhow!("机器人已离线，消息未发送"))?;
+        if let Some(key) = receipt {
+            history.receipts.check_and_insert(Some(&key));
+        }
+        Ok(())
+    }
+
     /// 【个人助手】【加载历史】接收固定会话键、Bot 目录及可选回放数据，只初始化一次，返回加载结果。
     pub(crate) fn load_bot_history(
         &self,
@@ -368,6 +414,46 @@ impl SessionHub {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 【个人助手】【消息重试】无参数，验证离线重发、同设备去重和跨设备消息隔离。
+    #[test]
+    fn retry_only_skips_delivered_prompts_from_the_same_device() {
+        let hub = SessionHub::new(
+            std::env::temp_dir(),
+            vec![],
+            "builtin".into(),
+            Default::default(),
+            Arc::new(crate::push::PushQueueManager::new()),
+        );
+        let sid = "bot_test";
+        let send = |device: &str, id: &str| {
+            hub.dispatch_chat(
+                sid,
+                device,
+                Some(id.into()),
+                ClientSessionCommand::Prompt {
+                    text: "测试".into(),
+                    images: vec![],
+                    steer: false,
+                },
+            )
+        };
+        let id = "0123456789abcdef0123456789abcdef";
+        assert!(send("a", id).is_err());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        {
+            let mut guard = hub.inner.lock().unwrap();
+            guard.bot_history.insert(sid.into(), BotHistory::default());
+            guard.bot_sinks.insert(sid.into(), tx);
+        }
+        assert!(send("a", "invalid").is_err());
+        send("a", id).unwrap();
+        send("a", id).unwrap();
+        send("b", id).unwrap();
+        assert_eq!(rx.len(), 2);
+        rx.close();
+        assert!(send("b", &"b".repeat(32)).is_err());
+    }
 
     /// 【个人助手】【聊天分页】无参数，验证连续消息、回复合并、重复完成和历史游标边界。
     #[test]

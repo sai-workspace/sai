@@ -231,6 +231,7 @@ async fn handle_session_socket(
                             &text,
                             &state,
                             &session_id,
+                            chat.then_some(device_id.as_str()),
                             stream_binding.as_ref(),
                             &mut ws_tx,
                         ).await {
@@ -254,14 +255,26 @@ async fn handle_session_socket(
     }
 }
 
+#[derive(Deserialize)]
+struct IncomingFrame {
+    client_message_id: Option<String>,
+    #[serde(flatten)]
+    envelope: ClientWireEnvelope,
+}
+
+/// 【远程网关】【处理指令】接收消息文本、设备和流绑定信息，返回是否保持连接。
 async fn handle_client_text(
     text: &str,
     state: &ServerAppState,
     session_id: &str,
+    chat_device: Option<&str>,
     stream_binding: Option<&(String, u64)>,
     ws_tx: &mut futures_util::stream::SplitSink<WebSocket, Message>,
 ) -> bool {
-    let Ok(envelope) = serde_json::from_str::<ClientWireEnvelope>(text) else {
+    let Ok(IncomingFrame {
+        client_message_id,
+        envelope,
+    }) = serde_json::from_str(text) else {
         return true;
     };
 
@@ -307,7 +320,14 @@ async fn handle_client_text(
         }
     }
 
-    let exec_res = state.hub.dispatch_command(session_id, envelope.command);
+    let exec_res = if let Some(device) = chat_device {
+        // 【网页对话】【发送确认】同设备重连后允许人工重试，临时离线的 Bot 不回落至普通后端
+        state
+            .hub
+            .dispatch_chat(session_id, device, client_message_id, envelope.command)
+    } else {
+        state.hub.dispatch_command(session_id, envelope.command)
+    };
     if let Some(cseq) = envelope.cseq {
         let ack = CommandAckFrame {
             frame_type: "command_ack".to_owned(),

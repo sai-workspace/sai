@@ -22,6 +22,11 @@ pub struct IdempotencyRing {
 }
 
 impl IdempotencyRing {
+    /// 【个人助手】【检查投递】接收消息键，返回是否已经成功登记，不占用新的去重位置。
+    pub(crate) fn contains(&self, key: &str) -> bool {
+        self.seen.iter().any(|existing| existing == key.trim())
+    }
+
     /// 创建指定容量的去重环。
     pub fn new(capacity: usize) -> Self {
         Self {
@@ -41,7 +46,7 @@ impl IdempotencyRing {
         let Some(clean) = key.map(str::trim).filter(|s| !s.is_empty()) else {
             return true;
         };
-        if self.seen.iter().any(|existing| existing == clean) {
+        if self.contains(clean) {
             return false;
         }
         let cap = if self.capacity == 0 {
