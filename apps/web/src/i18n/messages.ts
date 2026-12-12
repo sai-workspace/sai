@@ -239,6 +239,8 @@ export const commonMessages = defineMessages("web", {
   no: "No",
   effort: "Thinking level",
   working: "Working…",
+  chatThinking: "Thinking",
+  chatSeconds: "{seconds}s",
   retryConnection: "Reconnect",
   expand: "Show contacts",
   collapse: "Hide contacts",

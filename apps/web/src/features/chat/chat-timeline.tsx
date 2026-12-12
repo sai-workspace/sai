@@ -1,11 +1,7 @@
 import {
   ArrowDown02Icon,
-  ArrowDown01Icon,
-  ArrowRight01Icon,
-  CodeIcon,
   Copy01Icon,
   Robot01Icon,
-  SparklesIcon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { memo, useLayoutEffect, useRef, useState } from "react";
@@ -20,7 +16,8 @@ import { Spinner } from "@/components/ui/spinner";
 import { commonMessages as m } from "@/i18n/messages";
 import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
-import type { Message } from "./chat-types";
+import type { Message, ChatPhase } from "./chat-types";
+import { ChatActivity } from "./chat-activity";
 
 /** 【网页对话】【复制消息】接收正文 text，返回复制按钮及操作结果。 */
 function CopyMessage({ text }: { text: string }) {
@@ -58,10 +55,8 @@ function CopyMessage({ text }: { text: string }) {
   );
 }
 
-/** 【网页对话】【呈现消息】接收时间线条目 item，按消息类型返回正文或可折叠的执行详情。 */
+/** 【网页对话】【呈现消息】接收时间线条目 item，返回聊天正文或错误提示。 */
 const MessageRow = memo(function MessageRow({ item }: { item: Message }) {
-  const t = useT();
-  const [expanded, setExpanded] = useState(false);
   switch (item.kind) {
     case "user":
       return (
@@ -102,48 +97,10 @@ const MessageRow = memo(function MessageRow({ item }: { item: Message }) {
             </div>
             <div className="mt-1 flex items-center gap-2 text-xs text-app-muted">
               <CopyMessage text={item.text} />
-              {item.done_line}
             </div>
           </div>
         </article>
       );
-    case "tool":
-    case "thought": {
-      const tool = item.kind === "tool";
-      const body = tool
-        ? item.output || JSON.stringify(item.raw_input, null, 2)
-        : item.text;
-      return (
-        <div className="min-w-0 pl-1 text-xs text-app-muted">
-          <Button
-            className="max-w-full justify-start! px-1.5!"
-            tone="ghost"
-            size="compact"
-            aria-expanded={expanded}
-            onClick={() => setExpanded(!expanded)}
-            disabled={!body}
-          >
-            <Icon icon={tool ? CodeIcon : SparklesIcon} className="shrink-0" />
-            <span className="truncate">
-              {tool ? item.title || item.name || t(m.tool) : t(m.thought)}
-            </span>
-            {tool && <span className="shrink-0">{item.status}</span>}
-            {body && (
-              <Icon
-                icon={expanded ? ArrowDown01Icon : ArrowRight01Icon}
-                size={13}
-                className="shrink-0"
-              />
-            )}
-          </Button>
-          {expanded && body && (
-            <pre className="mt-1 max-h-64 overflow-auto rounded-xl bg-app-surface-soft p-3 leading-5 whitespace-pre-wrap">
-              {body}
-            </pre>
-          )}
-        </div>
-      );
-    }
     case "notice":
       return (
         <p
@@ -155,19 +112,6 @@ const MessageRow = memo(function MessageRow({ item }: { item: Message }) {
           {item.text}
         </p>
       );
-    case "plan":
-      return (
-        <ol className="ml-8 space-y-1 text-sm">
-          {item.items.map((step, i) => (
-            <li className="flex justify-between gap-2" key={i}>
-              {step.content}
-              <span className="shrink-0 text-xs text-app-muted">
-                {step.status}
-              </span>
-            </li>
-          ))}
-        </ol>
-      );
   }
 });
 
@@ -175,12 +119,12 @@ const MessageRow = memo(function MessageRow({ item }: { item: Message }) {
 export function ChatTimeline({
   bot,
   items,
-  running,
+  activity,
   onVisible,
 }: {
   bot: BotConfig;
   items?: Message[];
-  running: boolean;
+  activity?: ChatPhase;
   onVisible: (id?: string) => void;
 }) {
   const t = useT();
@@ -221,7 +165,7 @@ export function ChatTimeline({
       node.scrollTop += node.scrollHeight - offset.current;
       offset.current = 0;
     } else if (follow.current) latest();
-  }, [items, older, history.isFetching, running]);
+  }, [items, older, history.isFetching, activity]);
   useLayoutEffect(() => {
     onVisible(items && !away ? bot.id : undefined);
     return () => onVisible(undefined);
@@ -244,7 +188,7 @@ export function ChatTimeline({
           <div className="grid h-full place-items-center">
             <Spinner size={22} />
           </div>
-        ) : !items.length && !running ? (
+        ) : !items.length && !activity ? (
           <div className="chat-width flex min-h-full flex-col items-center justify-center gap-2 py-8">
             <span className="grid size-11 place-items-center rounded-2xl bg-app-surface-soft">
               <Icon icon={Robot01Icon} size={24} />
@@ -279,15 +223,7 @@ export function ChatTimeline({
             {items.map((item) => (
               <MessageRow key={item.id} item={item} />
             ))}
-            {running && (
-              <span
-                role="status"
-                className="flex items-center gap-2 text-xs text-app-muted"
-              >
-                <Spinner size={14} />
-                {t(m.working)}
-              </span>
-            )}
+            {activity && <ChatActivity key={activity} phase={activity} />}
           </div>
         )}
       </div>

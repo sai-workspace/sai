@@ -117,7 +117,16 @@ export function ChatRoom({
         <ChatTimeline
           bot={bot}
           items={timeline}
-          running={snapshot?.state === "running"}
+          activity={
+            online &&
+            phase === "ready" &&
+            snapshot?.state === "running" &&
+            snapshot.activity !== "replying" &&
+            !snapshot.pendingPermissions.length &&
+            !snapshot.pendingElicitations.length
+              ? snapshot.activity
+              : undefined
+          }
           onVisible={onVisible}
         />
       )}

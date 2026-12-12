@@ -283,7 +283,7 @@ export function ChatComposer({
             <Button
               size="icon"
               tone="primary"
-              className="rounded-full!"
+              className="m-0! rounded-full! bg-primary! text-primary-foreground! hover:bg-primary/90! max-md:size-[2.375rem]!"
               aria-label={t(m.stop)}
               title={t(m.stop)}
               disabled={locked}

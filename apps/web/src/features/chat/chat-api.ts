@@ -2,7 +2,8 @@ import { useQuery } from "@tanstack/react-query";
 import { get, getList } from "@/lib/api/http";
 import { GatewayError } from "@/lib/api/errors";
 import type { BotProfile } from "@/features/bots/bot-types";
-import type { Message } from "./chat-types";
+import type { IncomingMessage } from "./chat-types";
+import { chatMessages } from "./chat-state";
 import { poll } from "@/app/query-client";
 
 export interface Contact {
@@ -41,11 +42,11 @@ export async function historyPage(
   signal: AbortSignal,
 ) {
   const suffix = before === undefined ? "" : `?before=${before}`;
-  const result = await get<{ messages: Message[] }>(
+  const result = await get<{ messages: IncomingMessage[] }>(
     `bots/${encodeURIComponent(id)}/messages${suffix}`,
     signal,
   );
-  return result.messages;
+  return chatMessages(result.messages);
 }
 
 /** 【网页对话】【创建机器人】接收标识、名称和职责，返回按默认权限创建的档案。 */

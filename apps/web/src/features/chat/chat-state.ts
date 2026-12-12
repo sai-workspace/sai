@@ -1,11 +1,41 @@
-import type { ChatEvent, ChatSnapshot, Message, Tool } from "./chat-types";
+import type {
+  ChatEvent,
+  ChatSnapshot,
+  IncomingMessage,
+  Message,
+} from "./chat-types";
+
+/** 【网页对话】【筛选消息】接收网关快照或分页记录，返回用户正文、助手回复和错误，兼容旧网关。 */
+export function chatMessages(rows: IncomingMessage[]): Message[] {
+  return rows.filter(
+    (item): item is Message =>
+      item.kind === "user" ||
+      item.kind === "assistant" ||
+      (item.kind === "notice" && item.is_error),
+  );
+}
 
 /** 【网页对话】【事件合并】根据之前的会话和一帧网关事件返回新快照，完整快照覆盖重连前的旧数据。 */
 export function applyEvent(
   previous: ChatSnapshot | null,
   event: ChatEvent,
 ): ChatSnapshot | null {
-  if (event.type === "snapshot") return event.snapshot;
+  if (event.type === "snapshot") {
+    const { snapshot } = event;
+    const timeline = chatMessages(snapshot.timeline);
+    const last = snapshot.timeline.at(-1);
+    const activity =
+      last?.kind === "assistant"
+        ? "replying"
+        : last?.kind === "thought"
+          ? "thinking"
+          : "working";
+    return {
+      ...snapshot,
+      timeline,
+      activity: snapshot.state === "running" ? activity : undefined,
+    };
+  }
   if (!previous) return null;
   const { timeline, pendingPermissions, pendingElicitations } = previous;
   const active =
@@ -21,6 +51,7 @@ export function applyEvent(
       return {
         ...previous,
         state: active,
+        activity: "working",
         title: previous.title || event.text.slice(0, 60),
         timeline: append({
           kind: "user",
@@ -29,67 +60,50 @@ export function applyEvent(
           image_labels: event.image_labels,
         }),
       };
-    case "agent_message_chunk":
-    case "agent_thought_chunk": {
-      const kind =
-        event.type === "agent_message_chunk" ? "assistant" : "thought";
+    case "agent_message_chunk": {
+      if (!event.text) return previous;
       const lines =
-        last?.kind === kind && previous.state !== "idle"
+        last?.kind === "assistant" && previous.activity === "replying"
           ? [
               ...timeline.slice(0, -1),
               { ...last, text: last.text + event.text },
             ]
-          : append({ id, kind, text: event.text });
-      return { ...previous, state: active, timeline: lines };
-    }
-    case "tool_call":
-    case "tool_call_update":
-    case "tool_call_output_delta": {
-      const index = timeline.findLastIndex(
-        (item) => item.kind === "tool" && item.call_id === event.call_id,
-      );
-      const tool = timeline[index] as Tool | undefined;
-      const updated: Tool = tool
-        ? { ...tool }
-        : {
-            kind: "tool",
-            id,
-            call_id: event.call_id,
-            name: "",
-            title: "",
-            status: "running",
-            output: "",
-          };
-      if (event.type === "tool_call_output_delta")
-        updated.output += event.chunk;
-      else {
-        updated.title = event.title ?? updated.title;
-        updated.name = event.name ?? updated.name;
-        updated.status = event.status ?? updated.status;
-        updated.output = event.output ?? updated.output;
-        updated.raw_input = event.raw_input ?? updated.raw_input;
-      }
-      const lines = timeline.slice();
-      lines[index < 0 ? lines.length : index] = updated;
-      return { ...previous, state: active, timeline: lines };
-    }
-    case "plan":
+          : append({ id, kind: "assistant", text: event.text });
       return {
         ...previous,
-        timeline:
-          last?.kind === "plan"
-            ? [...timeline.slice(0, -1), { ...last, items: event.items }]
-            : append({ kind: "plan", id, items: event.items }),
+        state: active,
+        activity: "replying",
+        timeline: lines,
       };
+    }
+    // 2. 【网页对话】【显示状态】兼容旧网关的原始事件，状态只占一行，分隔正文但不写入聊天历史
+    case "chat_activity":
+    case "agent_thought_chunk":
+    case "tool_call":
+    case "plan": {
+      const activity =
+        event.type === "chat_activity"
+          ? event.phase
+          : event.type === "agent_thought_chunk"
+            ? "thinking"
+            : "working";
+      if (activity === previous.activity && previous.state === active)
+        return previous;
+      return { ...previous, state: active, activity };
+    }
+    case "tool_call_update":
+    case "tool_call_output_delta":
+      return previous;
     case "session_title":
       return { ...previous, title: event.title };
     case "config_options":
       return { ...previous, configOptions: event.options };
-    // 2. 【网页对话】【人工处理】按请求编号同步其他客户端的处理结果
+    // 3. 【网页对话】【人工处理】按请求编号同步其他客户端的处理结果
     case "permission_requested":
       return {
         ...previous,
         state: "waiting_decision",
+        activity: undefined,
         pendingPermissions: [
           ...previous.pendingPermissions.filter(
             (p) => p.requestId !== event.request.requestId,
@@ -101,6 +115,7 @@ export function applyEvent(
       return {
         ...previous,
         state: "waiting_decision",
+        activity: undefined,
         pendingElicitations: [
           ...previous.pendingElicitations.filter(
             (p) => p.requestId !== event.request.requestId,
@@ -123,16 +138,18 @@ export function applyEvent(
       return {
         ...previous,
         state: waiting ? "waiting_decision" : "running",
+        activity: waiting ? undefined : "working",
         [key]: rest,
       };
     }
     case "prompt_finished":
-      return { ...previous, state: "idle" };
+      return { ...previous, state: "idle", activity: undefined };
     case "prompt_rejected":
     case "error":
       return {
         ...previous,
         state: "error",
+        activity: undefined,
         timeline: append({
           kind: "notice",
           id,

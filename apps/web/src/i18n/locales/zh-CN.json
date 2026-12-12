@@ -51,6 +51,8 @@
     "no": "否",
     "effort": "思考等级",
     "working": "正在处理…",
+    "chatThinking": "思考中",
+    "chatSeconds": "{seconds} 秒",
     "retryConnection": "重新连接",
     "expand": "展开联系人",
     "collapse": "收起联系人",

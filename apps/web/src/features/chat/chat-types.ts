@@ -39,11 +39,13 @@ export interface Question {
         };
   }[];
 }
-export type Tool = Extract<TimelineItemDto, { kind: "tool" }> & {
-  call_id: string;
-  raw_input?: unknown;
-};
-export type Message = Exclude<TimelineItemDto, { kind: "tool" }> | Tool;
+export type ChatPhase = "thinking" | "working";
+export type Message = Extract<
+  TimelineItemDto,
+  { kind: "user" | "assistant" | "notice" }
+>;
+export type IncomingMessage = TimelineItemDto;
+
 export interface ChatSnapshot {
   sessionId: string;
   title: string;
@@ -52,13 +54,20 @@ export interface ChatSnapshot {
   currentModel?: string;
   state: "waiting_decision" | "running" | "idle" | "error";
   timeline: Message[];
+  activity?: ChatPhase | "replying";
   configOptions: ChatOption[];
   pendingPermissions: Approval[];
   pendingElicitations: Question[];
 }
 
 export type ChatEvent =
-  | { type: "snapshot"; snapshot: ChatSnapshot }
+  | {
+      type: "snapshot";
+      snapshot: Omit<ChatSnapshot, "timeline"> & {
+        timeline: IncomingMessage[];
+      };
+    }
+  | { type: "chat_activity"; phase: ChatPhase }
   | { type: "user_message"; text: string; image_labels?: string[] }
   | { type: "agent_message_chunk" | "agent_thought_chunk"; text: string }
   | {
