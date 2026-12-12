@@ -97,7 +97,11 @@ pub(super) fn resolve_worker_permission(
         None
     };
     worker_bridge.answer_permission(pending.worker_id.clone(), pending.rpc_id, chosen);
-    let verdict = if allow { "已批准放行" } else { "已拒绝拦截" };
+    let verdict = if allow {
+        "已批准放行"
+    } else {
+        "已拒绝拦截"
+    };
     let route = route_slot.lock().map(|g| g.clone()).unwrap_or_default();
     let _ = outbound_tx.send(BotOutboundEvent::Reply {
         bot_id: bot_id.to_owned(),
@@ -109,4 +113,54 @@ pub(super) fn resolve_worker_permission(
             pending.worker_name, pending.worker_id, pending.title
         ),
     });
+}
+
+/// 【网页对话】【任务审批】携带点击时的任务与请求编号，避免把过期答复应用到后续请求。
+pub(super) struct CheckedApproval {
+    pub worker: String,
+    pub request: String,
+    pub option: Option<String>,
+    pub result: tokio::sync::oneshot::Sender<bool>,
+}
+
+impl CheckedApproval {
+    /// 【网页对话】【核对审批】接收当前挂起的请求集合，返回任务和审批是否仍然匹配。
+    pub(super) fn matches(&self, pending: &HashMap<String, PendingWorkerApproval>) -> bool {
+        pending.get(&self.worker).is_some_and(|item| {
+            crate::hub::bridge::stable_request_id(&item.rpc_id, "perm") == self.request
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 【网页对话】【审批测试】无参数，确认过期卡片和其他任务的答复不会被应用到唯一挂起项。
+    #[test]
+    fn checked_approval_matches_both_worker_and_request() {
+        let mut pending = HashMap::new();
+        pending.insert(
+            "w-1".into(),
+            PendingWorkerApproval {
+                worker_id: "w-1".into(),
+                worker_name: "review".into(),
+                rpc_id: Value::String("current".into()),
+                default_allow_option: None,
+                title: "read".into(),
+            },
+        );
+        let (result, _rx) = tokio::sync::oneshot::channel();
+        let mut answer = CheckedApproval {
+            worker: "w-2".into(),
+            request: "rpc_current".into(),
+            option: None,
+            result,
+        };
+        assert!(!answer.matches(&pending));
+        answer.worker = "w-1".into();
+        assert!(answer.matches(&pending));
+        answer.request = "rpc_old".into();
+        assert!(!answer.matches(&pending));
+    }
 }

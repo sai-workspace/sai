@@ -58,6 +58,7 @@ pub(super) enum ActorCmd {
         recent_user_messages: Vec<String>,
     },
     HubCmd(ClientSessionCommand),
+    CheckedApproval(super::bot_worker_approval::CheckedApproval),
     AnswerApproval {
         worker_id: String,
         allow: bool,
@@ -182,6 +183,13 @@ pub(super) async fn run_actor_loop(
                             recent_user_messages,
                         )
                         .await;
+                    }
+                    ActorCmd::CheckedApproval(answer) => {
+                        let valid = answer.matches(&st.pending_approvals);
+                        if valid {
+                            st.resolve_worker_approval(&answer.worker, answer.option.is_some(), answer.option);
+                        }
+                        let _ = answer.result.send(valid);
                     }
                     ActorCmd::AnswerApproval { worker_id, allow, option_id } => {
                         st.resolve_worker_approval(&worker_id, allow, option_id);

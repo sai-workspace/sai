@@ -238,6 +238,14 @@ impl BotSupervisor {
         Ok(())
     }
 
+    /// 【网页对话】【任务审批】接收 Bot、任务、请求和单次授权选项，返回邮箱内最终核对结果。
+    pub(crate) async fn answer_current_approval(&self, id: &str, worker: String, request: String, option: Option<String>) -> bool {
+        let Some(actor) = self.get_actor(id) else { return false };
+        let (result, rx) = tokio::sync::oneshot::channel();
+        actor.submit_approval(super::bot_worker_approval::CheckedApproval {worker,request,option,result})
+            && matches!(tokio::time::timeout(std::time::Duration::from_secs(2),rx).await,Ok(Ok(true)))
+    }
+
     /// 放行或拒绝指定 Bot 下属 Worker 的挂起权限审批。
     pub fn answer_worker_approval(
         &self,

@@ -488,6 +488,11 @@ impl BotActorHandle {
             .is_ok()
     }
 
+    /// 【网页对话】【投递审批】接收带有任务和请求编号的答复，返回是否成功投递。
+    pub(super) fn submit_approval(&self, answer: super::bot_worker_approval::CheckedApproval) -> bool {
+        self.cmd_tx.send(ActorCmd::CheckedApproval(answer)).is_ok()
+    }
+
     /// 暂停或恢复该 Bot 消费外部入站消息。
     pub fn set_paused(&self, paused: bool) -> bool {
         self.cmd_tx.send(ActorCmd::SetPaused(paused)).is_ok()

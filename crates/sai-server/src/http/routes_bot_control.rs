@@ -67,6 +67,8 @@ pub struct WorkerSendRequest {
 
 #[derive(Debug, Deserialize)]
 pub struct AnswerWorkerPermissionRequest {
+    #[serde(default)]
+    pub request_id: Option<String>,
     pub allow: bool,
     #[serde(default)]
     pub option_id: Option<String>,
@@ -285,8 +287,12 @@ pub async fn bot_worker_action(
                 timeout_secs: req.send.timeout_secs,
             }
         }
-        "cancel" | "stop" => WorkerRpcRequest::Cancel {
-            target: worker_id.clone(),
+        "cancel" | "stop" => {
+            let parent = bot_session_key(&id);
+            if !bridge.list_worker_summaries(Some(&parent)).iter().any(|w| w.worker_id == worker_id) {
+                return json_error(StatusCode::NOT_FOUND, "该机器人下没有此任务");
+            }
+            WorkerRpcRequest::Cancel {target: worker_id.clone()}
         },
         "close" => WorkerRpcRequest::Close {
             target: Some(worker_id.clone()),
@@ -394,6 +400,26 @@ pub async fn answer_bot_worker_permission(
 ) -> Response {
     if let Err(resp) = authenticate_business_request(&state, &headers) {
         return resp;
+    }
+    // 【网页对话】【任务审批】有请求编号的客户端只能答复当前展示的这张卡片
+    if let Some(request_id) = req.request_id {
+        let parent = bot_session_key(&id);
+        let permission = state.bot_supervisor.worker_bridge().detail_snapshots(Some(&parent))
+            .into_iter().find(|s| s.summary.worker_id == worker_id)
+            .and_then(|s| s.pending_permission)
+            .filter(|r| stable_request_id(&r.rpc_id,"perm") == request_id);
+        let Some(permission) = permission else {
+            return json_error(StatusCode::CONFLICT, "任务审批已经失效");
+        };
+        let option = if req.allow {
+            let Some(choice) = permission.options.iter().find(|o| o.kind == "allow_once") else {
+                return json_error(StatusCode::CONFLICT, "此任务没有单次授权选项");
+            };
+            Some(choice.option_id.clone())
+        } else { None };
+        let ok = state.bot_supervisor.answer_current_approval(&id, worker_id, request_id, option).await;
+        return if ok { Json(json!({"ok":true})).into_response() }
+            else { json_error(StatusCode::CONFLICT, "任务审批已处理或已失效") };
     }
     match state
         .bot_supervisor
