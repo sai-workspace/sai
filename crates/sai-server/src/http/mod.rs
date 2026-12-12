@@ -1,5 +1,5 @@
 //! 【远程网关】【HTTP 路由装配与安全中间件】分离公网/局域网受限业务路由与本机控制面路由，
-//! 统一施加安全响应头、Origin/CSRF 防护与 `/m/` 静态 H5 产物安全托管。
+//! 统一施加安全响应头、Origin/CSRF 防护与 `/m/`、`/web/` 静态产物安全托管。
 
 pub mod routes_bot_control;
 pub mod routes_control;
@@ -9,6 +9,7 @@ pub mod routes_pair;
 pub mod routes_personal;
 pub mod routes_push;
 pub mod routes_sessions;
+mod routes_web;
 pub mod routes_ws;
 
 use std::path::PathBuf;
@@ -208,6 +209,7 @@ pub fn build_gateway_router(state: Arc<ServerAppState>) -> Router {
         .route("/m", get(|| async { Redirect::temporary("/m/") }))
         .route("/m/", get(serve_h5_index))
         .route("/m/{*path}", get(serve_h5_asset))
+        .merge(routes_web::router())
         .layer(middleware::from_fn(apply_security_headers))
         .with_state(state)
 }
@@ -338,6 +340,11 @@ async fn serve_h5_file(state: &ServerAppState, rel_path: &str) -> Response {
     let Ok(canon_root) = std::fs::canonicalize(root) else {
         return h5_not_built_placeholder();
     };
+    serve_static_file(canon_root, rel_path).await
+}
+
+/// 【远程网关】【静态托管】接收规范化的站点根目录和相对路径，返回站内文件或前端路由入口。
+async fn serve_static_file(canon_root: PathBuf, rel_path: &str) -> Response {
     let clean_rel = rel_path.trim_start_matches('/');
     let mut candidate = canon_root.join(if clean_rel.is_empty() {
         "index.html"
