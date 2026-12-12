@@ -334,7 +334,7 @@ impl BotActorLoopState {
                 let (opts, mode_str, model_label) = {
                     let mut guard = self.session.lock().await;
                     match config_id.as_str() {
-                        "thinking" => {
+                        "thought_level" | "reasoning_effort" | "thinking" => {
                             if let Some(level) = ThinkingLevel::parse(&value) {
                                 guard.thinking = guard.model.clamp_thinking(level);
                                 changed = true;
