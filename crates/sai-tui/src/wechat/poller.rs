@@ -11,7 +11,7 @@ use super::client::{
     DEFAULT_LONG_POLL_TIMEOUT_MS, GetUpdatesOutcome, SESSION_EXPIRED_ERRCODE, WechatClient,
     compute_next_poll_timeout_ms, extract_api_error_code,
 };
-use super::daemon::{BrokerAlert, BrokerOutboundTask, BrokerState};
+use super::daemon::{BrokerAlert, BrokerOutboundTask, BrokerState, OutboundPayload};
 use super::diag::{DaemonHealth, log_error, log_info, save_daemon_health};
 use super::inbound::{InboundMediaKind, download_inbound_media, parse_inbound_message};
 use super::ipc::{BrokerToClient, TransferredImage};
@@ -371,7 +371,7 @@ async fn handle_inbound_raw_message(
         let _ = outbound_tx.send(BrokerOutboundTask {
             to_user_id: parsed.from_user_id.clone(),
             context_token: parsed.context_token.clone(),
-            text: media_errors.join("\n"),
+            payload: OutboundPayload::Text(media_errors.join("\n")),
             source_instance: None,
         });
     }
@@ -386,7 +386,7 @@ async fn handle_inbound_raw_message(
             let _ = outbound_tx.send(BrokerOutboundTask {
                 to_user_id: parsed.from_user_id,
                 context_token: parsed.context_token,
-                text: reply,
+                payload: OutboundPayload::Text(reply),
                 source_instance: None,
             });
         }
@@ -418,9 +418,9 @@ async fn handle_inbound_raw_message(
                 let _ = outbound_tx.send(BrokerOutboundTask {
                     to_user_id: parsed.from_user_id,
                     context_token: parsed.context_token,
-                    text: format!(
+                    payload: OutboundPayload::Text(format!(
                         "目标会话 #{instance_id} 已断开连接，请发送 /ls 查看当前在线会话。"
-                    ),
+                    )),
                     source_instance: None,
                 });
             }

@@ -79,6 +79,7 @@ fn make_ctx(cwd: PathBuf, bg: Option<BackgroundTaskManager>) -> ToolContext {
         runtime_bridge: None,
         worker_bridge: None,
         web_runtime: None,
+        im_runtime: None,
         worker_depth: 0,
     }
 }

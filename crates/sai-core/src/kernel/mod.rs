@@ -49,6 +49,8 @@ mod tests_e2e_helpers;
 #[cfg(test)]
 mod tests_goal_tools;
 #[cfg(test)]
+mod tests_im_tools;
+#[cfg(test)]
 mod tests_jev;
 #[cfg(test)]
 mod tests_jev_audit;
@@ -145,6 +147,8 @@ pub struct BuiltinLaunchConfig {
     pub web: Option<tools::web::WebConfig>,
     /// 可选自定义网络搜索/抓取运行时覆盖（用于宿主插件注入自定义搜索供应商或测试 Mock）
     pub web_runtime: Option<Arc<tools::web::WebRuntime>>,
+    /// 由宿主绑定当前会话的文件发送通道，未绑定时禁止外发
+    pub im_runtime: Option<Arc<tools::im::ImOutboundRuntime>>,
     /// 可选跨会话记忆存储根目录覆盖（便于测试隔离）
     pub memories_dir: Option<PathBuf>,
     /// 从 Winc `ai.*` 设置桥接注入的供应商/模型配置
@@ -179,6 +183,7 @@ impl std::fmt::Debug for BuiltinLaunchConfig {
             .field("memory_distill", &self.memory_distill)
             .field("web", &self.web)
             .field("web_runtime", &self.web_runtime.is_some())
+            .field("im_runtime", &self.im_runtime.is_some())
             .field("memories_dir", &self.memories_dir)
             .field("winc_bridge", &self.winc_bridge)
             .field("worker_bridge", &self.worker_bridge.is_some())

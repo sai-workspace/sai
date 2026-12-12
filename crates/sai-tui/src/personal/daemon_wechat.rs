@@ -149,8 +149,20 @@ pub fn start_daemon_wechat_bridge(
     })
 }
 
+/// 【微信接入】【转发事件】通过桥接句柄 `bridge` 提交出站事件 `ev`，忽略其他通道，无返回值。
 fn forward_bot_outbound_to_wechat(bridge: &Arc<WechatBridgeHandle>, ev: BotOutboundEvent) {
     match ev {
+        BotOutboundEvent::File {
+            channel,
+            recipient,
+            context_token,
+            path,
+            caption,
+            kind,
+            ..
+        } if channel == "wechat" => {
+            let _ = bridge.send_file_direct(recipient, context_token, path, caption, kind);
+        }
         BotOutboundEvent::InstantAck {
             channel,
             recipient,
@@ -327,5 +339,50 @@ fn handle_daemon_wechat_message(
             context_token,
             format!("[Bot:{bot_id}] 投递失败: {err}"),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wechat::ipc::ClientToBroker;
+    use sai_core::kernel::tools::im::ImFileKind;
+
+    /// 验证只有明确指定当前微信接收人的文件事件可以进入桥接队列。
+    #[test]
+    fn send_file_routes_only_addressed_wechat_events() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let bridge = Arc::new(WechatBridgeHandle::dummy_for_test(tx));
+        let path = std::env::temp_dir().join("photo.png");
+        for (channel, recipient) in [("system", "peer"), ("wechat", ""), ("wechat", "peer")] {
+            forward_bot_outbound_to_wechat(
+                &bridge,
+                BotOutboundEvent::File {
+                    bot_id: "files".into(),
+                    channel: channel.into(),
+                    recipient: recipient.into(),
+                    context_token: Some("local".into()),
+                    path: path.clone(),
+                    caption: Some("预览".into()),
+                    kind: ImFileKind::Image,
+                },
+            );
+        }
+        let ClientToBroker::SendFileDirect {
+            to_user_id,
+            context_token,
+            path: actual,
+            caption,
+            kind,
+        } = rx.try_recv().unwrap()
+        else {
+            panic!("文件事件应生成定向文件帧");
+        };
+        assert_eq!(to_user_id, "peer");
+        assert_eq!(context_token.as_deref(), Some("local"));
+        assert_eq!(actual, path);
+        assert_eq!(caption.as_deref(), Some("预览"));
+        assert_eq!(kind, ImFileKind::Image);
+        assert!(rx.try_recv().is_err());
     }
 }

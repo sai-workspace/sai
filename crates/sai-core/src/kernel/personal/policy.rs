@@ -85,6 +85,7 @@ impl IrreversibleAction {
         // 1. 显式外发、支付与凭据类工具直接命中
         if tool.contains("send_email")
             || tool.contains("send_message")
+            || tool == crate::kernel::tools::im::SEND_FILE_TOOL_NAME
             || tool.contains("post_comment")
             || tool.contains("publish")
         {

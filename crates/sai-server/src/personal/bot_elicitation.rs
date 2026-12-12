@@ -9,9 +9,17 @@ use tokio::sync::oneshot;
 
 use sai_core::acp::{ElicitationFieldKind, ElicitationRequest};
 use sai_core::kernel::tools::ElicitationAnswer;
+use sai_core::kernel::tools::im::CONFIRM_SEND_FILE;
 
 use crate::hub::SessionHub;
 use crate::hub::bridge::stable_request_id;
+
+/// 【个人助手】【识别外发审批】检查提问 `req` 的字段，返回是否为文件发送确认。
+pub(super) fn is_file_confirmation(req: &ElicitationRequest) -> bool {
+    req.fields
+        .iter()
+        .any(|field| field.key == CONFIRM_SEND_FILE)
+}
 
 /// 等待前端表单或外部渠道答复的单条挂起 `ask_user` 记录。
 struct PendingBotElicitation {
@@ -73,7 +81,11 @@ impl PendingBotElicitationStore {
             {
                 guard.remove(&key)
             } else if guard.len() == 1 {
-                let only_key = guard.keys().next().cloned()?;
+                let (key, item) = guard.iter().next()?;
+                if is_file_confirmation(&item.req) {
+                    return None;
+                }
+                let only_key = key.clone();
                 guard.remove(&only_key)
             } else {
                 None
@@ -82,6 +94,25 @@ impl PendingBotElicitationStore {
         let resolved_id = pending.request_id;
         let _ = pending.tx.send(answer);
         Some(resolved_id)
+    }
+
+    /// 【个人助手】【撤销外发审批】切换接收人后取消文件确认，通过 `hub` 关闭会话 `session_id` 的相应表单，无返回值。
+    pub(super) fn cancel_file_confirmation(&self, hub: &SessionHub, session_id: &str) {
+        let pending = self.inner.lock().ok().and_then(|mut guard| {
+            let key = guard
+                .iter()
+                .find(|(_, item)| is_file_confirmation(&item.req))?
+                .0
+                .clone();
+            guard.remove(&key)
+        });
+        if let Some(item) = pending {
+            hub.mark_desktop_decision_resolved(session_id, &item.request_id, true);
+            let _ = item.tx.send(ElicitationAnswer {
+                action: "cancel".into(),
+                content: None,
+            });
+        }
     }
 
     /// 当等待中的工具 Future 被取消时，移除尚未消费的挂起条目。

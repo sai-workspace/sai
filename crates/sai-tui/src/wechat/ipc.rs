@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+use sai_core::kernel::tools::im::ImFileKind;
 use serde::{Deserialize, Serialize};
 
 use crate::clipboard::LoadedImage;
@@ -128,6 +129,15 @@ pub enum ClientToBroker {
         to_user_id: String,
         context_token: Option<String>,
         text: String,
+    },
+    /// 发送当前会话指定的本地文件，不回退到最近联系人
+    SendFileDirect {
+        to_user_id: String,
+        context_token: Option<String>,
+        path: PathBuf,
+        caption: Option<String>,
+        #[serde(default)]
+        kind: ImFileKind,
     },
     /// 客户端心跳探活帧（守护立即回复 `Pong`）
     Ping,

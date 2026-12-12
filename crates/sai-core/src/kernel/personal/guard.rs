@@ -158,6 +158,14 @@ impl BotExecutionGuard {
 
 /// 从工具入参 JSON 中提取供规则与不可逆检测使用的目标摘要。
 fn extract_target_summary(tool_name: &str, args: &Value) -> String {
+    // 【个人助手】【外发审批】仅按路径匹配文件授权，避免说明文字或无关字段影响规则
+    if tool_name == crate::kernel::tools::im::SEND_FILE_TOOL_NAME {
+        return args["path"]
+            .as_str()
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_owned();
+    }
     for key in ["command", "cmd", "url", "path", "file_path", "target", "query"] {
         if let Some(val) = args.get(key).and_then(Value::as_str)
             && !val.trim().is_empty()

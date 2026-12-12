@@ -413,6 +413,7 @@ async fn microcompact_commit_also_auto_injects_history_recall_tools() {
         web_runtime: Arc::new(crate::kernel::tools::web::WebRuntime::from_registry(
             crate::kernel::tools::web::WebProviderRegistry::default(),
         )),
+        im_runtime: None,
         worker_depth: 0,
     };
 

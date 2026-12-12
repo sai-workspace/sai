@@ -11,6 +11,7 @@ pub mod exposure;
 pub mod file_lock;
 pub mod history;
 mod history_bm25;
+pub mod im;
 pub mod image_norm;
 pub mod interactive;
 pub mod manage_task;
@@ -321,6 +322,8 @@ pub struct ToolContext {
     pub worker_bridge: Option<Arc<dyn crate::worker::bridge::WorkerHostBridge>>,
     /// 可选的网络搜索与网页抓取多供应商运行时句柄（缺省使用默认配置注册表）
     pub web_runtime: Option<Arc<web::WebRuntime>>,
+    /// 由宿主绑定当前会话的文件发送通道，未绑定时禁止外发
+    pub im_runtime: Option<Arc<im::ImOutboundRuntime>>,
     /// 当前会话所处的 Worker 嵌套派生深度（主会话为 `0`）
     pub worker_depth: usize,
 }
@@ -414,6 +417,11 @@ impl ToolRegistry {
     /// 【内置内核】【构建默认工具注册表】注册核心读写执行、多文件补丁、代码检索、交互桥接、
     /// 目标、无损历史回查与 Codex 风格延迟扩展工具集（记忆/技能/上下文预算/时钟）。
     pub fn default_coding_tools() -> Self {
+        Self::coding_tools_with_im(true)
+    }
+
+    /// 【内置内核】【装配宿主工具】按 `has_im_runtime` 指示的通道可用性返回工具注册表。
+    pub(crate) fn coding_tools_with_im(has_im_runtime: bool) -> Self {
         let mut reg = Self {
             order: Vec::new(),
             tools: HashMap::new(),
@@ -433,6 +441,10 @@ impl ToolRegistry {
         // 1.5 可扩展网络搜索与网页抓取工具（常规模式 Direct；开启 defer_non_core/Jev 时自动延迟按需加载）
         reg.register(Arc::new(web::WebSearchTool));
         reg.register(Arc::new(web::WebFetchTool));
+        // 【内置内核】【装配宿主工具】没有外发通道时不改变普通会话的工具清单
+        if has_im_runtime {
+            reg.register(Arc::new(im::SendFileTool));
+        }
         // 2. 长程目标与无损历史回查工具（默认 Direct，开启 Jev 路由或 defer_non_core 时自动转为 Deferred）
         reg.register(Arc::new(crate::kernel::goal::tool::GetGoalTool));
         reg.register(Arc::new(crate::kernel::goal::tool::CreateGoalTool));

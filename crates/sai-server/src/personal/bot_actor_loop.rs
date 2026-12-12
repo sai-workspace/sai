@@ -39,6 +39,8 @@ pub(super) struct ReplyRoute {
     pub channel: String,
     pub recipient: String,
     pub context_token: Option<String>,
+    /// 仅当前微信用户发起的回合可外发，跨会话插话会撤销本轮发送资格
+    pub files_enabled: bool,
 }
 
 /// 发往 `BotActor` 主循环的内部控制命令。
@@ -272,6 +274,10 @@ impl BotActorLoopState {
 
         // 单条微信 ask_user 提问挂起时，直接将自然语言回复映射回表单答案
         if msg.channel == "wechat"
+            && self
+                .route_slot
+                .lock()
+                .is_ok_and(|route| route.channel == msg.channel && route.recipient == msg.sender_id)
             && self.pending_elicitations.len() == 1
             && let Some((req_id, _)) = self.pending_elicitations.try_resolve_natural_reply(&msg.text)
         {
@@ -453,7 +459,7 @@ impl BotActorLoopState {
                 ),
             });
         }
-        self.dispatch_raw_prompt_with_images(full_prompt, images)
+        self.dispatch_raw_prompt_with_images(full_prompt, images, true)
             .await;
     }
 
@@ -637,14 +643,16 @@ impl BotActorLoopState {
 
     /// 非阻塞投递一轮提示词：运行中走 `TurnQueues::push_steer`，空闲则后台驱动新回合（确保 `prompt_id >= 1` 以发出 `PromptFinished`）。
     async fn dispatch_raw_prompt(&mut self, text: String) {
-        self.dispatch_raw_prompt_with_images(text, Vec::new()).await;
+        self.dispatch_raw_prompt_with_images(text, Vec::new(), false)
+            .await;
     }
 
-    /// 非阻塞投递带可选图片附件的一轮提示词。
+    /// 【个人助手】【启动回合】投递正文 `text` 与图片 `images`，`from_user` 标识是否由用户发起，无返回值。
     async fn dispatch_raw_prompt_with_images(
         &mut self,
         text: String,
         images: Vec<ClientImagePayload>,
+        from_user: bool,
     ) {
         self.next_prompt_id = self.next_prompt_id.wrapping_add(1).max(1);
         let prompt_id = self.next_prompt_id;
@@ -681,7 +689,16 @@ impl BotActorLoopState {
                 queues: Arc::clone(&queues),
             });
             drop(guard);
-            let rt = self.runtime.clone();
+            // 【个人助手】【绑定文件通道】系统唤醒或非微信回合不得沿用之前的接收人
+            let mut rt = self.runtime.clone();
+            let enabled = self.route_slot.lock().is_ok_and(|mut route| {
+                route.files_enabled =
+                    from_user && route.channel == "wechat" && !route.recipient.trim().is_empty();
+                route.files_enabled
+            });
+            if !enabled {
+                rt.im_runtime = None;
+            }
             let sess = Arc::clone(&self.session);
             tokio::spawn(async move {
                 run_agent_turn(rt, sess, entry, queues, cancel_rx).await;
@@ -689,8 +706,15 @@ impl BotActorLoopState {
         }
     }
 
+    /// 【个人助手】【切换会话】更新回复通道 `channel`、接收人 `recipient` 和上下文 `context_token`，无返回值。
     fn update_reply_route(&self, channel: &str, recipient: &str, context_token: Option<String>) {
         if let Ok(mut guard) = self.route_slot.lock() {
+            // 【个人助手】【切换会话】跨会话插话仅更新文本路由，文件发送需等新回合重新绑定
+            if guard.files_enabled && (guard.channel != channel || guard.recipient != recipient) {
+                guard.files_enabled = false;
+                self.pending_elicitations
+                    .cancel_file_confirmation(&self.hub, &self.session_id);
+            }
             guard.channel = channel.to_owned();
             guard.recipient = recipient.to_owned();
             guard.context_token = context_token;
