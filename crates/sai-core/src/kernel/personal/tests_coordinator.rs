@@ -1,6 +1,6 @@
 //! 【Personal Agent】【Phase 1 协调器与会话互转单测】验证：
 //! 1. `BotConfig` 向后兼容反序列化与 `Coordinator` 默认安全配置；
-//! 2. `selfDeny` 物理禁用主会话写盘与 Shell 工具、同步提升 `worker` 为直连暴露，解绑后原样恢复，且绝不影响下派 Worker；
+//! 2. `selfDeny` 物理禁用主会话写盘工具、同步提升 `worker` 为直连暴露，解绑后原样恢复，且绝不影响下派 Worker；
 //! 3. `WorkerTool` 新增 `sessions`/`attach`/`detach` 动作与 `WorkerRuntime` 桥接事件流；
 //! 4. 压缩前静默记忆落盘与凭据脱敏。
 
@@ -165,7 +165,7 @@ fn coordinator_self_deny_blocks_heavy_tools_and_restores_on_unbind() {
     assert!(before.contains(&"edit"));
     assert!(!before.contains(&"worker"));
 
-    // 2. 绑定 Coordinator Bot 后，主会话物理移除 bash/edit/write/apply_patch，但保留 read 并提升 worker 为直连
+    // 2. 绑定 Coordinator Bot 后，主会话物理移除 edit/write/apply_patch，但保留 bash/read 并提升 worker 为直连
     apply_bot_to_session_with_tools(
         &mut session,
         &sched,
@@ -178,7 +178,10 @@ fn coordinator_self_deny_blocks_heavy_tools_and_restores_on_unbind() {
     .unwrap();
     let coord_names = session.tool_router.direct_names();
     assert_eq!(session.tool_policy.mode, ToolMode::Direct);
-    assert!(!coord_names.contains(&"bash"));
+    assert!(coord_names.contains(&"bash"));
+    let mut custom = profile.config.clone();
+    custom.coordinator_self_deny = vec!["bash".into()];
+    assert!(super::effective_coordinator_self_deny(&custom).contains(&"bash".to_owned()));
     assert!(!coord_names.contains(&"write"));
     assert!(!coord_names.contains(&"edit"));
     assert!(!coord_names.contains(&"apply_patch"));

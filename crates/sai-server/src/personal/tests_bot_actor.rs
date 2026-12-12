@@ -286,13 +286,13 @@ async fn bot_actor_persists_single_session_across_restarts_and_deduplicates() {
         serialized.contains("请记住任务代号 ALPHA-7"),
         "重启后应完整携带首轮持久化上下文，实际: {serialized}"
     );
-    // 验证协调器主会话暴露的工具列表物理移除了 bash/write/edit 并包含 worker
+    // 验证协调器主会话暴露的工具列表包含 bash、worker 并移除了 write/edit
     let tool_names: Vec<&str> = seen_prompts[0]
         .tools
         .iter()
         .map(|t| t.name.as_str())
         .collect();
-    assert!(!tool_names.contains(&"bash"));
+    assert!(tool_names.contains(&"bash"));
     assert!(!tool_names.contains(&"edit"));
     assert!(tool_names.contains(&"worker"));
     sup2.shutdown_all();

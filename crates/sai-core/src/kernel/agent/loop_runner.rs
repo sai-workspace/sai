@@ -362,6 +362,8 @@ pub async fn run_agent_turn_with_options(
             let fwd_steer =
                 UserSteerSignal::new(queues.subscribe_user_steer(), queues.has_pending_user_steer());
             let fwd_cancel = cancel.clone();
+            let is_bot = bot_run_profile.is_some();
+            let stream_steer = fwd_steer.clone();
             let fwd_task = tokio::spawn(async move {
                 let mut prefetcher = StreamedReadPrefetcher::default();
                 while let Some(delta) = delta_rx.recv().await {
@@ -374,6 +376,10 @@ pub async fn run_agent_turn_with_options(
                             name,
                             arguments,
                         } => {
+                            // 【个人助手】【执行工具】Bot 统一经过权限校验与插话调度，禁止提前执行
+                            if is_bot {
+                                continue;
+                            }
                             prefetcher.on_tool_call_ready(
                                 id,
                                 name,
@@ -399,10 +405,30 @@ pub async fn run_agent_turn_with_options(
                 prefetcher
             });
 
-            let assistant_msg = runtime
-                .llm
-                .stream(&model, &llm_ctx, &stream_opts, Some(delta_tx), cancel.clone())
-                .await;
+            let stream = runtime.llm.stream(
+                &model, &llm_ctx, &stream_opts, Some(delta_tx), cancel.clone(),
+            );
+            let assistant_msg = if is_bot {
+                match super::bot_execution::stream(stream, stream_steer, cancel.clone()).await {
+                    Ok(message) => message,
+                    Err(reason) => {
+                        fwd_task.abort();
+                        if *cancel.borrow() {
+                            final_stop_reason = "cancelled".into();
+                            break 'outer;
+                        }
+                        pending_messages = queues.drain_steering();
+                        if !pending_messages.is_empty() {
+                            continue;
+                        }
+                        final_stop_reason = "error".into();
+                        let _ = runtime.event_tx.send(AcpEvent::Error(reason.into()));
+                        break 'outer;
+                    }
+                }
+            } else {
+                stream.await
+            };
             let mut prefetcher = fwd_task.await.unwrap_or_default();
 
             // 4.5 刷新真实 LLM 活动时间、持久化助手消息、更新 Goal 账本并上报上下文占用
@@ -551,8 +577,10 @@ pub async fn run_agent_turn_with_options(
     // 兜底确保非正常跳出外层循环（取消/错误）时也清理在途句柄并刷新时间戳
     {
         let mut guard = session.lock().await;
-        guard.touch_activity();
-        guard.active_turn = None;
+        if guard.active_turn.as_ref().is_some_and(|t| Arc::ptr_eq(&t.queues, &queues)) {
+            guard.touch_activity();
+            guard.active_turn = None;
+        }
     }
 
     // 6. Goal 回合收尾与在途 prompt_id 结算

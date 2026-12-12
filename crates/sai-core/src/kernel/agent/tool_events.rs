@@ -45,6 +45,30 @@ pub(super) async fn run_preflight_with_session(
     tool: &dyn KernelTool,
     args: &Value,
 ) -> PreflightDecision {
+    let signals = {
+        let guard = session.lock().await;
+        guard.active_turn.as_ref().filter(|_| guard.bot_guard.is_some()).map(|turn| (
+            UserSteerSignal::new(turn.queues.subscribe_user_steer(), turn.queues.has_pending_user_steer()),
+            turn.cancel_tx.subscribe(),
+        ))
+    };
+    let check = check_permission(runtime, session, session_id, call_id, tool, args);
+    if let Some((steer, cancel)) = signals {
+        return super::bot_execution::responsive(check, steer, cancel, std::time::Duration::from_secs(300))
+            .await.unwrap_or_else(|reason| PreflightDecision::Block(reason.into()));
+    }
+    check.await
+}
+
+/// 【个人助手】【审批】根据当前运行环境、会话、工具及参数返回是否允许执行。
+async fn check_permission(
+    runtime: &LoopRuntime,
+    session: &Arc<AsyncMutex<BuiltinSession>>,
+    session_id: &str,
+    call_id: &str,
+    tool: &dyn KernelTool,
+    args: &Value,
+) -> PreflightDecision {
     let jev_cfg = runtime.jev_config();
     let evaluator = runtime.resolve_jev_evaluator();
     let (mode, always_allowed, audit_enabled, cwd, recent_dialogue, bot_guard) = {
@@ -79,6 +103,9 @@ pub(super) async fn run_preflight_with_session(
     } else {
         None
     };
+    if bot_guard.is_some() && mode == super::hooks::ExecutionMode::Plan && tool.effective_risk(args).is_mutating() {
+        return PreflightDecision::Block("当前为只读模式，禁止修改或执行命令".into());
+    }
     if let Some(bg) = bot_guard {
         use crate::kernel::personal::BotPreflightOutcome;
         match bg.preflight_tool(session_id, tool, args) {
@@ -97,6 +124,13 @@ pub(super) async fn run_preflight_with_session(
             }
             BotPreflightOutcome::FallbackInteractive => {
                 // 【内置内核】【外发审批】无作用域授权时逐次确认，避免宿主自动批准普通执行权限
+                if tool.name() == "bash" {
+                    // 【个人助手】【命令审批】已明确要求确认的命令只能由本次人工裁决放行
+                    return preflight_tool_call_with_audit(
+                        session_id, call_id, tool, args, super::hooks::ExecutionMode::Default,
+                        &Default::default(), runtime.host.as_ref(), None,
+                    ).await;
+                }
                 if let Some(file) = file {
                     return confirm_file_send(runtime, session_id, call_id, file).await;
                 }
@@ -248,7 +282,11 @@ pub(super) async fn run_approved_tool(
             }
         }
     }
-    let mut out = tool.execute(call_id, args, ctx).await;
+    let mut out = if bot_guard.is_some() {
+        super::bot_execution::execute(tool.as_ref(), call_id, args, ctx).await
+    } else {
+        tool.execute(call_id, args, ctx).await
+    };
     if let Some(ref bg) = bot_guard {
         bg.redact_tool_output(&mut out);
     }

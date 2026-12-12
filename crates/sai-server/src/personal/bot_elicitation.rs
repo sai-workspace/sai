@@ -14,6 +14,30 @@ use sai_core::kernel::tools::im::CONFIRM_SEND_FILE;
 use crate::hub::SessionHub;
 use crate::hub::bridge::stable_request_id;
 
+pub(super) const CONFIRM_TOOL: &str = "confirm_bot_tool";
+
+/// 【个人助手】【执行审批】将请求转换为一次性确认表单，展示完整参数并默认拒绝。
+pub(super) fn permission_form(req: sai_core::acp::PermissionRequest) -> ElicitationRequest {
+    let key = format!("bot_permission_{}", crate::auth::mac::random_secret(16));
+    ElicitationRequest {
+        rpc_id: Value::String(key.clone()),
+        session_id: req.session_id,
+        elicitation_id: key,
+        mode: "form".into(),
+        message: format!("{}\n{}", req.title, req.raw_input.unwrap_or_default()),
+        url: None,
+        fields: vec![sai_core::acp::ElicitationField {
+            key: CONFIRM_TOOL.into(),
+            title: "允许本次操作吗？".into(),
+            description: String::new(),
+            required: true,
+            kind: ElicitationFieldKind::Boolean { default: false },
+            other_key: None,
+            other_title: String::new(),
+        }],
+    }
+}
+
 /// 【个人助手】【识别外发审批】检查提问 `req` 的字段，返回是否为文件发送确认。
 pub(super) fn is_file_confirmation(req: &ElicitationRequest) -> bool {
     req.fields
@@ -82,7 +106,7 @@ impl PendingBotElicitationStore {
                 guard.remove(&key)
             } else if guard.len() == 1 {
                 let (key, item) = guard.iter().next()?;
-                if is_file_confirmation(&item.req) {
+                if is_file_confirmation(&item.req) || item.req.fields.iter().any(|f| f.key == CONFIRM_TOOL) {
                     return None;
                 }
                 let only_key = key.clone();
@@ -196,6 +220,11 @@ impl PendingBotElicitationStore {
                 return None;
             }
             let only_key = guard.keys().next().cloned()?;
+            // 【个人助手】【执行审批】非明确答复保留为新的用户输入
+            if guard.get(&only_key)?.req.fields.iter().any(|f| f.key == CONFIRM_TOOL)
+                && !matches!(trimmed.to_ascii_lowercase().as_str(), "1"|"2"|"是"|"否"|"同意"|"不同意"|"拒绝"|"取消"|"yes"|"no"|"cancel") {
+                return None;
+            }
             guard.remove(&only_key)?
         };
         let resolved_id = pending.request_id.clone();

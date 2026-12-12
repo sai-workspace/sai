@@ -9,9 +9,8 @@ use crate::worker::{LiveSessionBrief, WorkerSummary};
 use super::bot_store::{BotConfig, BotProfile, BotRoleMode};
 use super::secrets::redact_secrets;
 
-/// 协调器模式下 Bot 主会话默认自禁工具集合（物理禁用重型执行与写盘工具，防止主会话被自身任务阻塞）。
+/// 协调器模式下 Bot 主会话默认自禁工具集合（保留快速 Bash，写盘操作优先委派给 Worker）。
 pub const COORDINATOR_DEFAULT_SELF_DENY: &[&str] = &[
-    "bash",
     "shell",
     "write",
     "edit",
@@ -107,7 +106,7 @@ You are running as an ALWAYS-ON NON-BLOCKING COORDINATOR BOT (`{}`).\n\
 2. **Never Wait Synchronously**: Do NOT call `worker(action=\"wait\")` or `wait: true` for long-running jobs. Background workers automatically push `<worker-event>` updates back into this session when they finish, fail, or need approval.\n\
 3. **Session <-> Worker Switching (All Backends)**: Use `worker(action=\"sessions\")` to discover active interactive sessions across ALL backends (`builtin`, `agy`, `codex`, `claude`, etc.) in any state (`running`, `waiting_input`, `waiting_decision`, `error`). Use `worker(action=\"attach\", session_id=...)` to adopt any live session as a managed worker, `worker(action=\"send\"/\"status\"/\"cancel\")` to drive it, and `worker(action=\"detach\", target=...)` to release any worker back into a standalone interactive session for the user.\n\
 4. **Coordinate User & Workers**: Summarize worker results clearly without dumping raw logs. When a worker needs approval or input, relay a concise decision prompt to the user; when the user responds, unblock or steer the right worker.\n\
-5. **Quick Read-Only Answers**: You may use lightweight read-only checks to answer simple status questions directly in 1-2 seconds.",
+5. **Quick Read-Only Answers**: Use bash for short checks. Running commands return a task ID automatically. Do not poll, sleep, or wait for a command or worker to finish. Return control to the user and handle completion events when they arrive.",
         profile.config.id
     )
 }

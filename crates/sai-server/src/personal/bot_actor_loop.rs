@@ -218,6 +218,11 @@ pub(super) async fn run_actor_loop(
                             .cancel_all_in_hub(&st.hub, &st.session_id);
                         st.session.lock().await.cancel_active_turn();
                         st.hub.unregister_bot_session(&st.session_id);
+                        let tasks = st.runtime.background_tasks.clone();
+                        let sid = st.session_id.clone();
+                        tokio::spawn(async move {
+                            let _ = tasks.stop_task(&sid, "all").await;
+                        });
                         break;
                     }
                 }
@@ -680,7 +685,12 @@ impl BotActorLoopState {
 
         let mut guard = self.session.lock().await;
         if let Some(turn) = &guard.active_turn {
-            turn.queues.push_steer(entry);
+            // 【个人助手】【后台通知】系统通知随下一轮处理，不能撤销用户正在确认的审批
+            if from_user {
+                turn.queues.push_steer(entry);
+            } else {
+                turn.queues.push_follow_up(entry);
+            }
         } else {
             let (cancel_tx, cancel_rx) = watch::channel(false);
             let queues = Arc::new(TurnQueues::default());

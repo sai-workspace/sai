@@ -168,10 +168,7 @@ impl BotActorHandle {
         // 1. 打开或初始化固定路径持久化主会话 `bots/<id>/session.jsonl`
         let session_path = deps.scheduler.bots.bot_session_path(&bot_id)?;
         let (mut tree, loaded_existing) = if session_path.is_file() {
-            match JsonlSessionStore::load_file(&session_path) {
-                Ok(t) => (t, true),
-                Err(_) => (SessionTree::new(cwd_str.clone(), None), false),
-            }
+            (JsonlSessionStore::load_file(&session_path)?, true)
         } else {
             (SessionTree::new(cwd_str.clone(), None), false)
         };
@@ -234,7 +231,6 @@ impl BotActorHandle {
         let host: Arc<dyn InteractiveHost> = Arc::new(BotActorHost {
             bot_id: bot_id.clone(),
             session_id: session_id.clone(),
-            event_tx: event_tx.clone(),
             hub: Arc::clone(&deps.hub),
             outbound_tx: deps.outbound_tx.clone(),
             route_slot: Arc::clone(&route_slot),
@@ -502,7 +498,7 @@ impl BotActorHandle {
         if self.cmd_tx.send(ActorCmd::QueryStatus(tx)).is_err() {
             return None;
         }
-        rx.await.ok()
+        tokio::time::timeout(std::time::Duration::from_secs(2), rx).await.ok()?.ok()
     }
 
     /// 优雅关闭该 BotActor（保留磁盘 `session.jsonl` 与记忆文件）。
@@ -559,13 +555,12 @@ impl ImFileChannel for WechatFileChannel {
 }
 
 /// 常驻 `BotActor` 内部交互宿主：
-/// - 工具权限沿用 Bot 预检策略放行，复杂任务交由 Worker + 审批中继；
+/// - 预检未授权的工具通过跨端表单逐次确认；
 /// - `ask_user` 结构化提问通过 `SessionHub` 实时广播至 Winc/TUI/手机端，并在微信会话中同步投递可读卡片，
 ///   阻塞等待用户提交或取消（支持中途取消自动清理）。
 struct BotActorHost {
     bot_id: String,
     session_id: String,
-    event_tx: mpsc::UnboundedSender<AcpEvent>,
     hub: Arc<SessionHub>,
     outbound_tx: broadcast::Sender<BotOutboundEvent>,
     route_slot: Arc<Mutex<ReplyRoute>>,
@@ -573,16 +568,18 @@ struct BotActorHost {
 }
 
 impl InteractiveHost for BotActorHost {
+    /// 【个人助手】【执行审批】接收本次工具请求，返回一次性放行或拒绝。
     fn request_permission<'a>(
         &'a self,
         req: PermissionRequest,
     ) -> sai_core::kernel::tools::BoxFuture<'a, Option<String>> {
-        let opt = req
-            .options
-            .first()
-            .map(|o| o.option_id.clone())
-            .or_else(|| Some("allow_once".to_owned()));
-        Box::pin(async move { opt })
+        // 【个人助手】【执行审批】复用可撤销的跨端表单，拒绝、超时与插话都不放行
+        let form = super::bot_elicitation::permission_form(req);
+        Box::pin(async move {
+            let answer = self.request_elicitation(form).await?;
+            (answer.action == "accept" && answer.content?[super::bot_elicitation::CONFIRM_TOOL] == true)
+                .then(|| "allow_once".to_owned())
+        })
     }
 
     /// 【个人助手】【发起提问】登记表单 `req` 并转交当前会话，返回等待用户答复或取消的任务。
@@ -606,9 +603,7 @@ impl InteractiveHost for BotActorHost {
             self.session_id.clone(),
             request_id,
         );
-        let _ = self
-            .event_tx
-            .send(AcpEvent::ElicitationRequested(req.clone()));
+        self.hub.ingest_bot_event(&self.session_id, &AcpEvent::ElicitationRequested(req.clone()));
 
         // 2. 【个人助手】【发起提问】文件确认卡入队失败时立即撤销等待
         if route.channel == "wechat" {

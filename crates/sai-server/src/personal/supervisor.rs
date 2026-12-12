@@ -359,8 +359,12 @@ impl BotSupervisor {
             guard.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
         };
         let mut by_id: HashMap<String, BotRuntimeStatus> = HashMap::new();
-        for (id, handle) in online_handles {
-            if let Some(st) = handle.status().await {
+        // 【个人助手】【状态查询】各 Bot 独立应答，慢任务不能拖住其他联系人的状态刷新
+        let results = futures_util::future::join_all(online_handles.into_iter().map(|(id, handle)| async move {
+            (id, handle.status().await)
+        })).await;
+        for (id, status) in results {
+            if let Some(st) = status {
                 by_id.insert(id, st);
             }
         }
