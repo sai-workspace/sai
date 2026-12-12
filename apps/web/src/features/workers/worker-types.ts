@@ -15,6 +15,8 @@ export interface WorkerSummary {
 
 export interface PermissionRequestDto {
   requestId: string;
+  rawInput?: unknown;
+  options?: { kind: string }[];
   title: string;
   kind: string;
 }

@@ -10,7 +10,7 @@ import { useT } from "@/i18n/use-translation";
 import { useWorkers, useWorkerSnapshots } from "./worker-queries";
 import { WorkerRow, WorkerState } from "./worker-row";
 import { WorkerTimeline } from "./worker-timeline";
-import { WorkerPermissionCard } from "./worker-permission-card";
+import { WorkerControls } from "./worker-controls";
 
 /** 【机器人】【进程面板】按机器人标识返回可调整宽度的进程列表和当前进程时间线。 */
 export function WorkerList({ botId }: { botId: string }) {
@@ -114,8 +114,14 @@ export function WorkerList({ botId }: { botId: string }) {
                 {active.tool_calls_count}
               </span>
             </div>
-            {worker?.pendingPermission && (
-              <WorkerPermissionCard request={worker.pendingPermission} />
+            {worker && (
+              <WorkerControls
+                key={
+                  active.worker_id + ":" + worker.pendingPermission?.requestId
+                }
+                botId={botId}
+                worker={worker}
+              />
             )}
             {worker ? (
               <WorkerTimeline

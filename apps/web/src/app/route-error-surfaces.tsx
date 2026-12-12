@@ -35,7 +35,7 @@ export function PanelRouteErrorSurface() {
         {t(missing ? m.missing : m.error)}
       </h2>
       {missing ? (
-        <Link to="/bots" className={buttonClassName()}>
+        <Link to="/chat" className={buttonClassName()}>
           {t(m.previous)}
         </Link>
       ) : (

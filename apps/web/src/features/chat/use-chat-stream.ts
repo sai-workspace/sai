@@ -22,7 +22,10 @@ export function useChatStream(sessionId?: string) {
   const [attempt, setAttempt] = useState(0);
   const channel = useRef<SendCommand | null>(null);
   useEffect(() => {
-    if (!sessionId) return;
+    if (!sessionId) {
+      setSnapshot(null);
+      return;
+    }
     let disposed = false;
     let failures = 0;
     let socket: WebSocket;
@@ -38,6 +41,7 @@ export function useChatStream(sessionId?: string) {
         location.origin,
       );
       url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+      url.searchParams.set("chat", "true");
       socket = new WebSocket(url);
       timer = window.setTimeout(() => socket.close(), 25000);
       socket.onmessage = ({ data }) => {
@@ -96,8 +100,7 @@ export function useChatStream(sessionId?: string) {
           ].includes(event.type)
         ) {
           void client.invalidateQueries({
-            queryKey: ["sessions"],
-            exact: true,
+            queryKey: ["bot-chats"],
           });
         }
       };

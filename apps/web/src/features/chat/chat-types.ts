@@ -2,7 +2,6 @@ import type {
   TimelineItemDto,
   PermissionRequestDto,
 } from "@/features/workers/worker-types";
-import type { SessionOverviewDto } from "@/features/sessions/session-types";
 
 export interface Choice {
   value: string;
@@ -45,11 +44,13 @@ export type Tool = Extract<TimelineItemDto, { kind: "tool" }> & {
   raw_input?: unknown;
 };
 export type Message = Exclude<TimelineItemDto, { kind: "tool" }> | Tool;
-export interface ChatSnapshot
-  extends Pick<
-    SessionOverviewDto,
-    "sessionId" | "title" | "cwd" | "backend" | "state" | "currentModel"
-  > {
+export interface ChatSnapshot {
+  sessionId: string;
+  title: string;
+  cwd: string;
+  backend: string;
+  currentModel?: string;
+  state: "waiting_decision" | "running" | "idle" | "error";
   timeline: Message[];
   configOptions: ChatOption[];
   pendingPermissions: Approval[];
@@ -83,7 +84,12 @@ export interface ImagePayload {
   base64Data: string;
 }
 export type Command =
-  | { type: "prompt"; text: string; images: ImagePayload[] }
+  | {
+      type: "prompt";
+      text: string;
+      images: ImagePayload[];
+      client_message_id: string;
+    }
   | { type: "cancel" }
   | { type: "answer_permission"; request_id: string; option_id: string }
   | {

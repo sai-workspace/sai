@@ -1,10 +1,8 @@
 import { Navigate, type RouteObject } from "react-router";
 import { AppShell } from "@/components/app-shell";
-import { BotsPage } from "@/features/bots/bots-page";
 import { BotDetailPage } from "@/features/bots/bot-detail-page";
 import { InboxPage } from "@/features/inbox/inbox-page";
 import { UpNextPage } from "@/features/up-next/up-next-page";
-import { SessionsPage } from "@/features/sessions/sessions-page";
 import {
   FullPageRouteErrorSurface,
   PanelRouteErrorSurface,
@@ -25,14 +23,16 @@ export function createAppRoutes(): RouteObject[] {
           children: [
             { index: true, element: <Navigate replace to="/chat" /> },
             {
-              path: "chat/:sessionId?",
-              lazy: async () => ({ Component: (await import("@/features/chat/chat-page")).ChatPage }),
+              path: "chat/:botId?",
+              lazy: async () => ({
+                Component: (await import("@/features/chat/chat-page")).ChatPage,
+              }),
             },
-            { path: "bots", Component: BotsPage },
+            { path: "bots", element: <Navigate replace to="/chat" /> },
             { path: "bots/:botId", Component: BotDetailPage },
             { path: "inbox", Component: InboxPage },
             { path: "up-next", Component: UpNextPage },
-            { path: "sessions", Component: SessionsPage },
+            { path: "sessions", element: <Navigate replace to="/chat" /> },
             {
               path: "*",
               loader: () => {

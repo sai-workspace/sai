@@ -9,7 +9,7 @@ export const poll = {
   snapshots: 2000,
   inbox: 10000,
   upNext: 30000,
-  sessions: 10000,
+  contacts: 3500,
 } as const;
 
 export const connectionKey = ["connection"] as const;

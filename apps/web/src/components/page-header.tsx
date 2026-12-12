@@ -16,7 +16,7 @@ export function PageHeader({
   children,
 }: {
   title: string;
-  back?: boolean;
+  back?: boolean | string;
   children?: ReactNode;
 }) {
   const gateway = useGateway();
@@ -28,7 +28,7 @@ export function PageHeader({
         <Link
           className={buttonClassName({ size: "icon", tone: "ghost" })}
           aria-label={t(m.previous)}
-          to="/bots"
+          to={typeof back === "string" ? back : "/chat"}
         >
           <Icon icon={ArrowLeft01Icon} size={18} />
         </Link>

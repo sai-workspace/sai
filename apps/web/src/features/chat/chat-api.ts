@@ -1,23 +1,56 @@
 import { useQuery } from "@tanstack/react-query";
-import { getList } from "@/lib/api/http";
+import { get, getList } from "@/lib/api/http";
 import { GatewayError } from "@/lib/api/errors";
-import type { SessionOverviewDto } from "@/features/sessions/session-types";
+import type { BotProfile } from "@/features/bots/bot-types";
+import type { Message } from "./chat-types";
+import { poll } from "@/app/query-client";
 
-export interface Backend {
-  id: string;
-  badge: string;
-  available: boolean;
-  isDefault: boolean;
-}
-export interface Workspace {
-  name: string;
-  path: string;
-  displayPath: string;
+export interface Contact {
+  botId: string;
+  preview: string;
+  received: number;
+  updatedAt: number;
+  running: boolean;
+  matched?: string;
 }
 
-/** 【网页对话】【创建会话】接收工作目录和后端，返回网关分配的会话。 */
-export function createSession(cwd?: string, backend?: string) {
-  return post<SessionOverviewDto>("sessions", { cwd, backend });
+/** 【网页对话】【联系人索引】根据摘要列表构建固定查找表，数据未变化时沿用上次查询结果。 */
+function indexContacts(rows: Contact[]) {
+  return new Map(rows.map((item) => [item.botId, item]));
+}
+
+/** 【网页对话】【联系人】按搜索词返回机器人摘要，消息内容仅保留在查询缓存。 */
+export function useContacts(term = "") {
+  return useQuery({
+    queryKey: ["bot-chats", term],
+    queryFn: ({ signal }) =>
+      getList<Contact>(
+        `bots/chats?q=${encodeURIComponent(term)}`,
+        "contacts",
+        signal,
+      ),
+    refetchInterval: poll.contacts,
+    select: indexContacts,
+  });
+}
+
+/** 【网页对话】【消息分页】接收机器人标识、游标和取消信号，返回历史正文。 */
+export async function historyPage(
+  id: string,
+  before: number | undefined,
+  signal: AbortSignal,
+) {
+  const suffix = before === undefined ? "" : `?before=${before}`;
+  const result = await get<{ messages: Message[] }>(
+    `bots/${encodeURIComponent(id)}/messages${suffix}`,
+    signal,
+  );
+  return result.messages;
+}
+
+/** 【网页对话】【创建机器人】接收标识、名称和职责，返回按默认权限创建的档案。 */
+export function createBot(id: string, name: string, description: string) {
+  return post<BotProfile>("bots", { id, name, description, soul: description });
 }
 
 /** 【网页对话】【启动机器人】根据 botId 启动或复用常驻会话，返回服务端会话标识。 */
@@ -30,7 +63,7 @@ export async function startBot(botId: string) {
 }
 
 /** 【网页对话】【写入网关】接收相对路径和请求体，返回同源网关响应，拒绝重定向。 */
-async function post<T>(path: string, body: object): Promise<T> {
+export async function post<T>(path: string, body: object): Promise<T> {
   const response = await fetch(`/api/v1/${path}`, {
     method: "POST",
     credentials: "same-origin",
@@ -47,18 +80,4 @@ async function post<T>(path: string, body: object): Promise<T> {
     throw new GatewayError(response.status);
   }
   return response.json();
-}
-
-/** 【网页对话】【选择环境】无参数，返回网关登记的工作区和可用后端。 */
-export function useChatOptions() {
-  const workspaces = useQuery({
-    queryKey: ["workspaces"],
-    queryFn: ({ signal }) =>
-      getList<Workspace>("workspaces", "workspaces", signal),
-  });
-  const backends = useQuery({
-    queryKey: ["backends"],
-    queryFn: ({ signal }) => getList<Backend>("backends", "backends", signal),
-  });
-  return { workspaces: workspaces.data ?? [], backends: backends.data ?? [] };
 }

@@ -4,22 +4,23 @@ import {
   ArrowRight01Icon,
   CodeIcon,
   Copy01Icon,
-  FileSearchIcon,
-  Folder01Icon,
+  Robot01Icon,
   SparklesIcon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { memo, useLayoutEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { BrandMark } from "@/components/ui/brand-mark";
+import { useInfiniteQuery } from "@tanstack/react-query";
+import type { BotConfig } from "@/features/bots/bot-types";
+import { historyPage } from "./chat-api";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { Spinner } from "@/components/ui/spinner";
 import { commonMessages as m } from "@/i18n/messages";
 import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
-import type { ChatSnapshot, Message } from "./chat-types";
+import type { Message } from "./chat-types";
 
 /** 【网页对话】【复制消息】接收正文 text，返回复制按钮及操作结果。 */
 function CopyMessage({ text }: { text: string }) {
@@ -79,7 +80,9 @@ const MessageRow = memo(function MessageRow({ item }: { item: Message }) {
     case "assistant":
       return (
         <article className="group flex min-w-0 items-start gap-2.5">
-          <BrandMark className="mt-0.5 size-6 shrink-0" />
+          <span className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-lg bg-muted">
+            <Icon icon={Robot01Icon} size={17} />
+          </span>
           <div className="min-w-0 flex-1">
             <div className="chat-markdown">
               <Markdown
@@ -168,25 +171,43 @@ const MessageRow = memo(function MessageRow({ item }: { item: Message }) {
   }
 });
 
-/** 【网页对话】【消息时间线】接收快照、连接状态和提示词回填回调，用户向上滚动时暂停自动跟随。 */
+/** 【网页对话】【消息时间线】接收当前联系人和最新消息，向上滚动时按编号加载旧消息，保留阅读位置。 */
 export function ChatTimeline({
-  snapshot,
-  opening,
-  onPrompt,
+  bot,
+  items,
+  running,
+  onVisible,
 }: {
-  snapshot: ChatSnapshot | null;
-  opening: boolean;
-  onPrompt: (text: string) => void;
+  bot: BotConfig;
+  items?: Message[];
+  running: boolean;
+  onVisible: (id?: string) => void;
 }) {
   const t = useT();
   const scroll = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const [away, setAway] = useState(false);
-  const [limit, setLimit] = useState(60);
   const offset = useRef(0);
-  const items = snapshot?.timeline ?? [];
-  const running = snapshot?.state === "running";
-  /** 【网页对话】【回到底部】无参数，定位到最后一条消息并恢复跟随，无返回值。 */
+  const first = items?.[0]?.id ?? 0;
+  const history = useInfiniteQuery({
+    queryKey: ["older-messages", bot.id, first],
+    enabled: false,
+    gcTime: 0,
+    initialPageParam: first,
+    queryFn: ({ signal, pageParam }) => historyPage(bot.id, pageParam, signal),
+    getNextPageParam: (page) =>
+      page[0] && page[0].id > 1 ? page[0].id : undefined,
+  });
+  const older = history.data?.pages;
+  const more = older ? history.hasNextPage : first > 1;
+  /** 【网页对话】【向前翻页】无参数，按最早的消息编号加载历史，不重复获取同一页。 */
+  function previous() {
+    if (!more || history.isFetching) return;
+    follow.current = false;
+    offset.current = scroll.current?.scrollHeight ?? 0;
+    void history.fetchNextPage();
+  }
+  /** 【网页对话】【最新消息】无参数，滚动到底部并恢复跟随。 */
   function latest() {
     const node = scroll.current;
     if (node) node.scrollTop = node.scrollHeight;
@@ -196,71 +217,66 @@ export function ChatTimeline({
   useLayoutEffect(() => {
     const node = scroll.current;
     if (!node) return;
-    if (offset.current) {
+    if (offset.current && !history.isFetching) {
       node.scrollTop += node.scrollHeight - offset.current;
       offset.current = 0;
     } else if (follow.current) latest();
-  }, [snapshot, limit]);
+  }, [items, older, history.isFetching, running]);
+  useLayoutEffect(() => {
+    onVisible(items && !away ? bot.id : undefined);
+    return () => onVisible(undefined);
+  }, [bot.id, onVisible, !!items, away]);
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div
         ref={scroll}
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]"
-        onScroll={(e) => {
-          const node = e.currentTarget;
+        onScroll={(event) => {
+          const node = event.currentTarget;
           follow.current =
             node.scrollHeight - node.clientHeight - node.scrollTop < 60;
           setAway(!follow.current);
+          if (node.scrollTop < 50 && !follow.current && !history.isError)
+            previous();
         }}
       >
-        {opening ? (
+        {!items ? (
           <div className="grid h-full place-items-center">
             <Spinner size={22} />
           </div>
         ) : !items.length && !running ? (
-          <div className="chat-width flex min-h-full flex-col items-center justify-center gap-4 py-8">
-            <BrandMark decorative className="size-10" />
-            <h2 className="text-center text-base font-semibold sm:text-lg">
-              {t(m.readyChat)}
-            </h2>
-            <div className="flex flex-wrap justify-center gap-2">
-              {(
-                [
-                  [Folder01Icon, m.summarize, m.summarizePrompt],
-                  [FileSearchIcon, m.review, m.reviewPrompt],
-                  [CodeIcon, m.explain, m.explainPrompt],
-                ] as const
-              ).map(([icon, label, prompt]) => (
-                <Button
-                  key={label.id}
-                  tone="secondary"
-                  className="rounded-full! text-app-muted"
-                  onClick={() => onPrompt(t(prompt))}
-                >
-                  <Icon icon={icon} size={15} />
-                  {t(label)}
-                </Button>
-              ))}
-            </div>
+          <div className="chat-width flex min-h-full flex-col items-center justify-center gap-2 py-8">
+            <span className="grid size-11 place-items-center rounded-2xl bg-app-surface-soft">
+              <Icon icon={Robot01Icon} size={24} />
+            </span>
+            <h2 className="text-base font-semibold">{bot.name}</h2>
+            <p className="max-w-sm wrap-anywhere text-center text-sm text-app-muted">
+              {bot.description || t(m.emptyHint)}
+            </p>
           </div>
         ) : (
           <div
             role="log"
-            aria-label={t(m.chat)}
+            aria-label={bot.name}
             className="chat-width flex min-w-0 flex-col gap-4 py-6 text-sm leading-6"
           >
-            {items.length > limit && (
+            {more && (
               <Button
                 tone="ghost"
-                onClick={() => {
-                  offset.current = scroll.current?.scrollHeight ?? 0;
-                  setLimit((n) => n + 60);
-                }}
+                loading={history.isFetching}
+                onClick={previous}
               >
-                {t(m.earlier)}
+                {t(history.isError ? m.retry : m.earlierMessages)}
               </Button>
             )}
-            {items.slice(-limit).map((item) => (
+            {older
+              ?.slice()
+              .reverse()
+              .flat()
+              .map((item) => (
+                <MessageRow key={item.id} item={item} />
+              ))}
+            {items.map((item) => (
               <MessageRow key={item.id} item={item} />
             ))}
             {running && (

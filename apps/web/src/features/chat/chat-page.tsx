@@ -1,54 +1,164 @@
 import {
-  Add01Icon,
-  HistoryIcon,
   SidebarLeftIcon,
+  Robot01Icon,
+  Add01Icon,
 } from "@hugeicons/core-free-icons";
-import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router";
+import { Navigate, useParams } from "react-router";
+import { useGateway } from "@/app/runtime";
 import { MobileNavigationButton } from "@/components/mobile-navigation";
-import { Button, buttonClassName } from "@/components/ui/button";
+import { ErrorNotice } from "@/components/error-notice";
+import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
+import { Spinner } from "@/components/ui/spinner";
 import { ModalDialog } from "@/components/ui/modal-dialog";
 import { useSidebarWidth } from "@/components/ui/use-sidebar-width";
 import { useBots, useBotRuntimes } from "@/features/bots/bot-queries";
-import { ConnectionBanner } from "@/features/connection/connection-banner";
+import { CreateBotDialog } from "@/features/bots/create-bot-dialog";
 import { commonMessages as m } from "@/i18n/messages";
 import { useT } from "@/i18n/use-translation";
-import { BotChatButton } from "./bot-chat-button";
-import { createSession } from "./chat-api";
-import { ChatComposer, type Draft } from "./chat-composer";
-import { ChatDecisions } from "./chat-decisions";
+import { useContacts } from "./chat-api";
+import { preferences, sortedContacts } from "./contact-state";
+import type { Draft } from "./chat-composer";
 import { ChatSidebar } from "./chat-sidebar";
-import { ChatTimeline } from "./chat-timeline";
-import { useChatStream } from "./use-chat-stream";
+import { ChatRoom } from "./chat-room";
 import "./chat.css";
 
-type Drafts = Map<string, Draft>;
-
-/** 【网页对话】【工作台】无参数，按宽度选择会话侧栏或弹窗，切换对话时隔离编辑内容与连接。 */
+/** 【网页对话】【聊天入口】无参数，恢复设备上次选择的 Bot，首次使用提供创建入口。 */
 export function ChatPage() {
-  const { sessionId } = useParams();
+  const { botId } = useParams();
+  const device = useGateway().data?.deviceId;
+  const key = "sai.contacts." + device;
+  const t = useT();
+  const [prefs, setPrefs] = useState(() => preferences(key));
   const [drawer, setDrawer] = useState(false);
+  const [adding, setAdding] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
-  const drafts = useRef<Drafts>(new Map());
-  const sidebar = useSidebarWidth("sai.chat.sidebar", 264, {
-    min: 214,
+  const [focused, setFocused] = useState(!document.hidden);
+  const [draftIds, setDraftIds] = useState(new Set<string>());
+  const drafts = useRef(new Map<string, Draft>());
+  const bots = useBots(),
+    contacts = useContacts(),
+    runtimes = useBotRuntimes();
+  const sidebar = useSidebarWidth("sai.contacts.width", 276, {
+    min: 224,
     max: 384,
   });
-  const t = useT();
-  const conversations = (
-    <ChatSidebar sessionId={sessionId} onOpen={() => setDrawer(false)} />
+  const list = bots.data ?? [];
+  const bot =
+    list.find((b) => b.id === botId) ??
+    list.find((b) => `bot_${b.id}` === botId);
+  const current = bot?.id;
+  const runtime = current ? runtimes.data?.get(current) : undefined;
+  const [visibleBot, setVisibleBot] = useState<string>();
+  useEffect(() => {
+    const update = () => setFocused(!document.hidden);
+    document.addEventListener("visibilitychange", update);
+    return () => document.removeEventListener("visibilitychange", update);
+  }, []);
+  useEffect(() => {
+    // 1. 只在消息实际可见并且时间线位于底部时推进已读位置
+    setPrefs((prev) => {
+      const read = { ...prev.read };
+      let changed = false;
+      for (const [id, summary] of contacts.data ?? []) {
+        if (
+          read[id] === undefined ||
+          (focused &&
+            visibleBot === id &&
+            current === id &&
+            !drawer &&
+            read[id] !== summary.received)
+        ) {
+          read[id] = summary.received;
+          changed = true;
+        }
+      }
+      if (!changed && (!current || current === prev.current)) return prev;
+      return { ...prev, current: current ?? prev.current, read };
+    });
+  }, [contacts.data, current, focused, drawer, visibleBot]);
+  useEffect(() => {
+    try {
+      localStorage.setItem(key, JSON.stringify(prefs));
+    } catch {}
+  }, [key, prefs]);
+  /** 【网页对话】【草稿】按机器人编号暂存编辑内容，只有草稿的有无发生变化时更新列表。 */
+  function save(id: string, draft: Draft) {
+    const exists = drafts.current.has(id);
+    const filled = !!draft.text || draft.images.length > 0;
+    if (filled) drafts.current.set(id, draft);
+    else drafts.current.delete(id);
+    if (exists !== filled) setDraftIds(new Set(drafts.current.keys()));
+  }
+  /** 【网页对话】【置顶】接收联系人编号，切换该联系人在当前设备上的置顶状态。 */
+  function pin(id: string) {
+    setPrefs((p) => ({
+      ...p,
+      pinned: p.pinned.includes(id)
+        ? p.pinned.filter((i) => i !== id)
+        : [id, ...p.pinned],
+    }));
+  }
+  const add = () => {
+    setDrawer(false);
+    setAdding(true);
+  };
+  const loading =
+    bots.isPending || (list.length > 0 && !bot && contacts.isPending);
+  if (!loading && list.length && (!botId || botId !== current)) {
+    const target =
+      current ??
+      list.find((b) => b.id === prefs.current)?.id ??
+      sortedContacts(list, contacts.data ?? new Map(), prefs.pinned)[0]!.id;
+    return <Navigate replace to={`/chat/${encodeURIComponent(target)}`} />;
+  }
+  const side = (
+    <ChatSidebar
+      bots={list}
+      prefs={prefs}
+      drafts={draftIds}
+      add={add}
+      pin={pin}
+      onOpen={() => setDrawer(false)}
+    />
+  );
+  const nav = (
+    <>
+      <MobileNavigationButton />
+      {!!list.length && (
+        <>
+          <Button
+            tone="ghost"
+            size="icon"
+            className="md:hidden"
+            aria-label={t(m.openHistory)}
+            onClick={() => setDrawer(true)}
+          >
+            <Icon icon={Robot01Icon} size={18} />
+          </Button>
+          <Button
+            tone="ghost"
+            size="icon"
+            className="max-md:hidden!"
+            aria-label={t(collapsed ? m.expand : m.collapse)}
+            onClick={() => setCollapsed(!collapsed)}
+          >
+            <Icon icon={SidebarLeftIcon} size={18} />
+          </Button>
+        </>
+      )}
+    </>
   );
   return (
-    <div className="flex min-h-0 flex-1">
-      {!collapsed && (
+    <div className="flex min-h-0 min-w-0 flex-1">
+      {!!list.length && !collapsed && (
         <aside
           ref={sidebar.styleRef}
           style={sidebar.style}
           className="relative hidden w-(--sidebar-width) max-w-[36vw] shrink-0 bg-app-sidebar md:block"
         >
-          {conversations}
+          {side}
           <div {...sidebar.handleProps} />
         </aside>
       )}
@@ -59,206 +169,51 @@ export function ChatPage() {
           closeOnBackdrop
           onClose={() => setDrawer(false)}
         >
-          <div className="h-[min(68dvh,34rem)]">{conversations}</div>
+          <div className="h-[min(68dvh,34rem)]">{side}</div>
         </ModalDialog>
       )}
-      <ChatRoom
-        key={sessionId ?? ""}
-        sessionId={sessionId}
-        drafts={drafts.current}
-        collapsed={collapsed}
-        toggle={() => setCollapsed(!collapsed)}
-        history={() => setDrawer(true)}
-      />
-    </div>
-  );
-}
-
-/** 【网页对话】【会话内容】根据会话标识、草稿及导航操作构建消息流和固定输入区。 */
-function ChatRoom({
-  sessionId,
-  drafts,
-  collapsed,
-  toggle,
-  history,
-}: {
-  sessionId?: string;
-  drafts: Drafts;
-  collapsed: boolean;
-  toggle: () => void;
-  history: () => void;
-}) {
-  const t = useT();
-  const navigate = useNavigate();
-  const client = useQueryClient();
-  const { snapshot, phase, send, reconnect } = useChatStream(sessionId);
-  const bots = useBots();
-  const runtime = useBotRuntimes();
-  const bot = bots.data?.find(
-    (bot) =>
-      sessionId === (runtime.data?.get(bot.id)?.session_id || `bot_${bot.id}`),
-  );
-  const offline = bot && runtime.data?.get(bot.id)?.online === false;
-  const title =
-    bot?.name || snapshot?.title || (sessionId ? t(m.chat) : t(m.newChat));
-  const [draft, setDraft] = useState<Draft>(
-    () => drafts.get(sessionId ?? "") ?? { text: "", images: [] },
-  );
-  const [creating, setCreating] = useState(false);
-  const [error, setError] = useState("");
-  const active = useRef(true);
-  useEffect(() => {
-    active.current = true;
-    // 【网页对话】【草稿隔离】切走后再回来只能恢复草稿，不在新连接中自动发送
-    if (sessionId && drafts.get(sessionId)?.autoSend) {
-      const pending = drafts.get(sessionId)!;
-      drafts.set(sessionId, { ...pending, autoSend: false });
-    }
-    return () => {
-      active.current = false;
-    };
-  }, [drafts, sessionId]);
-  /** 【网页对话】【暂存输入】接收当前会话的编辑内容，仅在页面内保存，无返回值。 */
-  function update(value: Draft) {
-    if (value.text || value.images.length) drafts.set(sessionId ?? "", value);
-    else drafts.delete(sessionId ?? "");
-    setDraft(value);
-  }
-  /** 【网页对话】【首条消息】按选择的工作区和后端创建会话，连接成功后再发送当前草稿。 */
-  async function create(cwd?: string, backend?: string) {
-    if (creating) return;
-    setCreating(true);
-    setError("");
-    try {
-      const session = await createSession(cwd, backend);
-      void client.invalidateQueries({ queryKey: ["sessions"] });
-      if (!active.current) return;
-      drafts.set(session.sessionId, { ...draft, autoSend: true });
-      drafts.delete("");
-      await navigate(`/chat/${encodeURIComponent(session.sessionId)}`, {
-        replace: true,
-      });
-    } catch (e) {
-      setError(e instanceof Error ? e.message : t(m.sendFailed));
-      setCreating(false);
-    }
-  }
-  return (
-    <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-app-surface">
-      <header className="flex h-(--app-header-height) shrink-0 items-center gap-1 border-b border-app-border px-2 sm:gap-2 sm:px-4">
-        <MobileNavigationButton />
-        <Button
-          tone="ghost"
-          size="icon"
-          className="md:hidden"
-          aria-label={t(m.openHistory)}
-          onClick={history}
-        >
-          <Icon icon={HistoryIcon} size={18} />
-        </Button>
-        <Button
-          tone="ghost"
-          size="icon"
-          className="max-md:hidden!"
-          aria-label={t(collapsed ? m.expand : m.collapse)}
-          onClick={toggle}
-        >
-          <Icon icon={SidebarLeftIcon} size={18} />
-        </Button>
-        <h1
-          title={title}
-          className="min-w-0 flex-1 truncate text-sm font-semibold"
-        >
-          {title}
-        </h1>
-        {bot && (
-          <Link
-            to={`/bots/${encodeURIComponent(bot.id)}`}
-            className="text-xs text-app-muted hover:text-app-ink"
-          >
-            {t(m.profile)}
-          </Link>
-        )}
-        <ConnectionBanner />
-        <Link
-          to="/chat"
-          className={buttonClassName({
-            tone: "ghost",
-            size: "icon",
-            className: collapsed ? "" : "md:hidden",
-          })}
-          aria-label={t(m.newChat)}
-        >
-          <Icon icon={Add01Icon} size={18} />
-        </Link>
-      </header>
-      {sessionId && !snapshot && phase === "offline" ? (
-        <div className="flex-1" />
+      {adding && <CreateBotDialog close={() => setAdding(false)} />}
+      {runtimes.isError && !runtime && bot ? (
+        <ErrorNotice error={runtimes.error} retry={runtimes.refetch} />
+      ) : bot ? (
+        <ChatRoom
+          key={bot.id}
+          bot={bot}
+          runtime={runtime}
+          nav={nav}
+          initial={drafts.current.get(bot.id)}
+          save={save}
+          onVisible={setVisibleBot}
+        />
       ) : (
-        <ChatTimeline
-          snapshot={snapshot}
-          opening={!!sessionId && !snapshot}
-          onPrompt={(text) => {
-            if (!creating)
-              update({
-                ...draft,
-                text: draft.text ? draft.text + "\n" + text : text,
-              });
-          }}
-        />
+        <section className="flex min-w-0 flex-1 flex-col bg-app-surface">
+          <header className="flex h-(--app-header-height) items-center gap-2 border-b border-app-border px-3">
+            {nav}
+            <h1 className="text-sm font-semibold">{t(m.chat)}</h1>
+          </header>
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 px-5 pb-12 text-center">
+            {loading ? (
+              <Spinner />
+            ) : bots.isError ? (
+              <ErrorNotice error={bots.error} retry={bots.refetch} />
+            ) : (
+              <>
+                <div className="grid size-11 place-items-center rounded-2xl bg-app-surface-soft">
+                  <Icon icon={Robot01Icon} size={24} />
+                </div>
+                <h2 className="text-base font-semibold sm:text-lg">
+                  {t(m.emptyChat)}
+                </h2>
+                <p className="text-sm text-app-muted">{t(m.emptyHint)}</p>
+                <Button tone="primary" onClick={add}>
+                  <Icon icon={Add01Icon} />
+                  {t(m.addBot)}
+                </Button>
+              </>
+            )}
+          </div>
+        </section>
       )}
-      <div className="chat-width shrink-0 pb-[max(1rem,env(safe-area-inset-bottom))] pt-1">
-        {sessionId && phase !== "ready" && (
-          <div
-            role="status"
-            className="mb-2 flex items-center gap-2 text-xs text-app-muted"
-          >
-            {t(
-              phase === "offline"
-                ? m.disconnected
-                : phase === "retrying"
-                  ? m.reconnecting
-                  : m.loading,
-            )}
-            {phase === "offline" && (
-              <Button size="compact" onClick={reconnect}>
-                {t(m.retryConnection)}
-              </Button>
-            )}
-          </div>
-        )}
-        {offline && (
-          <div className="mb-2 flex items-center justify-between gap-2 text-sm">
-            <span>{t(m.botOffline)}</span>
-            <BotChatButton bot={bot} onOpen={reconnect} />
-          </div>
-        )}
-        {error && (
-          <p
-            role="alert"
-            className="mb-2 wrap-anywhere text-sm text-app-danger"
-          >
-            {error}
-          </p>
-        )}
-        {snapshot && (
-          <ChatDecisions
-            snapshot={snapshot}
-            send={send}
-            disabled={phase !== "ready"}
-          />
-        )}
-        <ChatComposer
-          draft={draft}
-          update={update}
-          send={send}
-          snapshot={snapshot}
-          create={create}
-          isNew={!sessionId}
-          creating={creating}
-          disabled={!!offline || (!!sessionId && phase !== "ready")}
-        />
-      </div>
-    </section>
+    </div>
   );
 }

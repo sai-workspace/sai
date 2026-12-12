@@ -183,7 +183,42 @@ export function ChatDecisions({
   }
   return (
     <section className="mb-2 max-h-[35dvh] space-y-2 overflow-y-auto rounded-xl border border-app-border bg-card p-3 text-sm shadow-sm">
-      {permission ? (
+      <p className="text-xs text-app-muted">{t(m.approvalNote)}</p>
+      {question?.fields[0]?.key === "confirm_bot_tool" && !permission ? (
+        <div className="space-y-2">
+          <pre className="max-h-36 overflow-auto rounded-lg bg-app-surface-soft p-2 text-xs whitespace-pre-wrap wrap-anywhere">
+            {question.message}
+          </pre>
+          <div className="flex justify-end gap-2">
+            <Button
+              disabled={pending || disabled}
+              onClick={() =>
+                void answer({
+                  type: "answer_elicitation",
+                  request_id: question.requestId,
+                  action: "decline",
+                })
+              }
+            >
+              {t(m.decline)}
+            </Button>
+            <Button
+              disabled={pending || disabled}
+              tone="primary"
+              onClick={() =>
+                void answer({
+                  type: "answer_elicitation",
+                  request_id: question.requestId,
+                  action: "accept",
+                  content: { confirm_bot_tool: true },
+                })
+              }
+            >
+              {t(m.allowOnce)}
+            </Button>
+          </div>
+        </div>
+      ) : permission ? (
         <>
           <div className="text-xs text-app-warning">{t(m.permission)}</div>
           <h3 className="font-medium">{permission.title || permission.kind}</h3>
