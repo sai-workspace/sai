@@ -625,3 +625,35 @@ fn sidebar_pins_blocked_and_errored_workers_and_supports_alt_hotkeys() {
         Some("needs-ok")
     );
 }
+
+/// 【Worker 编排】【验证命令】发送命令保留多行消息原文，目标以外的会话不接收指令
+#[test]
+fn worker_send_command_only_targets_selected_worker() {
+    let (tx, mut parent) = mpsc::unbounded_channel();
+    let mut app = App::new(
+        Some(BackendHandle::dummy_for_test(tx)),
+        "/repo".into(),
+        None,
+        true,
+        false,
+    );
+    app.connecting = false;
+    app.transcript.session_id = Some("parent".into());
+    let (wid, key, _, _) = inject_worker(
+        &mut app,
+        "tester",
+        "parent",
+        None,
+        WorkerPermissionPolicy::Readonly,
+        None,
+        None,
+        None,
+    );
+    let prompt = "分析 \"路径 A\"\n  追加检查";
+    app.submit_text(format!("/worker send {wid} {prompt}"));
+    let queue = &app.parallel_sessions[&key].queued_messages;
+    assert_eq!(queue.len(), 1);
+    assert_eq!(queue.front().unwrap().text, prompt);
+    assert!(parent.try_recv().is_err());
+    assert!(app.queued_messages.is_empty());
+}

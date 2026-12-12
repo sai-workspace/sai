@@ -367,3 +367,91 @@ async fn enforces_depth_limit_and_native_tool_risk_classification() {
     handle.shutdown_all();
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// 【Worker 编排】【验证追加指令】使用模拟后端检查同一会话复用、工具权限和两种关闭路径
+#[tokio::test]
+async fn send_reuses_readonly_session_and_rejects_closed_workers() {
+    let tmp = temp_test_dir("send");
+    let handle = WorkerRuntimeHandle::spawn(WorkerRuntimeConfig {
+        runs_root: Some(tmp.join("runs")),
+        backend_factory: Some(fake_backend_factory(false)),
+        ..WorkerRuntimeConfig::default()
+    });
+    assert_eq!(
+        WorkerTool.effective_risk(&json!({"action":"send"})),
+        ToolRisk::Interactive
+    );
+    for (role, oneshot) in [
+        ("researcher", false),
+        ("reviewer", false),
+        ("qa", false),
+        ("qa", true),
+    ] {
+        // 1. 【Worker 编排】【启动会话】显式指定一次性任务时仍然关闭后端
+        let first = handle
+            .dispatch_rpc(WorkerRpcRequest::Spawn {
+                cwd: tmp.to_string_lossy().into_owned(),
+                acp: Some("builtin".into()),
+                model: None,
+                effort: None,
+                mode: None,
+                name: Some("w-999".into()),
+                role: Some(role.into()),
+                group: None,
+                prompt: Some("初次检查".into()),
+                permission: None,
+                readonly: false,
+                scope: None,
+                timeout_secs: Some(5),
+                worktree: false,
+                oneshot,
+                wait: true,
+                parent_session_id: Some("main-sess".into()),
+                depth: 0,
+            })
+            .await;
+        let WorkerRpcResponse::Ok {
+            worker: Some(w), ..
+        } = first
+        else {
+            panic!("{first:?}")
+        };
+        assert_eq!(w.permission, WorkerPermissionPolicy::Readonly);
+        assert_eq!(w.is_interactive(), !oneshot);
+        assert!(matches!(handle.dispatch_rpc(WorkerRpcRequest::Send {
+            target: "w-999".into(), prompt: "不能误投".into(), timeout_secs: None, wait: false,
+        }).await, WorkerRpcResponse::Err {message} if message.starts_with("WORKER_CLOSED")));
+        let send = || WorkerRpcRequest::Send {
+            target: w.worker_id.clone(),
+            prompt: "追加检查".into(),
+            timeout_secs: Some(5),
+            wait: true,
+        };
+        // 2. 【Worker 编排】【继续对话】复用会话并返回第二轮结果
+        if !oneshot {
+            let next = handle.dispatch_rpc(send()).await;
+            let WorkerRpcResponse::Ok {
+                worker: Some(next),
+                reply,
+                ..
+            } = next
+            else {
+                panic!("{next:?}")
+            };
+            assert_eq!(next.session_id, w.session_id);
+            assert_eq!(next.turns_completed, 2);
+            assert!(reply.unwrap().contains("追加检查"));
+            handle
+                .dispatch_rpc(WorkerRpcRequest::Close {
+                    target: Some(w.worker_id.clone()),
+                    all: false,
+                })
+                .await;
+        }
+        assert!(
+            matches!(handle.dispatch_rpc(send()).await, WorkerRpcResponse::Err {message} if message.starts_with("WORKER_CLOSED"))
+        );
+    }
+    handle.shutdown_all();
+    let _ = std::fs::remove_dir_all(tmp);
+}

@@ -11,7 +11,9 @@ use serde::Deserialize;
 use serde_json::json;
 
 use sai_core::worker::bridge::WorkerHostBridge;
-use sai_core::worker::{WorkerPermissionPolicy, WorkerRpcRequest, WorkerRpcResponse};
+use sai_core::worker::{
+    WorkerPermissionPolicy, WorkerRpcRequest, WorkerRpcResponse, WorkerSummary,
+};
 
 use crate::hub::bot_hooks::bot_session_key;
 use crate::hub::bridge::{convert_permission, project_transcript_timeline, stable_request_id};
@@ -51,6 +53,16 @@ pub struct WorkerActionRequest {
     pub squash: bool,
     #[serde(default)]
     pub keep: bool,
+    #[serde(flatten)]
+    pub send: WorkerSendRequest,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WorkerSendRequest {
+    pub prompt: Option<String>,
+    #[serde(default)]
+    pub wait: bool,
+    pub timeout_secs: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -201,17 +213,72 @@ pub async fn list_bot_worker_snapshots(
     .into_response()
 }
 
-/// 对指定 Bot 下属 Worker 执行停止、关闭或 Worktree 合并操作（`POST /api/v1/bots/{id}/workers/{worker_id}/action`）。
+/// 【常驻 Bot】【追加指令】用 state 和 headers 鉴权，按路径中的 Bot 与 Worker 标识投递请求 req，返回控制结果
+pub async fn bot_worker_send(
+    State(state): State<Arc<ServerAppState>>,
+    headers: HeaderMap,
+    Path(ids): Path<(String, String)>,
+    Json(req): Json<WorkerSendRequest>,
+) -> Response {
+    bot_worker_action(
+        State(state),
+        headers,
+        Path(ids),
+        Json(WorkerActionRequest {
+            action: "send".into(),
+            squash: false,
+            keep: false,
+            send: req,
+        }),
+    )
+    .await
+}
+
+/// 对指定 Bot 下属 Worker 执行发送、停止、关闭或 Worktree 合并操作（`POST /api/v1/bots/{id}/workers/{worker_id}/action`）。
 pub async fn bot_worker_action(
     State(state): State<Arc<ServerAppState>>,
     headers: HeaderMap,
-    Path((_id, worker_id)): Path<(String, String)>,
+    Path((id, worker_id)): Path<(String, String)>,
     Json(req): Json<WorkerActionRequest>,
 ) -> Response {
     if let Err(resp) = authenticate_business_request(&state, &headers) {
         return resp;
     }
+    let bridge = state.bot_supervisor.worker_bridge();
     let rpc = match req.action.trim().to_ascii_lowercase().as_str() {
+        "send" => {
+            // 1. 【常驻 Bot】【核对目标】只接受当前 Bot 下属 Worker 的精确标识
+            let parent = bot_session_key(&id);
+            let worker = bridge
+                .list_worker_summaries(Some(&parent))
+                .into_iter()
+                .find(|w| w.worker_id == worker_id);
+            let Some(worker) = worker.filter(WorkerSummary::is_interactive) else {
+                return Json(json!({
+                    "ok": false, "worker_id": worker_id, "code": "WORKER_CLOSED",
+                    "message": "该 Bot 下的 Worker 已关闭或不存在"
+                }))
+                .into_response();
+            };
+            // 2. 【常驻 Bot】【发送消息】保留多行指令原文，拒绝空内容和超出计时器范围的等待时间
+            let Some(prompt) = req.send.prompt.filter(|s| !s.trim().is_empty()) else {
+                return json_error(StatusCode::BAD_REQUEST, "Worker 消息不能为空");
+            };
+            if req.send.timeout_secs.is_some_and(|s| {
+                s == 0
+                    || std::time::Instant::now()
+                        .checked_add(std::time::Duration::from_secs(s))
+                        .is_none()
+            }) {
+                return json_error(StatusCode::BAD_REQUEST, "Worker 超时时间无效");
+            }
+            WorkerRpcRequest::Send {
+                target: worker.worker_id,
+                prompt,
+                wait: req.send.wait,
+                timeout_secs: req.send.timeout_secs,
+            }
+        }
         "cancel" | "stop" => WorkerRpcRequest::Cancel {
             target: worker_id.clone(),
         },
@@ -231,12 +298,20 @@ pub async fn bot_worker_action(
             );
         }
     };
-    match state.bot_supervisor.worker_bridge().dispatch(rpc).await {
-        WorkerRpcResponse::Ok { message, .. } | WorkerRpcResponse::Sessions { message, .. } => {
+    match bridge.dispatch(rpc).await {
+        WorkerRpcResponse::Ok { message, reply, .. } => {
+            Json(json!({ "ok": true, "worker_id": worker_id, "message": message, "reply": reply }))
+                .into_response()
+        }
+        WorkerRpcResponse::Sessions { message, .. } => {
             Json(json!({ "ok": true, "worker_id": worker_id, "message": message })).into_response()
         }
         WorkerRpcResponse::Err { message } => {
-            Json(json!({ "ok": false, "worker_id": worker_id, "message": message })).into_response()
+            let code = message
+                .starts_with("WORKER_CLOSED")
+                .then_some("WORKER_CLOSED");
+            Json(json!({ "ok": false, "worker_id": worker_id, "message": message, "code": code }))
+                .into_response()
         }
     }
 }

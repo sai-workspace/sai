@@ -166,6 +166,10 @@ pub fn build_gateway_router(state: Arc<ServerAppState>) -> Router {
             post(routes_bot_control::bot_worker_action),
         )
         .route(
+            "/api/v1/bots/{id}/workers/{worker_id}/send",
+            post(routes_bot_control::bot_worker_send),
+        )
+        .route(
             "/api/v1/bots/{id}/workers/attach",
             post(routes_bot_control::attach_session_to_bot),
         )

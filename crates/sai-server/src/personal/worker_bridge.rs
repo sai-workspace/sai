@@ -319,6 +319,12 @@ impl UnifiedWorkerBridge {
     fn find_adopted_id(&self, target: &str) -> Option<String> {
         let trimmed = target.trim();
         let guard = self.adopted.lock().expect("adopted 锁中毒");
+        // 【常驻 Bot】【精确定位】保留运行时和纳管会话的编号，避免同名会话截获指令
+        if WorkerSummary::is_reserved_id(trimmed) {
+            return guard
+                .get(&trimmed.to_ascii_lowercase())
+                .map(|a| a.worker_id.clone());
+        }
         guard
             .values()
             .find(|a| {

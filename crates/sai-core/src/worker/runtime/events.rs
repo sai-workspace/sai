@@ -34,6 +34,14 @@ impl WorkerActorState {
             }
             return;
         }
+        // 【Worker 编排】【过滤迟到事件】后端关闭后忽略退出通知，避免重复结算最后一轮
+        if self
+            .workers
+            .get(worker_id)
+            .is_some_and(|w| w.handle.is_none())
+        {
+            return;
+        }
         let is_streaming_delta = matches!(
             &event,
             AcpEvent::Update {
@@ -339,17 +347,19 @@ impl WorkerActorState {
                 .map(|(_, t)| t)
                 .unwrap_or_default();
 
-            let exit_reason = if error.is_some() {
+            let exit_reason = if stop_reason.eq_ignore_ascii_case("disconnected") {
+                "disconnected".to_string()
+            } else if error.is_some() {
                 "error".to_string()
             } else if stop_reason.eq_ignore_ascii_case("cancelled") {
                 "cancelled".to_string()
-            } else if stop_reason.eq_ignore_ascii_case("disconnected") {
-                "disconnected".to_string()
             } else {
                 "completed".to_string()
             };
             w.exit_reason = Some(exit_reason.clone());
-            w.status = if error.is_some() {
+            w.status = if exit_reason == "disconnected" {
+                "disconnected".into()
+            } else if error.is_some() {
                 "error".into()
             } else if exit_reason == "cancelled" {
                 "cancelled".into()
@@ -414,9 +424,8 @@ impl WorkerActorState {
                     .map(|p| p.to_string_lossy().into_owned()),
                 recent_user_messages: Vec::new(),
             };
-            // oneshot 且未带未合并的 worktree 时关闭底层后端释放资源（保留记录供回看直到 close）
-            let close_backend = w.oneshot;
-            (close_backend, ev, finished_ev)
+            // 2. 【Worker 编排】【保留会话】仅一次性任务释放后端，多轮任务复用当前句柄和会话
+            (w.oneshot, ev, finished_ev)
         };
 
         append_timeline_event(&runs_root, &timeline_ev);

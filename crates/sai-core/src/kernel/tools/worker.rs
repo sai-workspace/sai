@@ -59,7 +59,7 @@ impl KernelTool for WorkerTool {
                 },
                 "prompt": {
                     "type": "string",
-                    "description": "Task prompt for spawn or send"
+                    "description": "Task prompt for spawn or send. Only send to a live worker. For WORKER_CLOSED, spawn a new worker."
                 },
                 "target": {
                     "type": "string",
@@ -223,6 +223,9 @@ impl KernelTool for WorkerTool {
                     let text = serde_json::to_string_pretty(&resp)
                         .unwrap_or_else(|_| "Worker 操作已完成".into());
                     ToolOutput::ok_text(text)
+                }
+                WorkerRpcResponse::Err { message } if message.starts_with("WORKER_CLOSED") => {
+                    ToolOutput::err_text(format!("{message}，请通过 spawn 重新派发任务"))
                 }
                 WorkerRpcResponse::Err { message } => ToolOutput::err_text(message),
             }

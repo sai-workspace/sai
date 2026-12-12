@@ -61,6 +61,7 @@ pub fn build_worker_protocol_instruction(
     format!(
         "<worker-protocol bot_id=\"{bot_id}\" worker_id=\"{worker_id}\" name=\"{worker_name}\" backend=\"{backend}\"{role_attr}>\n\
 You are now operating as a managed Worker (`{worker_id}`, name=`{worker_name}`, backend=`{backend}`) under coordinator Bot `{bot_id}`.\n\
+After this turn, the coordinator Bot or the user may send follow-up instructions in the same session. Keep the current role and tool permissions for subsequent turns.\n\
 Because ACP sessions cannot emit structured mid-turn callbacks before a turn finishes, you MUST use the local `sai` CLI via your shell tool whenever you need to communicate with the coordinator Bot during a long-running turn:\n\
 1. **Mid-turn Progress / Milestones** (non-blocking, returns immediately; keep working afterward):\n\
    `sai bot report --bot {bot_id} --worker {worker_id} --kind progress \"<concise 1-2 sentence status>\"`\n\

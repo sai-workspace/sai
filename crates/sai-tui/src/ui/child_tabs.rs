@@ -1,4 +1,4 @@
-//! 【终端界面】【子会话标签】在正文上方绘制可切换的主会话与只读子标签。
+//! 【终端界面】【子会话标签】在正文上方绘制可切换的主会话与子标签。
 
 use ratatui::{Frame, layout::Rect, widgets::Paragraph};
 
@@ -56,14 +56,19 @@ pub(super) fn draw_tabs(
     (area, hits)
 }
 
-/// 【终端界面】【只读状态】在 frame 的 area 内显示当前 tab 的状态、主会话待确认提醒和返回方式
+/// 【终端界面】【输入状态】在 frame 的 area 内显示当前 tab 的状态、主会话待确认提醒和返回方式
 pub(super) fn draw_footer(frame: &mut Frame, area: Rect, tab: &ChildTab, waiting: bool) {
     let hint = if waiting {
         "主会话待确认"
+    } else if tab.pending_send.is_some() {
+        "正在发送"
+    } else if tab.kind == crate::app::child_tabs::ChildKind::Interactive {
+        "Enter 发送给 Worker"
     } else {
         "只读"
     };
-    let status = format!("Esc 返回 · {hint} · {}", tab.status);
+    let id = tab.worker_id.as_deref().unwrap_or_default();
+    let status = format!("Esc 返回 · {hint} {id} · {}", tab.status);
     frame.render_widget(
         Paragraph::new(linebreak::clip(&status, area.width)).style(theme::dim()),
         area,

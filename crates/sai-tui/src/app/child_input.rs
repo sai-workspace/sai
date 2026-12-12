@@ -1,6 +1,7 @@
-//! 【侧边栏】【子会话交互】让只读子标签单独响应翻页、切换、关闭与工具折叠。
+//! 【侧边栏】【子会话交互】独立处理 Worker 文本编辑与子标签导航。
 
 use super::App;
+use super::child_tabs::ChildKind;
 use super::mouse::rect_contains;
 use crate::ui::child_tabs::TabAction;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -20,12 +21,14 @@ impl App {
 
     /// 【侧边栏】【子会话按键】处理 key，返回是否需要拦截主编辑器输入
     pub(super) fn handle_child_key(&mut self, key: KeyEvent) -> bool {
-        if self.child_tabs.active.is_none() {
+        let Some(tab) = self.child_tabs.current() else {
             return false;
-        }
+        };
+        let editable = tab.kind == ChildKind::Interactive;
         let page = self.last_hits.visible_body_rows.max(1) as isize;
         match key.code {
-            KeyCode::Esc | KeyCode::Char('q') => self.select_child_tab(None),
+            KeyCode::Esc => self.select_child_tab(None),
+            KeyCode::Char('q') if !editable => self.select_child_tab(None),
             KeyCode::Char('w') if key.modifiers == KeyModifiers::CONTROL => {
                 if let Some(i) = self.child_tabs.active {
                     self.close_child(i);
@@ -34,15 +37,64 @@ impl App {
             KeyCode::Char(n @ '1'..='9') if key.modifiers == KeyModifiers::ALT => {
                 self.switch_to_worker_by_hotkey(n as usize - '0' as usize);
             }
-            KeyCode::Up => self.scroll_child(-1),
-            KeyCode::Down => self.scroll_child(1),
+            KeyCode::Up if !editable || tab.editor.is_empty() => self.scroll_child(-1),
+            KeyCode::Down if !editable || tab.editor.is_empty() => self.scroll_child(1),
             KeyCode::PageUp => self.scroll_child(-page),
             KeyCode::PageDown => self.scroll_child(page),
+            _ if editable => return false,
             KeyCode::Home => self.scroll_child(isize::MIN),
             KeyCode::End => self.scroll_child(isize::MAX),
             _ => {}
         }
         true
+    }
+
+    /// 【侧边栏】【编辑指令】将按键 key 应用到前台 Worker 草稿，回车只提交给当前 Worker
+    pub(super) fn edit_child_message(&mut self, key: KeyEvent) {
+        let Some(tab) = self.child_tabs.current_mut() else {
+            return;
+        };
+        if tab.kind != ChildKind::Interactive {
+            return;
+        }
+        let width = self.last_hits.input_text_width.max(1);
+        match (key.code, key.modifiers) {
+            (KeyCode::Enter, KeyModifiers::NONE) => self.submit_child_message(),
+            (KeyCode::Enter, _) | (KeyCode::Char('j'), KeyModifiers::CONTROL) => {
+                tab.editor.insert_char('\n')
+            }
+            (KeyCode::Char('v'), KeyModifiers::CONTROL) => {
+                if let crate::clipboard::ClipboardContent::Text(text) =
+                    crate::clipboard::read_clipboard(false)
+                {
+                    tab.editor.insert_pasted_text(&text);
+                }
+            }
+            (KeyCode::Char('a'), KeyModifiers::CONTROL) => tab.editor.move_to_start(),
+            (KeyCode::Char('e'), KeyModifiers::CONTROL) => tab.editor.move_to_end(),
+            (KeyCode::Char('u'), KeyModifiers::CONTROL) => tab.editor.delete_to_start(),
+            (KeyCode::Char('k'), KeyModifiers::CONTROL) => tab.editor.delete_to_end(),
+            (KeyCode::Backspace, _) => {
+                tab.editor.backspace();
+            }
+            (KeyCode::Delete, _) => {
+                tab.editor.delete();
+            }
+            (KeyCode::Left, _) => tab.editor.move_left(),
+            (KeyCode::Right, _) => tab.editor.move_right(),
+            (KeyCode::Home, _) => tab.editor.move_home(),
+            (KeyCode::End, _) => tab.editor.move_end(),
+            (KeyCode::Up, _) => {
+                tab.editor.move_up(width);
+            }
+            (KeyCode::Down, _) => {
+                tab.editor.move_down(width);
+            }
+            (KeyCode::Char(c), m) if !m.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
+                tab.editor.insert_char(c)
+            }
+            _ => {}
+        }
     }
 
     /// 【侧边栏】【关闭子标签】移除 index 指向的标签，保留其他标签的滚动状态

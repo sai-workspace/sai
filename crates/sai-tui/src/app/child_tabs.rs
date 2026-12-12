@@ -1,4 +1,4 @@
-//! 【侧边栏】【子会话标签】只读查看当前 Bot 的子代理和 Worker，保留主会话的输入与事件归属。
+//! 【侧边栏】【子会话标签】查看子代理记录并向当前 Bot 的 Worker 发送消息，保留主会话的输入与事件归属。
 
 use std::sync::Arc;
 
@@ -8,6 +8,7 @@ use sai_core::worker::WorkerSummary;
 
 use super::App;
 use super::sidebar_scope::{parent_matches_bot, parse_daemon_worker_slot_key};
+use crate::input::InputEditor;
 use crate::personal::child_sync::{self, ChildSnapshot};
 
 #[derive(PartialEq, Eq)]
@@ -16,8 +17,29 @@ enum Source {
     Log(String),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChildKind {
+    ReadOnly,
+    Interactive,
+}
+
+impl ChildKind {
+    /// 【侧边栏】【识别输入状态】根据 worker 的生命周期返回子标签类型
+    fn for_worker(worker: &WorkerSummary) -> Self {
+        if worker.is_interactive() {
+            Self::Interactive
+        } else {
+            Self::ReadOnly
+        }
+    }
+}
+
 pub(crate) struct ChildTab {
-    source: Source,
+    pub kind: ChildKind,
+    pub worker_id: Option<String>,
+    log_id: Option<String>,
+    pub editor: InputEditor,
+    pub(crate) pending_send: Option<u64>,
     pub title: String,
     pub transcript: Arc<Transcript>,
     pub busy: bool,
@@ -28,7 +50,8 @@ pub(crate) struct ChildTab {
 
 #[derive(Default)]
 pub(crate) struct ChildTabs {
-    owner: String,
+    pub(super) owner: String,
+    pub(super) next_send: u64,
     pub tabs: Vec<ChildTab>,
     pub active: Option<usize>,
     pub(super) generation: u64,
@@ -67,7 +90,7 @@ impl App {
         }
     }
 
-    /// 【侧边栏】【激活子标签】按 index 切换只读时间线，传入空值返回主会话
+    /// 【侧边栏】【激活子标签】按 index 切换时间线，传入空值返回主会话
     pub(super) fn select_child_tab(&mut self, index: Option<usize>) {
         if index == self.child_tabs.active || index.is_some_and(|i| i >= self.child_tabs.tabs.len())
         {
@@ -85,7 +108,7 @@ impl App {
         self.dragging_scrollbar = false;
         // 2. 【侧边栏】【订阅子会话】只同步前台 Worker，禁止向主后端发送加载命令
         if let Some(tab) = tabs.current()
-            && let Source::Worker(worker_id) = &tab.source
+            && let Some(worker_id) = &tab.worker_id
             && let Some(tx) = self.personal_live.daemon_tx.clone()
         {
             tabs.subscription = Some(child_sync::subscribe(
@@ -102,6 +125,7 @@ impl App {
         &mut self,
         bot_id: String,
         source: Source,
+        kind: ChildKind,
         title: String,
         status: String,
         transcript: Option<Transcript>,
@@ -109,14 +133,26 @@ impl App {
         self.sync_child_owner();
         let tabs = &mut self.child_tabs;
         tabs.owner = bot_id;
-        let index = if let Some(i) = tabs.tabs.iter().position(|tab| tab.source == source) {
+        let (worker_id, log_id) = match source {
+            Source::Worker(id) => (Some(id), None),
+            Source::Log(id) => (None, Some(id)),
+        };
+        let index = if let Some(i) = tabs
+            .tabs
+            .iter()
+            .position(|tab| tab.worker_id == worker_id && tab.log_id == log_id)
+        {
             if let Some(tr) = transcript {
                 tabs.tabs[i].transcript = Arc::new(tr);
             }
             i
         } else {
             tabs.tabs.push(ChildTab {
-                source,
+                worker_id,
+                log_id,
+                kind,
+                editor: InputEditor::new(),
+                pending_send: None,
                 title,
                 status,
                 transcript: Arc::new(transcript.unwrap_or_default()),
@@ -158,7 +194,7 @@ impl App {
         true
     }
 
-    /// 【侧边栏】【打开托管子会话】为 bot_id 所属的 worker 创建只读标签
+    /// 【侧边栏】【打开托管子会话】为 bot_id 所属的 worker 创建独立标签
     fn open_bot_worker(&mut self, bot_id: String, worker: &WorkerSummary) {
         let title = if worker.name.trim().is_empty() {
             &worker.worker_id
@@ -168,6 +204,7 @@ impl App {
         self.open_child_tab(
             bot_id,
             Source::Worker(worker.worker_id.clone()),
+            ChildKind::for_worker(worker),
             title.clone(),
             format!(
                 "{} · {}",
@@ -228,6 +265,7 @@ impl App {
             self.open_child_tab(
                 bot,
                 Source::Log(id.to_owned()),
+                ChildKind::ReadOnly,
                 title,
                 "本地记录".into(),
                 Some(tr),
@@ -263,6 +301,7 @@ impl App {
         self.open_child_tab(
             bot,
             Source::Log(sid.to_owned()),
+            ChildKind::ReadOnly,
             summary.title.clone(),
             "历史记录".into(),
             Some(tr),
@@ -280,7 +319,7 @@ impl App {
         let Some(tab) = self.child_tabs.current_mut() else {
             return;
         };
-        let Source::Worker(worker_id) = &tab.source else {
+        let Some(worker_id) = &tab.worker_id else {
             return;
         };
         match update.result {
@@ -288,12 +327,14 @@ impl App {
                 if w.summary.worker_id == *worker_id
                     && parent_matches_bot(&w.summary.parent_session_id, &owner) =>
             {
+                tab.kind = ChildKind::for_worker(&w.summary);
                 tab.busy = w.busy;
                 tab.status = w.summary.status;
                 tab.transcript = w.transcript;
             }
             Ok(Some(_)) => {}
             Ok(None) => {
+                tab.kind = ChildKind::ReadOnly;
                 tab.status = "Worker 已移除".into();
                 tab.busy = false;
             }

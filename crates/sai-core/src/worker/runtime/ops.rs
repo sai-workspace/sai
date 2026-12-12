@@ -7,13 +7,13 @@ use tokio::sync::oneshot;
 
 use crate::acp::AcpCommand;
 use crate::worker::worktree::{merge_worktree, remove_worktree};
-use crate::worker::WorkerRpcResponse;
+use crate::worker::{WorkerRpcResponse, WorkerSummary};
 
 use super::actor::WorkerActorState;
 use super::state::PendingWaiter;
 
 impl WorkerActorState {
-    /// 向已存在的空闲 Worker 发送新一轮提示词。
+    /// 【Worker 编排】【追加指令】向 target 发送 prompt，按 wait 与 timeout_secs 选择等待方式，通过 reply 返回结果
     pub(super) fn handle_send(
         &mut self,
         target: &str,
@@ -22,9 +22,13 @@ impl WorkerActorState {
         wait: bool,
         reply: oneshot::Sender<WorkerRpcResponse>,
     ) {
-        let Some(wid) = self.resolve_target_id(target) else {
+        // 1. 【Worker 编排】【固定目标】编号失效时禁止回退到其他 Worker 的同名别名
+        let resolved = self.resolve_target_id(target).filter(|id| {
+            !WorkerSummary::is_reserved_id(target) || id.eq_ignore_ascii_case(target.trim())
+        });
+        let Some(wid) = resolved else {
             let _ = reply.send(WorkerRpcResponse::Err {
-                message: format!("未找到 Worker: {target}"),
+                message: format!("WORKER_CLOSED: Worker {target} 已关闭或不存在"),
             });
             return;
         };
@@ -33,7 +37,16 @@ impl WorkerActorState {
         };
         if !w.is_alive() {
             let _ = reply.send(WorkerRpcResponse::Err {
-                message: format!("Worker `{}` ({wid}) 已结束，无法继续发送指令", w.name),
+                message: format!(
+                    "WORKER_CLOSED: Worker {} ({wid}) 已关闭，无法继续发送指令",
+                    w.name
+                ),
+            });
+            return;
+        }
+        if prompt.trim().is_empty() {
+            let _ = reply.send(WorkerRpcResponse::Err {
+                message: "Worker 消息不能为空".into(),
             });
             return;
         }
@@ -52,6 +65,7 @@ impl WorkerActorState {
             });
             return;
         };
+        // 2. 【Worker 编排】【重置回合】保留会话与工具权限，清除上一轮的结束状态
         if let Some(t) = timeout_secs {
             w.timeout_secs = Some(t);
         }
@@ -60,6 +74,8 @@ impl WorkerActorState {
         w.busy = true;
         w.status = "running".into();
         w.last_error = None;
+        w.exit_reason = None;
+        w.last_duration_ms = None;
         w.turn_started_at = Some(Instant::now());
         w.transcript.begin_turn();
         w.transcript.push_user(prompt.clone(), Vec::new());

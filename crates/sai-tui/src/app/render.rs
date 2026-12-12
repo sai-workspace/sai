@@ -80,7 +80,7 @@ impl App {
         let view = ViewState {
             child_tabs: &self.child_tabs,
             transcript: &self.transcript,
-            editor: &self.editor,
+            editor: child.map_or(&self.editor, |tab| &tab.editor),
             cwd: &self.cwd,
             git_branch: git_branch.as_deref(),
             agent_banner: &self.agent_banner,
@@ -113,10 +113,18 @@ impl App {
             parallel_count,
             completion_menu: completion_menu.as_ref().filter(|_| child.is_none()),
             completion_selected: self.completion_selected,
-            pending_images: &active_pending_images,
+            pending_images: if child.is_some() {
+                &[]
+            } else {
+                &active_pending_images
+            },
             queued_mode: self.queued_mode,
-            queued_count: self.queued_messages.len(),
-            queued_head_preview: queued_head_preview.as_deref(),
+            queued_count: if child.is_some() {
+                0
+            } else {
+                self.queued_messages.len()
+            },
+            queued_head_preview: queued_head_preview.as_deref().filter(|_| child.is_none()),
             selection: self.selection,
             hover: &self.hover,
             picker: self.picker.as_ref(),

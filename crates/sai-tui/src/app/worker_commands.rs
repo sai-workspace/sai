@@ -2,9 +2,13 @@
 //! `/worker list` 与 `/worker help` 本地交互指令。
 
 use crate::transcript::short_id;
-use crate::worker::{WorkerPermissionPolicy, WorkerRpcResponse};
+use crate::worker::{
+    WorkerControlCall, WorkerPermissionPolicy, WorkerRpcRequest, WorkerRpcResponse, WorkerSummary,
+    worker_slot_key,
+};
 
 use super::App;
+use super::sidebar_scope::parent_matches_bot;
 use super::worker_convert::AttachSessionParams;
 
 impl App {
@@ -20,10 +24,11 @@ impl App {
             .unwrap_or_default();
         match sub.as_str() {
             "" | "help" | "-h" | "--help" => {
-                let usage = "用法: /worker detach [target] | /worker attach [session_id] [--parent <id>] [--name <名>] [--role <角色>] [--group <组>] [--permission ask|readonly|auto|deny] [--readonly] [--scope <目录>] [--timeout <秒>] [--oneshot] [--prompt <指令>] | /worker list";
+                let usage = "用法: /worker send <target> <prompt> | /worker detach [target] | /worker attach [session_id] [--parent <id>] [--name <名>] [--role <角色>] [--group <组>] [--permission ask|readonly|auto|deny] [--readonly] [--scope <目录>] [--timeout <秒>] [--oneshot] [--prompt <指令>] | /worker list";
                 self.transcript.push_notice(usage.to_string(), false);
                 self.toast("已输出 /worker 命令用法", false);
             }
+            "send" => self.worker_send_command(arg),
             "detach" => {
                 let target = tokens.get(1).map(String::as_str);
                 if let WorkerRpcResponse::Err { message } = self.detach_worker_to_session(target) {
@@ -66,10 +71,82 @@ impl App {
             },
             other => {
                 self.toast(
-                    format!("未知 /worker 子命令 `{other}`，支持: attach | detach | list | help"),
+                    format!(
+                        "未知 /worker 子命令 `{other}`，支持: send | attach | detach | list | help"
+                    ),
                     true,
                 );
             }
+        }
+    }
+
+    /// 【Worker 编排】【命令发送】从 arg 读取目标与指令原文，按当前会话选择守护进程或本地运行时
+    fn worker_send_command(&mut self, arg: &str) {
+        // 1. 【Worker 编排】【解析指令】保留消息中的引号、换行和空格
+        let args = arg
+            .trim_start()
+            .split_once(char::is_whitespace)
+            .map_or("", |(_, rest)| rest.trim_start());
+        let Some((target, prompt)) = args
+            .split_once(char::is_whitespace)
+            .filter(|(_, s)| !s.trim().is_empty())
+        else {
+            self.toast("用法: /worker send <target> <prompt>", true);
+            return;
+        };
+        let prompt = prompt.trim_start().to_owned();
+        // 2. 【常驻 Bot】【限定目标】优先精确编号，名称重复时要求指定编号
+        let bot = self.current_bot_id();
+        let local;
+        let workers = if let Some(id) = &bot {
+            self.personal_live
+                .cached_bot_workers
+                .get(id)
+                .map_or(&[][..], Vec::as_slice)
+        } else {
+            local = self.collect_worker_summaries(false);
+            &local
+        };
+        let mut owned = workers.iter().filter(|w| {
+            bot.as_deref()
+                .is_none_or(|id| parent_matches_bot(&w.parent_session_id, id))
+        });
+        let mut names = owned
+            .clone()
+            .filter(|w| w.name.eq_ignore_ascii_case(target));
+        let worker = owned
+            .find(|w| w.worker_id.eq_ignore_ascii_case(target))
+            .or_else(|| {
+                if WorkerSummary::is_reserved_id(target) {
+                    return None;
+                }
+                let first = names.next()?;
+                names.next().is_none().then_some(first)
+            });
+        let Some(worker) = worker.filter(|w| w.is_interactive()) else {
+            self.toast("请指定当前会话下唯一且未关闭的 Worker 编号", true);
+            return;
+        };
+        if let Some(bot) = bot {
+            self.send_daemon_worker(bot, worker.worker_id.clone(), prompt, None);
+            return;
+        }
+        let target = worker_slot_key(&worker.worker_id);
+        // 3. 【Worker 编排】【本地发送】复用非阻塞控制请求，不修改主会话正文
+        let (reply, mut rx) = tokio::sync::oneshot::channel();
+        self.handle_worker_control_call(WorkerControlCall {
+            request: WorkerRpcRequest::Send {
+                target,
+                prompt,
+                timeout_secs: None,
+                wait: false,
+            },
+            reply,
+        });
+        match rx.try_recv() {
+            Ok(WorkerRpcResponse::Ok { message, .. }) => self.toast(message, false),
+            Ok(WorkerRpcResponse::Err { message }) => self.toast(message, true),
+            _ => self.toast("未收到 Worker 发送结果", true),
         }
     }
 }

@@ -95,7 +95,7 @@ pub fn input_text_width(box_w: u16) -> u16 {
     box_w.saturating_sub(6).max(1)
 }
 
-use input_box::{InputBoxLayout, InputBoxStatus, draw_input_box, image_strip_height};
+use input_box::{InputBoxLayout, InputBoxStatus, draw_input_box};
 use pulse_line::{draw_pulse_line, draw_scrollbar};
 use rows::{MdCache, build_body};
 use selection::{ScreenSnapshot, apply_selection_highlight};
@@ -198,9 +198,11 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     let footer_h = 1u16;
     let footer_y = main_area.bottom().saturating_sub(footer_h);
 
-    let (box_area, pulse_y, input_text_w) = if child.is_some() {
+    let read_only =
+        child.is_some_and(|tab| tab.kind == crate::app::child_tabs::ChildKind::ReadOnly);
+    let (box_area, pulse_y, input_text_w) = if read_only {
         (Rect::default(), footer_y, input_text_width(content_w))
-    } else if let Some((req, _)) = view.permission {
+    } else if let Some((req, _)) = view.permission.filter(|_| child.is_none()) {
         let max_dh = ((u32::from(main_area.height) * 3) / 5)
             .min(u32::from(main_area.height.saturating_sub(3)))
             .max(1) as u16;
@@ -211,7 +213,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
             y.saturating_sub(1),
             input_text_width(content_w),
         )
-    } else if let Some(el) = view.elicitation {
+    } else if let Some(el) = view.elicitation.filter(|_| child.is_none()) {
         let drawer_h = elicitation::drawer_height(el, content_w, main_area.height, view.tool_labels)
             .min(main_area.height.saturating_sub(1).max(1));
         let y = footer_y.saturating_sub(drawer_h);
@@ -221,22 +223,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
             input_text_width(content_w),
         )
     } else {
-        let text_w = input_text_width(content_w);
-        let vlines = view.editor.visual_lines(text_w);
-        let max_total_inner = main_area
-            .height
-            .saturating_sub(9)
-            .clamp(1, CHAT_INPUT_MAX_ROWS + 4);
-        let strip_h = image_strip_height(view.pending_images, content_w, max_total_inner);
-        let max_text_rows = max_total_inner.saturating_sub(strip_h).clamp(1, CHAT_INPUT_MAX_ROWS);
-        let text_rows = (vlines.len() as u16).clamp(1, max_text_rows);
-        let box_h = (strip_h.saturating_add(text_rows) + 2).min(footer_y.saturating_sub(main_area.y).max(1));
-        let y = footer_y.saturating_sub(box_h);
-        (
-            Rect::new(content_x, y, content_w, box_h),
-            y.saturating_sub(1),
-            text_w,
-        )
+        input_box::chat_input_area(view, main_area, content_x, content_w, footer_y)
     };
 
     let body_top = main_area.y + 1;
@@ -514,7 +501,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
 
     // 2. 流光运行状态行 / Toast / 可点击的「回到底部」按钮（与输入框内沿、底栏左右对齐）
     let mut bottom_button = Rect::default();
-    if pulse_y >= body_top && pulse_y < box_area.y {
+    if pulse_y >= body_top && pulse_y < box_area.y && (child.is_none() || view.toast.is_some()) {
         let pulse_area = Rect::new(
             content_x + 1,
             pulse_y,
@@ -531,9 +518,9 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
 
     // 3. 权限审批抽屉 / 代理提问抽屉 / 圆角输入框
     let mut overlay_hits = OverlayHits::default();
-    let mut input_layout = if child.is_some() {
+    let mut input_layout = if read_only {
         InputBoxLayout::default()
-    } else if let Some((req, sel)) = view.permission {
+    } else if let Some((req, sel)) = view.permission.filter(|_| child.is_none()) {
         overlay_hits.permission = overlay::draw_permission_drawer(
             frame,
             box_area,
@@ -544,7 +531,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
             view.tool_labels,
         );
         InputBoxLayout::default()
-    } else if let Some(el) = view.elicitation {
+    } else if let Some(el) = view.elicitation.filter(|_| child.is_none()) {
         let (el_hits, el_cursor) = elicitation::draw_elicitation_drawer(
             frame,
             box_area,
@@ -571,7 +558,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
                 queued_mode: view.queued_mode,
                 queued_count: view.queued_count,
                 queued_head_preview: view.queued_head_preview,
-                busy: view.busy,
+                busy: child.is_none() && view.busy,
                 lang: view.tool_labels,
             },
         )

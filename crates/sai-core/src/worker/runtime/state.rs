@@ -13,6 +13,22 @@ use crate::transcript::{EntryKind, Transcript};
 use crate::worker::worktree::{WorktreeHandle, collect_git_diff_summary};
 use crate::worker::{WorkerPermissionPolicy, WorkerRpcResponse, WorkerSummary, worker_slot_key};
 
+impl WorkerSummary {
+    /// 【Worker 编排】【检查输入状态】根据当前摘要返回会话是否支持继续输入，忙碌时仍可编辑草稿
+    pub fn is_interactive(&self) -> bool {
+        !matches!(self.status.as_str(), "closed" | "disconnected")
+            && !(self.oneshot && (self.turns_completed > 0 || self.status == "completed"))
+    }
+
+    /// 【Worker 编排】【区分编号】返回 target 是否为派生或纳管 Worker 的保留编号，防止已移除编号匹配到其他名称
+    pub fn is_reserved_id(target: &str) -> bool {
+        let key = target.trim().to_ascii_lowercase();
+        key.strip_prefix("w-")
+            .or_else(|| key.strip_prefix("wa-"))
+            .is_some_and(|suffix| suffix.parse::<u64>().is_ok())
+    }
+}
+
 /// 供 GUI 详情视图展示的单条紧凑对话/工具动态行。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerTranscriptLine {
@@ -171,7 +187,7 @@ impl ManagedWorker {
 
     /// 判断该 Worker 当前是否仍存活（未关闭且持有后端句柄）。
     pub(super) fn is_alive(&self) -> bool {
-        self.handle.is_some() && !matches!(self.status.as_str(), "closed")
+        self.handle.is_some() && self.status != "closed" && self.status != "disconnected"
     }
 
     /// 判断该 Worker 当前是否处于可被屏障等待完成的活跃运行态。

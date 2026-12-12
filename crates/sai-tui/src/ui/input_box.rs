@@ -16,8 +16,8 @@ use crate::term_image::{
 };
 use crate::theme;
 
-use super::input_text_width;
 use super::pulse_line::draw_scrollbar;
+use super::{CHAT_INPUT_MAX_ROWS, ViewState, input_text_width};
 
 /// 输入框顶部单张缩略图卡片的屏幕命中热区。
 #[derive(Debug, Clone)]
@@ -86,6 +86,35 @@ fn pending_image_to_source(img: &PendingImage) -> ImageSource {
         data: std::sync::Arc::from(img.image.base64_data.as_str()),
         path: img.image.path.clone(),
     }
+}
+
+/// 【终端界面】【测量输入区】按 view 草稿、主区域 main_area、横坐标 content_x、宽度 content_w 与底栏位置 footer_y 返回输入区、状态行与文字宽度
+pub(super) fn chat_input_area(
+    view: &ViewState<'_>,
+    main_area: Rect,
+    content_x: u16,
+    content_w: u16,
+    footer_y: u16,
+) -> (Rect, u16, u16) {
+    let text_w = input_text_width(content_w);
+    let vlines = view.editor.visual_lines(text_w);
+    let max_total_inner = main_area
+        .height
+        .saturating_sub(9)
+        .clamp(1, CHAT_INPUT_MAX_ROWS + 4);
+    let strip_h = image_strip_height(view.pending_images, content_w, max_total_inner);
+    let max_text_rows = max_total_inner
+        .saturating_sub(strip_h)
+        .clamp(1, CHAT_INPUT_MAX_ROWS);
+    let text_rows = (vlines.len() as u16).clamp(1, max_text_rows);
+    let box_h =
+        (strip_h.saturating_add(text_rows) + 2).min(footer_y.saturating_sub(main_area.y).max(1));
+    let y = footer_y.saturating_sub(box_h);
+    (
+        Rect::new(content_x, y, content_w, box_h),
+        y.saturating_sub(1),
+        text_w,
+    )
 }
 
 pub(super) fn draw_input_box(

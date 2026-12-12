@@ -61,6 +61,7 @@ mod sessions;
 mod sidebar_sessions;
 pub(crate) mod child_tabs;
 mod child_input;
+mod child_send;
 #[cfg(test)]
 mod sessions_tests;
 mod sidebar_scope;

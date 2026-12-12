@@ -102,7 +102,7 @@ fn snapshot(generation: u64, parent: &str) -> DaemonAttachEvent {
 
 /// 【侧边栏】【子标签导航】验证 Worker 和子代理都能打开子标签，返回和关闭不改变主会话
 #[test]
-fn sidebar_rows_share_read_only_child_tab_and_render_markdown() {
+fn sidebar_rows_share_interactive_child_tab_and_render_markdown() {
     for use_subagent in [true, false] {
         let (mut app, worker, sub) = bot_sidebar();
         click_row(&mut app, if use_subagent { sub } else { worker });
@@ -129,10 +129,19 @@ fn sidebar_rows_share_read_only_child_tab_and_render_markdown() {
             Some("sess-w1-live")
         );
         assert_eq!(app.transcript.session_id.as_deref(), Some("bot_alpha"));
-        app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE));
-        app.handle_paste("不应输入".into());
+        assert!(text.contains("Enter 发送给 Worker w-1"));
+        assert!(!text.contains("未发送的主会话草稿"));
+        app.handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE));
+        app.handle_paste("追加指令".into());
+        assert_eq!(app.child_tabs.current().unwrap().editor.text(), "q追加指令");
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert_eq!(app.editor.text(), "未发送的主会话草稿");
+        assert_eq!(app.child_tabs.current().unwrap().editor.text(), "q追加指令");
+        assert!(
+            app.toast
+                .as_ref()
+                .is_some_and(|(msg, err, _)| *err && msg.contains("尚未连接"))
+        );
         click_row(&mut app, if use_subagent { worker } else { sub });
         assert_eq!(app.child_tabs.tabs.len(), 1);
         app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
@@ -216,4 +225,46 @@ fn mouse_can_return_to_parent_switch_and_close_child_tabs() {
     click_at(&mut app, parent.x, parent.y);
     assert!(app.child_tabs.current().is_none());
     assert_eq!(app.transcript.session_id.as_deref(), Some("bot_alpha"));
+}
+
+/// 【侧边栏】【验证投递回执】迟到回执只能清空原目标的未修改草稿，失败保留原文
+#[test]
+fn child_send_ack_is_scoped_to_request_and_draft() {
+    let (mut app, worker, _) = bot_sidebar();
+    click_row(&mut app, worker);
+    app.handle_paste("复查".into());
+    app.child_tabs.current_mut().unwrap().pending_send = Some(1);
+    app.finish_child_send("beta", "w-1", Some(1), "复查", true, String::new());
+    app.finish_child_send("alpha", "w-2", Some(1), "复查", true, String::new());
+    app.finish_child_send("alpha", "w-1", Some(2), "复查", true, String::new());
+    assert_eq!(app.child_tabs.current().unwrap().pending_send, Some(1));
+    app.finish_child_send("alpha", "w-1", Some(1), "复查", false, "忙碌".into());
+    assert_eq!(app.child_tabs.current().unwrap().editor.text(), "复查");
+    app.child_tabs.current_mut().unwrap().pending_send = Some(2);
+    app.handle_paste("补充".into());
+    app.finish_child_send("alpha", "w-1", Some(2), "复查", true, String::new());
+    assert_eq!(app.child_tabs.current().unwrap().editor.text(), "复查补充");
+    app.child_tabs.current_mut().unwrap().pending_send = Some(3);
+    app.select_child_tab(None);
+    app.finish_child_send("alpha", "w-1", Some(3), "复查补充", true, String::new());
+    assert!(app.child_tabs.tabs[0].editor.is_empty());
+    assert_eq!(app.editor.text(), "未发送的主会话草稿");
+}
+
+/// 【侧边栏】【验证只读状态】移除 Worker 后隐藏输入区并阻止按键落入主会话
+#[test]
+fn removed_worker_is_read_only() {
+    let (mut app, worker, _) = bot_sidebar();
+    click_row(&mut app, worker);
+    app.apply_child_snapshot(ChildSnapshot {
+        generation: app.child_tabs.generation,
+        result: Ok(None),
+    });
+    app.handle_paste("忽略".into());
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    term.draw(|f| app.render(f)).unwrap();
+    assert!(buffer_text(&term).contains("只读"));
+    assert!(app.child_tabs.current().unwrap().editor.is_empty());
+    assert_eq!(app.editor.text(), "未发送的主会话草稿");
 }

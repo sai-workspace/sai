@@ -331,6 +331,45 @@ impl AttachClient {
         Ok((resp.ok, resp.message))
     }
 
+    /// 【常驻 Bot】【发送消息】向 bot_id 下的 worker_id 发送 prompt，wait 控制是否等待回合完成
+    /// timeout_secs 指定可选超时秒数，返回成功标志与反馈或请求错误
+    pub async fn bot_worker_send(
+        &self,
+        bot_id: &str,
+        worker_id: &str,
+        prompt: &str,
+        wait: bool,
+        timeout_secs: Option<u64>,
+    ) -> Result<(bool, String)> {
+        let mut request = self
+            .http
+            .post(format!(
+                "{}/api/v1/bots/{}/workers/{}/send",
+                self.gateway_base,
+                urlencoding::encode(bot_id),
+                urlencoding::encode(worker_id)
+            ))
+            .bearer_auth(&self.token)
+            .json(&serde_json::json!({
+                "prompt": prompt, "wait": wait, "timeout_secs": timeout_secs,
+            }));
+        if wait {
+            request = request.timeout(Duration::from_secs(
+                timeout_secs.unwrap_or(600).saturating_add(10),
+            ));
+        }
+        let resp: WorkerActionResponse = request
+            .send()
+            .await
+            .context("发送 Worker 消息失败")?
+            .error_for_status()
+            .context("守护进程拒绝 Worker 消息")?
+            .json()
+            .await
+            .context("解析 Worker 发送响应失败")?;
+        Ok((resp.ok, resp.message))
+    }
+
     /// 放行或拒绝指定常驻 Bot 下属 Worker 挂起的权限审批请求。
     pub async fn answer_bot_worker_permission(
         &self,

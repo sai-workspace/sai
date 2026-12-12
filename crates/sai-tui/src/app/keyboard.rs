@@ -125,7 +125,10 @@ impl App {
             return;
         }
 
-        if self.handle_child_key(key) {
+        if self.child_tabs.active.is_some() {
+            if !self.handle_child_key(key) {
+                self.edit_child_message(key);
+            }
             self.windows_paste.reset();
             return;
         }
@@ -580,7 +583,10 @@ impl App {
     }
 
     pub fn handle_paste(&mut self, text: String) {
-        if self.child_tabs.active.is_some() {
+        if let Some(tab) = self.child_tabs.current_mut() {
+            if tab.kind == super::child_tabs::ChildKind::Interactive {
+                tab.editor.insert_pasted_text(&text);
+            }
             return;
         }
         self.windows_paste.reset();

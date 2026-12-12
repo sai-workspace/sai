@@ -295,3 +295,149 @@ async fn daemon_backend_persists_across_client_detach_and_daemon_restart() {
     srv2.shutdown().await;
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// 【常驻 Bot】【验证发送路由】以本地模拟宿主检查目标归属、消息原文和关闭后的错误
+#[tokio::test]
+async fn bot_worker_send_routes_only_to_owned_session() {
+    use crate::hub::bridge::HostBridgeCommand;
+
+    // 1. 【常驻 Bot】【模拟纳管】两个 Bot 各自管理一个同名 Worker
+    let root = temp_test_dir("worker-send");
+    let scheduler = build_scheduler(&root);
+    for bot in ["alpha", "beta"] {
+        let mut cfg = BotConfig::new_safe(bot, bot, "测试助手").unwrap();
+        cfg.auto_start = false;
+        cfg.look_around.enabled = false;
+        cfg.memory_upkeep.enabled = false;
+        scheduler.bots.create_bot(cfg, "测试", "").unwrap();
+    }
+    let (server, client) = start_test_server(&root, Arc::new(FixedRepliesLlm::new(vec![]))).await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    server.hub().register_host_sink("mock".into(), tx);
+    for (bot, sid) in [("alpha", "session-a"), ("beta", "session-b")] {
+        client.start_bot(bot).await.unwrap();
+        server.hub().ingest_host_event(
+            "mock",
+            "winc",
+            sid,
+            "agy",
+            &root.to_string_lossy(),
+            &AcpEvent::SessionReady {
+                session_id: sid.into(),
+                config_options: vec![],
+                modes: vec![],
+                current_mode: None,
+                current_model_name: None,
+                tier: None,
+                is_load: false,
+            },
+        );
+        client
+            .attach_session_to_bot(bot, sid, Some("tester"))
+            .await
+            .unwrap();
+    }
+    let alpha = client
+        .list_bot_workers("alpha")
+        .await
+        .unwrap()
+        .workers
+        .remove(0);
+    let beta = client
+        .list_bot_workers("beta")
+        .await
+        .unwrap()
+        .workers
+        .remove(0);
+    assert_eq!(alpha.name, beta.name);
+    assert_ne!(alpha.worker_id, beta.worker_id);
+    let id = &alpha.worker_id;
+    while rx.try_recv().is_ok() {}
+
+    // 2. 【常驻 Bot】【拒绝误投】两个入口均拒绝跨 Bot 编号、同名别名、空消息和零超时
+    let lock = super::read_lock_file(&root.join("remote-state").join("server.lock")).unwrap();
+    let http = reqwest::Client::new();
+    let send = |route: &str, target: &str, prompt: &str, timeout_secs: u64| {
+        http.post(format!("http://127.0.0.1:{}/api/v1/bots/alpha/workers/{target}/{route}", lock.gateway_port))
+            .bearer_auth(&lock.local_control_token)
+            .json(&serde_json::json!({"action": "send", "prompt": prompt, "wait": false, "timeout_secs": timeout_secs}))
+            .send()
+    };
+    for route in ["send", "action"] {
+        for target in [&beta.worker_id, &alpha.name] {
+            let result = send(route, target, "拒绝误投", 5)
+                .await
+                .unwrap()
+                .json::<serde_json::Value>()
+                .await
+                .unwrap();
+            assert_eq!(result["ok"], false);
+            assert_eq!(result["code"], "WORKER_CLOSED");
+        }
+        assert_eq!(send(route, id, " ", 5).await.unwrap().status(), 400);
+        assert_eq!(send(route, id, "超时", 0).await.unwrap().status(), 400);
+    }
+    assert!(rx.try_recv().is_err());
+
+    // 3. 【常驻 Bot】【核对投递】客户端和通用动作接口各投递一次相同的多行消息，核对宿主实际收到的会话
+    let prompt = "复查\n  第二项";
+    let (ok, message) = client
+        .bot_worker_send("alpha", id, prompt, false, Some(5))
+        .await
+        .unwrap();
+    assert!(ok, "{message}");
+    let action = send("action", id, prompt, 5)
+        .await
+        .unwrap()
+        .json::<serde_json::Value>()
+        .await
+        .unwrap();
+    assert_eq!(action["ok"], true);
+    assert_eq!(action["message"], message);
+    assert_eq!(action["worker_id"], *id);
+    for _ in 0..2 {
+        let frame = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(frame, HostBridgeCommand::Prompt { session_id, text, .. } if session_id == "session-a" && text == prompt)
+        );
+    }
+    assert!(rx.try_recv().is_err());
+
+    // 4. 【常驻 Bot】【关闭后重发】沿用刚关闭的旧编号，不能将消息投给同名 Worker
+    assert!(
+        client
+            .bot_worker_action("alpha", id, "close", false, false)
+            .await
+            .unwrap()
+            .0
+    );
+    for route in ["send", "action"] {
+        let result = send(route, id, prompt, 5)
+            .await
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap();
+        assert_eq!(result["ok"], false);
+        assert_eq!(result["code"], "WORKER_CLOSED");
+    }
+    assert!(
+        !std::iter::from_fn(|| rx.try_recv().ok())
+            .any(|ev| matches!(ev, HostBridgeCommand::Prompt { .. }))
+    );
+    assert!(
+        client
+            .bot_worker_send("beta", &beta.worker_id, prompt, false, None)
+            .await
+            .unwrap()
+            .0
+    );
+    assert!(
+        matches!(rx.try_recv(), Ok(HostBridgeCommand::Prompt { session_id, text, .. }) if session_id == "session-b" && text == prompt)
+    );
+    server.shutdown().await;
+    let _ = std::fs::remove_dir_all(root);
+}
