@@ -21,6 +21,7 @@ use crate::stream::{
 };
 
 use super::{ServerAppState, authenticate_business_request, json_error};
+use super::bot_chat_events::BotChatEvents;
 
 #[derive(Deserialize)]
 pub struct WsQuery {
@@ -88,7 +89,9 @@ async fn handle_session_socket(
 
     // 2. 若客户端启用可续传流，执行附着/续传握手并发送 stream_attached
     let stream_binding: Option<(String, u64)> = if let Some(params) = &resume {
-        match state.streams.attach(&device_id, &session_id, params) {
+        // 【网页对话】【断线续传】聊天和工作视图使用独立的回放缓冲，避免重连时回放执行详情
+        let stream_scope = if chat { format!("chat/{session_id}") } else { session_id.clone() };
+        match state.streams.attach(&device_id, &stream_scope, params) {
             AttachDecision::Rejected { attached_frame } => {
                 if let Ok(text) = serde_json::to_string(&attached_frame) {
                     let _ = socket.send(Message::Text(text.into())).await;
@@ -146,6 +149,7 @@ async fn handle_session_socket(
     };
 
     let (mut ws_tx, mut ws_rx) = socket.split();
+    let mut chat_events = BotChatEvents::default();
     let mut revoke_tick = tokio::time::interval(Duration::from_secs(5));
     revoke_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -181,7 +185,12 @@ async fn handle_session_socket(
             ev_res = event_rx.recv() => {
                 match ev_res {
                     Ok(event) => {
-                        let Ok(raw) = serde_json::to_string(&event) else { continue; };
+                        let raw = if chat {
+                            chat_events.encode(&event)
+                        } else {
+                            serde_json::to_string(&event).ok()
+                        };
+                        let Some(raw) = raw else { continue; };
                         let outbound = match &stream_binding {
                             Some((key, cid)) => match state.streams.record_outbound(key, *cid, &raw) {
                                 Some(numbered) => numbered,
@@ -199,6 +208,7 @@ async fn handle_session_socket(
                             && let Ok(raw) = serde_json::to_string(&ServerSessionEvent::Snapshot { snapshot: snap })
                         {
                             event_rx = latest;
+                            chat_events = BotChatEvents::default();
                             let outbound = match &stream_binding {
                                 Some((key, cid)) => match state.streams.record_outbound(key, *cid, &raw) {
                                     Some(numbered) => numbered,

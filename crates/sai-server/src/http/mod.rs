@@ -1,6 +1,7 @@
 //! 【远程网关】【HTTP 路由装配与安全中间件】分离公网/局域网受限业务路由与本机控制面路由，
 //! 统一施加安全响应头、Origin/CSRF 防护与 `/m/`、`/web/` 静态产物安全托管。
 
+mod bot_chat_events;
 mod embedded;
 mod routes_bot_chat;
 pub mod routes_bot_control;
