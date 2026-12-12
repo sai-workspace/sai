@@ -17,6 +17,7 @@ import type {
   SendCommand,
 } from "./chat-types";
 
+import { isBotReview } from "./chat-state";
 import { newMessageId, outbox } from "./chat-outbox";
 
 export interface Draft {
@@ -68,7 +69,7 @@ export function ChatComposer({
     (snapshot.state === "running" ||
       snapshot.state === "waiting_decision" ||
       snapshot.pendingPermissions.length > 0 ||
-      snapshot.pendingElicitations.length > 0);
+      snapshot.pendingElicitations.some((q) => !isBotReview(q.requestId)));
   const locked = disabled || reading || sending;
   const canSend = !locked && (!!draft.text.trim() || draft.images.length > 0);
   useLayoutEffect(() => {

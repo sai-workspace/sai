@@ -150,6 +150,43 @@ impl PendingAction {
 }
 
 impl InboxStore {
+    /// 【个人助手】【可选授权】无参数，按申请编号返回可用操作，避免向网页暴露任务标识和存储细节。
+    pub fn review_options(&self) -> Result<std::collections::BTreeMap<String, Vec<&'static str>>> {
+        let data = self.load_file()?;
+        let mut result = std::collections::BTreeMap::new();
+        for item in data
+            .items
+            .iter()
+            .filter(|i| i.status == NeedsYouStatus::Pending)
+        {
+            let Some(action) = data.actions.get(&item.id) else {
+                continue;
+            };
+            let mut options = vec!["approve_once"];
+            if !action.single {
+                if !action.task.is_empty() {
+                    options.push("approve_task");
+                }
+                options.push("approve_15min");
+            }
+            result.insert(item.id.clone(), options);
+        }
+        Ok(result)
+    }
+
+    /// 【个人助手】【任务范围】接收条目编号，仅从原申请派生临时授权，拒绝将常驻会话视为一次任务。
+    pub fn task_scope(&self, id: &str) -> Result<GrantScope> {
+        let data = self.load_file()?;
+        let action = data
+            .actions
+            .get(id)
+            .filter(|a| !a.single && !a.task.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("该申请不支持任务授权"))?;
+        Ok(GrantScope::Session {
+            session_id: action.task.clone(),
+        })
+    }
+
     /// 【个人助手】【申请授权】接收公开审批记录和私有操作参数，返回新建或复用的编号。已获有效授权时返回空。
     pub(super) fn request_action(
         &self,

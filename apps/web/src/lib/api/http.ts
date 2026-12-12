@@ -31,3 +31,23 @@ export async function getList<T>(
   if (!Array.isArray(items)) throw new GatewayError(502);
   return items;
 }
+
+/** 【网关】【写入网关】接收相对路径和请求体，返回同源网关响应，拒绝重定向。 */
+export async function post<T>(path: string, body: object): Promise<T> {
+  const response = await fetch(`/api/v1/${path}`, {
+    method: "POST",
+    credentials: "same-origin",
+    mode: "same-origin",
+    redirect: "error",
+    cache: "no-store",
+    signal: AbortSignal.timeout(25000),
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    const detail = await response.json().catch(() => null);
+    if (typeof detail?.error === "string") throw new Error(detail.error);
+    throw new GatewayError(response.status);
+  }
+  return response.json();
+}

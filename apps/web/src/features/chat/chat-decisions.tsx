@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { Link } from "react-router";
+import { isBotReview } from "./chat-state";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { commonMessages as m } from "@/i18n/messages";
@@ -167,7 +169,10 @@ export function ChatDecisions({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const permission = snapshot.pendingPermissions[0];
-  const question = snapshot.pendingElicitations[0];
+  const question =
+    snapshot.pendingElicitations.find((q) => !isBotReview(q.requestId)) ??
+    snapshot.pendingElicitations[0];
+  const review = !permission && question && isBotReview(question.requestId);
   if (!permission && !question) return null;
   /** 【网页对话】【处理请求】提交用户选择的命令 cmd，失败时保留表单并显示错误，无返回值。 */
   async function answer(cmd: Command) {
@@ -183,7 +188,14 @@ export function ChatDecisions({
   }
   return (
     <section className="mb-2 max-h-[35dvh] space-y-2 overflow-y-auto rounded-xl border border-app-border bg-card p-3 text-sm shadow-sm">
-      <p className="text-xs text-app-muted">{t(m.approvalNote)}</p>
+      <p className="flex flex-wrap items-center gap-x-2 text-xs text-app-muted">
+        {t(review ? m.reviewNote : m.approvalNote)}
+        {review && (
+          <Link to="/inbox" className="font-medium text-app-ink underline">
+            {t(m.inbox)}
+          </Link>
+        )}
+      </p>
       {question?.fields[0]?.key === "confirm_bot_tool" && !permission ? (
         <div className="space-y-2">
           <pre className="max-h-36 overflow-auto rounded-lg bg-app-surface-soft p-2 text-xs whitespace-pre-wrap wrap-anywhere">

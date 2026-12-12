@@ -1,6 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { get, getList } from "@/lib/api/http";
-import { GatewayError } from "@/lib/api/errors";
+import { get, getList, post } from "@/lib/api/http";
 import type { BotProfile } from "@/features/bots/bot-types";
 import type { IncomingMessage } from "./chat-types";
 import { chatMessages } from "./chat-state";
@@ -63,22 +62,4 @@ export async function startBot(botId: string) {
   return result.session_id;
 }
 
-/** 【网页对话】【写入网关】接收相对路径和请求体，返回同源网关响应，拒绝重定向。 */
-export async function post<T>(path: string, body: object): Promise<T> {
-  const response = await fetch(`/api/v1/${path}`, {
-    method: "POST",
-    credentials: "same-origin",
-    mode: "same-origin",
-    redirect: "error",
-    cache: "no-store",
-    signal: AbortSignal.timeout(25000),
-    headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify(body),
-  });
-  if (!response.ok) {
-    const detail = await response.json().catch(() => null);
-    if (typeof detail?.error === "string") throw new Error(detail.error);
-    throw new GatewayError(response.status);
-  }
-  return response.json();
-}
+export { post };

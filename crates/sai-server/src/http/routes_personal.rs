@@ -133,7 +133,19 @@ pub async fn list_inbox(
         .inbox
         .list_pending(query.bot_id.as_deref(), Utc::now())
     {
-        Ok(items) => Json(json!({ "items": items })).into_response(),
+        Ok(items) => {
+            let Ok(scopes) = state.personal.scheduler.inbox.review_options() else {
+                return json_error(StatusCode::INTERNAL_SERVER_ERROR, "无法读取待办授权范围");
+            };
+            let rows: Vec<_> = items.into_iter().map(|item| {
+                let mut row = json!(item);
+                if let Some(options) = scopes.get(&item.id) {
+                    row["approval_scopes"] = json!(options);
+                }
+                row
+            }).collect();
+            Json(json!({ "items": rows })).into_response()
+        }
         Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
     }
 }
@@ -149,8 +161,24 @@ pub async fn resolve_inbox(
         Ok(c) => c,
         Err(resp) => return resp,
     };
+    let store = &state.personal.scheduler.inbox;
+    let Ok(options) = store.review_options() else {
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "无法读取待办授权范围");
+    };
+    let pending = options.contains_key(&id);
     let kind = match req.action.trim().to_ascii_lowercase().as_str() {
         "approve_once" | "approve" => InboxResolutionKind::ApproveOnce,
+        "approve_task" | "approve_session" if pending => {
+            let Ok(scope) = store.task_scope(&id) else {
+                return json_error(StatusCode::BAD_REQUEST, "该申请不支持任务授权");
+            };
+            InboxResolutionKind::ApproveScoped { scope }
+        }
+        "approve_15min" if pending => InboxResolutionKind::ApproveScoped {
+            scope: GrantScope::TimeBounded {
+                expires_at: Utc::now() + chrono::Duration::minutes(15),
+            },
+        },
         "approve_session" => InboxResolutionKind::ApproveScoped {
             scope: GrantScope::Session {
                 session_id: req.session_id.unwrap_or_default(),
@@ -181,7 +209,17 @@ pub async fn resolve_inbox(
         }
     };
     let actor = format!("remote:{}", caller.device_id);
-    match state.personal.scheduler.inbox.resolve(&id, kind, &actor) {
+    // 【个人助手】【审批唤醒】仅执行已绑定原操作的授权，离线 Bot 按需恢复，拒绝和普通待办不启动 Bot
+    if pending && matches!(kind, InboxResolutionKind::ApproveOnce | InboxResolutionKind::ApproveScoped { .. }) {
+        let Ok(Some(item)) = store.get(&id) else {
+            return json_error(StatusCode::BAD_REQUEST, "审批单已失效");
+        };
+        let supervisor = state.bot_supervisor.clone();
+        if !matches!(tokio::task::spawn_blocking(move || supervisor.start_bot(&item.bot_id)).await, Ok(Ok(_))) {
+            return json_error(StatusCode::CONFLICT, "无法启动 Bot，申请仍待处理");
+        }
+    }
+    match store.resolve(&id, kind, &actor) {
         Ok(updated) => Json(updated).into_response(),
         Err(err) => json_error(StatusCode::BAD_REQUEST, &err.to_string()),
     }

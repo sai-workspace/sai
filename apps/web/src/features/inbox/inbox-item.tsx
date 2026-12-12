@@ -12,6 +12,7 @@ import { formatLocale } from "@/i18n/language";
 import { useTranslation } from "@/i18n/use-translation";
 import { useTimeSince } from "@/lib/time-since";
 import { formatDateTime } from "@/lib/date-format";
+import { InboxApprovalActions } from "./inbox-approval-actions";
 import { InboxKindApproval } from "./inbox-kind-approval";
 import { InboxKindGoalBlocked } from "./inbox-kind-goal-blocked";
 import { InboxKindQuestion } from "./inbox-kind-question";
@@ -26,7 +27,7 @@ const icons = {
   goal_blocked: Flag01Icon,
 };
 
-/** 接收待办记录，返回来源、时限和对应类型的只读详情。 */
+/** 接收待办记录，返回来源、时限和对应类型的详情与可用操作。 */
 export function InboxItem({ item }: { item: NeedsYouItem }) {
   const { t, language } = useTranslation();
   const { payload } = item;
@@ -66,13 +67,17 @@ export function InboxItem({ item }: { item: NeedsYouItem }) {
         </div>
         <h2 className="mt-2 text-sm font-semibold">{item.title}</h2>
         {item.detail && (
-          <p className="mt-1 whitespace-pre-wrap text-sm text-app-body">
+          <p className="mt-1 whitespace-pre-wrap wrap-anywhere text-sm text-app-body">
             {item.detail}
           </p>
         )}
         <div className="mt-2 text-xs leading-relaxed text-app-muted empty:hidden">
           {kind === "approval" || kind === "egress_approval" ? (
-            <InboxKindApproval payload={payload} />
+            item.approval_scopes?.length ? (
+              <InboxApprovalActions id={item.id} scopes={item.approval_scopes} />
+            ) : (
+              <InboxKindApproval payload={payload} />
+            )
           ) : kind === "question" ? (
             <InboxKindQuestion payload={payload} />
           ) : kind === "suggestion" ? (

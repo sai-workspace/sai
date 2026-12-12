@@ -177,3 +177,25 @@ test("模型和思考等级只使用网关确认后的选项", () => {
   assert.deepEqual(state.configOptions, options);
   assert.equal(state.state, "idle");
 });
+
+test("异步审批不抢占新回复，其他终端裁决后保持真实的运行状态", () => {
+  const request = { requestId: "rpc_bot_review_ny-1", message: "审批", fields: [] };
+  const pending = replay({ type: "elicitation_requested", request });
+  assert.equal(pending.state, "idle");
+  const chat = applyEvent(pending, {
+    type: "user_message", text: "新消息", image_labels: [],
+  })!;
+  assert.equal(chat.state, "running");
+  assert.equal(chat.pendingElicitations.length, 1);
+  const resolved = {
+    type: "elicitation_resolved" as const,
+    request_id: request.requestId,
+  };
+  assert.deepEqual(applyEvent(pending, resolved), initial);
+  assert.equal(applyEvent(chat, resolved)?.activity, "working");
+  const question = applyEvent(chat, {
+    type: "elicitation_requested",
+    request: { ...request, requestId: "regular" },
+  })!;
+  assert.equal(applyEvent(question, resolved)?.state, "waiting_decision");
+});

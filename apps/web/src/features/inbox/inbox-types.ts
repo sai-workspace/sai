@@ -18,7 +18,10 @@ export type Payload<K extends NeedsYouKind["kind"]> = Extract<
   { kind: K }
 >;
 
+export type ApprovalScope = "approve_once" | "approve_task" | "approve_15min";
+
 export interface NeedsYouItem {
+  approval_scopes?: ApprovalScope[];
   id: string;
   bot_id: string;
   bot_name: string;

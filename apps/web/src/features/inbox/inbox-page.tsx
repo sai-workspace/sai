@@ -10,7 +10,7 @@ import { useBots } from "@/features/bots/bot-queries";
 import { InboxItem } from "./inbox-item";
 import { useInbox } from "./inbox-queries";
 
-/** 无参数，从地址读取机器人筛选条件，返回待处理事项及其只读详情。 */
+/** 无参数，从地址读取机器人筛选条件，返回待处理事项及其可用操作。 */
 export function InboxPage() {
   const t = useT();
   const [params, setParams] = useSearchParams();

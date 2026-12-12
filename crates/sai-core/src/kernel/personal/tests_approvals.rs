@@ -56,6 +56,11 @@ fn identical_action_can_only_be_claimed_once() {
     let f = Fixture::new();
     let id = f.request("git push origin main");
     assert_eq!(id, f.request("git push origin main"));
+    assert_eq!(
+        f.guard.inbox.review_options().unwrap()[&id],
+        ["approve_once"]
+    );
+    assert!(f.guard.inbox.task_scope(&id).is_err());
     assert_ne!(id, f.request("git push origin other"));
     let store = &f.guard.inbox;
     assert!(
@@ -109,6 +114,16 @@ fn scoped_review_is_exact_and_expires() {
         panic!()
     };
     let store = &f.guard.inbox;
+    assert_eq!(
+        store.review_options().unwrap()[&item_id],
+        ["approve_once", "approve_task", "approve_15min"]
+    );
+    assert_eq!(
+        store.task_scope(&item_id).unwrap(),
+        GrantScope::Session {
+            session_id: "task-1".into()
+        }
+    );
     assert!(
         store
             .resolve(

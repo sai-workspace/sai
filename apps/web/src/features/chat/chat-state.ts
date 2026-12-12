@@ -5,6 +5,11 @@ import type {
   Message,
 } from "./chat-types";
 
+/** 【网页对话】【异步审批】接收请求编号，返回该申请能否在继续对话时保留。 */
+export function isBotReview(id: string) {
+  return id.startsWith("rpc_bot_review_");
+}
+
 /** 【网页对话】【筛选消息】接收网关快照或分页记录，返回用户正文、助手回复和错误，兼容旧网关。 */
 export function chatMessages(rows: IncomingMessage[]): Message[] {
   return rows.filter(
@@ -38,8 +43,10 @@ export function applyEvent(
   }
   if (!previous) return null;
   const { timeline, pendingPermissions, pendingElicitations } = previous;
-  const active =
-    pendingPermissions.length || pendingElicitations.length
+  const blocking =
+    pendingPermissions.length +
+    pendingElicitations.filter((p) => !isBotReview(p.requestId)).length;
+  const active = blocking
       ? "waiting_decision"
       : "running";
   const last = timeline.at(-1);
@@ -114,8 +121,9 @@ export function applyEvent(
     case "elicitation_requested":
       return {
         ...previous,
-        state: "waiting_decision",
-        activity: undefined,
+        ...(isBotReview(event.request.requestId)
+          ? {}
+          : { state: "waiting_decision" as const, activity: undefined }),
         pendingElicitations: [
           ...previous.pendingElicitations.filter(
             (p) => p.requestId !== event.request.requestId,
@@ -133,8 +141,8 @@ export function applyEvent(
         (p) => p.requestId !== event.request_id,
       );
       if (rest.length === previous[key].length) return previous;
-      const waiting =
-        pendingPermissions.length + pendingElicitations.length > 1;
+      if (isBotReview(event.request_id)) return { ...previous, [key]: rest };
+      const waiting = blocking > 1;
       return {
         ...previous,
         state: waiting ? "waiting_decision" : "running",

@@ -312,8 +312,10 @@ pub fn execute_channel_action(
             let kind = match scope {
                 ChannelApproveScope::Once => InboxResolutionKind::ApproveOnce,
                 ChannelApproveScope::Session => InboxResolutionKind::ApproveScoped {
-                    scope: GrantScope::Session {
-                        session_id: target.session_id.clone().unwrap_or_default(),
+                    scope: if scheduler.inbox.review_options()?.contains_key(&target.id) {
+                        scheduler.inbox.task_scope(&target.id)?
+                    } else {
+                        GrantScope::Session { session_id: target.session_id.clone().unwrap_or_default() }
                     },
                 },
                 ChannelApproveScope::Routine => InboxResolutionKind::ApproveScoped {
