@@ -13,9 +13,18 @@ use super::{ServerAppState, embedded, serve_static_file};
 /// 【远程网关】【网页托管】无参数，返回复用业务网关安全响应头的静态路由。
 pub(super) fn router() -> Router<Arc<ServerAppState>> {
     Router::new()
+        .route("/favicon.ico", get(site_icon))
         .route("/web", get(|| async { Redirect::temporary("/web/") }))
         .route("/web/", get(serve_web))
         .route("/web/{*path}", get(serve_web))
+}
+
+/// 【远程网关】【站点图标】无参数，为网页和配对页返回内嵌的站点标识。
+async fn site_icon() -> impl IntoResponse {
+    (
+        [(axum::http::header::CONTENT_TYPE, "image/svg+xml")],
+        include_str!("../../assets/brand.svg"),
+    )
 }
 
 /// 【远程网关】【首页】无参数，返回工作台入口。
@@ -102,6 +111,10 @@ mod tests {
             let response = client.get(format!("{base}{path}")).send().await.unwrap();
             assert_eq!(response.text().await.unwrap(), text);
         }
+        let icon = client.get(format!("{base}/favicon.ico")).send().await.unwrap();
+        assert_eq!(icon.status(), 200);
+        assert_eq!(icon.headers()["content-type"], "image/svg+xml");
+        assert!(icon.text().await.unwrap().starts_with("<svg"));
         let css = client
             .get(format!("{base}/web/assets/app.css"))
             .send()
