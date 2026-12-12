@@ -67,7 +67,7 @@ pub struct SaiServerConfig {
     pub personal_tick_interval: Option<Duration>,
     /// 可选自定义 LLM 客户端覆盖（供无头定时任务集成测试注入脚本化桩模型）
     pub llm_override: Option<Arc<dyn LlmClient>>,
-    /// 静态 `/m/` H5 产物目录（可选）
+    /// 静态站点目录覆盖，默认使用内嵌网页和移动端
     pub h5_dir: Option<PathBuf>,
     /// 默认工作区目录
     pub default_cwd: PathBuf,
@@ -103,7 +103,7 @@ impl Default for SaiServerConfig {
             personal_root: None,
             personal_tick_interval: None,
             llm_override: None,
-            h5_dir: Some(sai_core::paths::remote_h5_dir()),
+            h5_dir: None,
             default_cwd: cwd,
             extra_workspaces: Vec::new(),
             default_backend: "builtin".to_owned(),

@@ -1,4 +1,4 @@
-//! 【远程网关】【网页托管】从 H5 根目录的 web 子目录提供只读网页，独立处理前端路由回退。
+//! 【远程网关】【网页托管】提供内嵌网页或外部站点，独立处理前端路由回退。
 
 use std::sync::Arc;
 
@@ -8,7 +8,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
 
-use super::{ServerAppState, serve_static_file};
+use super::{ServerAppState, embedded, serve_static_file};
 
 /// 【远程网关】【网页托管】无参数，返回复用业务网关安全响应头的静态路由。
 pub(super) fn router() -> Router<Arc<ServerAppState>> {
@@ -18,40 +18,35 @@ pub(super) fn router() -> Router<Arc<ServerAppState>> {
         .route("/web/{*path}", get(serve_web))
 }
 
-/// 【远程网关】【首页】根据静态目录返回网页入口，兼容仅安装移动端的网关。
-pub(super) async fn home(State(state): State<Arc<ServerAppState>>) -> Redirect {
-    if state
-        .h5_dir
-        .as_ref()
-        .is_some_and(|root| root.join("web/index.html").is_file())
-    {
-        Redirect::temporary("/web/")
-    } else {
-        Redirect::temporary("/m/")
-    }
+/// 【远程网关】【首页】无参数，返回工作台入口。
+pub(super) async fn home() -> Redirect {
+    Redirect::temporary("/web/")
 }
 
-/// 【远程网关】【网页托管】接收网关状态及可选资源路径，返回网页入口、资源或未部署提示。
+/// 【远程网关】【网页托管】接收网关状态及可选资源路径，返回网页入口、资源或错误状态。
 async fn serve_web(
     State(state): State<Arc<ServerAppState>>,
     path: Option<Path<String>>,
 ) -> Response {
+    let relative = path.map(|Path(value)| value).unwrap_or_default();
     // 1. 限制网页目录在配置的静态根目录内，保持移动端入口独立
     let Some(root) = state
         .h5_dir
         .as_ref()
         .and_then(|dir| dir.canonicalize().ok())
     else {
-        return StatusCode::NOT_FOUND.into_response();
+        return embedded::serve("web", &relative).await;
     };
     let Ok(web) = root.join("web").canonicalize() else {
-        return StatusCode::NOT_FOUND.into_response();
+        return embedded::serve("web", &relative).await;
     };
-    if !web.starts_with(&root) || web == root || !web.join("index.html").is_file() {
+    if !web.join("index.html").is_file() {
+        return embedded::serve("web", &relative).await;
+    }
+    if !web.starts_with(&root) || web == root {
         return StatusCode::NOT_FOUND.into_response();
     }
     // 2. 使用与移动端相同的文件边界检查和 MIME 处理
-    let relative = path.map(|Path(value)| value).unwrap_or_default();
     if std::path::Path::new(&relative)
         .components()
         .any(|part| !matches!(part, std::path::Component::Normal(_)))
@@ -124,6 +119,53 @@ mod tests {
         ] {
             let response = client.get(format!("{base}{path}")).send().await.unwrap();
             assert_eq!(response.status().as_u16(), code);
+        }
+        server.shutdown().await;
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+
+    /// 【远程网关】【内嵌站点】无参数，验证默认启动时两个站点及其脚本均可访问，无返回值。
+    #[tokio::test]
+    async fn serves_bundled_sites_without_static_directory() {
+        let tmp = std::env::temp_dir().join(format!("sai_embedded_{}", random_secret(6)));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let server = SaiServerHandle::start(SaiServerConfig {
+            bind_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            enable_lan_relocate: false,
+            write_lock_file: false,
+            device_store_path: Some(tmp.join("devices.json")),
+            personal_root: Some(tmp.join("personal")),
+            default_cwd: tmp.clone(),
+            ..SaiServerConfig::default()
+        })
+        .await
+        .unwrap();
+        let base = format!("http://127.0.0.1:{}", server.gateway_port());
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        for (path, prefix) in [
+            ("/", "/web/assets/"),
+            ("/web/bots/a.b", "/web/assets/"),
+            ("/m/pair", "/m/_expo/"),
+        ] {
+            let page = client.get(format!("{base}{path}")).send().await.unwrap();
+            let html = page.text().await.unwrap();
+            let script = html
+                .split('"')
+                .find(|part| part.starts_with(prefix) && part.ends_with(".js"))
+                .unwrap();
+            let asset = client.get(format!("{base}{script}")).send().await.unwrap();
+            assert_eq!(asset.status(), 200);
+            assert!(
+                asset.headers()["content-type"]
+                    .to_str()
+                    .unwrap()
+                    .contains("javascript")
+            );
+            assert!(!asset.bytes().await.unwrap().is_empty());
+        }
+        for path in ["/web/assets/missing.js", "/m/_expo/missing.js"] {
+            let response = client.get(format!("{base}{path}")).send().await.unwrap();
+            assert_eq!(response.status(), 404);
         }
         server.shutdown().await;
         std::fs::remove_dir_all(tmp).unwrap();

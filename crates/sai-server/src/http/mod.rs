@@ -1,6 +1,7 @@
 //! 【远程网关】【HTTP 路由装配与安全中间件】分离公网/局域网受限业务路由与本机控制面路由，
 //! 统一施加安全响应头、Origin/CSRF 防护与 `/m/`、`/web/` 静态产物安全托管。
 
+mod embedded;
 pub mod routes_bot_control;
 pub mod routes_control;
 pub mod routes_files;
@@ -335,11 +336,14 @@ async fn serve_h5_asset(
 
 async fn serve_h5_file(state: &ServerAppState, rel_path: &str) -> Response {
     let Some(root) = &state.h5_dir else {
-        return h5_not_built_placeholder();
+        return embedded::serve("m", rel_path).await;
     };
     let Ok(canon_root) = std::fs::canonicalize(root) else {
-        return h5_not_built_placeholder();
+        return embedded::serve("m", rel_path).await;
     };
+    if !canon_root.join("index.html").is_file() {
+        return embedded::serve("m", rel_path).await;
+    }
     serve_static_file(canon_root, rel_path).await
 }
 
@@ -356,7 +360,7 @@ async fn serve_static_file(canon_root: PathBuf, rel_path: &str) -> Response {
         candidate = canon_root.join("index.html");
     }
     let Ok(canon_target) = std::fs::canonicalize(&candidate) else {
-        return h5_not_built_placeholder();
+        return StatusCode::NOT_FOUND.into_response();
     };
     if !canon_target.starts_with(&canon_root) || !canon_target.is_file() {
         return json_error(StatusCode::FORBIDDEN, "非法静态资源路径");
@@ -371,24 +375,5 @@ async fn serve_static_file(canon_root: PathBuf, rel_path: &str) -> Response {
     if let Ok(val) = HeaderValue::from_str(&mime) {
         resp.headers_mut().insert(header::CONTENT_TYPE, val);
     }
-    resp
-}
-
-fn h5_not_built_placeholder() -> Response {
-    let html = r#"<!doctype html>
-<html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SAI Mobile</title>
-<style>body{font-family:system-ui,sans-serif;max-width:30rem;margin:3rem auto;padding:0 1.25rem;color:#1f2937;line-height:1.6}code{background:#f3f4f6;padding:.15rem .35rem;border-radius:4px}</style>
-</head>
-<body>
-<h2>SAI 远程网关已就绪</h2>
-<p>当前未加载 <code>/m/</code> 静态 H5 产物。请使用 SAI 安卓端扫码配对，或先在 <code>sai-mobile</code> 目录执行 <code>pnpm export:h5</code> 并将输出目录挂载至网关。</p>
-</body>
-</html>"#;
-    let mut resp = (StatusCode::OK, html).into_response();
-    resp.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("text/html; charset=utf-8"),
-    );
     resp
 }

@@ -47,7 +47,7 @@ pub struct ServeCliArgs {
     #[arg(long)]
     pub no_auto_download: bool,
 
-    /// 静态 `/m/` H5 产物目录覆盖
+    /// 静态站点目录覆盖，默认使用内嵌网页和移动端
     #[arg(long)]
     pub h5_dir: Option<PathBuf>,
 
@@ -109,7 +109,7 @@ where
             IpAddr::V4(Ipv4Addr::UNSPECIFIED)
         },
         port: args.port,
-        h5_dir: Some(args.h5_dir.unwrap_or_else(sai_core::paths::remote_h5_dir)),
+        h5_dir: args.h5_dir,
         default_cwd: cwd,
         default_backend: args.backend,
         launch,

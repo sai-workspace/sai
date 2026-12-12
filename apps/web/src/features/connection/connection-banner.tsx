@@ -3,7 +3,7 @@ import {
   WifiDisconnected01Icon,
 } from "@hugeicons/core-free-icons";
 import { useGateway } from "@/app/runtime";
-import { Button } from "@/components/ui/button";
+import { Button, buttonClassName } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { StatusPill } from "@/components/ui/status-pill";
 import { commonMessages as m } from "@/i18n/messages";
@@ -37,13 +37,19 @@ export function ConnectionBanner() {
       <p className="text-sm text-app-muted">
         {t(gateway.isError ? m.offlineHelp : m.unpairedHelp)}
       </p>
-      <Button
-        className="mt-2"
-        loading={gateway.isFetching}
-        onClick={() => void gateway.refetch()}
-      >
-        {t(m.retry)}
-      </Button>
+      {gateway.isError ? (
+        <Button
+          className="mt-2"
+          loading={gateway.isFetching}
+          onClick={() => void gateway.refetch()}
+        >
+          {t(m.retry)}
+        </Button>
+      ) : (
+        <a href="/m/pair" className={buttonClassName({ tone: "primary", className: "mt-2" })}>
+          {t(m.startPairing)}
+        </a>
+      )}
     </section>
   );
 }

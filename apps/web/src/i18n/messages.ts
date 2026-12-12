@@ -191,9 +191,10 @@ export const commonMessages = defineMessages("web", {
   rateLimit: "Too many requests. Try again later.",
   offlineGateway: "Gateway unavailable",
   offlineHelp: "Check that the gateway is running and reachable.",
-  unpaired: "Pair this browser",
+  unpaired: "Browser not paired",
+  startPairing: "Pair this browser",
   unpairedHelp:
-    "Complete pairing in this browser on the same gateway. This page will reconnect automatically.",
+    "Paste the pairing link from Winc or sai serve, then approve the request on your computer.",
   connected: "Connected",
   readonly: "Read only",
   all: "All",
