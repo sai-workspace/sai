@@ -144,13 +144,13 @@ impl App {
                 );
                 return;
             }
-            KeyCode::Backspace if picker.kind.searchable() =>
-            {
+            KeyCode::Backspace if picker.kind.searchable() => {
                 picker.query.pop();
                 picker.selected = 0;
                 selection_moved = true;
             }
-            KeyCode::Char(c) if picker.kind.searchable()
+            KeyCode::Char(c)
+                if picker.kind.searchable()
                     && !key.modifiers.contains(KeyModifiers::CONTROL)
                     && !key.modifiers.contains(KeyModifiers::ALT) =>
             {
@@ -202,6 +202,8 @@ impl App {
         if let Some(item) = picker.selected_item().cloned() {
             self.theme_preview_origin = None;
             self.apply_picker_choice(kind, item);
+        } else if kind == PickerKind::InputHistory {
+            self.picker = Some(picker);
         } else if let Some((orig_id, orig_paint_bg)) = self.theme_preview_origin.take() {
             theme::restore_state(&orig_id, orig_paint_bg);
         }
@@ -267,6 +269,7 @@ impl App {
             PickerKind::Resume => {
                 self.load_session(item.id);
             }
+            PickerKind::InputHistory => self.apply_input_history(item),
             PickerKind::UserMessages => {
                 if let Ok(eid) = item.id.parse::<u64>()
                     && let Some(&target_row) = self.last_hits.entry_starts.get(&eid)

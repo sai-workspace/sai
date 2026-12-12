@@ -268,3 +268,29 @@ fn removed_worker_is_read_only() {
     assert!(app.child_tabs.current().unwrap().editor.is_empty());
     assert_eq!(app.editor.text(), "未发送的主会话草稿");
 }
+
+/// 【侧边栏】【子会话快捷键】无参数，验证子标签独立搜索与退出确认不影响主会话草稿，无返回值。
+#[test]
+fn worker_history_and_ctrl_c_stay_in_the_child_view() {
+    let (mut app, worker, _) = bot_sidebar();
+    click_row(&mut app, worker);
+    let editor = &mut app.child_tabs.current_mut().unwrap().editor;
+    editor.set_text("检查任务");
+    editor.take_and_record();
+    editor.set_text("原草稿");
+    app.handle_key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::CONTROL));
+    app.handle_paste("任务".into());
+    assert_eq!(app.picker.as_ref().unwrap().filtered().len(), 1);
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(app.child_tabs.current().unwrap().editor.text(), "检查任务");
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    assert_eq!(app.child_tabs.current().unwrap().editor.text(), "原草稿");
+    app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+    assert_eq!(app.picker.as_ref().unwrap().kind, crate::ui::overlay::PickerKind::Quit);
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert_eq!(app.child_tabs.current().unwrap().editor.text(), "原草稿");
+    app.handle_key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::CONTROL));
+    app.select_child_tab(None);
+    assert!(app.picker.is_none());
+    assert_eq!(app.editor.text(), "未发送的主会话草稿");
+}

@@ -26,6 +26,7 @@ pub mod git_changes;
 pub mod goal;
 pub mod goal_files;
 mod goal_modal_state;
+mod input_history;
 mod jev_config_fields;
 pub mod jev_config_ui;
 #[cfg(test)]

@@ -60,3 +60,82 @@ fn shift_enter_and_lf_insert_newline_without_submitting() {
     ));
     assert_eq!(app.editor.text(), "第一行\n\n");
 }
+
+/// 【终端】【历史筛选】无参数，验证键入和粘贴筛选、取消、重复合并及多行草稿恢复，无返回值。
+#[test]
+fn ctrl_h_filters_and_recalls_without_submitting() {
+    let mut app = App::new(None, "/tmp".into(), None, true, false);
+    let prompt = "第一行\n  Second line";
+    app.transcript.push_user(prompt.into(), vec![]);
+    app.editor.set_text(prompt);
+    app.editor.take_and_record();
+    app.editor.set_text("/status");
+    app.editor.take_and_record();
+    app.editor.set_text("未发草稿");
+
+    // 1. 【终端】【快捷键】兼容原始控制字符，选择器不能修改底层输入
+    app.handle_key(KeyEvent::new(KeyCode::Char('\x08'), KeyModifiers::NONE));
+    let picker = app.picker.as_ref().unwrap();
+    assert_eq!(picker.kind, PickerKind::InputHistory);
+    assert_eq!(picker.items.len(), 2);
+    assert_eq!(picker.selected_item().unwrap().label, "/status");
+    app.handle_paste("不存在".into());
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(app.picker.is_some());
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert_eq!(app.editor.text(), "未发草稿");
+
+    // 2. 【终端】【回填输入】回车只恢复正文，向下浏览返回原草稿
+    app.handle_key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::CONTROL));
+    app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
+    app.handle_paste("econd".into());
+    assert_eq!(app.picker.as_ref().unwrap().filtered().len(), 1);
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(app.picker.is_none());
+    assert_eq!(app.editor.text_before_cursor(), prompt);
+    assert_eq!(app.transcript.entries.len(), 1);
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    assert_eq!(app.editor.text(), "/status");
+    app.editor.history_next();
+    assert_eq!(app.editor.text(), "未发草稿");
+}
+
+/// 【终端】【粘贴历史】无参数，验证长粘贴可按正文搜索并恢复原子块，不重用旧图片，无返回值。
+#[test]
+fn history_reuses_pasted_blocks_but_not_old_image_tokens() {
+    let mut app = App::new(None, "/tmp".into(), None, true, false);
+    let text = "长文本".repeat(128);
+    app.editor.insert_pasted_text(&text);
+    app.editor.insert_image_atom("[图片 #1]".into());
+    let (_, sent) = app.editor.take_and_record();
+    assert!(sent.contains("[图片 #1]"));
+    app.handle_key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::CONTROL));
+    app.handle_paste("长文本".into());
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(app.editor.expanded_text().trim(), text);
+    assert_eq!(app.editor.atom_spans().len(), 1);
+    assert_eq!(app.editor.atom_spans()[0].kind, AtomKind::PastedText);
+}
+
+/// 【终端】【历史会话】无参数，验证空记录、恢复的用户消息和会话切换隔离，无返回值。
+#[test]
+fn ctrl_h_includes_restored_user_messages_only_in_their_own_session() {
+    let mut app = App::new(None, "/tmp".into(), None, true, false);
+    let history = KeyEvent::new(KeyCode::Char('h'), KeyModifiers::CONTROL);
+    app.handle_key(history);
+    assert!(app.picker.as_ref().unwrap().items.is_empty());
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    app.transcript.push_user("问题\n  细节".into(), vec![]);
+    app.transcript.append_assistant("答复");
+    app.editor.set_text("新草稿");
+    app.handle_key(history);
+    assert_eq!(app.picker.as_ref().unwrap().items.len(), 1);
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(app.editor.text(), "问题\n  细节");
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    assert_eq!(app.editor.text(), "新草稿");
+    app.handle_key(history);
+    app.clear_foreground_for_new_load(None, "/tmp".into());
+    assert!(app.picker.is_none());
+    assert!(app.editor.is_empty());
+}

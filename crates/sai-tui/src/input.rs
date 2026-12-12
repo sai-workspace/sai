@@ -1,5 +1,7 @@
 //! 多行 UTF-8 安全输入框编辑器（支持中英文宽字精准光标定位、原子元素整块删除、上下行导航与历史记录翻页）。
 
+pub(crate) mod history;
+
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -130,31 +132,6 @@ impl InputEditor {
         }
         spans.sort_by_key(|s| s.start);
         spans
-    }
-
-    /// 取出当前文本并写入历史，返回 `(原始带标记文本, 展开粘贴正文后的完整文本)`。
-    pub fn take_and_record(&mut self) -> (String, String) {
-        self.prune_atoms();
-        let raw = std::mem::take(&mut self.text);
-        let atoms = std::mem::take(&mut self.atoms);
-        let expanded = expand_atoms(&raw, &atoms);
-        self.cursor = 0;
-        self.history_idx = None;
-        self.draft = (String::new(), Vec::new());
-
-        if !expanded.trim().is_empty()
-            && self
-                .history
-                .last()
-                .map(|(t, _)| t.as_str())
-                != Some(raw.as_str())
-        {
-            self.history.push((raw.clone(), atoms));
-            if self.history.len() > 200 {
-                self.history.remove(0);
-            }
-        }
-        (raw, expanded)
     }
 
     pub fn insert_char(&mut self, ch: char) {
@@ -479,49 +456,6 @@ impl InputEditor {
         self.cursor = self.byte_at_visual_col(target_vl, usize::from(cur_col));
         self.snap_cursor_out_of_atom(true);
         true
-    }
-
-    pub fn history_prev(&mut self) {
-        if self.history.is_empty() {
-            return;
-        }
-        match self.history_idx {
-            None => {
-                self.draft = (self.text.clone(), self.atoms.clone());
-                let idx = self.history.len() - 1;
-                self.history_idx = Some(idx);
-                self.text = self.history[idx].0.clone();
-                self.atoms = self.history[idx].1.clone();
-                self.cursor = self.text.len();
-            }
-            Some(idx) if idx > 0 => {
-                let next = idx - 1;
-                self.history_idx = Some(next);
-                self.text = self.history[next].0.clone();
-                self.atoms = self.history[next].1.clone();
-                self.cursor = self.text.len();
-            }
-            _ => {}
-        }
-    }
-
-    pub fn history_next(&mut self) {
-        let Some(idx) = self.history_idx else {
-            return;
-        };
-        if idx + 1 < self.history.len() {
-            let next = idx + 1;
-            self.history_idx = Some(next);
-            self.text = self.history[next].0.clone();
-            self.atoms = self.history[next].1.clone();
-            self.cursor = self.text.len();
-        } else {
-            self.history_idx = None;
-            let (draft_text, draft_atoms) = std::mem::take(&mut self.draft);
-            self.text = draft_text;
-            self.atoms = draft_atoms;
-            self.cursor = self.text.len();
-        }
     }
 
     pub fn visual_lines(&self, width: u16) -> Vec<VisualLine> {

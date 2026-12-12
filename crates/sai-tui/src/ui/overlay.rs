@@ -67,6 +67,7 @@ pub enum PickerKind {
     Wechat,
     Resume,
     UserMessages,
+    InputHistory,
     Theme,
     Status,
     Help,
@@ -137,6 +138,9 @@ impl PickerState {
                     && !item.same_cwd
                 {
                     return false;
+                }
+                if self.kind == PickerKind::InputHistory {
+                    return q.is_empty() || item.label.to_ascii_lowercase().contains(&q);
                 }
                 q.is_empty()
                     || item.label.to_ascii_lowercase().contains(&q)
@@ -354,7 +358,12 @@ pub fn draw_picker(
 
     let mut lines = Vec::new();
     if filtered.is_empty() {
-        lines.push(Line::styled(t(lang, "  无匹配项", "  No matches"), theme::dim()));
+        let empty = if picker.kind == PickerKind::InputHistory && picker.items.is_empty() {
+            t(lang, "  当前会话暂无输入历史", "  No input history in this session")
+        } else {
+            t(lang, "  无匹配项", "  No matches")
+        };
+        lines.push(Line::styled(empty, theme::dim()));
     } else {
         for (row_offset, (i, (_, item))) in filtered.iter().enumerate().skip(start).take(visible).enumerate() {
             if picker.kind != PickerKind::Help {

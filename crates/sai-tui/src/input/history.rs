@@ -1,0 +1,94 @@
+//! 【终端】【输入历史】管理单个编辑器的提交记录、历史导航和未提交草稿。
+
+use super::{AtomKind, InputEditor, expand_atoms};
+
+pub(crate) const HISTORY_LIMIT: usize = 200;
+
+impl InputEditor {
+    /// 【终端】【记录输入】无参数，清空输入并返回原始文本与展开粘贴块后的正文。
+    pub fn take_and_record(&mut self) -> (String, String) {
+        self.prune_atoms();
+        let raw = std::mem::take(&mut self.text);
+        let mut atoms = std::mem::take(&mut self.atoms);
+        let expanded = expand_atoms(&raw, &atoms);
+        self.cursor = 0;
+        self.history_idx = None;
+        self.draft = Default::default();
+
+        // 1. 【终端】【清理附件】历史只保留可恢复的内容，不回填已经失效的图片标记
+        let mut text = raw.clone();
+        atoms.retain(|atom| {
+            if atom.kind == AtomKind::Image {
+                text = text.replacen(&atom.marker, "", 1);
+                return false;
+            }
+            true
+        });
+        // 2. 【终端】【记录输入】连续相同的输入只保留一条
+        if !text.trim().is_empty() && self.history.last().is_none_or(|(last, _)| last != &text) {
+            self.history.push((text, atoms));
+            if self.history.len() > HISTORY_LIMIT {
+                self.history.remove(0);
+            }
+        }
+        (raw, expanded)
+    }
+
+    /// 【终端】【搜索输入】无参数，按从新到旧的顺序返回记录索引与展开后的可搜索文本。
+    pub(crate) fn history_entries(&self) -> impl Iterator<Item = (usize, String)> + '_ {
+        self.history
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(index, (text, atoms))| (index, expand_atoms(text, atoms)))
+    }
+
+    /// 【终端】【保留草稿】无参数，仅在首次进入历史时保留正文和原子块，无返回值。
+    fn save_draft(&mut self) {
+        if self.history_idx.is_none() {
+            self.draft = (self.text.clone(), self.atoms.clone());
+        }
+    }
+
+    /// 【终端】【回填输入】按 index 恢复编辑器历史及粘贴块，返回是否找到对应记录。
+    pub(crate) fn recall_history(&mut self, index: usize) -> bool {
+        if index >= self.history.len() {
+            return false;
+        }
+        self.save_draft();
+        self.history_idx = Some(index);
+        (self.text, self.atoms) = self.history[index].clone();
+        self.cursor = self.text.len();
+        true
+    }
+
+    /// 【终端】【回填会话记录】将恢复会话中的历史正文 text 放入编辑器，无返回值。
+    pub(crate) fn recall_prompt(&mut self, text: String) {
+        self.save_draft();
+        self.replace_from_external(text, &[]);
+        self.history_idx = Some(self.history.len());
+    }
+
+    /// 【终端】【上一条输入】无参数，向前浏览一条历史记录，无返回值。
+    pub fn history_prev(&mut self) {
+        if let Some(index) = self
+            .history_idx
+            .unwrap_or(self.history.len())
+            .checked_sub(1)
+        {
+            self.recall_history(index);
+        }
+    }
+
+    /// 【终端】【下一条输入】无参数，向后浏览，到达末尾时恢复草稿，无返回值。
+    pub fn history_next(&mut self) {
+        let Some(index) = self.history_idx else {
+            return;
+        };
+        if !self.recall_history(index + 1) {
+            self.history_idx = None;
+            (self.text, self.atoms) = std::mem::take(&mut self.draft);
+            self.cursor = self.text.len();
+        }
+    }
+}

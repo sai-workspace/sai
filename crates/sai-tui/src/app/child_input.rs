@@ -88,7 +88,9 @@ impl App {
                 tab.editor.move_up(width);
             }
             (KeyCode::Down, _) => {
-                tab.editor.move_down(width);
+                if !tab.editor.move_down(width) {
+                    tab.editor.history_next();
+                }
             }
             (KeyCode::Char(c), m) if !m.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
                 tab.editor.insert_char(c)

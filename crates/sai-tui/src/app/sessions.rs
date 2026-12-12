@@ -200,6 +200,7 @@ impl App {
 
     /// 重置前台视图临时交互状态（Markdown 缓存按 entry_id 索引，切换会话必须清空防冲突）。
     pub(super) fn reset_transient_view_state(&mut self) {
+        self.dismiss_input_history();
         self.md_cache = MdCache::new();
         self.git_branch_cache = None;
         self.completion_cache.invalidate();

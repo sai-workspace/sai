@@ -164,6 +164,13 @@ impl App {
                 return;
             }
         }
+        if is_ctrl_char(key.code, key.modifiers, 'h')
+            && (self.child_tabs.active.is_some()
+                || (self.permission.is_none() && self.elicitation.is_none()))
+        {
+            self.open_input_history();
+            return;
+        }
         if self.child_tabs.active.is_some() {
             if !self.handle_child_key(key) {
                 self.edit_child_message(key);

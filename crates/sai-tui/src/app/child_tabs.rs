@@ -96,6 +96,7 @@ impl App {
         {
             return;
         }
+        self.dismiss_input_history();
         // 1. 【侧边栏】【切换数据源】取消上一个订阅，保留标签内已经渲染的对话
         let tabs = &mut self.child_tabs;
         if let Some(task) = tabs.subscription.take() {
