@@ -583,3 +583,186 @@ fn partial_failure_in_turn_fold_uses_yellow_checkmark_instead_of_warning_icon() 
         "部分失败仍应保留失败计数提示：{full_text}"
     );
 }
+
+#[test]
+fn live_steer_mid_turn_collapses_both_pre_steer_and_post_steer_process_segments() {
+    theme::init(ThemePreset::MiyuLavender, true);
+    let mut app = App::new(None, "/tmp/sai-steer-fold".into(), None, true, false);
+    app.connecting = false;
+    app.auto_follow = false;
+    app.scroll = 0;
+
+    // 1. 首条请求执行多步思考、中间回复、提问与命令，随后在回合未收尾前收到用户并发插话（live steer）
+    app.transcript.push_user("安装并配置 Funnel".into(), Vec::new());
+    app.transcript.append_thought("先检查本地服务状态");
+    app.transcript.upsert_tool(
+        "c1".into(),
+        Some("bash".into()),
+        Some("systemctl --user status devshell".into()),
+        Some("execute".into()),
+        Some("completed".into()),
+        None,
+        Some("ok".into()),
+        Vec::new(),
+    );
+    app.transcript.append_assistant("本地部分已就绪，需要确认 Funnel 是否开启。");
+    app.transcript.upsert_tool(
+        "c_ask".into(),
+        Some("ask_user".into()),
+        Some("Funnel 是否已在管理台启用？".into()),
+        Some("question".into()),
+        Some("completed".into()),
+        None,
+        Some("Custom: 你自己调查一下".into()),
+        Vec::new(),
+    );
+    app.transcript.append_thought("用户让我自行调查 Funnel 状态");
+    app.transcript.upsert_tool(
+        "c2".into(),
+        Some("bash".into()),
+        Some("tailscale funnel status".into()),
+        Some("execute".into()),
+        Some("completed".into()),
+        None,
+        Some("running".into()),
+        Vec::new(),
+    );
+
+    // 并发插话落入当前未收尾回合，插话前并无 done_line
+    app.transcript.push_user("Tailscale Funnel is ready to use".into(), Vec::new());
+    let steer_user_id = app.transcript.entries.last().unwrap().id;
+
+    // 2. 插话后继续执行工具并给出最终答复
+    app.transcript.append_thought("验证公网端点可用性");
+    app.transcript.upsert_tool(
+        "c3".into(),
+        Some("bash".into()),
+        Some("tailscale status --json".into()),
+        Some("execute".into()),
+        Some("completed".into()),
+        None,
+        Some("online".into()),
+        Vec::new(),
+    );
+    app.transcript.append_assistant("已完成：公网 MCP 端点已验证可用。");
+    let final_asst_id = app.transcript.entries.last().unwrap().id;
+
+    app.transcript.finish_turn("Gemini 4", "end_turn", None);
+
+    // 3. 插话前段（以 steer_user_id 为边界锚点）与插话后段（以 final_asst_id 为正文锚点）必须全部自动折叠
+    assert!(
+        app.transcript.is_turn_fold_collapsed(steer_user_id),
+        "live steer 之前未闭合的思考、工具、中间回复与提问过程必须一并自动收起"
+    );
+    assert!(
+        app.transcript.is_turn_fold_collapsed(final_asst_id),
+        "live steer 之后最终正文前的过程也必须自动收起"
+    );
+    assert_eq!(app.transcript.active_turn_folds().len(), 2);
+
+    let collapsed_view = render_text(&mut app, 120, 40);
+    assert!(
+        collapsed_view.contains("安装并配置 Funnel")
+            && collapsed_view.contains("Tailscale Funnel is ready to use")
+            && collapsed_view.contains("已完成：公网 MCP 端点已验证可用。"),
+        "两条用户消息与最终答复必须保持可见:\n{collapsed_view}"
+    );
+    assert!(
+        !collapsed_view.contains("本地部分已就绪")
+            && !collapsed_view.contains("tailscale funnel status")
+            && !collapsed_view.contains("tailscale status --json"),
+        "插话前后的过程条目与中间回复都应处于折叠隐藏状态:\n{collapsed_view}"
+    );
+
+    // 4. 点击插话前段折叠条可独立展开并保留插话气泡与后段收起态
+    let pre_steer_row = app
+        .last_hits
+        .turn_fold_rows
+        .iter()
+        .find_map(|(&y, &id)| (id == steer_user_id).then_some(y))
+        .expect("插话前段折叠条必须注册点击热区");
+    let body_x = app.last_hits.body.x;
+    click_at(&mut app, body_x + 3, pre_steer_row);
+    assert!(!app.transcript.is_turn_fold_collapsed(steer_user_id));
+    assert!(app.transcript.is_turn_fold_collapsed(final_asst_id));
+
+    let expanded_view = render_text(&mut app, 120, 48);
+    assert!(
+        expanded_view.contains("本地部分已就绪")
+            && expanded_view.contains("tailscale funnel status")
+            && expanded_view.contains("Tailscale Funnel is ready to use")
+            && !expanded_view.contains("tailscale status --json"),
+        "展开前段后应仅显示前段过程明细并保持后段收起:\n{expanded_view}"
+    );
+
+    // 5. 历史回放调用 collapse_completed_turns 时同样应折叠前段被插话打断的过程
+    app.transcript.collapse_completed_turns();
+    assert!(app.transcript.is_turn_fold_collapsed(steer_user_id));
+    assert!(app.transcript.is_turn_fold_collapsed(final_asst_id));
+}
+
+#[test]
+fn trailing_whitespace_chunks_and_post_prose_plan_still_collapse_process_before_final_reply() {
+    theme::init(ThemePreset::MiyuLavender, true);
+    let mut app = App::new(None, "/tmp/sai-trailing-fold".into(), None, true, false);
+    app.connecting = false;
+    app.auto_follow = false;
+    app.scroll = 0;
+
+    // 1. 最终正文后若模型补发空白思考/空白正文块，不得新建空条目破坏末尾锚点
+    app.transcript.push_user("排查端口监听".into(), Vec::new());
+    app.transcript.append_thought("先检查本地端口");
+    app.transcript.upsert_tool(
+        "t1".into(),
+        Some("bash".into()),
+        Some("ss -tlnp".into()),
+        Some("execute".into()),
+        Some("completed".into()),
+        None,
+        Some("127.0.0.1:17890".into()),
+        Vec::new(),
+    );
+    app.transcript.append_assistant("端口 17890 监听正常。");
+    let prose_id_1 = app.transcript.entries.last().unwrap().id;
+    app.transcript.append_thought("");
+    app.transcript.append_thought("   \n\t  ");
+    app.transcript.finish_turn("Gemini 4", "end_turn", None);
+    assert!(
+        app.transcript.is_turn_fold_collapsed(prose_id_1),
+        "尾部空白思考块不应阻止最终正文前的过程折叠"
+    );
+
+    // 2. 最终正文后若紧跟 Plan 更新（导致 entries.last() 不再是 Assistant），finish_turn 仍应折叠最终正文前的过程
+    app.transcript.push_user("继续校验配置并更新计划".into(), Vec::new());
+    app.transcript.append_thought("读取配置文件");
+    app.transcript.upsert_tool(
+        "t2".into(),
+        Some("read_file".into()),
+        Some("Cargo.toml".into()),
+        Some("read".into()),
+        Some("completed".into()),
+        None,
+        Some("[package]".into()),
+        Vec::new(),
+    );
+    app.transcript.append_assistant("校验完成，配置无误。");
+    let prose_id_2 = app.transcript.entries.last().unwrap().id;
+    app.transcript.update_plan(vec![PlanItem {
+        content: "校验配置".into(),
+        status: "completed".into(),
+    }]);
+    app.transcript.finish_turn("Gemini 4", "end_turn", None);
+    assert!(
+        app.transcript.is_turn_fold_collapsed(prose_id_2),
+        "最终正文后紧跟 Plan 时仍应自动折叠最终正文前置过程"
+    );
+
+    let view = render_text(&mut app, 120, 40);
+    assert!(
+        view.contains("端口 17890 监听正常。")
+            && view.contains("校验完成，配置无误。")
+            && !view.contains("ss -tlnp")
+            && !view.contains("先检查本地端口"),
+        "两轮的前置思考与工具均应处于折叠态:\n{view}"
+    );
+}

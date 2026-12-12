@@ -25,10 +25,18 @@ pub struct TurnProcessFold {
     pub collapsed: bool,
 }
 
-/// 【对话记录】【解析过程区间】给定最终助手正文下标，向前定位同一回合的过程条目起始下标。
+/// 判断条目是否为尾部可忽略的空占位条目（空助手条目或空思考条目），避免其遮蔽真实最终正文。
+fn is_ignorable_trailing_entry(entry: &Entry) -> bool {
+    match &entry.kind {
+        EntryKind::Assistant { .. } | EntryKind::Thought { .. } => entry.text.trim().is_empty(),
+        _ => false,
+    }
+}
+
+/// 【对话记录】【解析过程区间】给定折叠锚点下标，向前定位同一回合的过程条目起始下标。
 ///
 /// 规则：
-/// - 仅当 `entries[anchor_idx]` 为非空 `EntryKind::Assistant` 时有效；
+/// - 支持两类锚点：非空 `EntryKind::Assistant`（本轮最终答复），以及 `is_turn_start()` 边界条目（并发插话或历史分段中被后续用户输入打断的未闭合过程）；
 /// - 向前扫描至最近的 `User`、上一轮带 `done_line` 的 `Assistant` 或已有折叠锚点即止，确保多轮互不越界；
 /// - 跳过边界处紧邻的前导 `Notice`（如上一轮结束后用户执行斜杠命令产生的提示），避免误吞非本轮输出；
 /// - 仅当区间至少包含 1 条过程条目（`start_idx < anchor_idx`）时返回 `Some(start_idx)`。
@@ -36,7 +44,7 @@ pub struct TurnProcessFold {
 /// 参数:
 /// - `entries`: 当前会话时间线条目切片
 /// - `existing_folds`: 已记录的回合折叠状态映射（用于防止跨过历史回放锚点）
-/// - `anchor_idx`: 候选最终非空助手正文在 `entries` 中的下标
+/// - `anchor_idx`: 候选折叠锚点在 `entries` 中的下标
 ///
 /// 返回:
 /// - 存在可折叠过程区间时返回 `Some(start_idx)`，否则返回 `None`
@@ -46,7 +54,10 @@ pub(crate) fn resolve_turn_process_start(
     anchor_idx: usize,
 ) -> Option<usize> {
     let anchor = entries.get(anchor_idx)?;
-    if !matches!(anchor.kind, EntryKind::Assistant { .. }) || anchor.text.trim().is_empty() {
+    let valid_prose_anchor =
+        matches!(anchor.kind, EntryKind::Assistant { .. }) && !anchor.text.trim().is_empty();
+    let valid_boundary_anchor = anchor.kind.is_turn_start();
+    if !valid_prose_anchor && !valid_boundary_anchor {
         return None;
     }
 
@@ -127,10 +138,90 @@ impl Transcript {
         }
     }
 
+    /// 【对话记录】【单段折叠判定】对 `[seg_start..seg_end]` 内的单个无 `is_turn_start()` 分段执行折叠登记。
+    ///
+    /// 规则：
+    /// 1. 优先寻找分段末尾最后一条有效非空条目：若为非空 `Assistant`，则折叠其前置过程；
+    /// 2. 若末尾为工具/思考/计划且 `allow_boundary_anchor` 为真（其后紧跟并发插话或下一轮 `User`/`GoalTurn`），
+    ///    则将该段全部未闭合过程（含中间回复、思考、工具）折叠至 `entries[seg_end]` 边界前；
+    /// 3. 若为当前回合末段（`allow_boundary_anchor == false`），仅当段内存在非空 `Assistant` 正文时折叠该正文前置过程，
+    ///    纯工具结尾且无最终正文的回合保持展开可见。
+    fn collapse_segment(
+        &mut self,
+        seg_start: usize,
+        seg_end: usize,
+        allow_boundary_anchor: bool,
+    ) {
+        if seg_start >= seg_end || seg_end > self.entries.len() {
+            return;
+        }
+        let last_meaningful = (seg_start..seg_end)
+            .rev()
+            .find(|&i| !is_ignorable_trailing_entry(&self.entries[i]));
+        let Some(last_idx) = last_meaningful else {
+            return;
+        };
+
+        if matches!(self.entries[last_idx].kind, EntryKind::Assistant { .. })
+            && !self.entries[last_idx].text.trim().is_empty()
+        {
+            self.collapse_turn_before_anchor(last_idx, "end_turn");
+            return;
+        }
+
+        if allow_boundary_anchor
+            && seg_end < self.entries.len()
+            && self.entries[seg_end].kind.is_turn_start()
+        {
+            self.collapse_turn_before_anchor(seg_end, "end_turn");
+            return;
+        }
+
+        // 末段正文之后若跟随了 Plan/Notice/收尾工具，仍折叠最后一条非空正文之前的过程条目
+        if let Some(prose_idx) = (seg_start..seg_end).rev().find(|&i| {
+            matches!(self.entries[i].kind, EntryKind::Assistant { .. })
+                && !self.entries[i].text.trim().is_empty()
+        }) {
+            self.collapse_turn_before_anchor(prose_idx, "end_turn");
+        }
+    }
+
+    /// 【对话记录】【整轮收尾折叠】折叠 `[turn_span_start..end_idx]` 内所有未闭合分段（覆盖并发插话拆分的多段过程）。
+    ///
+    /// 参数:
+    /// - `turn_span_start`: 当前回合起始下标（紧接上一轮 `done_line` 之后）
+    /// - `end_idx`: 当前回合结束下标（不含新追加的独立 `done_line`）
+    /// - `stop_reason`: 回合结束原因（`cancelled` / `error` 时不自动折叠）
+    pub(crate) fn collapse_unclosed_turn_segments(
+        &mut self,
+        turn_span_start: usize,
+        end_idx: usize,
+        stop_reason: &str,
+    ) {
+        if matches!(stop_reason, "cancelled" | "error") || turn_span_start >= end_idx {
+            return;
+        }
+        let mut seg_start = turn_span_start;
+        while seg_start < end_idx {
+            if self.entries[seg_start].kind.is_turn_start() {
+                seg_start += 1;
+                continue;
+            }
+            let mut seg_end = seg_start;
+            while seg_end < end_idx && !self.entries[seg_end].kind.is_turn_start() {
+                seg_end += 1;
+            }
+            let has_following_boundary =
+                seg_end < end_idx && self.entries[seg_end].kind.is_turn_start();
+            self.collapse_segment(seg_start, seg_end, has_following_boundary);
+            seg_start = seg_end;
+        }
+    }
+
     /// 【对话记录】【回放批量折叠】在加载历史会话或切换 `/tree` 分支回放后，折叠每个已完成回合的最终正文前置过程。
     ///
-    /// 规则：按 `EntryKind::User` 划分各历史回合，仅当回合末尾最后一个非空条目为 `EntryKind::Assistant`
-    /// 且其前方存在至少 1 条过程条目时自动收起。
+    /// 规则：按 `is_turn_start()` 划分各历史分段；带最终正文的回合收起正文前置过程，
+    /// 被后续并发插话/新一轮打断且未产出最终正文的非末段工具过程同样收起，仅末尾未收尾工具回合保持展开。
     pub fn collapse_completed_turns(&mut self) {
         self.turn_process_folds.clear();
         let len = self.entries.len();
@@ -147,24 +238,8 @@ impl Transcript {
                 seg_end += 1;
             }
 
-            // 2. 定位分段内最后一条有效非空条目（忽略仅含 done_line 的空占位助手条目）
-            let last_meaningful = (seg_start..seg_end).rev().find(|&i| {
-                let e = &self.entries[i];
-                !matches!(
-                    &e.kind,
-                    EntryKind::Assistant { done_line: Some(_) } if e.text.trim().is_empty()
-                )
-            });
-
-            if let Some(anchor_idx) = last_meaningful
-                && matches!(self.entries[anchor_idx].kind, EntryKind::Assistant { .. })
-                && !self.entries[anchor_idx].text.trim().is_empty()
-                && resolve_turn_process_start(&self.entries, &self.turn_process_folds, anchor_idx)
-                    .is_some()
-            {
-                let anchor_id = self.entries[anchor_idx].id;
-                self.turn_process_folds.insert(anchor_id, true);
-            }
+            let has_following_boundary = seg_end < len && self.entries[seg_end].kind.is_turn_start();
+            self.collapse_segment(seg_start, seg_end, has_following_boundary);
 
             seg_start = seg_end;
         }

@@ -257,15 +257,20 @@ impl Transcript {
     }
 
     pub fn append_thought(&mut self, chunk: &str) {
-        if !chunk.is_empty() {
-            self.note_turn_token();
+        if chunk.is_empty() {
+            return;
         }
+        self.note_turn_token();
         if let Some(last) = self.entries.last_mut()
             && let EntryKind::Thought { elapsed, .. } = &mut last.kind
                 && elapsed.is_none() {
                     last.text.push_str(chunk);
                     return;
                 }
+        // 避免模型/ACP 后端在收尾阶段补发纯空白思考增量时凭空新建空白思考块，破坏回合末尾锚点
+        if chunk.trim().is_empty() {
+            return;
+        }
         let id = self.alloc_id();
         self.entries.push(Entry {
             id,
@@ -290,9 +295,10 @@ impl Transcript {
     }
 
     pub fn append_assistant(&mut self, chunk: &str) {
-        if !chunk.is_empty() {
-            self.note_turn_token();
+        if chunk.is_empty() {
+            return;
         }
+        self.note_turn_token();
         self.finish_open_thoughts();
         if let Some(last) = self.entries.last_mut()
             && let EntryKind::Assistant { done_line } = &last.kind
@@ -300,6 +306,9 @@ impl Transcript {
                     last.text.push_str(chunk);
                     return;
                 }
+        if chunk.trim().is_empty() {
+            return;
+        }
         let id = self.alloc_id();
         self.entries.push(Entry {
             id,
@@ -455,6 +464,17 @@ impl Transcript {
             parts.push("已中断".into());
         }
         let meta = format!("▣ {}", parts.join(" · "));
+        // 0. 定位本轮未闭合区间起点（紧接上一轮 done_line 之后），确保并发插话拆分的多段过程一并收起
+        let mut turn_span_start = self.entries.len();
+        while turn_span_start > 0 {
+            if matches!(
+                self.entries[turn_span_start - 1].kind,
+                EntryKind::Assistant { done_line: Some(_) }
+            ) {
+                break;
+            }
+            turn_span_start -= 1;
+        }
 
         // 1. 末条为未关闭的助手回答时直接附着轮次结束行，并在存在最终正文时自动折叠其前置过程与登记耗时
         if let Some(last) = self.entries.last_mut()
@@ -464,14 +484,15 @@ impl Transcript {
             let last_id = last.id;
             let has_prose = !last.text.trim().is_empty();
             *done_line = Some(meta);
-            let anchor_idx = self.entries.len() - 1;
-            self.collapse_turn_before_anchor(anchor_idx, stop_reason);
+            let end_idx = self.entries.len();
+            self.collapse_unclosed_turn_segments(turn_span_start, end_idx, stop_reason);
             if stop_reason != "cancelled" && has_prose {
                 self.record_completed_turn(last_id, elapsed);
             }
             return;
         }
         // 2. 本轮以工具/计划/思考结尾或被中断时，追加独立的轮次结束行，避免 ▣ 汇总丢失
+        let pre_done_len = self.entries.len();
         let has_turn_output = self
             .entries
             .iter()
@@ -484,6 +505,7 @@ impl Transcript {
                 )
             });
         if has_turn_output || stop_reason == "cancelled" {
+            self.collapse_unclosed_turn_segments(turn_span_start, pre_done_len, stop_reason);
             if stop_reason != "cancelled" {
                 self.record_latest_turn_completed(elapsed);
             }
