@@ -8,6 +8,7 @@
 //! - `guard` / `scheduler` / `runner` / `channel`: 工具级运行时守卫、后台调度与外部通道抽象
 
 mod action_policy;
+pub mod approvals;
 pub mod automations;
 pub mod bot_import;
 pub mod bot_store;
@@ -26,6 +27,8 @@ pub mod worker_protocol;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_approvals;
 #[cfg(test)]
 mod tests_coordinator;
 #[cfg(test)]

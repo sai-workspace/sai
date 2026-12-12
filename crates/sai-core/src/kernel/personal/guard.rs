@@ -34,6 +34,8 @@ pub enum BotPreflightOutcome {
 pub struct BotExecutionGuard {
     pub bot_id: String,
     pub bot_name: String,
+    /// 同一用户任务内的临时授权标识，独立于长存的 Bot 会话编号。
+    pub task_key: String,
     pub max_concurrent_workers: usize,
     pub max_daily_worker_spawns: usize,
     pub workspaces: Vec<std::path::PathBuf>,
@@ -96,9 +98,27 @@ impl BotExecutionGuard {
                 reason,
                 irreversible,
             } => {
-                if !self.unattended {
+                if !self.unattended && self.task_key.is_empty() {
                     return BotPreflightOutcome::FallbackInteractive;
                 }
+                if tool_name == crate::kernel::tools::im::SEND_FILE_TOOL_NAME {
+                    if self.unattended {
+                        return BotPreflightOutcome::Deny(
+                            "无人值守任务不能借用聊天渠道发送文件".into(),
+                        );
+                    }
+                    return BotPreflightOutcome::FallbackInteractive;
+                }
+                let action = match super::approvals::PendingAction::new(
+                    self,
+                    cwd,
+                    tool_name,
+                    args,
+                    irreversible.is_some(),
+                ) {
+                    Ok(action) => action,
+                    Err(error) => return BotPreflightOutcome::Deny(error.to_string()),
+                };
                 // 后台无人值守任务不死等前台弹窗：自动写入全局 Needs You 收件箱并返回清晰状态提示
                 let payload = if let Some(url) = outbound_url
                     && irreversible.is_none()
@@ -120,18 +140,20 @@ impl BotExecutionGuard {
                     session_id: Some(session_id.to_owned()),
                     routine_id: self.routine_id.clone(),
                     title,
-                    detail: format!("{reason}\n目标：{target_summary}"),
+                    detail: format!(
+                        "{reason}\n工作目录：{}\n{}",
+                        cwd.display(),
+                        action.summary()
+                    ),
                     payload,
                     status: NeedsYouStatus::Pending,
                     created_at: now,
                     expires_at: Some(now + Duration::hours(24)),
                     resolution: None,
                 };
-                match self.inbox.enqueue(item) {
-                    Ok(saved) => BotPreflightOutcome::QueuedToInbox {
-                        item_id: saved.id,
-                        reason,
-                    },
+                match self.inbox.request_action(item, action) {
+                    Ok(None) => BotPreflightOutcome::Allow,
+                    Ok(Some(item_id)) => BotPreflightOutcome::QueuedToInbox { item_id, reason },
                     Err(err) => BotPreflightOutcome::Deny(format!(
                         "{reason}（投递 Needs You 收件箱失败：{err}）"
                     )),

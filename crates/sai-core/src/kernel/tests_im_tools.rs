@@ -210,7 +210,8 @@ fn send_file_policy_matches_only_the_target_path() {
     });
     let guard = BotExecutionGuard {
         state_root: None,
-        max_concurrent_workers: config.max_concurrent_workers,
+        task_key: String::new(),
+            max_concurrent_workers: config.max_concurrent_workers,
         max_daily_worker_spawns: config.max_daily_worker_spawns,
         workspaces: Vec::new(),
         bot_id: config.id,

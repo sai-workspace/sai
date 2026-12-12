@@ -216,6 +216,7 @@ impl WorkerActorState {
             args.scope = Some(run_cwd.clone());
             inherited.workspaces = vec![root];
             inherited.policy.grants.clear();
+            inherited.task_key.clear();
             child_launch.worker_guard = Some(Arc::new(inherited));
             child_launch.default_bot_id = None;
             child_launch.worker_bridge = None;

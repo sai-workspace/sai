@@ -21,10 +21,7 @@ pub enum NeedsYouKind {
         irreversible: Option<IrreversibleAction>,
     },
     /// 后台任务遇到未授权出站域名
-    EgressApproval {
-        domain: String,
-        url: String,
-    },
+    EgressApproval { domain: String, url: String },
     /// Bot 提出的决策问题（含一键快捷回复建议）
     Question {
         #[serde(default)]
@@ -36,10 +33,7 @@ pub enum NeedsYouKind {
         suggested_prompt: Option<String>,
     },
     /// 长程 `Goal` 触发熔断或预算受阻
-    GoalBlocked {
-        session_id: String,
-        reason: String,
-    },
+    GoalBlocked { session_id: String, reason: String },
 }
 
 /// 供桌面/移动端一键点选的快捷回复选项。
@@ -116,9 +110,11 @@ pub struct NeedsYouItem {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct InboxFile {
+pub(super) struct InboxFile {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(super) actions: std::collections::BTreeMap<String, super::approvals::PendingAction>,
     #[serde(default)]
-    items: Vec<NeedsYouItem>,
+    pub(super) items: Vec<NeedsYouItem>,
 }
 
 /// 全局 `Needs You` 收件箱持久化仓储（原子写盘）。
@@ -160,7 +156,12 @@ impl InboxStore {
         if item.id.trim().is_empty() {
             item.id = generate_inbox_id();
         }
+        let _lock = self.write_lock()?;
         let mut data = self.load_file()?;
+        anyhow::ensure!(
+            !data.items.iter().any(|i| i.id == item.id),
+            "收件箱条目已存在"
+        );
         data.items.push(item.clone());
         self.save_file(&data)?;
         Ok(item)
@@ -179,6 +180,7 @@ impl InboxStore {
         bot_filter: Option<&str>,
         now: DateTime<Utc>,
     ) -> Result<Vec<NeedsYouItem>> {
+        let _lock = self.write_lock()?;
         let mut data = self.load_file()?;
         let mut dirty = false;
         for item in &mut data.items {
@@ -222,6 +224,7 @@ impl InboxStore {
         kind: InboxResolutionKind,
         resolved_by: &str,
     ) -> Result<NeedsYouItem> {
+        let _lock = self.write_lock()?;
         let mut data = self.load_file()?;
         let Some(item) = data.items.iter_mut().find(|i| i.id == item_id) else {
             anyhow::bail!("未找到收件箱条目：{item_id}");
@@ -231,6 +234,14 @@ impl InboxStore {
             "收件箱条目 {item_id} 当前状态为 {:?}，无法重复裁决",
             item.status
         );
+        // 【个人助手】【审批期限】即使调用者尚未刷新列表，过期申请也不允许执行
+        anyhow::ensure!(
+            item.expires_at.is_none_or(|time| time > Utc::now()),
+            "申请已过期"
+        );
+        if let Some(action) = data.actions.get(item_id) {
+            action.validate_resolution(&kind)?;
+        }
         item.status = if matches!(kind, InboxResolutionKind::Dismiss) {
             NeedsYouStatus::Dismissed
         } else {
@@ -252,7 +263,32 @@ impl InboxStore {
         Ok(data.items.into_iter().find(|i| i.id == item_id))
     }
 
-    fn load_file(&self) -> Result<InboxFile> {
+    /// 【个人助手】【事务锁】无参数，返回跨进程排他锁。独立锁文件避免原子替换后锁住旧文件。
+    pub(super) fn write_lock(&self) -> Result<std::fs::File> {
+        if let Some(parent) = self.path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.path.with_extension("json.lock"))?;
+        let start = std::time::Instant::now();
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(file),
+                Err(std::fs::TryLockError::WouldBlock)
+                    if start.elapsed() < std::time::Duration::from_millis(150) =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(2))
+                }
+                Err(error) => anyhow::bail!("收件箱暂时无法加锁：{error}"),
+            }
+        }
+    }
+
+    pub(super) fn load_file(&self) -> Result<InboxFile> {
         if !self.path.exists() {
             return Ok(InboxFile::default());
         }
@@ -263,18 +299,26 @@ impl InboxStore {
         Ok(parsed)
     }
 
-    fn save_file(&self, data: &InboxFile) -> Result<()> {
+    pub(super) fn save_file(&self, data: &InboxFile) -> Result<()> {
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let tmp = self.path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(data)?)?;
+        let tmp = self
+            .path
+            .with_extension(format!("{}.tmp", generate_inbox_id()));
+        let mut options = std::fs::OpenOptions::new();
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut output = options.write(true).create_new(true).open(&tmp)?;
+        serde_json::to_writer(&mut output, data)?;
+        output.sync_all()?;
+        drop(output);
         std::fs::rename(&tmp, &self.path)?;
         Ok(())
     }
 }
 
-fn generate_inbox_id() -> String {
+pub(super) fn generate_inbox_id() -> String {
     let mut bytes = [0u8; 6];
     rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut bytes);
     format!("ny-{}", hex::encode(bytes))
