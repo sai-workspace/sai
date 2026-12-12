@@ -176,10 +176,21 @@ impl BotActorLoopState {
             return;
         }
         // 【个人助手】【任务授权】每条独立用户输入都使用新编号，既有待批操作仍可按原编号授权
-        if let Some(bound) = guard.bot_guard.as_mut()
-            && (matches!(input, Input::User(..)) || bound.task_key.is_empty())
-        {
-            Arc::make_mut(bound).task_key = crate::auth::mac::random_secret(16);
+        let idle = guard.active_turn.is_none();
+        if let Some(bound) = guard.bot_guard.as_mut() {
+            if let Input::User(msg, _) = &input {
+                let access = Arc::make_mut(bound);
+                access.task_key = crate::auth::mac::random_secret(16);
+                access.owner_request = msg.is_local_owner
+                    && matches!(msg.channel.as_str(), "attach" | "local" | "tui" | "winc" | "mobile");
+            } else if idle {
+                // 后台唤醒不借用上一个用户的直接执行权限
+                let access = Arc::make_mut(bound);
+                access.owner_request = false;
+                if access.task_key.is_empty() {
+                    access.task_key = crate::auth::mac::random_secret(16);
+                }
+            }
         }
         // 2. 在会话锁内选择插话或新回合，防止旧队列在检查后被移除
         let (text, images, from_user) = match input {

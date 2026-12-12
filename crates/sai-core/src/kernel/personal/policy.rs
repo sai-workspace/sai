@@ -17,7 +17,7 @@ pub enum BotPermissionMode {
     /// 旧配置及导入的 Bot 默认需要审批写入、宿主命令及外部动作
     #[default]
     Ask,
-    /// 工作区内编辑自动放行，命令行执行与不可逆动作仍需审批
+    /// 工作区内编辑和所有者的常规 Bash 直接执行，保留高风险操作和出站审批
     AcceptEdits,
     /// 常规工作区工具放行，但不可逆高危动作与未授权 Egress 仍受硬门禁约束
     FullAccess,

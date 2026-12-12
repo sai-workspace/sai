@@ -10,7 +10,7 @@ use sai_core::kernel::tools::bash::BashTool;
 async fn one_approval_survives_restart_and_runs_only_once() {
     let dir = temp_bot_dir("reviews");
     let sched = make_scheduler(&dir.join("state"));
-    let mut cfg = BotConfig::new_workspace("chief", "Chief", "").unwrap();
+    let mut cfg = BotConfig::new_safe("chief", "Chief", "").unwrap();
     cfg.workspaces.push(dir.clone());
     let profile = sched.bots.create_bot(cfg, "", "").unwrap();
     let mut guard = sched.build_guard_for_run(&profile, AutomationKind::Routine, None, false);
@@ -88,5 +88,135 @@ async fn one_approval_survives_restart_and_runs_only_once() {
         }
         bot.shutdown_all();
     }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+struct CommandModel;
+
+impl LlmClient for CommandModel {
+    /// 【个人助手】【命令模拟】接收模型和消息上下文，每条测试消息请求一次本地命令，工具返回后结束回合。
+    fn stream<'a>(
+        &'a self,
+        model: &'a ModelSpec,
+        context: &'a LlmContext,
+        _options: &'a StreamOptions,
+        delta_tx: Option<tokio::sync::mpsc::UnboundedSender<StreamDelta>>,
+        _cancel: tokio::sync::watch::Receiver<bool>,
+    ) -> StreamFuture<'a> {
+        let target = match context.messages.last() {
+            Some(sai_core::kernel::ai::LlmMessage::User { content, .. }) => {
+                content.iter().find_map(|c| match c {
+                    ContentBlock::Text { text } if text.ends_with("local-check") => Some("local"),
+                    ContentBlock::Text { text } if text.ends_with("guest-check") => Some("guest"),
+                    _ => None,
+                })
+            }
+            _ => None,
+        };
+        Box::pin(async move {
+            let (block, stop_reason) = if let Some(file) = target {
+                (
+                    ContentBlock::ToolCall {
+                        id: format!("call_{file}"),
+                        name: "bash".into(),
+                        arguments: serde_json::json!({"command":format!("cd src && printf 'hello world' | tr 'a-z' 'A-Z' > {file}")}),
+                        raw_arguments: None,
+                    },
+                    StopReason::ToolUse,
+                )
+            } else {
+                let text = "完成".to_owned();
+                if let Some(tx) = delta_tx {
+                    let _ = tx.send(StreamDelta::Text(text.clone()));
+                }
+                (ContentBlock::Text { text }, StopReason::Stop)
+            };
+            AssistantMessage {
+                content: vec![block],
+                api: model.api,
+                provider: model.provider.clone(),
+                model: model.id.clone(),
+                usage: LlmUsage::default(),
+                stop_reason,
+                error_message: None,
+                timestamp: 1,
+            }
+        })
+    }
+}
+
+/// 【个人助手】【命令来源】无参数，验证同一 Bot 外部请求仍需确认，切换到已配对客户端后允许本地组合命令。
+#[tokio::test]
+async fn local_prompt_runs_bash_while_guest_command_stays_pending() {
+    let dir = temp_bot_dir("command-source");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    let sched = make_scheduler(&dir.join("state"));
+    let mut cfg = BotConfig::new_workspace("local", "Local", "").unwrap();
+    cfg.who_can_ask.push("guest".into());
+    sched.bots.create_bot(cfg, "", "").unwrap();
+    let launch = BuiltinLaunchConfig {
+        models_path: Some(dir.join("models.json")),
+        personal_root: Some(dir.join("state")),
+        ..BuiltinLaunchConfig::default()
+    };
+    let hub = SessionHub::new(
+        dir.clone(),
+        Vec::new(),
+        "builtin".into(),
+        launch.clone(),
+        Arc::new(PushQueueManager::new()),
+    );
+    let bot = BotSupervisor::new(
+        sched.clone(),
+        hub.clone(),
+        Some(Arc::new(CommandModel)),
+        launch,
+        dir.clone(),
+        dir.join("manifest.json"),
+        0,
+    );
+    let sid = bot.start_bot("local").unwrap();
+    // 1. 允许发送消息的外部用户不具备本机所有者权限
+    bot.deliver_inbound(
+        "local",
+        BotInboundMessage {
+            channel: "external".into(),
+            sender_id: "guest".into(),
+            text: "guest-check".into(),
+            dedup_key: None,
+            context_token: None,
+            is_local_owner: false,
+        },
+    )
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while hub.stats().1 == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    // 2. 通过真实会话入口派发组合命令，检查文件落在工作区内且没有额外审批
+    hub.dispatch_command(
+        &sid,
+        ClientSessionCommand::Prompt {
+            text: "local-check".into(),
+            images: vec![],
+            steer: false,
+        },
+    )
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while std::fs::read_to_string(dir.join("src/local")).unwrap_or_default() != "HELLO WORLD" {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let pending = sched.inbox.list_pending_now(Some("local")).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert!(pending[0].detail.contains("> guest"));
+    assert!(!dir.join("src/guest").exists());
+    bot.shutdown_all();
     let _ = std::fs::remove_dir_all(dir);
 }

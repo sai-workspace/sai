@@ -62,12 +62,13 @@ pub(super) async fn responsive<T>(
     }
 }
 
-/// 【个人助手】【执行工具】按名称调整工具参数并执行，返回结果，交互等待可随时被新消息或停止指令打断。
+/// 【个人助手】【执行工具】接收工具、编号、参数、上下文和预检时选定的隔离方式，返回即时结果或后台任务。
 pub(super) async fn execute(
     tool: &dyn KernelTool,
     call_id: &str,
     args: Value,
     ctx: ToolContext,
+    isolated_shell: bool,
 ) -> ToolOutput {
     let name = tool.name();
     let args = nonblocking_args(name, args);
@@ -76,8 +77,7 @@ pub(super) async fn execute(
         if ctx.background_tasks.is_none() {
             return ToolOutput::err_text("后台管理器未就绪，未启动命令");
         }
-        let isolated = crate::kernel::tools::bot_shell::use_isolation(&args);
-        return crate::kernel::tools::bash::BashTool::run(call_id, args, ctx, isolated).await;
+        return crate::kernel::tools::bash::BashTool::run(call_id, args, ctx, isolated_shell).await;
     }
     // 2. 工具交互时保持输入通道畅通，切换话题不会默认批准任何操作
     let limit = Duration::from_secs(if name == "ask_user" { 300 } else { 30 });
@@ -202,6 +202,7 @@ mod tests {
                 "long",
                 json!({"command":"sleep 10","timeout":30,"wait_seconds":10}),
                 ctx,
+                false,
             ),
         )
         .await

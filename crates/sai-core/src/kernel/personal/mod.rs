@@ -31,6 +31,8 @@ mod tests;
 #[cfg(test)]
 mod tests_approvals;
 #[cfg(test)]
+mod tests_bash;
+#[cfg(test)]
 mod tests_coordinator;
 #[cfg(test)]
 mod tests_e2e_bot;

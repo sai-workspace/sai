@@ -26,7 +26,6 @@ use crate::kernel::tools::{
 };
 
 use super::BuiltinSession;
-use super::hooks::PreflightDecision;
 use super::jev_bridge::{execute_request_capability, persist_tool_visibility};
 use super::loop_runner::{LoopRuntime, persist_entry_best_effort};
 use super::title_driver::resolve_title_model;
@@ -488,7 +487,7 @@ impl NestedToolDispatcher for CellNestedDispatcher {
             );
 
             // 3. 可变风险嵌套工具串行通过权限审批（含 Jev 审核与人工弹窗），只读工具直通不排队
-            if tool.effective_risk(&normalized_args).is_mutating() || self.bridge.session.lock().await.bot_guard.is_some() {
+            let permit = if tool.effective_risk(&normalized_args).is_mutating() || self.bridge.session.lock().await.bot_guard.is_some() {
                 let _approval_guard = self.bridge.approval_gate.lock().await;
                 if *cell_cancel.borrow() || *self.bridge.cancel.borrow() {
                     let out = ToolOutput::err_text("工具调用已取消");
@@ -504,7 +503,7 @@ impl NestedToolDispatcher for CellNestedDispatcher {
                     &normalized_args,
                 )
                 .await;
-                if let PreflightDecision::Block(reason) = decision {
+                decision.map_err(|reason| {
                     let blocked = ToolOutput::err_text(reason.clone());
                     emit_tool_finish(
                         &self.bridge.runtime.event_tx,
@@ -512,9 +511,11 @@ impl NestedToolDispatcher for CellNestedDispatcher {
                         &nested_call_id,
                         &blocked,
                     );
-                    return Err(reason);
-                }
-            }
+                    reason
+                })?
+            } else {
+                Default::default()
+            };
 
             // 4. 按嵌套工具自身并发属性持独立 Cell 读写屏障执行，保证 Promise.all 并发且 Sequential 隔离
             let _read_guard;
@@ -539,6 +540,7 @@ impl NestedToolDispatcher for CellNestedDispatcher {
                 &exec_name,
                 normalized_args,
                 tool,
+                permit,
                 self.bridge.goal_runtime.clone(),
                 self.bridge.history_handle.clone(),
                 Some(bridge_arc),

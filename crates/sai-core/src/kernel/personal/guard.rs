@@ -36,6 +36,8 @@ pub struct BotExecutionGuard {
     pub bot_name: String,
     /// 同一用户任务内的临时授权标识，独立于长存的 Bot 会话编号。
     pub task_key: String,
+    /// 仅受信任的所有者交互可直接使用工作区 Shell，后台任务和外部输入不继承该标记。
+    pub owner_request: bool,
     pub max_concurrent_workers: usize,
     pub max_daily_worker_spawns: usize,
     pub workspaces: Vec<std::path::PathBuf>,

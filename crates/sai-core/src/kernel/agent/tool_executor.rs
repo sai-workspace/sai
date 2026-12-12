@@ -20,7 +20,6 @@ use crate::kernel::tools::{
     KernelRuntimeBridge, KernelTool, ToolExecutionMode, ToolOutput, UserSteerSignal,
 };
 
-use super::hooks::PreflightDecision;
 use super::loop_runner::{LoopRuntime, persist_entry_best_effort};
 use super::runtime_bridge::SessionRuntimeBridge;
 use super::streamed_tools::StreamedReadPrefetcher;
@@ -417,7 +416,7 @@ async fn execute_parallel_segment(
             }
 
             // 4. 可变工具执行前置权限审批，并在写入 always_allowed 后立即交棒给下一个待审工具
-            if needs_approval_chain {
+            let permit = if needs_approval_chain {
                 if *cancel_c.borrow() {
                     drop(next_tx);
                     let cancelled = ToolOutput::err_text("工具调用已取消");
@@ -436,12 +435,17 @@ async fn execute_parallel_segment(
                 if let Some(tx) = next_tx {
                     let _ = tx.send(());
                 }
-                if let PreflightDecision::Block(reason) = decision {
-                    let blocked = ToolOutput::err_text(reason);
-                    emit_tool_finish(&rt.event_tx, &sid, &call_id, &blocked);
-                    return (idx, call_id, wire_name, exec_name, blocked);
+                match decision {
+                    Ok(permit) => permit,
+                    Err(reason) => {
+                        let blocked = ToolOutput::err_text(reason);
+                        emit_tool_finish(&rt.event_tx, &sid, &call_id, &blocked);
+                        return (idx, call_id, wire_name, exec_name, blocked);
+                    }
                 }
-            }
+            } else {
+                Default::default()
+            };
 
             // 5. 在共享读锁下运行已放行工具（审批等待期到达的插话转为短宽限基线，避免误杀刚获批的短命令）
             if *cancel_c.borrow() {
@@ -460,6 +464,7 @@ async fn execute_parallel_segment(
                 &exec_name,
                 args,
                 tool,
+                permit,
                 gr_c,
                 hh_c,
                 Some(bridge_c),
@@ -522,11 +527,14 @@ async fn execute_sequential_call(
     let decision =
         run_preflight_with_session(runtime, session, session_id, &call_id, tool.as_ref(), &args)
             .await;
-    if let PreflightDecision::Block(reason) = decision {
-        let blocked = ToolOutput::err_text(reason);
-        emit_tool_finish(&runtime.event_tx, session_id, &call_id, &blocked);
-        return (idx, call_id, wire_name, exec_name, blocked);
-    }
+    let permit = match decision {
+        Ok(permit) => permit,
+        Err(reason) => {
+            let blocked = ToolOutput::err_text(reason);
+            emit_tool_finish(&runtime.event_tx, session_id, &call_id, &blocked);
+            return (idx, call_id, wire_name, exec_name, blocked);
+        }
+    };
 
     let mut tool_steer = batch_steer_signal.clone();
     tool_steer.rebase_to_current();
@@ -539,6 +547,7 @@ async fn execute_sequential_call(
         &exec_name,
         args,
         tool,
+        permit,
         goal_runtime.cloned(),
         history_handle.cloned(),
         Some(Arc::clone(runtime_bridge)),

@@ -72,6 +72,18 @@ impl BotExecutionGuard {
         })
     }
 
+    /// 【个人助手】【本地命令】接收当前工作目录，判断本轮是否允许使用所有者的真实工作区。
+    pub(crate) fn direct_shell(&self, cwd: &Path) -> bool {
+        self.owner_request
+            && !self.unattended
+            && self.run_profile == BotRunProfile::Interactive
+            && matches!(
+                self.policy.mode,
+                BotPermissionMode::AcceptEdits | BotPermissionMode::FullAccess
+            )
+            && cwd.canonicalize().is_ok_and(|path| self.inside(cwd, &path))
+    }
+
     /// 【个人助手】【动作审核】接收运行目录、会话、工具和实际参数，返回允许、等待审批或硬拒绝。
     pub(crate) fn assess(
         &self,
@@ -194,14 +206,22 @@ impl BotExecutionGuard {
         }
         // 2. 区分本地受限动作和需要宿主权限的调用；系统权限不可由模型自行指定
         if name == "bash" {
+            // 先处理出站策略，不能用本地权限覆盖未知目标的审批
+            if let Some(url) = &url {
+                let access = acl.egress.check_url(url);
+                if access != PolicyDecision::Allow {
+                    return access;
+                }
+            }
+            if self.direct_shell(cwd) {
+                return PolicyDecision::Allow;
+            }
             if bot_shell::eligible(args, cwd)
                 && cwd.canonicalize().is_ok_and(|p| self.inside(cwd, &p))
             {
                 return PolicyDecision::Allow;
             }
-            if acl.mode != BotPermissionMode::FullAccess || url.is_some() {
-                return ask("此命令需要在隔离副本外运行，请核对完整命令");
-            }
+            return ask("当前请求需要确认后才能在本机执行命令");
         }
         if name == "worker" {
             let action = args["action"]
@@ -293,16 +313,10 @@ mod tests {
             check(&BashTool, json!({"command":"git push origin main"})),
             PolicyDecision::RequireApproval { .. }
         ));
-        assert!(matches!(
+        assert_eq!(
             check(&BashTool, json!({"command":"pwd; ls"})),
-            PolicyDecision::RequireApproval { .. }
-        ));
-        if bot_shell::eligible(&json!({"command":"pwd"}), &work) {
-            assert_eq!(
-                check(&BashTool, json!({"command":"pwd"})),
-                PolicyDecision::Allow
-            );
-        }
+            PolicyDecision::Allow
+        );
         // 2. 相同 Bot 的后台任务不得继承交互式自动编辑，也不能停在输入表单
         let background = scheduler.build_guard_for_run(
             &profile,

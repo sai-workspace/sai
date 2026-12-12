@@ -11,6 +11,7 @@ use crate::acp::{
     AcpEvent, ElicitationField, ElicitationFieldKind, ElicitationRequest, PlanItem, SessionUpdate,
 };
 use crate::kernel::goal::runtime::GoalRuntimeHandle;
+use crate::kernel::personal::BotExecutionGuard;
 use crate::kernel::tools::history::{
     HISTORY_READ_TOOL_NAME, HISTORY_SEARCH_TOOL_NAME, SessionHistoryHandle,
 };
@@ -24,6 +25,13 @@ use super::hooks::{JevAuditContext, PreflightDecision, preflight_tool_call_with_
 use super::jev_bridge::build_recent_dialogue_summary;
 use super::loop_runner::LoopRuntime;
 
+/// 【个人助手】【执行许可】把预检时的权限和执行环境绑定到单次调用，插话不会改变已审命令的运行方式。
+#[derive(Default)]
+pub(super) struct ToolPermit {
+    pub(super) bot_guard: Option<Arc<BotExecutionGuard>>,
+    pub(super) isolated_shell: bool,
+}
+
 /// 【内置内核】【会话态前置权限审批】读取最新会话权限状态并接入可选 Jev 审计执行前置校验，
 /// 若用户勾选永久放行则立即写回 `always_allowed_kinds`。
 ///
@@ -36,7 +44,7 @@ use super::loop_runner::LoopRuntime;
 /// - `args`: 工具入参 JSON
 ///
 /// 返回:
-/// - `PreflightDecision`
+/// - 本次调用的执行许可或拒绝原因。
 pub(super) async fn run_preflight_with_session(
     runtime: &LoopRuntime,
     session: &Arc<AsyncMutex<BuiltinSession>>,
@@ -44,23 +52,33 @@ pub(super) async fn run_preflight_with_session(
     call_id: &str,
     tool: &dyn KernelTool,
     args: &Value,
-) -> PreflightDecision {
-    let signals = {
+) -> Result<ToolPermit, String> {
+    let (signals, mut permit) = {
         let guard = session.lock().await;
-        guard.active_turn.as_ref().filter(|_| guard.bot_guard.is_some()).map(|turn| (
-            UserSteerSignal::new(turn.queues.subscribe_user_steer(), turn.queues.has_pending_user_steer()),
-            turn.cancel_tx.subscribe(),
-        ))
+        let signals = guard.active_turn.as_ref().filter(|_| guard.bot_guard.is_some()).map(|turn| {
+            let queues = &turn.queues;
+            let steer = UserSteerSignal::new(queues.subscribe_user_steer(), queues.has_pending_user_steer());
+            (steer, turn.cancel_tx.subscribe())
+        });
+        let permit = ToolPermit {
+            bot_guard: guard.bot_guard.clone(),
+            isolated_shell: false,
+        };
+        (signals, permit)
     };
-    let check = check_permission(runtime, session, session_id, call_id, tool, args);
-    if let Some((steer, cancel)) = signals {
-        return super::bot_execution::responsive(check, steer, cancel, std::time::Duration::from_secs(300))
-            .await.unwrap_or_else(|reason| PreflightDecision::Block(reason.into()));
+    let check = check_permission(runtime, session, session_id, call_id, tool, args, &mut permit);
+    let decision = if let Some((steer, cancel)) = signals {
+        super::bot_execution::responsive(check, steer, cancel, std::time::Duration::from_secs(300)).await?
+    } else {
+        check.await
+    };
+    match decision {
+        PreflightDecision::Allow { .. } => Ok(permit),
+        PreflightDecision::Block(reason) => Err(reason),
     }
-    check.await
 }
 
-/// 【个人助手】【审批】根据当前运行环境、会话、工具及参数返回是否允许执行。
+/// 【个人助手】【审批】接收环境、会话、工具和参数，写入本次许可并返回权限裁决。
 async fn check_permission(
     runtime: &LoopRuntime,
     session: &Arc<AsyncMutex<BuiltinSession>>,
@@ -68,10 +86,12 @@ async fn check_permission(
     call_id: &str,
     tool: &dyn KernelTool,
     args: &Value,
+    permit: &mut ToolPermit,
 ) -> PreflightDecision {
     let jev_cfg = runtime.jev_config();
     let evaluator = runtime.resolve_jev_evaluator();
-    let (mode, always_allowed, audit_enabled, cwd, recent_dialogue, bot_guard) = {
+    let bot_guard = &permit.bot_guard;
+    let (mode, always_allowed, audit_enabled, cwd, recent_dialogue) = {
         let guard = session.lock().await;
         let want_audit = guard.jev_audit_enabled && evaluator.is_some();
         let dialogue = if want_audit {
@@ -85,7 +105,6 @@ async fn check_permission(
             want_audit,
             guard.cwd.clone(),
             dialogue,
-            guard.bot_guard.clone(),
         )
     };
     // 【内置内核】【外发审批】不向无通道或只读会话发起文件确认
@@ -110,6 +129,8 @@ async fn check_permission(
         use crate::kernel::personal::BotPreflightOutcome;
         match bg.preflight_at(cwd.as_ref(),session_id, tool, args) {
             BotPreflightOutcome::Allow => {
+                // 【个人助手】【命令隔离】受限请求自动通过时只能使用隔离副本，显式批准走原命令
+                permit.isolated_shell = tool.name() == "bash" && !bg.direct_shell(cwd.as_ref());
                 return PreflightDecision::Allow {
                     remember_kind: None,
                 };
@@ -229,6 +250,7 @@ async fn confirm_file_send(
 /// - `name`: 工具名称
 /// - `args`: 工具入参 JSON
 /// - `tool`: 目标工具实现
+/// - `permit`: 本次预检的权限快照
 /// - `goal_runtime`: 可选 Goal 运行时句柄
 /// - `history_handle`: 可选会话历史检索句柄
 /// - `runtime_bridge`: 可选会话控制面桥接
@@ -247,6 +269,7 @@ pub(super) async fn run_approved_tool(
     name: &str,
     args: Value,
     tool: Arc<dyn KernelTool>,
+    permit: ToolPermit,
     goal_runtime: Option<GoalRuntimeHandle>,
     history_handle: Option<SessionHistoryHandle>,
     runtime_bridge: Option<Arc<dyn KernelRuntimeBridge>>,
@@ -262,7 +285,7 @@ pub(super) async fn run_approved_tool(
     if name == "update_plan" {
         capture_latest_plan(session, &args).await;
     }
-    let bot_guard = session.lock().await.bot_guard.clone();
+    let ToolPermit { bot_guard, isolated_shell } = permit;
     let mut ctx = build_tool_context(
         runtime,
         session_id,
@@ -288,7 +311,7 @@ pub(super) async fn run_approved_tool(
         }
     }
     let mut out = if bot_guard.is_some() {
-        super::bot_execution::execute(tool.as_ref(), call_id, args, ctx).await
+        super::bot_execution::execute(tool.as_ref(), call_id, args, ctx, isolated_shell).await
     } else {
         tool.execute(call_id, args, ctx).await
     };

@@ -215,6 +215,7 @@ impl BotRuntimeScheduler {
             bot_id: profile.config.id.clone(),
             bot_name: profile.config.name.clone(),
             task_key: String::new(),
+            owner_request: !unattended && routine_id.is_none(),
             max_concurrent_workers: profile.config.max_concurrent_workers,
             max_daily_worker_spawns: profile.config.max_daily_worker_spawns,
             workspaces: profile.config.workspaces.clone(),
