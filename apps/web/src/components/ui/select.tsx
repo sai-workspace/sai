@@ -25,6 +25,7 @@ export interface SelectItemProps {
   separated?: boolean;
 
   triggerLabel?: ReactNode;
+  description?: string;
   value: string;
 }
 
@@ -261,10 +262,26 @@ function SelectPopup({
               type="button"
               disabled={option.disabled}
               aria-selected={option.value === value}
+              aria-labelledby={option.description ? `${id}-label-${i}` : undefined}
+              aria-describedby={option.description ? `${id}-detail-${i}` : undefined}
               onClick={() => onChoose(option)}
             >
               <span className="dropdown-option-label truncate">
-                {option.children}
+                {option.description ? (
+                  <>
+                    <span id={`${id}-label-${i}`} className="block font-medium">
+                      {option.children}
+                    </span>
+                    <span
+                      id={`${id}-detail-${i}`}
+                      className="block text-xs whitespace-normal text-app-muted"
+                    >
+                      {option.description}
+                    </span>
+                  </>
+                ) : (
+                  option.children
+                )}
               </span>
             </button>
           </div>

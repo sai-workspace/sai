@@ -17,6 +17,7 @@ import type {
   SendCommand,
 } from "./chat-types";
 
+import { ChatPermission } from "./chat-permission";
 import { isBotReview } from "./chat-state";
 import { newMessageId, outbox } from "./chat-outbox";
 
@@ -261,7 +262,7 @@ export function ChatComposer({
                 variant="subtle"
                 aria-label={t(option.id === "model" ? m.model : m.effort)}
                 value={option.currentValue}
-                className="chat-option"
+                className={`chat-option max-sm:px-2! max-sm:gap-1! ${option.id === "model" ? "" : "shrink-0 max-sm:max-w-[4.75rem]!"}`}
                 disabled={locked || running}
                 placeholder={option.currentValue}
                 onValueChange={(value) =>
@@ -279,6 +280,13 @@ export function ChatComposer({
                 ))}
               </Select>
             ))}
+          <ChatPermission
+            option={snapshot?.configOptions.find((o) => o.id === "mode")}
+            disabled={locked || running}
+            onChange={(value) =>
+              void execute({ type: "set_config_option", config_id: "mode", value })
+            }
+          />
           <span className="flex-1" />
           {running && (
             <Button
