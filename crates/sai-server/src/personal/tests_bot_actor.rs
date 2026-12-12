@@ -672,3 +672,5 @@ mod rollover;
 
 #[cfg(unix)]
 mod reviews;
+
+mod settings;

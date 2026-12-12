@@ -192,7 +192,22 @@ fn coordinator_self_deny_blocks_heavy_tools_and_restores_on_unbind() {
     assert!(persona.contains("COORDINATOR RUNTIME DISCIPLINE"));
     assert!(persona.contains("wait: false"));
 
-    // 3. 解绑 Bot 后原样恢复基础工具策略
+    // 3. 【个人助手】【切换权限】Full 恢复编辑工具，降为只读后工具和执行守卫同时收紧
+    let mut active = profile.clone();
+    active.config.permission_mode = super::BotPermissionMode::FullAccess;
+    super::session_binding::sync_bot_permission(&mut session, &active, &tools);
+    assert_eq!(session.mode, ExecutionMode::Yolo);
+    assert_eq!(session.bot_guard.as_ref().unwrap().policy.mode, super::BotPermissionMode::FullAccess);
+    for name in ["write", "edit", "apply_patch", "bash"] {
+        assert!(session.tool_router.direct_names().contains(&name), "{name}");
+    }
+    active.config.permission_mode = super::BotPermissionMode::ReadOnly;
+    super::session_binding::sync_bot_permission(&mut session, &active, &tools);
+    assert_eq!(session.mode, ExecutionMode::Plan);
+    assert!(!session.tool_router.direct_names().contains(&"edit"));
+    assert_eq!(session.bot_guard.as_ref().unwrap().policy.mode, super::BotPermissionMode::ReadOnly);
+
+    // 4. 解绑 Bot 后原样恢复基础工具策略
     apply_bot_to_session_with_tools(
         &mut session,
         &sched,

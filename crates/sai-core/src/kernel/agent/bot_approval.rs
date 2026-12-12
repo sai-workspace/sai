@@ -61,7 +61,6 @@ pub async fn resume_approved_action(
             && current.workspaces == config.workspaces
             && current.role_mode == config.role_mode
             && current.coordinator_self_deny == config.coordinator_self_deny
-            && current.permission_mode == config.permission_mode
             && current.max_daily_worker_spawns == config.max_daily_worker_spawns
             && current.max_concurrent_workers == config.max_concurrent_workers,
         "Bot 已停用或权限配置发生变化，请重新申请"
@@ -82,6 +81,8 @@ pub async fn resume_approved_action(
             .as_deref()
             .filter(|g| g.bot_id == config.id)
             .ok_or_else(|| anyhow::anyhow!("Bot 绑定已变化"))?;
+        // 【个人助手】【复核权限】切换权限后使用当前会话的真实模式，禁止沿用过时的启动快照
+        ensure!(current.permission_mode == bound.policy.mode, "权限正在更新，请重新申请");
         (entry.tool.clone(), bound.clone(), state.cwd.clone())
     };
     // 2. 同时复核原任务的运行画像、最新禁止规则和文件快照

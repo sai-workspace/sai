@@ -8,6 +8,7 @@ mod bot_actor_loop;
 mod bot_elicitation;
 pub mod bot_mailbox;
 mod bot_reviews;
+mod bot_settings;
 mod bot_turn;
 mod bot_worker_approval;
 pub mod executor;

@@ -36,7 +36,10 @@ pub fn effective_coordinator_self_deny(config: &BotConfig) -> Vec<String> {
             .filter(|s| !s.is_empty())
             .collect();
     }
-    if config.permission_mode == super::BotPermissionMode::AcceptEdits {
+    if matches!(
+        config.permission_mode,
+        super::BotPermissionMode::AcceptEdits | super::BotPermissionMode::FullAccess
+    ) {
         return vec!["shell".into()];
     }
     COORDINATOR_DEFAULT_SELF_DENY

@@ -38,6 +38,24 @@ pub const fn map_bot_permission_to_execution_mode(mode: BotPermissionMode) -> Ex
     }
 }
 
+/// 【个人助手】【同步权限】接收绑定会话、当前档案和工具注册表，更新运行权限和工具可见性，保留任务和历史。
+pub fn sync_bot_permission(
+    session: &mut BuiltinSession,
+    profile: &BotProfile,
+    tools: &ToolRegistry,
+) {
+    // 1. 保留原有任务归属、工作区和临时授权，切换模式不触发会话重建
+    let mode = profile.config.permission_mode;
+    if let Some(bound) = session.bot_guard.as_mut() {
+        Arc::make_mut(bound).policy.mode = mode;
+    }
+    session.mode = map_bot_permission_to_execution_mode(mode);
+    // 2. 每次从未绑定 Bot 的策略重新计算，避免只读模式的禁用项遗留在 Full 中
+    let base = session.base_tool_policy.get_or_insert_with(|| session.tool_policy.clone());
+    session.tool_policy = build_coordinator_tool_policy(base, &profile.config);
+    session.rebuild_tool_router(tools);
+}
+
 /// 由 Bot 目录下的 `SOUL.md`、`MEMORY.md` 与 `skills/*.md` 组装脱敏后的专属系统提示词片段。
 ///
 /// 参数:
@@ -205,16 +223,10 @@ pub fn apply_bot_to_session_with_tools(
     // 3. 构建并挂载运行时安全守卫、人设提示词与协调器分权工具策略（selfDeny 仅作用于当前 Bot 主会话）
     let guard = scheduler.build_guard_for_run(&profile, kind, routine_id, unattended);
     let persona = build_bot_persona_prompt(&profile);
-    let base_policy = session
-        .base_tool_policy
-        .get_or_insert_with(|| session.tool_policy.clone())
-        .clone();
-    session.tool_policy = build_coordinator_tool_policy(&base_policy, &profile.config);
-    session.rebuild_tool_router(tools);
+    sync_bot_permission(session, &profile, tools);
     session.active_bot_id = Some(profile.config.id.clone());
     session.bot_guard = Some(Arc::new(guard));
     session.bot_persona_prompt = Some(persona.clone());
-    session.mode = map_bot_permission_to_execution_mode(profile.config.permission_mode);
 
     // 4. 空会话直接刷新冻结前缀；已有历史仅在当前激活路径尚未生效同一份人设时追加增量，避免恢复/重启重复注入
     if session.tree.entries.is_empty() {

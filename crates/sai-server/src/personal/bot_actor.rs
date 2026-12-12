@@ -277,9 +277,7 @@ impl BotActorHandle {
         };
         deps.hub.load_bot_history(&session_id, &bot_dir, Some(&replay_updates))?;
         let initial_mode = session.mode.as_str().to_owned();
-        let initial_opts = runtime.config.with_registry(|reg| {
-            reg.build_config_options(&session.model, session.thinking, &initial_mode)
-        });
+        let initial_opts = super::bot_settings::options(&runtime, &session);
         let est_used = session.tree.estimate_context_tokens();
         let ctx_window = session.model.effective_context_window();
         let initial_model_label = session.model.name.clone();
@@ -406,6 +404,7 @@ impl BotActorHandle {
         let runtime_dir = deps.scheduler.bots.bot_runtime_dir(&bot_id)?;
         let ledger = DeliveryLedger::load(runtime_dir.join("deliveries.json"));
         let actor_state = BotActorLoopState {
+            bots: deps.scheduler.bots.clone(),
             reviews: super::bot_reviews::BotReviews::start(
                 deps.scheduler.clone(), deps.profile.config.clone(), session_id.clone(),
                 session_arc.clone(), runtime.clone(), deps.hub.clone(),

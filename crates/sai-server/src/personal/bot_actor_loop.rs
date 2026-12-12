@@ -8,11 +8,9 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc, oneshot};
 
-use sai_core::acp::{AcpEvent, PermissionRequest, SessionUpdate};
-use sai_core::kernel::agent::hooks::ExecutionMode;
+use sai_core::acp::PermissionRequest;
 use sai_core::kernel::agent::loop_runner::LoopRuntime;
 use sai_core::kernel::agent::BuiltinSession;
-use sai_core::kernel::ai::ThinkingLevel;
 use sai_core::kernel::personal::{BotProfile, format_worker_event_wakeup};
 use sai_core::kernel::tools::background::BackgroundTaskCompleted;
 use sai_core::worker::runtime::WorkerRuntimeEvent;
@@ -70,6 +68,7 @@ pub(super) enum ActorCmd {
 /// `BotActor` 主循环独占状态（单任务所有权，零跨线程锁竞争）。
 pub(super) struct BotActorLoopState {
     pub reviews: super::bot_reviews::BotReviews,
+    pub bots: sai_core::kernel::personal::BotStore,
     pub profile: BotProfile,
     pub session_id: String,
     pub session: Arc<AsyncMutex<BuiltinSession>>,
@@ -98,6 +97,7 @@ pub(super) async fn run_actor_loop(
     // 1. 启动时补发上次未消费的持久化 Pending Worker 交付记录
     st.drain_pending_deliveries().await;
 
+    let mut permission_changes = super::bot_settings::watch_mode(st.profile.dir.join("bot.json"));
     let mut staged_inbound: Option<BotInboundMessage> = None;
     let mut flush_deadline: Option<tokio::time::Instant> = None;
 
@@ -109,6 +109,9 @@ pub(super) async fn run_actor_loop(
             }
         };
         tokio::select! {
+            Some(()) = permission_changes.recv() => {
+                st.refresh_permission().await;
+            }
             result = st.turns.finished() => {
                 st.resume_after_turn(result).await;
             }
@@ -355,83 +358,10 @@ impl BotActorLoopState {
                 );
             }
             ClientSessionCommand::SetConfigOption { config_id, value } => {
-                let mut changed = false;
-                let (opts, mode_str, model_label) = {
-                    let mut guard = self.session.lock().await;
-                    match config_id.as_str() {
-                        "thought_level" | "reasoning_effort" | "thinking" => {
-                            if let Some(level) = ThinkingLevel::parse(&value) {
-                                guard.thinking = guard.model.clamp_thinking(level);
-                                changed = true;
-                            }
-                        }
-                        "model" => {
-                            let found = self
-                                .runtime
-                                .config
-                                .with_registry(|reg| reg.find_or_derive(&value));
-                            if let Some(m) = found {
-                                guard.thinking = m.clamp_thinking(guard.thinking);
-                                guard.model = m;
-                                changed = true;
-                            }
-                        }
-                        "mode" => {
-                            if let Some(m) = ExecutionMode::parse(&value) {
-                                guard.mode = m;
-                                changed = true;
-                            }
-                        }
-                        _ => {}
-                    }
-                    let mode_s = guard.mode.as_str().to_owned();
-                    let opts = self.runtime.config.with_registry(|reg| {
-                        reg.build_config_options(&guard.model, guard.thinking, &mode_s)
-                    });
-                    (opts, mode_s, guard.model.name.clone())
-                };
-                if changed {
-                    self.hub
-                        .ingest_bot_event(&self.session_id, &AcpEvent::ConfigUpdated(opts));
-                    self.hub.ingest_bot_event(
-                        &self.session_id,
-                        &AcpEvent::Update {
-                            session_id: self.session_id.clone(),
-                            update: SessionUpdate::CurrentMode(mode_str.clone()),
-                        },
-                    );
-                    self.hub.hydrate_bot_session_state(
-                        &self.session_id,
-                        &[],
-                        Vec::new(),
-                        Some(mode_str),
-                        Some(model_label),
-                        0,
-                        0,
-                    );
-                }
+                self.change_setting(&config_id, &value).await;
             }
             ClientSessionCommand::SetMode { mode_id } => {
-                if let Some(m) = ExecutionMode::parse(&mode_id) {
-                    let (opts, mode_s) = {
-                        let mut guard = self.session.lock().await;
-                        guard.mode = m;
-                        let ms = guard.mode.as_str().to_owned();
-                        let opts = self.runtime.config.with_registry(|reg| {
-                            reg.build_config_options(&guard.model, guard.thinking, &ms)
-                        });
-                        (opts, ms)
-                    };
-                    self.hub
-                        .ingest_bot_event(&self.session_id, &AcpEvent::ConfigUpdated(opts));
-                    self.hub.ingest_bot_event(
-                        &self.session_id,
-                        &AcpEvent::Update {
-                            session_id: self.session_id.clone(),
-                            update: SessionUpdate::CurrentMode(mode_s),
-                        },
-                    );
-                }
+                self.change_setting("mode", &mode_id).await;
             }
             _ => {}
         }
