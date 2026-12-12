@@ -89,6 +89,25 @@ pub(super) async fn execute(
         .unwrap_or_else(ToolOutput::err_text)
 }
 
+/// 【个人助手】【准备回合】接收准备任务、Bot 标记及队列，插话或取消时返回默认值，普通会话正常执行。
+pub(super) async fn prepare<T: Default>(
+    task: impl Future<Output = T>,
+    is_bot: bool,
+    queues: &super::TurnQueues,
+    cancel: &watch::Receiver<bool>,
+) -> T {
+    if !is_bot {
+        return task.await;
+    }
+    let steer = UserSteerSignal::new(
+        queues.subscribe_user_steer(),
+        queues.has_pending_user_steer(),
+    );
+    responsive(task, steer, cancel.clone(), Duration::from_secs(30))
+        .await
+        .unwrap_or_default()
+}
+
 /// 【个人助手】【等待模型】接收模型请求、插话信号和取消信号，返回模型回复或需要重新调度的原因。
 pub(super) async fn stream<T>(
     task: impl Future<Output = T>,

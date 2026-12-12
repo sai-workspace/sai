@@ -86,6 +86,7 @@ pub async fn run_agent_turn_with_options(
         initial_goal,
         was_idle_expired,
         turn_router,
+        bot_turn,
     ) = {
         let mut guard = session.lock().await;
         let idle_threshold = idle_microcompact_threshold(guard.model.cache_retention);
@@ -177,6 +178,7 @@ pub async fn run_agent_turn_with_options(
             goal_snap,
             idle_expired,
             Arc::clone(&guard.tool_router),
+            guard.bot_guard.is_some(),
         )
     };
     if let Some(hh) = &history_handle {
@@ -189,13 +191,13 @@ pub async fn run_agent_turn_with_options(
     // 1.5 真人回合起点执行 Jev 语义前导预选（同步向前端广播卡片，结果以尾部 `<jev-preselect>` 注入）
     if !is_auto_goal_turn
         && !initial_user_text.trim().is_empty()
-        && let Some(preselect_msg) = run_turn_jev_preselect(
+        && let Some(preselect_msg) = super::bot_execution::prepare(run_turn_jev_preselect(
             &runtime,
             &session,
             &session_id,
             &turn_router,
             &initial_user_text,
-        )
+        ), bot_turn, &queues, &cancel)
         .await
     {
         let mut guard = session.lock().await;
@@ -251,7 +253,10 @@ pub async fn run_agent_turn_with_options(
             }
 
             // 4.2 在发起 LLM 调用前检查大图滞回卸载与共享前缀自动压缩阈值
-            maybe_auto_compact(&runtime, &session, &session_id, cancel.clone()).await;
+            super::bot_execution::prepare(
+                maybe_auto_compact(&runtime, &session, &session_id, cancel.clone()),
+                bot_turn, &queues, &cancel,
+            ).await;
             if *cancel.borrow() {
                 final_stop_reason = "cancelled".into();
                 break 'outer;
@@ -364,7 +369,7 @@ pub async fn run_agent_turn_with_options(
             let fwd_cancel = cancel.clone();
             let is_bot = bot_run_profile.is_some();
             let stream_steer = fwd_steer.clone();
-            let fwd_task = tokio::spawn(async move {
+            let mut fwd_task = tokio::spawn(async move {
                 let mut prefetcher = StreamedReadPrefetcher::default();
                 while let Some(delta) = delta_rx.recv().await {
                     if is_bot && fwd_steer.has_new_steer() {
@@ -432,7 +437,18 @@ pub async fn run_agent_turn_with_options(
             } else {
                 stream.await
             };
-            let mut prefetcher = fwd_task.await.unwrap_or_default();
+            // 【个人助手】【结束流】防止异常供应商保留发送端而使回合永远无法结束
+            let mut prefetcher = if is_bot {
+                match tokio::time::timeout(std::time::Duration::from_secs(1), &mut fwd_task).await {
+                    Ok(result) => result.unwrap_or_default(),
+                    Err(_) => {
+                        fwd_task.abort();
+                        StreamedReadPrefetcher::default()
+                    }
+                }
+            } else {
+                fwd_task.await.unwrap_or_default()
+            };
 
             // 4.5 刷新真实 LLM 活动时间、持久化助手消息、更新 Goal 账本并上报上下文占用
             total_usage.accumulate(&assistant_msg.usage);
@@ -486,7 +502,10 @@ pub async fn run_agent_turn_with_options(
                     .unwrap_or_else(|| "模型调用发生未知错误".into());
                 if !overflow_compacted
                     && is_context_overflow_error(&err_text)
-                    && force_compact_now(&runtime, &session, &session_id, cancel.clone()).await
+                    && super::bot_execution::prepare(
+                        force_compact_now(&runtime, &session, &session_id, cancel.clone()),
+                        bot_turn, &queues, &cancel,
+                    ).await
                 {
                     overflow_compacted = true;
                     has_more_tool_calls = true;
