@@ -11,7 +11,7 @@ import {
 } from "./route-error-surfaces";
 import { InitialAppLoading } from "./route-loading-surface";
 
-/** 无参数，返回以网关配对为入口、共享导航和面板错误边界的只读路由。 */
+/** 无参数，返回以网关配对为入口、共享导航和面板错误边界的业务路由。 */
 export function createAppRoutes(): RouteObject[] {
   return [
     {
@@ -23,7 +23,11 @@ export function createAppRoutes(): RouteObject[] {
         {
           ErrorBoundary: PanelRouteErrorSurface,
           children: [
-            { index: true, element: <Navigate replace to="/bots" /> },
+            { index: true, element: <Navigate replace to="/chat" /> },
+            {
+              path: "chat/:sessionId?",
+              lazy: async () => ({ Component: (await import("@/features/chat/chat-page")).ChatPage }),
+            },
             { path: "bots", Component: BotsPage },
             { path: "bots/:botId", Component: BotDetailPage },
             { path: "inbox", Component: InboxPage },

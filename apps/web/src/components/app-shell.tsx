@@ -19,7 +19,7 @@ export function AppShell() {
         ? m.upNext
         : pathname === "/sessions"
           ? m.sessions
-          : m.bots;
+          : pathname.startsWith("/bots") ? m.bots : m.chat;
   return (
     <MobileNavigation>
       {gateway.isSuccess && gateway.data.authenticated ? (

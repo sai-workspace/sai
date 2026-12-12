@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { ArrowLeft01Icon } from "@hugeicons/core-free-icons";
 import { Link } from "react-router";
 import { useGateway } from "@/app/runtime";
@@ -12,9 +13,11 @@ import { Icon } from "./ui/icon";
 export function PageHeader({
   title,
   back = false,
+  children,
 }: {
   title: string;
   back?: boolean;
+  children?: ReactNode;
 }) {
   const gateway = useGateway();
   const t = useT();
@@ -33,6 +36,7 @@ export function PageHeader({
       <h1 className="min-w-0 flex-1 truncate text-sm font-semibold md:text-base">
         {title}
       </h1>
+      {children}
       {gateway.isSuccess && gateway.data.authenticated && <ConnectionBanner />}
     </header>
   );

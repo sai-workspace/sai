@@ -1,5 +1,6 @@
 import { BubbleChatIcon, Search01Icon } from "@hugeicons/core-free-icons";
 import { useState } from "react";
+import { useNavigate } from "react-router";
 import { RouteLoadingSurface } from "@/app/route-loading-surface";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorNotice } from "@/components/error-notice";
@@ -7,71 +8,12 @@ import { PageHeader } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { Icon } from "@/components/ui/icon";
-import { ModalDialog } from "@/components/ui/modal-dialog";
-import { WorkerPermissionCard } from "@/features/workers/worker-permission-card";
-import { WorkerTimeline } from "@/features/workers/worker-timeline";
 import { commonMessages as m } from "@/i18n/messages";
 import { useT } from "@/i18n/use-translation";
 import { useTimeSince } from "@/lib/time-since";
 import { SessionStatePill } from "./session-state-pill";
-import { useSessions, useSessionHistory } from "./session-queries";
+import { useSessions } from "./session-queries";
 import type { SessionOverviewDto } from "./session-types";
-
-/** 根据会话摘要和关闭回调返回只读历史弹窗，关闭后停止获取历史。 */
-function SessionHistory({
-  session,
-  onClose,
-}: {
-  session: SessionOverviewDto;
-  onClose: () => void;
-}) {
-  const history = useSessionHistory(session.sessionId, session.live);
-  const t = useT();
-  return (
-    <ModalDialog
-      size="lg"
-      title={
-        <span className="block truncate">
-          {session.title || session.sessionId}
-        </span>
-      }
-      description={
-        <span className="block truncate">
-          {session.backend} · {session.cwd}
-        </span>
-      }
-      onClose={onClose}
-      closeOnBackdrop
-    >
-      <section
-        className="flex h-[min(65dvh,38rem)] flex-col [overflow-wrap:anywhere]"
-        aria-label={t(m.history)}
-      >
-        {history.isPending && <RouteLoadingSurface />}
-        {history.isError && (
-          <ErrorNotice
-            error={history.error}
-            retry={history.refetch}
-            stale={!!history.data}
-          />
-        )}
-        {history.data && (
-          <>
-            <div className="max-h-32 shrink-0 overflow-y-auto">
-              {history.data.pendingPermissions?.map((request) => (
-                <WorkerPermissionCard
-                  key={request.requestId}
-                  request={request}
-                />
-              ))}
-            </div>
-            <WorkerTimeline timeline={history.data.timeline} />
-          </>
-        )}
-      </section>
-    </ModalDialog>
-  );
-}
 
 /** 根据会话摘要和打开回调返回含状态、后端与更新时间的列表行。 */
 function SessionRow({
@@ -124,7 +66,7 @@ export function SessionsPage() {
   const t = useT();
   const sessions = useSessions();
   const [term, setTerm] = useState("");
-  const [selected, setSelected] = useState<SessionOverviewDto>();
+  const navigate = useNavigate();
   const needle = term.trim().toLowerCase();
   const visible = sessions.data?.filter((session) =>
     [
@@ -165,7 +107,7 @@ export function SessionsPage() {
             <SessionRow
               session={session}
               key={session.sessionId}
-              onOpen={() => setSelected(session)}
+              onOpen={() => void navigate(`/chat/${encodeURIComponent(session.sessionId)}`)}
             />
           ))}
           {visible?.length === 0 && (
@@ -176,16 +118,6 @@ export function SessionsPage() {
           )}
         </section>
       </div>
-      {selected && (
-        <SessionHistory
-          session={
-            sessions.data?.find(
-              (row) => row.sessionId === selected.sessionId,
-            ) ?? selected
-          }
-          onClose={() => setSelected(undefined)}
-        />
-      )}
     </>
   );
 }

@@ -1,5 +1,6 @@
 import {
   BubbleChatIcon,
+  HistoryIcon,
   Calendar03Icon,
   Cancel01Icon,
   InboxIcon,
@@ -20,13 +21,14 @@ import { Button } from "./ui/button";
 import { Icon } from "./ui/icon";
 
 const links = [
+  { to: "/chat", label: m.chat, icon: BubbleChatIcon },
   { to: "/bots", label: m.bots, icon: Robot01Icon },
   { to: "/inbox", label: m.inbox, icon: InboxIcon },
   { to: "/up-next", label: m.upNext, icon: Calendar03Icon },
-  { to: "/sessions", label: m.sessions, icon: BubbleChatIcon },
+  { to: "/sessions", label: m.sessions, icon: HistoryIcon },
 ];
 
-/** 接收抽屉状态、关闭回调和节点引用，返回四个一级入口和语言菜单。 */
+/** 接收抽屉状态、关闭回调和节点引用，返回一级入口和语言菜单。 */
 export function AppRail({
   mobileOpen,
   onClose,

@@ -5,6 +5,7 @@ import { EmptyState } from "@/components/empty-state";
 import { ErrorNotice } from "@/components/error-notice";
 import { commonMessages as m } from "@/i18n/messages";
 import { useT } from "@/i18n/use-translation";
+import { BotChatButton } from "@/features/chat/bot-chat-button";
 import { WorkerList } from "@/features/workers/worker-list";
 import { BotMetaPanel } from "./bot-meta-panel";
 import { useBots, useBotRuntimes } from "./bot-queries";
@@ -18,7 +19,9 @@ export function BotDetailPage() {
   const bot = bots.data?.find((item) => item.id === botId);
   return (
     <>
-      <PageHeader title={bot?.name || botId || t(m.bots)} back />
+      <PageHeader title={bot?.name || botId || t(m.bots)} back>
+        {bot && <BotChatButton bot={bot} runtime={statuses.data?.get(bot.id)} />}
+      </PageHeader>
       {bots.isError && (
         <ErrorNotice
           error={bots.error}

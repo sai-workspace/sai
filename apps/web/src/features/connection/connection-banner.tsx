@@ -16,7 +16,6 @@ export function ConnectionBanner() {
   if (!gateway.isError && gateway.data?.authenticated) {
     return (
       <span className="flex items-center gap-3 text-xs text-app-muted">
-        <span className="hidden sm:inline">{t(m.readonly)}</span>
         <StatusPill tone="success">{t(m.connected)}</StatusPill>
       </span>
     );

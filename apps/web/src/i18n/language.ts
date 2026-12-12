@@ -127,7 +127,7 @@ export async function restoreLanguage() {
       void showLanguage(storedLanguage() ?? SOURCE_LANGUAGE).catch(() => {});
     });
   }
-  const language = storedLanguage();
+  const language = storedLanguage() ?? (prefersSimplifiedChinese(navigator.languages) ? "zh-CN" : SOURCE_LANGUAGE);
   if (!language || language === translation.language) return;
   await showLanguage(language).catch(() => {});
 }

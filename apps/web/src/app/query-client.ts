@@ -10,7 +10,6 @@ export const poll = {
   inbox: 10000,
   upNext: 30000,
   sessions: 10000,
-  history: 10000,
 } as const;
 
 export const connectionKey = ["connection"] as const;
