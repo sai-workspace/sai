@@ -1,122 +1,38 @@
 //! 【内置内核】【双层 Agent Loop】实现外层 `followUp` 循环 + 内层工具执行与 `steer` 插话循环、
 //! 冻结静态系统提示词与尾部 `<runtime-context>` 增量注入、精准闲置心跳维护以及回合结算。
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
 
 use crate::acp::{AcpEvent, SessionUpdate, ThreadGoalStatus};
 use crate::kernel::ai::{
-    ContentBlock, LlmClient, LlmContext, LlmMessage, LlmUsage, StopReason, StreamDelta,
-    StreamOptions,
+    ContentBlock, LlmContext, LlmMessage, LlmUsage, StopReason, StreamDelta, StreamOptions,
 };
 use crate::kernel::goal::accounting::{
     ActiveGoalStopReason, BudgetLimitedGoalDisposition, is_usage_limit_error,
 };
-use crate::kernel::jev::{HttpJevClient, JevConfig, JevEvaluator};
-use crate::kernel::session::compaction::{CompactionSettings, is_context_overflow_error};
+use crate::kernel::session::compaction::is_context_overflow_error;
 use crate::kernel::session::jsonl_store::JsonlSessionStore;
-use crate::kernel::session::memory_distill_config::MemoryDistillConfig;
 use crate::kernel::session::microcompact::is_image_request_error;
 use crate::kernel::session::title::build_fallback_title;
-use crate::kernel::session::title_config::SessionTitleConfig;
 use crate::kernel::session::{
     SessionEntry, SessionEntryKind, SessionTitleSource, estimate_fixed_prefix_tokens,
     generate_entry_id,
 };
-use crate::kernel::tools::background::BackgroundTaskManager;
-use crate::kernel::tools::exposure::ToolPolicyConfig;
-use crate::kernel::tools::file_lock::FileLockTable;
-use crate::kernel::tools::skill_policy::SkillPolicyConfig;
-use crate::kernel::tools::web::WebRuntime;
-use crate::kernel::tools::{InteractiveHost, ToolRegistry, UserSteerSignal};
+use crate::kernel::tools::UserSteerSignal;
 
 use super::compaction_driver::{
     ensure_frozen_system_prompt, force_compact_now, idle_microcompact_threshold,
     maybe_auto_compact, maybe_idle_microcompact, offload_images_for_error_recovery,
 };
 use super::jev_bridge::run_turn_jev_preselect;
-use super::runtime_config::SharedRuntimeConfig;
+pub use super::loop_runtime::LoopRuntime;
 use super::runtime_context::{RuntimeToolGuides, diff_runtime_context_message_with_options};
 use super::streamed_tools::StreamedReadPrefetcher;
 use super::title_driver::maybe_spawn_auto_title;
 use super::tool_executor::{execute_tool_batch, fail_truncated_tool_calls};
 use super::{BuiltinSession, QueuedPromptEntry, TurnQueues};
-
-/// 驱动单个内置回合所需的全部共享依赖。
-#[derive(Clone)]
-pub struct LoopRuntime {
-    pub llm: Arc<dyn LlmClient>,
-    pub tools: Arc<ToolRegistry>,
-    pub host: Arc<dyn InteractiveHost>,
-    pub file_locks: Arc<FileLockTable>,
-    pub background_tasks: BackgroundTaskManager,
-    pub store: Option<JsonlSessionStore>,
-    pub event_tx: mpsc::UnboundedSender<AcpEvent>,
-    pub extra_env: Vec<(String, String)>,
-    pub compaction: CompactionSettings,
-    /// 线程安全的共享配置状态（支持模型调用 `reload_config` 与 `/connect` 无重启热重载）
-    pub config: SharedRuntimeConfig,
-    /// 可选注入的 Jev 评估器（单测可注入 Mock，生产按 `config.jev_config()` 自动构建 `HttpJevClient`）
-    pub jev_evaluator: Option<Arc<dyn JevEvaluator>>,
-    /// 跨会话记忆文件根目录
-    pub memories_dir: PathBuf,
-    /// 可选的宿主 Worker 编排桥接（供内置原生 `worker` 工具直连宿主 `WorkerRuntime`）
-    pub worker_bridge: Option<Arc<dyn crate::worker::bridge::WorkerHostBridge>>,
-    /// 多供应商网络搜索与抓取运行时句柄（支持 `reload_config` 热更新与自定义供应商注入）
-    pub web_runtime: Arc<WebRuntime>,
-    /// 当前内核实例所处的 Worker 嵌套派生深度（主会话为 `0`）
-    pub worker_depth: usize,
-}
-
-impl LoopRuntime {
-    /// 获取当前最新生效的单指令文件路径（热重载后即时反映最新配置）。
-    pub fn instruction_file(&self) -> Option<PathBuf> {
-        self.config.instruction_file()
-    }
-
-    /// 获取当前最新生效的自定义开头内置系统提示词（未自定义时返回 `None`）。
-    pub fn base_prompt(&self) -> Option<String> {
-        self.config.base_prompt()
-    }
-
-    /// 获取当前最新生效的 Jev System One 路由与审计配置。
-    pub fn jev_config(&self) -> JevConfig {
-        self.config.jev_config()
-    }
-
-    /// 获取当前最新生效的工具暴露策略与 Code Mode 配置。
-    pub fn tool_policy(&self) -> ToolPolicyConfig {
-        self.config.tool_policy()
-    }
-
-    /// 获取当前最新生效的技能 4 态暴露与路由策略配置。
-    pub fn skill_policy(&self) -> SkillPolicyConfig {
-        self.config.skill_policy()
-    }
-
-    /// 获取当前最新生效的会话自动命名与标题模型配置。
-    pub fn session_title_config(&self) -> SessionTitleConfig {
-        self.config.session_title()
-    }
-
-    /// 获取当前最新生效的压缩后跨会话记忆提炼配置。
-    pub fn memory_distill_config(&self) -> MemoryDistillConfig {
-        self.config.memory_distill()
-    }
-
-    /// 解析当前可用的 Jev System One 评估器（优先使用显式注入实例，其次按最新配置自动构建 HTTP 客户端）。
-    pub fn resolve_jev_evaluator(&self) -> Option<Arc<dyn JevEvaluator>> {
-        if let Some(eval) = &self.jev_evaluator {
-            return Some(Arc::clone(eval));
-        }
-        let conn = self.jev_config().resolve_connection().ok()?;
-        HttpJevClient::new(&conn)
-            .ok()
-            .map(|c| Arc::new(c) as Arc<dyn JevEvaluator>)
-    }
-}
 
 /// 【内置内核】【执行双层 Agent 回合】处理一次用户输入、多轮工具调用、运行中插话与自动压缩，
 /// 并在结束时结算全部在途 `prompt_id`。
