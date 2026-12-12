@@ -1,0 +1,385 @@
+//! 【个人助手】【聊天记录】每个 Bot 一份可分页的用户可见消息，独立于模型上下文和运行日志。
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
+
+use anyhow::Result;
+use sai_core::acp::{AcpEvent, SessionUpdate};
+use sai_core::kernel::session::jsonl_store::JsonlSessionStore;
+use serde::{Deserialize, Serialize};
+use tokio::sync::{broadcast, mpsc};
+
+use super::{SessionHub, session::LiveSessionState};
+use crate::protocol::dto::TimelineItemDto;
+use crate::protocol::stream::{ServerSessionEvent, SessionSnapshotDto};
+
+const PAGE: usize = 50;
+
+#[derive(Clone, Deserialize, Serialize)]
+struct Record {
+    timestamp: i64,
+    message: TimelineItemDto,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Summary {
+    pub bot_id: String,
+    pub preview: String,
+    pub received: usize,
+    pub updated_at: i64,
+    pub running: bool,
+    pub matched: Option<String>,
+}
+
+#[derive(Default)]
+pub(super) struct BotHistory {
+    records: Vec<Record>,
+    received: usize,
+    streaming: bool,
+    writer: Option<mpsc::UnboundedSender<Record>>,
+}
+
+impl BotHistory {
+    /// 【个人助手】【读取消息】接收 Bot 目录和已加载的旧记录，返回消息索引，首次使用时导入可见正文。
+    fn open(dir: &Path, previous: Option<&[SessionUpdate]>) -> Result<Self> {
+        let path = dir.join("messages.jsonl");
+        let mut chat = Self::default();
+        if path.is_file() {
+            for line in BufReader::new(std::fs::File::open(&path)?).lines() {
+                let line = line?;
+                if line.is_empty() {
+                    continue;
+                }
+                let row: Record = serde_json::from_str(&line)?;
+                if matches!(row.message, TimelineItemDto::Assistant { .. }) {
+                    chat.received += 1;
+                }
+                chat.records.push(row);
+            }
+        }
+        if chat.records.is_empty() {
+            // 1. 仅导入原有聊天正文，跳过工具、思考及内部事件
+            let source = dir.join("session.jsonl");
+            let loaded;
+            let updates: &[SessionUpdate] = if let Some(previous) = previous {
+                previous
+            } else if source.is_file() {
+                loaded = JsonlSessionStore::load_file(&source)?.replay_updates();
+                &loaded
+            } else {
+                &[]
+            };
+            let stamp = source
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |v| v.as_millis() as i64);
+            let mut mirror =
+                LiveSessionState::new(String::new(), "builtin".into(), String::new(), false);
+            mirror.hydrate_updates(updates);
+            for row in super::bridge::project_transcript_timeline(&mirror.transcript.entries) {
+                match row {
+                    TimelineItemDto::User {
+                        text, image_labels, ..
+                    } => chat.user(text, image_labels),
+                    TimelineItemDto::Assistant { text, .. } => {
+                        chat.chunk(&text);
+                        chat.finish();
+                    }
+                    _ => continue,
+                }
+            }
+            for record in &mut chat.records {
+                record.timestamp = stamp;
+            }
+            if !chat.records.is_empty() {
+                let temp = dir.join(format!(
+                    ".messages-{}.tmp",
+                    crate::auth::mac::random_secret(6)
+                ));
+                let mut file = std::fs::File::create(&temp)?;
+                for record in &chat.records {
+                    writeln!(file, "{}", serde_json::to_string(record)?)?;
+                }
+                file.sync_all()?;
+                drop(file);
+                std::fs::rename(temp, &path)?;
+            }
+        }
+
+        // 2. 后台按投递顺序追加整条消息，磁盘操作不占用会话中枢锁
+        let file = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(path)?;
+        let (tx, mut rx) = mpsc::unbounded_channel::<Record>();
+        tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            let mut file = tokio::fs::File::from_std(file);
+            while let Some(record) = rx.recv().await {
+                let mut bytes = serde_json::to_vec(&record).expect("聊天记录可序列化");
+                bytes.push(b'\n');
+                if let Err(error) = file.write_all(&bytes).await {
+                    eprintln!("【个人助手】【聊天记录】写入失败 {error}");
+                    break;
+                }
+                if let Err(error) = file.flush().await {
+                    eprintln!("【个人助手】【聊天记录】刷新失败 {error}");
+                    break;
+                }
+            }
+        });
+        chat.writer = Some(tx);
+        Ok(chat)
+    }
+
+    /// 【个人助手】【保存消息】无参数，把最新一条完整消息投递给写入队列。
+    fn persist_last(&self) {
+        if let (Some(tx), Some(row)) = (&self.writer, self.records.last())
+            && tx.send(row.clone()).is_err()
+        {
+            eprintln!("【个人助手】【聊天记录】写入队列已关闭");
+        }
+    }
+
+    /// 【个人助手】【用户消息】接收原始文本和图片标签，分配连续编号并提交，无返回值。
+    pub(super) fn user(&mut self, text: String, image_labels: Vec<String>) {
+        self.finish();
+        let id = self.records.len() as u64 + 1;
+        self.records.push(Record {
+            timestamp: chrono::Utc::now().timestamp_millis(),
+            message: TimelineItemDto::User {
+                id,
+                text,
+                image_labels,
+            },
+        });
+        self.persist_last();
+    }
+
+    /// 【个人助手】【流式正文】追加片段 text，仅首个片段分配消息编号。
+    fn chunk(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        if self.streaming
+            && let Some(Record {
+                message: TimelineItemDto::Assistant { text: body, .. },
+                ..
+            }) = self.records.last_mut()
+        {
+            body.push_str(text);
+            return;
+        }
+        self.streaming = true;
+        self.received += 1;
+        let id = self.records.len() as u64 + 1;
+        self.records.push(Record {
+            timestamp: chrono::Utc::now().timestamp_millis(),
+            message: TimelineItemDto::Assistant {
+                id,
+                text: text.into(),
+                done_line: None,
+            },
+        });
+    }
+
+    /// 【个人助手】【结束消息】无参数，提交正在生成的正文，重复完成事件不会重复写入。
+    pub(super) fn finish(&mut self) {
+        if std::mem::take(&mut self.streaming) {
+            self.persist_last();
+        }
+    }
+
+    /// 【个人助手】【接收事件】由内核事件 event 推进正文，内部状态与工具输出不进入历史。
+    pub(super) fn observe(&mut self, event: &AcpEvent) {
+        match event {
+            AcpEvent::Update {
+                update: SessionUpdate::AgentMessageChunk(text),
+                ..
+            } => self.chunk(text),
+            AcpEvent::Update {
+                update:
+                    SessionUpdate::ToolCall { .. }
+                    | SessionUpdate::AgentThoughtChunk(_)
+                    | SessionUpdate::Plan(_),
+                ..
+            }
+            | AcpEvent::PromptFinished { .. }
+            | AcpEvent::Error(_)
+            | AcpEvent::PromptRejected { .. }
+            | AcpEvent::Disconnected(_) => self.finish(),
+            _ => {}
+        }
+    }
+
+    /// 【个人助手】【历史分页】接收排他的消息编号 before，返回按时间正序排列的上一页。
+    fn page(&self, before: Option<usize>) -> Vec<TimelineItemDto> {
+        let end = before.map_or(self.records.len(), |id| {
+            id.saturating_sub(1).min(self.records.len())
+        });
+        self.records[end.saturating_sub(PAGE)..end]
+            .iter()
+            .map(|row| row.message.clone())
+            .collect()
+    }
+}
+
+/// 【个人助手】【摘要】接收一条消息，返回可见文本，省略运行过程。
+fn body(record: &Record) -> &str {
+    match &record.message {
+        TimelineItemDto::User { text, .. } | TimelineItemDto::Assistant { text, .. } => text,
+        _ => "",
+    }
+}
+
+impl SessionHub {
+    /// 【个人助手】【加载历史】接收固定会话键、Bot 目录及可选回放数据，只初始化一次，返回加载结果。
+    pub(crate) fn load_bot_history(
+        &self,
+        sid: &str,
+        dir: &Path,
+        prior: Option<&[SessionUpdate]>,
+    ) -> Result<()> {
+        if self
+            .inner
+            .lock()
+            .expect("会话锁中毒")
+            .bot_history
+            .contains_key(sid)
+        {
+            return Ok(());
+        }
+        let _loading = self.history_load.lock().expect("消息加载锁中毒");
+        if !self
+            .inner
+            .lock()
+            .expect("会话锁中毒")
+            .bot_history
+            .contains_key(sid)
+        {
+            let history = BotHistory::open(dir, prior)?;
+            self.inner
+                .lock()
+                .expect("会话锁中毒")
+                .bot_history
+                .insert(sid.into(), history);
+        }
+        Ok(())
+    }
+
+    /// 【个人助手】【联系人摘要】按 Bot 编号和搜索词返回最近消息、累计回复数及当前运行状态。
+    pub(crate) fn bot_summary(&self, bot_id: String, query: &str) -> Option<Summary> {
+        let sid = super::bot_hooks::bot_session_key(&bot_id);
+        let guard = self.inner.lock().ok()?;
+        let chat = guard.bot_history.get(&sid)?;
+        let last = chat.records.last();
+        let matched = if query.is_empty() {
+            None
+        } else {
+            chat.records
+                .iter()
+                .rev()
+                .find(|row| body(row).to_lowercase().contains(query))
+                .map(|row| body(row).chars().take(120).collect())
+        };
+        Some(Summary {
+            bot_id,
+            preview: last.map_or_else(String::new, |row| body(row).chars().take(160).collect()),
+            updated_at: last.map_or(0, |row| row.timestamp),
+            received: chat.received,
+            running: guard.sessions.get(&sid).is_some_and(|s| s.running),
+            matched,
+        })
+    }
+
+    /// 【个人助手】【聊天历史】接收固定会话键和分页游标，返回该联系人的历史消息。
+    pub(crate) fn bot_page(
+        &self,
+        sid: &str,
+        before: Option<usize>,
+    ) -> Option<Vec<TimelineItemDto>> {
+        Some(self.inner.lock().ok()?.bot_history.get(sid)?.page(before))
+    }
+
+    /// 【个人助手】【订阅聊天】按会话键原子截取最近消息并订阅增量，普通客户端继续使用完整执行记录。
+    pub(crate) fn subscribe_bot_chat(
+        &self,
+        sid: &str,
+    ) -> Option<(SessionSnapshotDto, broadcast::Receiver<ServerSessionEvent>)> {
+        let guard = self.inner.lock().ok()?;
+        let session = guard.sessions.get(sid)?;
+        let timeline = guard.bot_history.get(sid)?.page(None);
+        Some((
+            session.snapshot_with_timeline(timeline),
+            session.subscribe(),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 【个人助手】【聊天分页】无参数，验证连续消息、回复合并、重复完成和历史游标边界。
+    #[test]
+    fn pages_are_stable_across_new_replies() {
+        let mut history = BotHistory::default();
+        for n in 0..52 {
+            history.user(n.to_string(), vec![]);
+        }
+        history.chunk("第");
+        history.chunk("一条");
+        history.finish();
+        history.finish();
+        assert_eq!(history.received, 1);
+        assert_eq!(history.page(None).len(), 50);
+        assert_eq!(history.page(Some(4)).len(), 3);
+        assert_eq!(body(history.records.last().unwrap()), "第一条");
+        assert!(history.page(Some(1)).is_empty());
+    }
+
+    /// 【个人助手】【消息恢复】无参数，验证旧记录只迁移一次，历史不随模型上下文重建。
+    #[tokio::test]
+    async fn restores_visible_history_without_model_session() {
+        let dir = std::env::temp_dir().join(format!(
+            "bot-history-{}",
+            crate::auth::mac::random_secret(8)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = [
+            SessionUpdate::UserMessageChunk {
+                text: "之前的输入".into(),
+                images: vec![],
+            },
+            SessionUpdate::AgentThoughtChunk("内部思考".into()),
+            SessionUpdate::AgentMessageChunk("之前的回复".into()),
+        ];
+        let mut chat = BotHistory::open(&dir, Some(&old)).unwrap();
+        assert_eq!(chat.records.len(), 2);
+        chat.user("下一条".into(), vec![]);
+        chat.chunk("你好");
+        chat.finish();
+        drop(chat);
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while std::fs::read_to_string(dir.join("messages.jsonl"))
+                .unwrap()
+                .lines()
+                .count()
+                != 4
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let restored = BotHistory::open(&dir, Some(&old)).unwrap();
+        assert_eq!(restored.received, 2);
+        assert_eq!(restored.records.len(), 4);
+        assert_eq!(body(&restored.records[2]), "下一条");
+        drop(restored);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

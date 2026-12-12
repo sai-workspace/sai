@@ -24,6 +24,7 @@ use super::{ServerAppState, authenticate_business_request, json_error};
 
 #[derive(Deserialize)]
 pub struct WsQuery {
+    chat: Option<bool>,
     stream: Option<String>,
     ack: Option<u64>,
     epoch: Option<String>,
@@ -47,7 +48,11 @@ pub async fn ws_upgrade(
     }
 
     // 确保目标会话已在内存中（若为历史会话先触发懒加载）
-    if state.hub.session_snapshot(&session_id).is_none()
+    let chat = query.chat.unwrap_or(false);
+    if chat && state.hub.session_overview(&session_id).is_none() {
+        return json_error(StatusCode::NOT_FOUND, "Bot 未启动");
+    }
+    if !chat && state.hub.session_overview(&session_id).is_none()
         && let Err(err) = state.hub.get_or_load_snapshot(&session_id).await
     {
         return json_error(StatusCode::NOT_FOUND, &err.to_string());
@@ -58,7 +63,7 @@ pub async fn ws_upgrade(
 
     ws.max_message_size(1024 * 1024)
         .on_upgrade(move |socket| {
-            handle_session_socket(socket, state, device_id, session_id, resume)
+            handle_session_socket(socket, state, device_id, session_id, resume, chat)
         })
 }
 
@@ -68,9 +73,15 @@ async fn handle_session_socket(
     device_id: String,
     session_id: String,
     resume: Option<ResumeParams>,
+    chat: bool,
 ) {
     // 1. 订阅会话实时广播并同步快照
-    let Some((snapshot, mut event_rx)) = state.hub.subscribe_session(&session_id) else {
+    let subscribe = || if chat {
+        state.hub.subscribe_bot_chat(&session_id)
+    } else {
+        state.hub.subscribe_session(&session_id)
+    };
+    let Some((snapshot, mut event_rx)) = subscribe() else {
         let _ = socket.close().await;
         return;
     };
@@ -184,9 +195,10 @@ async fn handle_session_socket(
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                         // 广播过载时主动补发一次完整快照，保证前端视图不缺状态
-                        if let Some(snap) = state.hub.session_snapshot(&session_id)
+                        if let Some((snap, latest)) = subscribe()
                             && let Ok(raw) = serde_json::to_string(&ServerSessionEvent::Snapshot { snapshot: snap })
                         {
+                            event_rx = latest;
                             let outbound = match &stream_binding {
                                 Some((key, cid)) => match state.streams.record_outbound(key, *cid, &raw) {
                                     Some(numbered) => numbered,

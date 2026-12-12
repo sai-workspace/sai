@@ -249,7 +249,7 @@ impl BotActorHandle {
             host,
             file_locks: Arc::new(FileLockTable::default()),
             background_tasks: BackgroundTaskManager::new(event_tx.clone(), bg_tx),
-            store: Some(JsonlSessionStore::new(bot_dir)),
+            store: Some(JsonlSessionStore::new(bot_dir.clone())),
             event_tx,
             extra_env: Vec::new(),
             compaction: CompactionSettings::default(),
@@ -275,6 +275,7 @@ impl BotActorHandle {
         } else {
             Vec::new()
         };
+        deps.hub.load_bot_history(&session_id, &bot_dir, Some(&replay_updates))?;
         let initial_mode = session.mode.as_str().to_owned();
         let initial_opts = runtime.config.with_registry(|reg| {
             reg.build_config_options(&session.model, session.thinking, &initial_mode)

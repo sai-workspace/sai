@@ -48,6 +48,7 @@ pub struct BotSupervisor {
     manifest_path: PathBuf,
     debounce_ms: u64,
     reconciled: AtomicBool,
+    starts: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     actors: Mutex<HashMap<String, BotActorHandle>>,
     outbound_tx: broadcast::Sender<BotOutboundEvent>,
 }
@@ -87,6 +88,7 @@ impl BotSupervisor {
             manifest_path,
             debounce_ms,
             reconciled: AtomicBool::new(false),
+            starts: Mutex::new(HashMap::new()),
             actors: Mutex::new(HashMap::new()),
             outbound_tx,
         });
@@ -176,6 +178,12 @@ impl BotSupervisor {
         let Some(profile) = self.scheduler.bots.load_bot(&clean_id)? else {
             bail!("未找到 Bot `{clean_id}`");
         };
+        // 【个人助手】【启动去重】仅串行化同一 Bot 的冷启动，多个设备同时打开仍只注册一个 Actor
+        let start = self.starts.lock().expect("启动锁中毒").entry(clean_id.clone()).or_default().clone();
+        let _guard = start.lock().expect("启动锁中毒");
+        if let Some(existing) = self.get_actor(&clean_id) {
+            return Ok(existing.session_id().to_owned());
+        }
         let handle = BotActorHandle::spawn(BotActorDeps {
             profile,
             scheduler: self.scheduler.clone(),

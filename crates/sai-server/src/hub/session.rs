@@ -418,13 +418,18 @@ impl LiveSessionState {
 
     /// 生成完整历史与挂起决策快照（冷同步专用）。
     pub fn to_snapshot(&self) -> SessionSnapshotDto {
+        self.snapshot_with_timeline(project_transcript_timeline(&self.transcript.entries))
+    }
+
+    /// 【网页对话】【会话快照】接收限定范围的时间线，附加当前配置与待处理请求并返回。
+    pub(super) fn snapshot_with_timeline(&self, timeline: Vec<crate::protocol::dto::TimelineItemDto>) -> SessionSnapshotDto {
         SessionSnapshotDto {
             session_id: self.session_id.clone(),
             title: self.title.clone(),
             cwd: self.cwd.clone(),
             backend: self.backend.clone(),
             state: self.activity_state(),
-            timeline: project_transcript_timeline(&self.transcript.entries),
+            timeline,
             pending_permissions: self
                 .pending_permissions
                 .iter()

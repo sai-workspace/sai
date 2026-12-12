@@ -134,6 +134,9 @@ impl SessionHub {
     pub fn unregister_bot_session(&self, session_id: &str) {
         let mut guard = self.inner.lock().expect("SessionHub 锁中毒");
         guard.bot_sinks.remove(session_id);
+        if let Some(chat) = guard.bot_history.get_mut(session_id) {
+            chat.finish();
+        }
         if let Some(sess) = guard.sessions.get_mut(session_id) {
             sess.running = false;
         }
@@ -153,7 +156,10 @@ impl SessionHub {
     ) {
         let mut guard = self.inner.lock().expect("SessionHub 锁中毒");
         if let Some(sess) = guard.sessions.get_mut(session_id) {
-            sess.record_user_prompt(text, image_labels);
+            sess.record_user_prompt(text.clone(), image_labels.clone());
+            if let Some(chat) = guard.bot_history.get_mut(session_id) {
+                chat.user(text, image_labels);
+            }
         }
     }
 
@@ -165,6 +171,9 @@ impl SessionHub {
     pub fn ingest_bot_event(&self, session_id: &str, event: &AcpEvent) {
         let pushes = {
             let mut guard = self.inner.lock().expect("SessionHub 锁中毒");
+            if let Some(chat) = guard.bot_history.get_mut(session_id) {
+                chat.observe(event);
+            }
             match guard.sessions.get_mut(session_id) {
                 Some(sess) => sess.apply_acp_event(event),
                 None => Vec::new(),

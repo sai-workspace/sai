@@ -108,7 +108,13 @@ pub async fn start_bot(
     if let Err(resp) = authenticate_business_request(&state, &headers) {
         return resp;
     }
-    match state.bot_supervisor.start_bot(&id) {
+    // 【网页对话】【启动联系人】旧历史的读取与迁移放到阻塞线程池，避免阻塞其他 Bot 的消息
+    let target = id.clone();
+    let started = tokio::task::spawn_blocking(move || state.bot_supervisor.start_bot(&target)).await;
+    let Ok(result) = started else {
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "无法启动 Bot");
+    };
+    match result {
         Ok(session_id) => Json(json!({
             "bot_id": id,
             "session_id": session_id,

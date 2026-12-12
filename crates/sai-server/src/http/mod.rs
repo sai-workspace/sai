@@ -2,6 +2,7 @@
 //! 统一施加安全响应头、Origin/CSRF 防护与 `/m/`、`/web/` 静态产物安全托管。
 
 mod embedded;
+mod routes_bot_chat;
 pub mod routes_bot_control;
 pub mod routes_control;
 pub mod routes_files;
@@ -153,6 +154,8 @@ pub fn build_gateway_router(state: Arc<ServerAppState>) -> Router {
             "/api/v1/bots",
             get(routes_personal::list_bots).post(routes_personal::create_bot),
         )
+        .route("/api/v1/bots/chats", get(routes_bot_chat::contacts))
+        .route("/api/v1/bots/{id}/messages", get(routes_bot_chat::messages))
         .route(
             "/api/v1/bots/runtime",
             get(routes_bot_control::list_bot_runtimes),

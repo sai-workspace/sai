@@ -2,6 +2,7 @@
 //! 1. `Managed`：由 `sai-server` 自身托管的 `BackendHandle` 多后端池（支撑 `sai serve` 常驻守护进程与手机端新建会话）；
 //! 2. `Attached`：由嵌入式桌面宿主（如 Winc `AgentHost`）实时镜像接入的标签页，实现电脑与手机同屏协同与审批同步。
 
+mod bot_history;
 pub mod bot_hooks;
 pub mod bridge;
 mod dispatch;
@@ -59,6 +60,7 @@ pub(super) struct HubInner {
     /// 外部宿主（Winc / sai-tui / 嵌入式桌面）的指令回传通道池（键为 `host_id`）
     pub(super) host_sinks: HashMap<String, HostBridgeSink>,
     /// 所有在线活跃会话（含托管模式与桌面附着模式）
+    bot_history: HashMap<String, bot_history::BotHistory>,
     pub(super) sessions: HashMap<String, LiveSessionState>,
     /// 托管模式下的后端实例池（键为规范后端标识）
     pub(super) backends: HashMap<String, ManagedBackendSlot>,
@@ -72,6 +74,7 @@ pub(super) struct HubInner {
 pub struct SessionHub {
     pub(super) push: Arc<PushQueueManager>,
     pub(super) next_prompt_id: AtomicU64,
+    history_load: Mutex<()>,
     pub(super) inner: Mutex<HubInner>,
 }
 
@@ -104,7 +107,9 @@ impl SessionHub {
         Arc::new(Self {
             push,
             next_prompt_id: AtomicU64::new(1),
+            history_load: Mutex::new(()),
             inner: Mutex::new(HubInner {
+                bot_history: HashMap::new(),
                 workspaces,
                 default_cwd,
                 default_backend: canonical_backend_id(&default_backend),
