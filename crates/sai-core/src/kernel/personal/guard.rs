@@ -13,7 +13,7 @@ use crate::kernel::ai::ContentBlock;
 use crate::kernel::tools::{KernelTool, ToolOutput};
 
 use super::inbox::{InboxStore, NeedsYouItem, NeedsYouKind, NeedsYouStatus};
-use super::policy::{BotRunProfile, PolicyDecision, PolicyEngine, ToolCheckRequest};
+use super::policy::{BotRunProfile, PolicyDecision, PolicyEngine};
 use super::secrets::SecretsBroker;
 
 /// 守卫前置检查的最终动作结果。
@@ -34,6 +34,8 @@ pub enum BotPreflightOutcome {
 pub struct BotExecutionGuard {
     pub bot_id: String,
     pub bot_name: String,
+    pub workspaces: Vec<std::path::PathBuf>,
+    pub state_root: Option<std::path::PathBuf>,
     pub routine_id: Option<String>,
     pub run_profile: BotRunProfile,
     pub policy: PolicyEngine,
@@ -64,22 +66,27 @@ impl BotExecutionGuard {
         tool: &dyn KernelTool,
         args: &Value,
     ) -> BotPreflightOutcome {
+        let cwd = self
+            .workspaces
+            .first()
+            .cloned()
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+        self.preflight_at(&cwd, session_id, tool, args)
+    }
+
+    /// 【个人助手】【权限预检】接收真实工作区、会话、工具和参数，返回裁决或待审批条目。
+    pub(crate) fn preflight_at(
+        &self,
+        cwd: &std::path::Path,
+        session_id: &str,
+        tool: &dyn KernelTool,
+        args: &Value,
+    ) -> BotPreflightOutcome {
         let tool_name = tool.name();
         let target_summary = extract_target_summary(tool_name, args);
         let outbound_url = extract_outbound_url(tool_name, args);
         let now = Utc::now();
-
-        let decision = self.policy.evaluate(&ToolCheckRequest {
-            tool_name,
-            risk: tool.risk(),
-            target_summary: &target_summary,
-            outbound_url: outbound_url.as_deref(),
-            run_profile: self.run_profile,
-            session_id: Some(session_id),
-            routine_id: self.routine_id.as_deref(),
-            now,
-        });
-
+        let decision = self.assess(cwd, session_id, tool, args);
         match decision {
             PolicyDecision::Allow => BotPreflightOutcome::Allow,
             PolicyDecision::Deny { reason } => BotPreflightOutcome::Deny(reason),
@@ -157,7 +164,7 @@ impl BotExecutionGuard {
 }
 
 /// 从工具入参 JSON 中提取供规则与不可逆检测使用的目标摘要。
-fn extract_target_summary(tool_name: &str, args: &Value) -> String {
+pub(super) fn extract_target_summary(tool_name: &str, args: &Value) -> String {
     // 【个人助手】【外发审批】仅按路径匹配文件授权，避免说明文字或无关字段影响规则
     if tool_name == crate::kernel::tools::im::SEND_FILE_TOOL_NAME {
         return args["path"]
@@ -166,7 +173,15 @@ fn extract_target_summary(tool_name: &str, args: &Value) -> String {
             .unwrap_or_default()
             .to_owned();
     }
-    for key in ["command", "cmd", "url", "path", "file_path", "target", "query"] {
+    for key in [
+        "command",
+        "cmd",
+        "url",
+        "path",
+        "file_path",
+        "target",
+        "query",
+    ] {
         if let Some(val) = args.get(key).and_then(Value::as_str)
             && !val.trim().is_empty()
         {
@@ -182,7 +197,7 @@ fn extract_target_summary(tool_name: &str, args: &Value) -> String {
 }
 
 /// 从网络或命令工具入参中提取待访问的外部 URL（供 `EgressPolicy` 校验）。
-fn extract_outbound_url(tool_name: &str, args: &Value) -> Option<String> {
+pub(super) fn extract_outbound_url(tool_name: &str, args: &Value) -> Option<String> {
     // 1. 显式 URL 字段（如 web_fetch / webhook / http 工具）
     for key in ["url", "endpoint", "target_url", "href"] {
         if let Some(u) = args.get(key).and_then(Value::as_str) {

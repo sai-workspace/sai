@@ -4,6 +4,7 @@
 pub mod apply_patch;
 pub mod background;
 pub mod bash;
+pub(crate) mod bot_shell;
 pub mod bm25;
 pub mod discovery;
 pub mod edit;

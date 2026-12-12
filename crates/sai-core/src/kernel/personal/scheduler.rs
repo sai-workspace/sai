@@ -214,6 +214,8 @@ impl BotRuntimeScheduler {
         BotExecutionGuard {
             bot_id: profile.config.id.clone(),
             bot_name: profile.config.name.clone(),
+            workspaces: profile.config.workspaces.clone(),
+            state_root: self.inbox.path().parent().and_then(|p| p.canonicalize().ok()),
             routine_id,
             run_profile: kind.forced_run_profile(),
             policy: profile.config.policy_engine(),

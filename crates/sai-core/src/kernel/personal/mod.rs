@@ -7,6 +7,7 @@
 //! - `automations`: `Up Next` 调度模型、唤醒补跑计算与两级唤醒闸门（`Jev` 预筛契约）
 //! - `guard` / `scheduler` / `runner` / `channel`: 工具级运行时守卫、后台调度与外部通道抽象
 
+mod action_policy;
 pub mod automations;
 pub mod bot_import;
 pub mod bot_store;

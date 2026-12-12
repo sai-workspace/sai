@@ -103,6 +103,13 @@ impl KernelTool for BashTool {
         args: Value,
         ctx: ToolContext,
     ) -> BoxFuture<'a, ToolOutput> {
+        Self::run(call_id, args, ctx, false)
+    }
+}
+
+impl BashTool {
+    /// 【个人助手】【执行命令】接收调用编号、参数、工具环境与隔离标记，返回可移交后台的执行结果。
+    pub(crate) fn run(call_id:&str,args:Value,ctx:ToolContext,isolated:bool) -> BoxFuture<'static, ToolOutput> {
         let call_id_owned = call_id.to_string();
         Box::pin(async move {
             let Some(command_str) = args["command"].as_str().filter(|s| !s.trim().is_empty())
@@ -129,9 +136,17 @@ impl KernelTool for BashTool {
             let explicit_bg = is_daemon || args["background"].as_bool().unwrap_or(false);
 
             // 1. 按当前平台构造脱离控制终端的 Shell 子进程（Windows 优先 pwsh/powershell + UTF-8 + 隐藏窗口）
-            let mut cmd = build_shell_command(command_str);
+            let mut cmd = if isolated {
+                let Some(command) = super::bot_shell::isolated(&args, &ctx.cwd) else {
+                    return ToolOutput::err_text("无法创建隔离工作区，未执行命令");
+                };
+                command
+            } else {
+                let mut command = build_shell_command(command_str);
+                command.envs(ctx.extra_env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+                command
+            };
             cmd.current_dir(&ctx.cwd)
-                .envs(ctx.extra_env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -262,7 +277,7 @@ impl KernelTool for BashTool {
                 let remaining_timeout = total_bg_timeout.map(|total| {
                     Duration::from_secs_f64(total).saturating_sub(elapsed).max(Duration::from_secs(1))
                 });
-                let title = self.title_for_args(&args);
+                let title = BashTool.title_for_args(&args);
                 let adopted = mgr.adopt_running(AdoptRunningCommand {
                     session_id: ctx.session_id.clone(),
                     call_id: call_id_owned,

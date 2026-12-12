@@ -44,7 +44,7 @@ pub struct BotConfig {
     /// 显式授权该 Bot 访问的本地工作区目录白名单
     #[serde(default)]
     pub workspaces: Vec<PathBuf>,
-    /// 默认权限模式（新建 Bot 强制默认为 `Ask`）
+    /// 默认权限模式（未指定时回落至 `Ask`）
     #[serde(default)]
     pub permission_mode: BotPermissionMode,
     /// 运行角色模式（默认 `Coordinator` 常驻非阻塞协调器）
@@ -96,6 +96,14 @@ pub struct BotConfig {
 }
 
 impl BotConfig {
+    /// 【个人助手】【创建工作区助手】接收标识、名称和说明，返回允许编辑项目文件的本地助手配置。
+    pub fn new_workspace(id: &str, name: &str, description: &str) -> Result<Self> {
+        let mut config = Self::new_safe(id, name, description)?;
+        config.permission_mode = BotPermissionMode::AcceptEdits;
+        Ok(config)
+    }
+
+
     /// 创建一份默认安全（`Ask` 权限 + 开启 Egress 白名单 + 默认不向外开放）的 Bot 配置。
     ///
     /// 参数:

@@ -226,7 +226,7 @@ fn policy_engine_enforces_run_profiles_irreversible_gates_and_egress() {
         PolicyDecision::RequireApproval { .. }
     ));
 
-    // 6. 限时授权生效后放行，过期后自动失效
+    // 6. 高风险动作不复用限时授权，授权有效期内也需要逐次确认
     let mut granted_engine = engine;
     granted_engine.grants.push(ScopedGrant {
         id: "g1".into(),
@@ -247,7 +247,7 @@ fn policy_engine_enforces_run_profiles_irreversible_gates_and_egress() {
         routine_id: None,
         now: now + Duration::minutes(5),
     });
-    assert_eq!(allowed, PolicyDecision::Allow);
+    assert!(matches!(allowed, PolicyDecision::RequireApproval { .. }));
 
     let expired = granted_engine.evaluate(&ToolCheckRequest {
         tool_name: "bash",

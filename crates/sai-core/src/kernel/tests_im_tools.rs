@@ -209,6 +209,8 @@ fn send_file_policy_matches_only_the_target_path() {
         granted_at: chrono::Utc::now(),
     });
     let guard = BotExecutionGuard {
+        state_root: None,
+        workspaces: Vec::new(),
         bot_id: config.id,
         bot_name: config.name,
         policy,
@@ -227,7 +229,7 @@ fn send_file_policy_matches_only_the_target_path() {
     };
     assert_eq!(
         check("reports/a.pdf", "private/"),
-        BotPreflightOutcome::Allow
+        BotPreflightOutcome::FallbackInteractive
     );
     assert_eq!(
         check("other/a.pdf", "reports/"),

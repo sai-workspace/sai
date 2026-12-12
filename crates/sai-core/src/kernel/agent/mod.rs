@@ -1,6 +1,7 @@
 //! 【内置内核】【会话运行时状态】封装单个内置会话的树状历史、模型/思考等级/执行模式、
 //! 冻结系统提示词快照、运行期上下文差异基线、永久放行类别集合以及在途回合控制句柄。
 
+mod bot_approval;
 mod bot_execution;
 pub mod btw_driver;
 pub mod compaction_driver;

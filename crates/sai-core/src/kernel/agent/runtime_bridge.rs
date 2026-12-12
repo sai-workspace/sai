@@ -488,7 +488,7 @@ impl NestedToolDispatcher for CellNestedDispatcher {
             );
 
             // 3. 可变风险嵌套工具串行通过权限审批（含 Jev 审核与人工弹窗），只读工具直通不排队
-            if tool.effective_risk(&normalized_args).is_mutating() {
+            if tool.effective_risk(&normalized_args).is_mutating() || self.bridge.session.lock().await.bot_guard.is_some() {
                 let _approval_guard = self.bridge.approval_gate.lock().await;
                 if *cell_cancel.borrow() || *self.bridge.cancel.borrow() {
                     let out = ToolOutput::err_text("工具调用已取消");

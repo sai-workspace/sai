@@ -343,10 +343,11 @@ async fn execute_parallel_segment(
     let mut join_set: JoinSet<(usize, String, String, String, ToolOutput)> = JoinSet::new();
     let mut prev_approval_rx: Option<oneshot::Receiver<()>> = None;
 
+    let is_bot = session.lock().await.bot_guard.is_some();
     for call in calls {
-        // 1. 仅可变风险工具进入串行审批链，非可变工具（read/grep/ls 等）跳过审批链直接并发执行
+        // 1. 【个人助手】【并行工具】所有 Bot 工具都需要检查目录和出站权限，仅串行化前置判断
         let prefetched_read = prefetched.take(&call.call_id);
-        let needs_approval_chain = prefetched_read.is_none() && call.tool.risk().is_mutating();
+        let needs_approval_chain = prefetched_read.is_none() && (is_bot || call.tool.risk().is_mutating());
         let (wait_rx, next_tx) = if needs_approval_chain {
             let wait = prev_approval_rx.take();
             let (tx, rx) = oneshot::channel::<()>();

@@ -257,6 +257,30 @@ impl KernelTool for ApplyPatchTool {
     }
 }
 
+/// 【个人助手】【审核补丁】解析工具参数，返回完整目标路径列表和是否包含删除或移动。
+pub(crate) fn review_paths(args: &Value) -> Result<(Vec<String>, bool), String> {
+    let patch = args["patch"].as_str().or_else(|| args["input"].as_str()).unwrap_or("");
+    let mut paths = Vec::new();
+    let mut removes = false;
+    for op in parse_patch(patch)? {
+        match op {
+            PatchOp::Add { path, .. } => paths.push(path),
+            PatchOp::Delete { path } => {
+                paths.push(path);
+                removes = true;
+            }
+            PatchOp::Update { path, move_to, .. } => {
+                paths.push(path);
+                if let Some(dest) = move_to {
+                    paths.push(dest);
+                    removes = true;
+                }
+            }
+        }
+    }
+    Ok((paths, removes))
+}
+
 /// 解析 Codex `*** Begin Patch` ... `*** End Patch` 格式文本为结构化操作列表。
 fn parse_patch(raw: &str) -> Result<Vec<PatchOp>, String> {
     let normalized = raw.replace("\r\n", "\n");

@@ -68,7 +68,7 @@ pub async fn list_bots(
     }
 }
 
-/// 创建新 Bot（默认安全 Ask 模式）（`POST /api/v1/bots`）。
+/// 创建新 Bot（默认允许工作区内编辑）（`POST /api/v1/bots`）。
 pub async fn create_bot(
     State(state): State<Arc<ServerAppState>>,
     headers: HeaderMap,
@@ -78,7 +78,7 @@ pub async fn create_bot(
         return resp;
     }
     let display = req.name.unwrap_or_else(|| req.id.clone());
-    let cfg = match BotConfig::new_safe(&req.id, &display, &req.description) {
+    let cfg = match BotConfig::new_workspace(&req.id, &display, &req.description) {
         Ok(c) => c,
         Err(err) => return json_error(StatusCode::BAD_REQUEST, &err.to_string()),
     };

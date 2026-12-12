@@ -42,7 +42,7 @@ fn cli_bot_import_secrets_inbox_and_schedule_end_to_end() {
     let dir = temp_tui_personal_dir("cli-e2e");
     let sched = make_scheduler(&dir);
 
-    // 1. 通过 CLI 创建 Bot 并确认默认 Ask 安全模式
+    // 1. 通过 CLI 创建 Bot 并确认默认工作区编辑模式
     let created = execute_bot_cli(
         &sched,
         BotCliArgs {
@@ -54,7 +54,7 @@ fn cli_bot_import_secrets_inbox_and_schedule_end_to_end() {
         },
     )
     .unwrap();
-    assert!(created.contains("Ask"));
+    assert!(created.contains("AcceptEdits"));
 
     // 2. 写入隔离密钥并校验列表绝不回显明文
     let secret_msg = execute_bot_cli(

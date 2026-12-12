@@ -1,0 +1,299 @@
+//! 【个人助手】【动作审核】将实际参数、工作区和运行职责合并为执行前的最终判断。
+
+use super::guard::{extract_outbound_url, extract_target_summary};
+use super::{
+    BotExecutionGuard, BotPermissionMode, BotRunProfile, IrreversibleAction, PolicyAction,
+    PolicyDecision, ToolCheckRequest,
+};
+use crate::kernel::tools::{
+    KernelTool, ToolRisk, bot_shell, path_guard::resolve_safe_write_path, resolve_tool_path,
+};
+use chrono::Utc;
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+
+/// 【个人助手】【策略拒绝】接收原因，返回不可由审批放行的裁决。
+fn deny(reason: impl Into<String>) -> PolicyDecision {
+    PolicyDecision::Deny {
+        reason: reason.into(),
+    }
+}
+
+/// 【个人助手】【请求授权】接收原因，返回要求具体操作确认的裁决。
+fn ask(reason: &str) -> PolicyDecision {
+    PolicyDecision::RequireApproval {
+        reason: reason.to_owned(),
+        irreversible: None,
+    }
+}
+
+/// 【个人助手】【文件范围】接收工作目录与目标，解析现有路径及符号链接；无法确定范围时保守处理。
+fn target_path(cwd: &Path, raw: &str) -> Option<PathBuf> {
+    let path = resolve_tool_path(cwd, raw);
+    path.canonicalize()
+        .ok()
+        .or_else(|| resolve_safe_write_path(cwd, raw).ok())
+}
+
+/// 【个人助手】【受保护文件】传入规范路径，判断是否包含个人配置、凭据或仓库控制文件。
+fn protected(path: &Path) -> bool {
+    path.components().any(|part| {
+        let name = part.as_os_str().to_string_lossy().to_ascii_lowercase();
+        matches!(
+            name.as_str(),
+            ".ssh"
+                | ".gnupg"
+                | ".aws"
+                | ".netrc"
+                | ".npmrc"
+                | ".git"
+                | ".sai"
+                | "secrets.vault.json"
+                | "bot.json"
+                | "id_rsa"
+                | "id_ed25519"
+                | "credentials.json"
+        ) || name == ".env"
+            || name.starts_with(".env.")
+    })
+}
+
+impl BotExecutionGuard {
+    /// 【个人助手】【工作区边界】接收当前工作目录和规范路径，返回是否位于显式授权范围内。
+    pub(crate) fn inside(&self, cwd: &Path, path: &Path) -> bool {
+        if self.workspaces.is_empty() {
+            return cwd
+                .canonicalize()
+                .is_ok_and(|p| p.parent().is_some() && path.starts_with(p));
+        }
+        self.workspaces.iter().any(|root| {
+            root.canonicalize()
+                .is_ok_and(|r| r.parent().is_some() && path.starts_with(r))
+        })
+    }
+
+    /// 【个人助手】【动作审核】接收运行目录、会话、工具和实际参数，返回允许、等待审批或硬拒绝。
+    pub(crate) fn assess(
+        &self,
+        cwd: &Path,
+        sid: &str,
+        tool: &dyn KernelTool,
+        args: &Value,
+    ) -> PolicyDecision {
+        let name = tool.name();
+        let target = extract_target_summary(name, args);
+        let url = extract_outbound_url(name, args);
+        let risk = tool.effective_risk(args);
+        let interactive = self.run_profile == BotRunProfile::Interactive;
+        let acl = &self.policy;
+        // 1. 运行画像、用户拒绝、只读模式和受保护配置优先于所有临时授权
+        let mut decision = acl.evaluate(&ToolCheckRequest {
+            tool_name: name,
+            risk,
+            target_summary: &target,
+            outbound_url: url.as_deref(),
+            run_profile: self.run_profile,
+            session_id: Some(sid),
+            routine_id: self.routine_id.as_deref(),
+            now: Utc::now(),
+        });
+        if matches!(decision, PolicyDecision::Deny { .. }) {
+            return decision;
+        }
+        if name == "reload_config" || (name == "worker" && !interactive) {
+            return deny("当前 Bot 不能修改运行配置或从巡检任务派生子代理");
+        }
+        let mut paths = Vec::new();
+        let mut deletion = false;
+        match name {
+            "apply_patch" => match crate::kernel::tools::apply_patch::review_paths(args) {
+                Ok((targets, removes)) => {
+                    paths = targets;
+                    deletion = removes;
+                }
+                Err(reason) => return deny(reason),
+            },
+            "read" | "ls" | "find" | "grep" | "write" | "edit" => {
+                paths.push(args["path"].as_str().unwrap_or(".").to_owned())
+            }
+            "worker" if args["action"] == "spawn" => {
+                paths.push(args["cwd"].as_str().unwrap_or(".").to_owned())
+            }
+            _ => {}
+        }
+        for raw in paths {
+            let Some(path) = target_path(cwd, &raw) else {
+                return deny("无法确认目标文件范围");
+            };
+            if protected(&path)
+                || self
+                    .state_root
+                    .as_ref()
+                    .is_some_and(|p| path.starts_with(p))
+            {
+                return deny("Bot 无权访问个人配置或授权数据");
+            }
+            if acl
+                .rules
+                .iter()
+                .any(|r| r.action == PolicyAction::Deny && r.matches(name, &path.to_string_lossy()))
+            {
+                return deny("目标路径命中禁止规则");
+            }
+            if !self.inside(cwd, &path) {
+                if !interactive || !matches!(name, "read" | "ls" | "find" | "grep") {
+                    return deny("写入、巡检和子代理工作目录必须位于授权工作区内");
+                }
+                decision = ask("读取工作区以外的内容需要单独授权");
+            }
+        }
+        if deletion {
+            return PolicyDecision::RequireApproval {
+                reason: "删除或移动文件需要单次授权".into(),
+                irreversible: Some(IrreversibleAction::Delete),
+            };
+        }
+        if let PolicyDecision::RequireApproval {
+            irreversible: Some(_),
+            ..
+        } = decision
+        {
+            return decision;
+        }
+        if acl
+            .rules
+            .iter()
+            .any(|r| r.action == PolicyAction::Ask && r.matches(name, &target))
+        {
+            return ask("此操作需要用户确认");
+        }
+        // 2. 区分本地受限动作和需要宿主权限的调用；系统权限不可由模型自行指定
+        if name == "bash" {
+            if [
+                "secrets.vault.json",
+                "bot.json",
+                "/etc/sudoers",
+                "/etc/passwd",
+                "/etc/shadow",
+                "/etc/ssh/",
+                "sudo ",
+                "doas ",
+                "pkexec ",
+            ]
+            .iter()
+            .any(|needle| target.to_ascii_lowercase().contains(needle))
+            {
+                return deny("禁止通过命令更改权限或系统配置");
+            }
+            if bot_shell::eligible(args, cwd)
+                && cwd.canonicalize().is_ok_and(|p| self.inside(cwd, &p))
+            {
+                return PolicyDecision::Allow;
+            }
+            if acl.mode != BotPermissionMode::FullAccess || url.is_some() {
+                return ask("此命令需要在隔离副本外运行，请核对完整命令");
+            }
+        }
+        if name == "worker" {
+            let action = args["action"]
+                .as_str()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if action == "spawn" {
+                if args["acp"].as_str().is_some_and(|s| s != "builtin") {
+                    return ask("外部后端使用独立的执行环境，需逐次授权");
+                }
+                return PolicyDecision::Allow;
+            }
+            if matches!(action.as_str(), "attach" | "detach" | "merge") {
+                return ask("接管、移交会话或合并工作目录需要确认");
+            }
+        }
+        if interactive && risk == ToolRisk::Interactive && url.is_none() {
+            return PolicyDecision::Allow;
+        }
+        decision
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kernel::personal::{
+        AutomationKind, BotConfig, BotRuntimeScheduler, BotStore, InboxStore, SecretsBroker,
+    };
+    use crate::kernel::tools::{
+        apply_patch::ApplyPatchTool, bash::BashTool, read::ReadTool, write::WriteTool,
+    };
+    use serde_json::json;
+
+    /// 【个人助手】【范围测试】无参数，验证本地新建、目录边界、明确拒绝与高风险操作的优先级。
+    #[test]
+    fn checks_the_action_before_allowing_workspace_tools() {
+        let root = std::env::temp_dir().join(format!("sai-policy-{:x}", rand::random::<u64>()));
+        let work = root.join("project");
+        let state = root.join("state");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(root.join("outside"), "outside").unwrap();
+        let scheduler = BotRuntimeScheduler::new(
+            BotStore::new(state.join("bots")),
+            InboxStore::new(state.join("inbox.json")),
+            SecretsBroker::new(state.join("vault.json")),
+        );
+        let mut config = BotConfig::new_workspace("demo", "Demo", "").unwrap();
+        config.policy_rules.push(super::super::PolicyRule {
+            id: "deny".into(),
+            tool_pattern: "read".into(),
+            target_contains: Some("private".into()),
+            action: PolicyAction::Deny,
+            reason: "禁止".into(),
+        });
+        let profile = scheduler.bots.create_bot(config, "", "").unwrap();
+        let guard = scheduler.build_guard_for_run(&profile, AutomationKind::Routine, None, false);
+        let check =
+            |tool: &dyn KernelTool, args: Value| guard.assess(&work, "bot_demo", tool, &args);
+        assert_eq!(
+            check(&WriteTool, json!({"path":"file"})),
+            PolicyDecision::Allow
+        );
+        assert!(matches!(
+            check(&WriteTool, json!({"path":"../other"})),
+            PolicyDecision::Deny { .. }
+        ));
+        assert!(matches!(
+            check(&ReadTool, json!({"path":"private"})),
+            PolicyDecision::Deny { .. }
+        ));
+        assert!(matches!(
+            check(&ReadTool, json!({"path":"../outside"})),
+            PolicyDecision::RequireApproval { .. }
+        ));
+        assert!(matches!(
+            check(&WriteTool, json!({"path":"bot.json"})),
+            PolicyDecision::Deny { .. }
+        ));
+        assert!(matches!(
+            check(
+                &ApplyPatchTool,
+                json!({"patch":"*** Begin Patch\n*** Delete File: file\n*** End Patch"})
+            ),
+            PolicyDecision::RequireApproval { .. }
+        ));
+        assert!(matches!(
+            check(&BashTool, json!({"command":"git push origin main"})),
+            PolicyDecision::RequireApproval { .. }
+        ));
+        assert!(matches!(
+            check(&BashTool, json!({"command":"pwd; ls"})),
+            PolicyDecision::RequireApproval { .. }
+        ));
+        if bot_shell::eligible(&json!({"command":"pwd"}), &work) {
+            assert_eq!(
+                check(&BashTool, json!({"command":"pwd"})),
+                PolicyDecision::Allow
+            );
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+}

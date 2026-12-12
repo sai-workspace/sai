@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::kernel::tools::ToolRisk;
 
-/// Bot 常规会话默认权限模式（新建 Bot 强制默认为 `Ask`，绝不默认 `FullAccess`）。
+/// Bot 常规会话默认权限模式（旧配置及导入默认使用 `Ask`，本地新建采用工作区编辑模式）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BotPermissionMode {
@@ -227,10 +227,11 @@ impl ScopedGrant {
             return false;
         }
         match &self.scope {
-            GrantScope::Once => true,
-            GrantScope::Session { session_id: sid } => session_id == Some(sid.as_str()),
+            // 【个人助手】【授权消费】一次性许可只由收件箱按动作编号原子消费，不能作为长期模式
+            GrantScope::Once => false,
+            GrantScope::Session { session_id: sid } => !sid.starts_with("bot_") && !sid.starts_with("bot:") && !sid.is_empty() && session_id == Some(sid.as_str()),
             GrantScope::Routine { routine_id: rid } => routine_id == Some(rid.as_str()),
-            GrantScope::TimeBounded { expires_at } => now <= *expires_at,
+            GrantScope::TimeBounded { expires_at } => self.granted_at <= now && now < *expires_at,
         }
     }
 }
@@ -285,10 +286,6 @@ impl EgressPolicy {
                 reason: format!("无法解析出站目标域名：{url_or_host}"),
             };
         };
-        // 1. 始终放行环回本地地址，避免阻塞本机网关与测试服务
-        if matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1") {
-            return PolicyDecision::Allow;
-        }
         // 2. 黑名单最高优先级拒绝
         if self.deny_domains.iter().any(|d| domain_matches(&host, d)) {
             return PolicyDecision::Deny {
@@ -374,6 +371,9 @@ impl PolicyEngine {
             };
         }
 
+        if self.mode == BotPermissionMode::ReadOnly && req.risk.is_mutating() {
+            return PolicyDecision::Deny { reason: "只读权限禁止修改和执行命令".into() };
+        }
         // 2. 显式 Deny 规则最高优先
         if let Some(deny) = self
             .rules
@@ -409,9 +409,6 @@ impl PolicyEngine {
 
         // 4. 不可逆高风险动作硬门禁：无显式作用域授权时一律要求人工确认
         if let Some(irrev) = IrreversibleAction::detect(req.tool_name, req.target_summary) {
-            if has_grant {
-                return PolicyDecision::Allow;
-            }
             return PolicyDecision::RequireApproval {
                 reason: format!("检测到不可逆高风险动作 ({irrev:?})，需人工确认"),
                 irreversible: Some(irrev),

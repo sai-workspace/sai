@@ -108,7 +108,7 @@ async fn check_permission(
     }
     if let Some(bg) = bot_guard {
         use crate::kernel::personal::BotPreflightOutcome;
-        match bg.preflight_tool(session_id, tool, args) {
+        match bg.preflight_at(cwd.as_ref(),session_id, tool, args) {
             BotPreflightOutcome::Allow => {
                 return PreflightDecision::Allow {
                     remember_kind: None,
@@ -123,17 +123,16 @@ async fn check_permission(
                 ));
             }
             BotPreflightOutcome::FallbackInteractive => {
-                // 【内置内核】【外发审批】无作用域授权时逐次确认，避免宿主自动批准普通执行权限
-                if tool.name() == "bash" {
-                    // 【个人助手】【命令审批】已明确要求确认的命令只能由本次人工裁决放行
-                    return preflight_tool_call_with_audit(
-                        session_id, call_id, tool, args, super::hooks::ExecutionMode::Default,
-                        &Default::default(), runtime.host.as_ref(), None,
-                    ).await;
-                }
                 if let Some(file) = file {
                     return confirm_file_send(runtime, session_id, call_id, file).await;
                 }
+                // 【个人助手】【明确审批】按策略要求逐次确认，不能被会话的通用自动放行模式覆盖
+                let request = super::bot_approval::permission_request(session_id, call_id, tool, args);
+                return if runtime.host.request_permission(request).await.as_deref() == Some("allow_once") {
+                    PreflightDecision::Allow { remember_kind: None }
+                } else {
+                    PreflightDecision::Block("未获得本次操作的授权".into())
+                };
             }
         }
     }

@@ -51,7 +51,7 @@ pub enum BotCliAction {
         #[arg(required = true, num_args = 1..)]
         message: Vec<String>,
     },
-    /// 创建新 Bot（默认采用安全 Ask 权限模式）
+    /// 创建新 Bot（默认允许工作区内编辑）
     Create {
         /// 唯一短标识（小写字母、数字、连字符）
         id: String,
@@ -289,7 +289,7 @@ pub fn execute_bot_cli(scheduler: &BotRuntimeScheduler, args: BotCliArgs) -> Res
         }
         BotCliAction::Create { id, name, desc } => {
             let display_name = name.unwrap_or_else(|| id.clone());
-            let config = BotConfig::new_safe(&id, &display_name, &desc)?;
+            let config = BotConfig::new_workspace(&id, &display_name, &desc)?;
             let profile = scheduler.bots.create_bot(config, "", "")?;
             Ok(format!(
                 "已创建 Bot `{}` ({})，默认权限模式: {:?}\n目录: {}",
