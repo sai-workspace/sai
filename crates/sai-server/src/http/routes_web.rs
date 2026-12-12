@@ -18,6 +18,19 @@ pub(super) fn router() -> Router<Arc<ServerAppState>> {
         .route("/web/{*path}", get(serve_web))
 }
 
+/// 【远程网关】【首页】根据静态目录返回网页入口，兼容仅安装移动端的网关。
+pub(super) async fn home(State(state): State<Arc<ServerAppState>>) -> Redirect {
+    if state
+        .h5_dir
+        .as_ref()
+        .is_some_and(|root| root.join("web/index.html").is_file())
+    {
+        Redirect::temporary("/web/")
+    } else {
+        Redirect::temporary("/m/")
+    }
+}
+
 /// 【远程网关】【网页托管】接收网关状态及可选资源路径，返回网页入口、资源或未部署提示。
 async fn serve_web(
     State(state): State<Arc<ServerAppState>>,
@@ -84,6 +97,7 @@ mod tests {
         let base = format!("http://127.0.0.1:{}", server.gateway_port());
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         for (path, text) in [
+            ("/", "web"),
             ("/web", "web"),
             ("/web/bots/demo", "web"),
             ("/web/sessions", "web"),
