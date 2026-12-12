@@ -24,6 +24,7 @@ pub mod secrets;
 pub mod session_binding;
 pub(crate) mod worker_access;
 pub mod worker_protocol;
+pub(crate) mod worker_quota;
 
 #[cfg(test)]
 mod tests;

@@ -49,7 +49,6 @@ pub(super) struct WorkerActorState {
     pub detached_event_routes: HashMap<String, String>,
     pub order: Vec<String>,
     pub next_worker_seq: u64,
-    pub bot_spawns: HashMap<String, (chrono::NaiveDate,usize)>,
     pub next_prompt_id: u64,
     pub waiters: Vec<PendingWaiter>,
     /// 是否存在尚未合并推送的流式 Worker 快照变更
@@ -94,7 +93,6 @@ pub(super) async fn run_worker_actor(
         detached_event_routes: HashMap::new(),
         order: Vec::new(),
         next_worker_seq: 0,
-        bot_spawns: HashMap::new(),
         next_prompt_id: 0,
         waiters: Vec::new(),
         snapshots_dirty: false,

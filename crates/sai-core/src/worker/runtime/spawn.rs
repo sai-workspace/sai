@@ -3,6 +3,7 @@
 use super::actor::WorkerActorState;
 use super::state::{ManagedWorker, PendingWaiter};
 use crate::acp::{AcpEvent, resolve_acp_spec};
+use crate::kernel::personal::worker_quota::WorkerSlot;
 use crate::kernel::personal::{
     BotPermissionMode, ENV_SAI_BOT_ID, ENV_SAI_WORKER_ID, ENV_SAI_WORKER_NAME,
     build_worker_protocol_instruction, extract_bot_id_from_session_key,
@@ -110,8 +111,6 @@ impl WorkerActorState {
             .unwrap_or_else(|| worker_id.clone());
 
         let spec = resolve_acp_spec(eff_acp.as_deref(), &self.default_acp_cmd);
-        let today = chrono::Utc::now().date_naive();
-        let bot_id = args.guard.as_ref().map(|g| g.bot_id.clone());
         if let Some(parent) = args.guard.as_ref() {
             let alive = self
                 .workers
@@ -120,14 +119,9 @@ impl WorkerActorState {
                     w.is_alive() && Some(&w.parent_session_id) == args.parent_session_id.as_ref()
                 })
                 .count();
-            let used = self
-                .bot_spawns
-                .get(&parent.bot_id)
-                .filter(|(date, _)| *date == today)
-                .map_or(0, |(_, n)| *n);
-            if alive >= parent.max_concurrent_workers || used >= parent.max_daily_worker_spawns {
+            if alive >= parent.max_concurrent_workers {
                 let _ = reply.send(WorkerRpcResponse::Err {
-                    message: "已达到当前 Bot 的并发或当日派发上限".into(),
+                    message: "已达到当前 Bot 的并发上限".into(),
                 });
                 return;
             }
@@ -155,6 +149,16 @@ impl WorkerActorState {
             }
             eff_mode = Some(if readonly { "plan" } else { "default" }.into());
         }
+        // 【个人助手】【预留配额】只有后端启动成功才计入当天派发次数
+        let slot = match args.guard.as_deref().map(WorkerSlot::reserve).transpose() {
+            Ok(slot) => slot,
+            Err(error) => {
+                let _ = reply.send(WorkerRpcResponse::Err {
+                    message: format!("无法预留子代理名额：{error}"),
+                });
+                return;
+            }
+        };
         let worktree = if eff_worktree {
             match create_worktree_in_root(
                 Path::new(&args.cwd),
@@ -293,12 +297,8 @@ impl WorkerActorState {
             }
         };
 
-        if let Some(id) = bot_id {
-            let slot = self.bot_spawns.entry(id).or_insert((today, 0));
-            if slot.0 != today {
-                *slot = (today, 0);
-            }
-            slot.1 += 1;
+        if let Some(slot) = slot {
+            slot.commit();
         }
         let fwd_tx = self.backend_ev_tx.clone();
         let fwd_wid = worker_id.clone();
