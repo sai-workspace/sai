@@ -16,6 +16,24 @@ use crate::hub::bridge::stable_request_id;
 
 pub(super) const CONFIRM_TOOL: &str = "confirm_bot_tool";
 
+/// 【个人助手】【审批摘要】接收工具标题和原始参数，返回完整内容，避免重复展示 Bash 命令的截断预览。
+fn approval_message(title: &str, input: Option<Value>) -> String {
+    let Some(mut args) = input else {
+        return title.to_owned();
+    };
+    if title.starts_with("bash: ")
+        && let Some(fields) = args.as_object_mut()
+        && fields.get("command").is_some_and(Value::is_string)
+        && let Some(Value::String(command)) = fields.remove("command")
+    {
+        if fields.is_empty() {
+            return format!("Bash\n{command}");
+        }
+        return format!("Bash\n{command}\n\n{args}");
+    }
+    format!("{title}\n{args}")
+}
+
 /// 【个人助手】【执行审批】将请求转换为一次性确认表单，展示完整参数并默认拒绝。
 pub(super) fn permission_form(req: sai_core::acp::PermissionRequest) -> ElicitationRequest {
     let key = format!("bot_permission_{}", crate::auth::mac::random_secret(16));
@@ -24,7 +42,7 @@ pub(super) fn permission_form(req: sai_core::acp::PermissionRequest) -> Elicitat
         session_id: req.session_id,
         elicitation_id: key,
         mode: "form".into(),
-        message: format!("{}\n{}", req.title, req.raw_input.unwrap_or_default()),
+        message: approval_message(&req.title, req.raw_input),
         url: None,
         fields: vec![sai_core::acp::ElicitationField {
             key: CONFIRM_TOOL.into(),
@@ -409,4 +427,26 @@ fn match_single_option<'a>(
     }
     opts.iter()
         .find(|o| o.label.eq_ignore_ascii_case(text) || o.value.eq_ignore_ascii_case(text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 【个人助手】【审批摘要】无参数，验证多行命令完整显示一次，附加参数及其他工具的输入均保留。
+    #[test]
+    fn command_approval_preserves_the_full_input_once() {
+        let command = "printf 'one'\nprintf 'two'";
+        let args = json!({"command":command, "timeout":45});
+        let text = approval_message("bash: printf…", Some(args));
+        assert_eq!(text, format!("Bash\n{command}\n\n{{\"timeout\":45}}"));
+        assert_eq!(
+            approval_message("bash: pwd", Some(json!({"command":"pwd"}))),
+            "Bash\npwd"
+        );
+        assert_eq!(
+            approval_message("write: file", Some(json!({"path":"file"}))),
+            "write: file\n{\"path\":\"file\"}"
+        );
+    }
 }
