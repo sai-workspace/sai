@@ -95,15 +95,12 @@ pub(super) async fn stream<T>(
     mut steer: UserSteerSignal,
     mut cancel: watch::Receiver<bool>,
 ) -> Result<T, &'static str> {
-    // 1. 允许正在结束的回复自然完成，模型失去响应时优先处理新输入
+    // 1. 新消息先于旧模型流的下一个片段生效，旧回复不能被拼到插话之后
     tokio::select! {
         biased;
         _ = cancel.wait_for(|v| *v) => Err("已停止生成"),
+        _ = steer.wait_triggered(Duration::ZERO) => Err("已收到新消息"),
         result = tokio::time::timeout(Duration::from_secs(180), task) => result.map_err(|_| "模型响应超时"),
-        _ = async {
-            steer.wait_triggered(Duration::ZERO).await;
-            tokio::time::sleep(Duration::from_secs(2)).await;
-        } => Err("已收到新消息"),
     }
 }
 

@@ -2,12 +2,13 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::Result;
 use sai_core::acp::{AcpEvent, SessionUpdate};
 use sai_core::kernel::session::jsonl_store::JsonlSessionStore;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, oneshot};
 
 use super::{SessionHub, session::LiveSessionState};
 use crate::protocol::dto::TimelineItemDto;
@@ -32,12 +33,17 @@ pub(crate) struct Summary {
     pub matched: Option<String>,
 }
 
+enum WriteRequest {
+    Message(Arc<Record>),
+    Flush(oneshot::Sender<()>),
+}
+
 #[derive(Default)]
 pub(super) struct BotHistory {
-    records: Vec<Record>,
+    records: Vec<Arc<Record>>,
     received: usize,
     streaming: bool,
-    writer: Option<mpsc::UnboundedSender<Record>>,
+    writer: Option<mpsc::UnboundedSender<WriteRequest>>,
 }
 
 impl BotHistory {
@@ -55,7 +61,7 @@ impl BotHistory {
                 if matches!(row.message, TimelineItemDto::Assistant { .. }) {
                     chat.received += 1;
                 }
-                chat.records.push(row);
+                chat.records.push(Arc::new(row));
             }
         }
         if chat.records.is_empty() {
@@ -92,16 +98,19 @@ impl BotHistory {
                 }
             }
             for record in &mut chat.records {
-                record.timestamp = stamp;
+                Arc::make_mut(record).timestamp = stamp;
             }
             if !chat.records.is_empty() {
                 let temp = dir.join(format!(
                     ".messages-{}.tmp",
                     crate::auth::mac::random_secret(6)
                 ));
-                let mut file = std::fs::File::create(&temp)?;
+                let mut options = std::fs::OpenOptions::new();
+                #[cfg(unix)]
+                std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+                let mut file = options.create_new(true).write(true).open(&temp)?;
                 for record in &chat.records {
-                    writeln!(file, "{}", serde_json::to_string(record)?)?;
+                    writeln!(file, "{}", serde_json::to_string(record.as_ref())?)?;
                 }
                 file.sync_all()?;
                 drop(file);
@@ -110,16 +119,25 @@ impl BotHistory {
         }
 
         // 2. 后台按投递顺序追加整条消息，磁盘操作不占用会话中枢锁
-        let file = std::fs::OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(path)?;
-        let (tx, mut rx) = mpsc::unbounded_channel::<Record>();
+        let mut options = std::fs::OpenOptions::new();
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let file = options.append(true).create(true).open(path)?;
+        let (tx, mut rx) = mpsc::unbounded_channel::<WriteRequest>();
         tokio::spawn(async move {
             use tokio::io::AsyncWriteExt;
             let mut file = tokio::fs::File::from_std(file);
-            while let Some(record) = rx.recv().await {
-                let mut bytes = serde_json::to_vec(&record).expect("聊天记录可序列化");
+            while let Some(request) = rx.recv().await {
+                let record = match request {
+                    WriteRequest::Message(record) => record,
+                    WriteRequest::Flush(tx) => {
+                        if file.sync_data().await.is_ok() {
+                            let _ = tx.send(());
+                        }
+                        continue;
+                    }
+                };
+                let mut bytes = serde_json::to_vec(record.as_ref()).expect("聊天记录可序列化");
                 bytes.push(b'\n');
                 if let Err(error) = file.write_all(&bytes).await {
                     eprintln!("【个人助手】【聊天记录】写入失败 {error}");
@@ -138,7 +156,7 @@ impl BotHistory {
     /// 【个人助手】【保存消息】无参数，把最新一条完整消息投递给写入队列。
     fn persist_last(&self) {
         if let (Some(tx), Some(row)) = (&self.writer, self.records.last())
-            && tx.send(row.clone()).is_err()
+            && tx.send(WriteRequest::Message(row.clone())).is_err()
         {
             eprintln!("【个人助手】【聊天记录】写入队列已关闭");
         }
@@ -148,14 +166,14 @@ impl BotHistory {
     pub(super) fn user(&mut self, text: String, image_labels: Vec<String>) {
         self.finish();
         let id = self.records.len() as u64 + 1;
-        self.records.push(Record {
+        self.records.push(Arc::new(Record {
             timestamp: chrono::Utc::now().timestamp_millis(),
             message: TimelineItemDto::User {
                 id,
                 text,
                 image_labels,
             },
-        });
+        }));
         self.persist_last();
     }
 
@@ -168,7 +186,7 @@ impl BotHistory {
             && let Some(Record {
                 message: TimelineItemDto::Assistant { text: body, .. },
                 ..
-            }) = self.records.last_mut()
+            }) = self.records.last_mut().map(Arc::make_mut)
         {
             body.push_str(text);
             return;
@@ -176,14 +194,14 @@ impl BotHistory {
         self.streaming = true;
         self.received += 1;
         let id = self.records.len() as u64 + 1;
-        self.records.push(Record {
+        self.records.push(Arc::new(Record {
             timestamp: chrono::Utc::now().timestamp_millis(),
             message: TimelineItemDto::Assistant {
                 id,
                 text: text.into(),
                 done_line: None,
             },
-        });
+        }));
     }
 
     /// 【个人助手】【结束消息】无参数，提交正在生成的正文，重复完成事件不会重复写入。
@@ -275,24 +293,52 @@ impl SessionHub {
         let sid = super::bot_hooks::bot_session_key(&bot_id);
         let guard = self.inner.lock().ok()?;
         let chat = guard.bot_history.get(&sid)?;
-        let last = chat.records.last();
-        let matched = if query.is_empty() {
-            None
-        } else {
-            chat.records
-                .iter()
+        // 1. 在锁内只复制记录引用，长历史的全文搜索不能阻塞任何 Bot 的实时收发
+        let last = chat.records.last().cloned();
+        let received = chat.received;
+        let running = guard.sessions.get(&sid).is_some_and(|s| s.running);
+        let search = (!query.is_empty()).then(|| chat.records.clone());
+        drop(guard);
+        let matched = search.and_then(|rows| {
+            rows.iter()
                 .rev()
                 .find(|row| body(row).to_lowercase().contains(query))
                 .map(|row| body(row).chars().take(120).collect())
-        };
+        });
         Some(Summary {
             bot_id,
-            preview: last.map_or_else(String::new, |row| body(row).chars().take(160).collect()),
+            preview: last
+                .as_ref()
+                .map_or_else(String::new, |row| body(row).chars().take(160).collect()),
             updated_at: last.map_or(0, |row| row.timestamp),
-            received: chat.received,
-            running: guard.sessions.get(&sid).is_some_and(|s| s.running),
+            received,
+            running,
             matched,
         })
+    }
+
+    /// 【个人助手】【关闭网关】无参数，等待各联系人的已提交消息落盘，调用方限制总等待时间。
+    pub(crate) async fn flush_bot_history(&self) {
+        let pending = {
+            let mut guard = self.inner.lock().expect("会话锁中毒");
+            guard
+                .bot_history
+                .values_mut()
+                .filter_map(|chat| {
+                    chat.finish();
+                    let (tx, rx) = oneshot::channel();
+                    chat.writer.as_ref()?.send(WriteRequest::Flush(tx)).ok()?;
+                    Some(rx)
+                })
+                .collect::<Vec<_>>()
+        };
+        if futures_util::future::join_all(pending)
+            .await
+            .iter()
+            .any(Result::is_err)
+        {
+            eprintln!("【个人助手】【关闭网关】部分聊天记录未完成写入");
+        }
     }
 
     /// 【个人助手】【聊天历史】接收固定会话键和分页游标，返回该联系人的历史消息。

@@ -367,6 +367,9 @@ pub async fn run_agent_turn_with_options(
             let fwd_task = tokio::spawn(async move {
                 let mut prefetcher = StreamedReadPrefetcher::default();
                 while let Some(delta) = delta_rx.recv().await {
+                    if is_bot && fwd_steer.has_new_steer() {
+                        break;
+                    }
                     let update = match delta {
                         StreamDelta::Text(t) => SessionUpdate::AgentMessageChunk(t),
                         StreamDelta::Thinking(t) => SessionUpdate::AgentThoughtChunk(t),

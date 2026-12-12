@@ -472,6 +472,9 @@ impl SaiServerHandle {
             self.state.hub.shutdown_managed_backends(),
         )
         .await;
+        if tokio::time::timeout(Duration::from_millis(500),self.state.hub.flush_bot_history()).await.is_err() {
+            eprintln!("【个人助手】【关闭网关】等待聊天记录落盘超时");
+        }
         self._lock_guard.take();
     }
 }
