@@ -15,21 +15,16 @@ pub use super::adapter_host::AdapterHost;
 use super::adapter_prompt_inspect::{build_user_llm_message, emit_session_ready_bundle};
 use super::agent::hooks::ExecutionMode;
 use super::agent::loop_runner::{
-    LoopRuntime, persist_entry_best_effort, run_agent_turn, run_agent_turn_with_options,
+    persist_entry_best_effort, run_agent_turn, run_agent_turn_with_options,
 };
-use super::agent::runtime_config::SharedRuntimeConfig;
 use super::agent::{ActiveTurnHandle, BuiltinSession, QueuedPromptEntry, TurnQueues};
 use super::ai::{LlmClient, ThinkingLevel};
 use super::config_store::save_model_context_limit;
 use super::context_budget::parse_context_tokens;
 use super::goal::runtime::GoalRuntimeHandle;
 use super::jev::JevEvaluator;
-use super::session::compaction::CompactionSettings;
-use super::session::jsonl_store::JsonlSessionStore;
 use super::session::{SessionEntryKind, SessionTree};
-use super::tools::ToolRegistry;
-use super::tools::background::{BackgroundTaskCompleted, BackgroundTaskManager};
-use super::tools::file_lock::FileLockTable;
+use super::tools::background::BackgroundTaskCompleted;
 
 /// 【内置内核】【主调度协程】循环处理来自前端的 `AcpCommand` 并协调多个并行内置会话。
 ///
@@ -65,65 +60,27 @@ pub async fn run_builtin_kernel_with_clients(
     event_tx: mpsc::UnboundedSender<AcpEvent>,
 ) {
     let default_mode = launch.default_mode.unwrap_or(ExecutionMode::Default);
-    let tools = Arc::new(ToolRegistry::default_coding_tools());
     let host = Arc::new(AdapterHost::new(event_tx.clone()));
-    let file_locks = Arc::new(FileLockTable::default());
     let (bg_done_tx, mut bg_done_rx) = mpsc::unbounded_channel::<BackgroundTaskCompleted>();
-    let background_tasks = BackgroundTaskManager::new(event_tx.clone(), bg_done_tx);
     let (goal_idle_tx, mut goal_idle_rx) = mpsc::unbounded_channel::<String>();
-    let store = (!launch.ephemeral).then(|| {
-        let root = launch
-            .sessions_dir
-            .clone()
-            .unwrap_or_else(crate::paths::kernel_sessions_dir);
-        JsonlSessionStore::new(root)
-    });
-    let memories_dir = launch
-        .memories_dir
-        .clone()
-        .unwrap_or_else(crate::paths::kernel_memories_dir);
-    let worker_bridge = launch.worker_bridge.clone();
-    let worker_depth = launch.worker_depth;
     let default_parent_session = launch
         .parent_session_id
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned);
-    let custom_web_runtime = launch.web_runtime.clone();
     let default_bot_id = launch.default_bot_id.clone();
-    let personal_scheduler = match launch.personal_root.clone() {
-        Some(root) => super::personal::BotRuntimeScheduler::new(
-            super::personal::BotStore::new(root.join("bots")),
-            super::personal::InboxStore::new(root.join("inbox.json")),
-            super::personal::SecretsBroker::new(root.join("secrets.vault.json")),
-        ),
-        None => super::personal::BotRuntimeScheduler::default_scheduler(),
-    };
-    let config = SharedRuntimeConfig::new(launch);
-    let web_runtime = custom_web_runtime.unwrap_or_else(|| {
-        Arc::new(crate::kernel::tools::web::WebRuntime::from_shared_config(
-            config.clone(),
-        ))
-    });
-
-    let runtime = LoopRuntime {
-        llm,
-        tools,
-        host: host.clone(),
-        file_locks,
-        background_tasks: background_tasks.clone(),
-        store: store.clone(),
-        event_tx: event_tx.clone(),
+    let personal_scheduler = super::adapter_runtime::personal_scheduler(&launch);
+    let runtime = super::adapter_runtime::build_loop_runtime(
+        launch,
         extra_env,
-        compaction: CompactionSettings::default(),
-        config,
+        llm,
         jev_evaluator,
-        memories_dir,
-        worker_bridge,
-        web_runtime,
-        worker_depth,
-    };
+        host.clone(),
+        event_tx.clone(),
+        bg_done_tx,
+    );
+    let store = runtime.store.clone();
 
     let mut sessions: HashMap<String, Arc<AsyncMutex<BuiltinSession>>> = HashMap::new();
 
@@ -781,5 +738,5 @@ pub async fn run_builtin_kernel_with_clients(
     }
 
     // 退出内核前强杀全部仍在运行的后台任务进程树，避免孤儿进程残留
-    background_tasks.stop_all().await;
+    runtime.background_tasks.stop_all().await;
 }

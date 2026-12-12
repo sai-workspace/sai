@@ -8,6 +8,7 @@ mod adapter_commands;
 pub mod adapter_host;
 pub mod adapter_knowledge_cmds;
 mod adapter_prompt_inspect;
+mod adapter_runtime;
 mod adapter_tree_cmds;
 pub mod agent;
 pub mod ai;
