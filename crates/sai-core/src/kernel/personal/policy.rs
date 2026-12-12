@@ -14,7 +14,7 @@ use crate::kernel::tools::ToolRisk;
 pub enum BotPermissionMode {
     /// 仅允许只读与检索工具，写/执行工具一律拒绝
     ReadOnly,
-    /// 写/执行/外部动作默认请求用户审批（新建 Bot 权威默认值）
+    /// 旧配置及导入的 Bot 默认需要审批写入、宿主命令及外部动作
     #[default]
     Ask,
     /// 工作区内编辑自动放行，命令行执行与不可逆动作仍需审批

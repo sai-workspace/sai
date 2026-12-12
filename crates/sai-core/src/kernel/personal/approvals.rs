@@ -47,6 +47,7 @@ impl PendingAction {
             profile: guard.run_profile,
             routine: guard.routine_id.clone(),
             single: high_risk
+                || (guard.unattended && matches!(tool, "edit" | "write"))
                 || !matches!(
                     tool,
                     "read" | "find" | "grep" | "ls" | "web_fetch" | "web_search" | "edit" | "write"
@@ -102,15 +103,39 @@ impl PendingAction {
             && self.snapshot().is_ok_and(|s| s == self.targets)
     }
 
-    /// 【个人助手】【显示参数】无参数，返回完整操作摘要，单一命令仅展示一次。
+    /// 【个人助手】【显示参数】无参数，优先显示完整命令或文件路径，保留影响操作的附加参数。
     pub fn summary(&self) -> String {
-        if self.tool == "bash"
-            && self.args.as_object().is_some_and(|obj| obj.len() == 1)
-            && let Some(text) = self.args["command"].as_str()
-        {
-            return format!("Bash\n{text}");
+        let mut args = self.args.clone();
+        let Some(fields) = args.as_object_mut() else {
+            return format!("{}\n{args}", self.tool);
+        };
+        let (label, key) = match self.tool.as_str() {
+            "bash" => ("Bash", "command"),
+            "read" => ("读取文件", "path"),
+            "write" => ("写入文件", "path"),
+            "edit" => ("编辑文件", "path"),
+            "web_fetch" => ("访问网址", "url"),
+            _ => return format!("{}\n{args}", self.tool),
+        };
+        let Some(Value::String(target)) = fields.remove(key) else {
+            return format!("{}\n{}", self.tool, self.args);
+        };
+        let mut lines = vec![label.to_string(), target];
+        if self.tool == "bash" {
+            // 【个人助手】【审批摘要】前台等待由 Bot 固定限制，只显示实际生效的超时和常驻标记
+            fields.remove("background");
+            fields.remove("wait_seconds");
+            if let Some(timeout) = fields.remove("timeout") {
+                lines.push(format!("超时上限 {timeout} 秒"));
+            }
+            if fields.remove("is_daemon") == Some(Value::Bool(true)) {
+                lines.push("常驻后台运行".into());
+            }
         }
-        format!("{}\n{}", self.tool, self.args)
+        if !fields.is_empty() {
+            lines.push(args.to_string());
+        }
+        lines.join("\n")
     }
 
     /// 【个人助手】【批准范围】接收用户选择，核验是否允许本任务或限定时间复用。

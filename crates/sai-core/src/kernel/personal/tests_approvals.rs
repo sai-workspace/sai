@@ -185,3 +185,16 @@ fn expired_action_is_never_approved() {
     );
     assert!(store.bot_actions("demo").unwrap().is_empty());
 }
+
+/// 【个人助手】【审批明细】无参数，验证完整命令只显示一次且明确标出执行超时。
+#[test]
+fn command_summary_shows_effective_parameters() {
+    let f = Fixture::new();
+    let args = json!({"command":"make check && make test","timeout":45,"background":false,"wait_seconds":30});
+    let request = PendingAction::new(&f.guard, &f.root, "bash", &args, false).unwrap();
+    assert_eq!(
+        request.summary(),
+        "Bash\nmake check && make test\n超时上限 45 秒"
+    );
+    assert_eq!(request.args, args);
+}

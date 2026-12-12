@@ -100,6 +100,9 @@ impl BotExecutionGuard {
         if matches!(decision, PolicyDecision::Deny { .. }) {
             return decision;
         }
+        if self.unattended && matches!(name, "ask_user" | "worker") {
+            return deny("无人值守任务不能等待实时输入或控制子代理");
+        }
         if name == "reload_config" || (name == "worker" && !interactive) {
             return deny("当前 Bot 不能修改运行配置或从巡检任务派生子代理");
         }
@@ -184,6 +187,10 @@ impl BotExecutionGuard {
             .any(|r| r.action == PolicyAction::Ask && r.matches(name, &target))
         {
             return ask("此操作需要用户确认");
+        }
+        // 【个人助手】【后台权限】普通定时任务只自动读取，写入和执行均需要用户确认
+        if self.unattended && risk.is_mutating() {
+            return ask("后台任务需要确认后才能写入文件或执行命令");
         }
         // 2. 区分本地受限动作和需要宿主权限的调用；系统权限不可由模型自行指定
         if name == "bash" {
@@ -296,6 +303,38 @@ mod tests {
                 PolicyDecision::Allow
             );
         }
+        // 2. 相同 Bot 的后台任务不得继承交互式自动编辑，也不能停在输入表单
+        let background = scheduler.build_guard_for_run(
+            &profile,
+            AutomationKind::Routine,
+            Some("daily".into()),
+            true,
+        );
+        let assess =
+            |tool: &dyn KernelTool, args: Value| background.assess(&work, "bg", tool, &args);
+        assert_eq!(
+            assess(&ReadTool, json!({"path":"file"})),
+            PolicyDecision::Allow
+        );
+        assert!(matches!(
+            assess(&WriteTool, json!({"path":"file"})),
+            PolicyDecision::RequireApproval { .. }
+        ));
+        assert!(matches!(
+            assess(&BashTool, json!({"command":"pwd"})),
+            PolicyDecision::RequireApproval { .. }
+        ));
+        assert!(matches!(
+            assess(&crate::kernel::tools::interactive::AskUserTool, json!({})),
+            PolicyDecision::Deny { .. }
+        ));
+        assert!(matches!(
+            assess(
+                &crate::kernel::tools::worker::WorkerTool,
+                json!({"action":"spawn"})
+            ),
+            PolicyDecision::Deny { .. }
+        ));
         let _ = std::fs::remove_dir_all(root);
     }
 }
