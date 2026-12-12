@@ -55,6 +55,9 @@ pub mod prompt_viewer;
 #[cfg(test)]
 mod prompt_viewer_tests;
 mod queue;
+mod quit;
+#[cfg(test)]
+mod quit_tests;
 mod session_slot;
 mod render;
 mod sessions;
@@ -279,6 +282,7 @@ pub struct App {
     pub elicitation: Option<ElicitationState>,
     pub wechat: WechatRuntime,
     pub last_ctrl_c: Option<Instant>,
+    stopping_bot: bool,
     pub should_quit: bool,
     pub md_cache: MdCache,
     pub last_hits: FrameHits,
@@ -403,6 +407,7 @@ impl App {
             elicitation: None,
             wechat: WechatRuntime::default(),
             last_ctrl_c: None,
+            stopping_bot: false,
             should_quit: false,
             md_cache: MdCache::new(),
             last_hits: FrameHits::default(),

@@ -49,6 +49,8 @@ pub struct PersonalLiveState {
     pub cached_bot_workers: HashMap<String, Vec<WorkerSummary>>,
     /// 后台常驻 Daemon 附着与状态刷新回传通道
     pub daemon_tx: Option<mpsc::UnboundedSender<DaemonAttachEvent>>,
+    /// 【终端】【退出确认】保存已附着的本机客户端，停止时复用同一网关
+    pub daemon_client: Option<sai_server::ipc::attach::AttachClient>,
     /// 向本机 `sai daemon` 实时镜像普通/ACP 会话的非阻塞客户端
     pub host_bridge: Option<sai_server::ipc::host_bridge_client::HostBridgeClient>,
     /// 最近一次已镜像到 `sai daemon` 的主后端会话 ID（切换/重建时用于摘除旧会话）

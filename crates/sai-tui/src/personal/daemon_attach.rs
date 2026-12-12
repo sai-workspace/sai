@@ -30,6 +30,8 @@ pub struct CachedBotEntry {
 
 /// 后台守护进程附着与侧栏状态刷新事件。
 pub enum DaemonAttachEvent {
+    /// 【终端】【停止回执】退出前收到守护进程停止请求的处理结果
+    BotStoppedForQuit { stopped: bool },
     /// 【常驻 Bot】【子会话】当前打开的 Worker 增量快照
     ChildSnapshot(Box<super::child_sync::ChildSnapshot>),
     /// 【常驻 Bot】【发送回执】按原始 Bot、Worker 和请求编号确认草稿
@@ -304,6 +306,7 @@ impl App {
     /// 消费后台常驻 Bot 附着与侧栏刷新事件。
     pub fn handle_daemon_attach_event(&mut self, ev: DaemonAttachEvent) {
         match ev {
+            DaemonAttachEvent::BotStoppedForQuit { stopped } => self.finish_bot_quit(stopped),
             DaemonAttachEvent::ChildSnapshot(update) => self.apply_child_snapshot(*update),
             DaemonAttachEvent::WorkerSent {
                 bot_id,
@@ -339,6 +342,7 @@ impl App {
                     return;
                 };
                 let (raw_tx, mut raw_rx) = mpsc::unbounded_channel::<AcpEvent>();
+                self.personal_live.daemon_client = Some(client.clone());
                 let handle = spawn_daemon_backend(client, raw_tx);
                 self.workers.register_custom_backend(backend_id, handle);
                 tokio::spawn(async move {

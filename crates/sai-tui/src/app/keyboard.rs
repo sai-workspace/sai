@@ -25,6 +25,18 @@ impl App {
             return;
         }
 
+        if self.stopping_bot || self.should_quit {
+            return;
+        }
+        let ctrl_c = is_ctrl_char(key.code, key.modifiers, 'c');
+        if !ctrl_c {
+            self.last_ctrl_c = None;
+        }
+        if self.picker.as_ref().is_some_and(|p| p.kind == PickerKind::Quit) {
+            self.handle_picker_key(key);
+            return;
+        }
+
         // -1. `/system-prompt` 全屏离屏阅读器独占捕获全部按键（q/Esc 返回主界面）
         if self.prompt_viewer.is_some() {
             self.windows_paste.reset();
@@ -49,6 +61,10 @@ impl App {
         // -0.7 `/bots`、`/inbox`、`/schedule` Personal Agent 全屏控制中心独占捕获全部按键
         if let Some(hub) = self.personal_hub.as_mut() {
             self.windows_paste.reset();
+            if ctrl_c {
+                self.request_quit();
+                return;
+            }
             match crate::personal::input::handle_personal_hub_key(hub, key) {
                 crate::personal::input::PersonalHubOutcome::KeepOpen => {}
                 crate::personal::input::PersonalHubOutcome::Close => {
@@ -125,6 +141,29 @@ impl App {
             return;
         }
 
+        if ctrl_c {
+            self.windows_paste.reset();
+            // 若存在鼠标划词选区，Ctrl+C 直接复制选区并取消高亮
+            if let Some(sel) = self.selection.take() {
+                let text = self.last_hits.extract_selection(sel);
+                if !text.is_empty() {
+                    let count = text.chars().count();
+                    clipboard::copy_text(&text);
+                    let msg = if crate::i18n::is_en(self.tool_labels) {
+                        format!("Copied selection ({count} chars)")
+                    } else {
+                        format!("已复制选中内容 ({count} 字符)")
+                    };
+                    self.toast(msg, false);
+                    return;
+                }
+            }
+            // 【终端】【Bot 退出】在子标签和审批抽屉接管按键前确认退出，保留未发送的草稿
+            if self.child_tabs.active.is_some() || self.current_bot_id().is_some() {
+                self.request_quit();
+                return;
+            }
+        }
         if self.child_tabs.active.is_some() {
             if !self.handle_child_key(key) {
                 self.edit_child_message(key);
@@ -196,25 +235,12 @@ impl App {
             }
         }
         match (key.code, key.modifiers) {
-            (KeyCode::Char('c'), KeyModifiers::CONTROL) => {
-                self.windows_paste.reset();
-                // 若存在鼠标划词选区，Ctrl+C 直接复制选区并取消高亮
-                if let Some(sel) = self.selection.take() {
-                    let text = self.last_hits.extract_selection(sel);
-                    if !text.is_empty() {
-                        let count = text.chars().count();
-                        clipboard::copy_text(&text);
-                        let msg = if crate::i18n::is_en(self.tool_labels) {
-                            format!("Copied selection ({count} chars)")
-                        } else {
-                            format!("已复制选中内容 ({count} 字符)")
-                        };
-                        self.toast(msg, false);
-                        return;
-                    }
-                }
-                if self.is_generating() {
+            _ if ctrl_c => {
+                if self.last_ctrl_c.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+                    self.request_quit();
+                } else if self.is_generating() {
                     self.cancel_turn();
+                    self.last_ctrl_c = Some(Instant::now());
                 } else if !self.editor.is_empty() || !self.pending_images.is_empty() {
                     self.editor.clear();
                     self.pending_images.clear();
@@ -227,11 +253,6 @@ impl App {
                         false,
                     );
                     self.last_ctrl_c = Some(Instant::now());
-                } else if self
-                    .last_ctrl_c
-                    .is_some_and(|t| t.elapsed() < Duration::from_secs(2))
-                {
-                    self.should_quit = true;
                 } else {
                     self.last_ctrl_c = Some(Instant::now());
                     self.toast(
@@ -244,7 +265,7 @@ impl App {
             (KeyCode::Char('d'), KeyModifiers::CONTROL) => {
                 self.windows_paste.reset();
                 if self.editor.is_empty() {
-                    self.should_quit = true;
+                    self.request_quit();
                 } else if let Some(atom) = self.editor.delete()
                     && atom.kind == AtomKind::Image {
                         self.prune_pending_images();
@@ -583,6 +604,16 @@ impl App {
     }
 
     pub fn handle_paste(&mut self, text: String) {
+        if self.stopping_bot || self.should_quit {
+            return;
+        }
+        if let Some(picker) = &mut self.picker {
+            if picker.kind.searchable() {
+                picker.query.push_str(text.trim());
+                picker.selected = 0;
+            }
+            return;
+        }
         if let Some(tab) = self.child_tabs.current_mut() {
             if tab.kind == super::child_tabs::ChildKind::Interactive {
                 tab.editor.insert_pasted_text(&text);
@@ -603,13 +634,6 @@ impl App {
             return;
         }
         if self.handle_goal_modal_paste(&text) {
-            return;
-        }
-        if let Some(picker) = &mut self.picker {
-            if picker.kind != PickerKind::Help {
-                picker.query.push_str(text.trim());
-                picker.selected = 0;
-            }
             return;
         }
         if self.permission.is_some() {

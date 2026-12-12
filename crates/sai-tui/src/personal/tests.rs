@@ -429,6 +429,10 @@ async fn tui_daemon_bot_attach_clears_connecting_and_loads_session_without_race(
     let client = AttachClient::discover(Some(&lock_path))
         .await
         .expect("发现测试守护进程");
+    let mut second = BotConfig::new_safe("other", "Other", "后台会话").unwrap();
+    second.auto_start = false;
+    sched.bots.create_bot(second, "", "").unwrap();
+    client.start_bot("other").await.unwrap();
     let sid = client.start_bot("chief").await.expect("上线 chief");
     assert_eq!(sid, "bot_chief");
 
@@ -452,7 +456,7 @@ async fn tui_daemon_bot_attach_clears_connecting_and_loads_session_without_race(
         slot_key: sid.clone(),
         bot_id: "chief".into(),
         bot_name: "Chief Bot".into(),
-        client,
+        client: client.clone(),
     });
 
     // 2. 消费 worker_event_rx，验证 Initialized -> LoadSession -> Snapshot -> SessionReady 完整闭环
@@ -476,7 +480,43 @@ async fn tui_daemon_bot_attach_clears_connecting_and_loads_session_without_race(
     assert_eq!(app.transcript.session_id.as_deref(), Some("bot_chief"));
     assert!(app.pending_resume.is_none());
 
+    // 3. 【终端】【停止常驻会话】通过真实按键选择停止 chief，核对守护进程回执与其他 Bot 状态
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    app.personal_live.daemon_tx = Some(tx);
+    app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    assert_eq!(app.picker.as_ref().unwrap().selected_item().unwrap().id, "stop:chief");
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(!app.should_quit);
+    let stopped = tokio::time::timeout(Duration::from_secs(6), rx.recv()).await.unwrap().unwrap();
+    app.handle_daemon_attach_event(stopped);
+    assert!(app.should_quit);
+    let states = client.list_bot_runtimes().await.unwrap();
+    assert!(states.iter().any(|bot| bot.bot_id == "chief" && !bot.online));
+    assert!(states.iter().any(|bot| bot.bot_id == "other" && bot.online));
+
     app.workers.shutdown_all().await;
     server.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 【终端】【控制中心退出】无参数，验证确认框覆盖 Bot 页面，取消时保留原页面，无返回值。
+#[test]
+fn bot_hub_ctrl_c_shows_quit_picker_without_losing_the_hub() {
+    let dir = temp_tui_personal_dir("hub-exit");
+    let mut app = crate::app::App::new(None, dir.to_string_lossy().into_owned(), None, true, true);
+    app.personal_hub = Some(PersonalHubState::open_with_scheduler(
+        make_scheduler(&dir),
+        PersonalTab::Bots,
+    ));
+    app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+    let mut terminal = Terminal::new(TestBackend::new(100, 28)).unwrap();
+    terminal.draw(|f| app.render(f)).unwrap();
+    assert_eq!(app.last_hits.overlay.picker.items.len(), 2);
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(app.personal_hub.is_some() && app.picker.is_none() && !app.should_quit);
+    app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(app.should_quit);
+    let _ = std::fs::remove_dir_all(dir);
 }

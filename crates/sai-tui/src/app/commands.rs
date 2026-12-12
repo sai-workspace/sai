@@ -76,7 +76,7 @@ impl App {
     fn try_local_command(&mut self, cmd: &str, arg: &str) -> bool {
         match cmd {
             "quit" | "exit" | "q" => {
-                self.should_quit = true;
+                self.request_quit();
                 true
             }
             "connect" => {

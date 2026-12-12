@@ -130,7 +130,11 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     }
     if let Some(hub) = view.personal_hub {
         crate::personal::view::draw(frame, full, hub);
-        return finish_fullscreen_overlay(frame, full, None, Vec::new());
+        let mut hits = finish_fullscreen_overlay(frame, full, None, Vec::new());
+        if let Some(picker) = view.picker.filter(|p| p.kind == overlay::PickerKind::Quit) {
+            hits.overlay.picker = overlay::draw_picker(frame, full, picker, view.hover, view.tool_labels).0;
+        }
+        return hits;
     }
     if let Some(tree) = view.tree_viewer {
         let (tv_hits, cursor_pos, imgs) =

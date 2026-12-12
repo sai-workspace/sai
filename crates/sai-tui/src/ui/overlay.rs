@@ -56,6 +56,7 @@ pub enum PickerKind {
     Mode,
     /// 切入 YOLO 全自动免审批模式前的安全二次确认弹窗
     YoloConfirm,
+    Quit,
     AcpBackend,
     Queue,
     ToolLabels,
@@ -69,6 +70,25 @@ pub enum PickerKind {
     Theme,
     Status,
     Help,
+}
+
+impl PickerKind {
+    /// 【终端】【选择器】根据当前类型返回是否允许键入、粘贴或删除筛选词。
+    pub(crate) fn searchable(self) -> bool {
+        !matches!(
+            self,
+            Self::Help
+                | Self::Status
+                | Self::Queue
+                | Self::ToolLabels
+                | Self::ThoughtDisplay
+                | Self::TodosDisplay
+                | Self::TitleConfig
+                | Self::Wechat
+                | Self::Quit
+                | Self::YoloConfirm
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -280,21 +300,8 @@ pub fn draw_picker(
         return (hits, None);
     }
 
-    // 搜索栏（Help / Status / Queue / ToolLabels / Wechat 不需要搜索栏）
-    let no_search = matches!(
-        picker.kind,
-        PickerKind::Help
-            | PickerKind::Status
-            | PickerKind::Queue
-            | PickerKind::ToolLabels
-            | PickerKind::ThoughtDisplay
-            | PickerKind::TodosDisplay
-            | PickerKind::TitleConfig
-            | PickerKind::Wechat
-            | PickerKind::YoloConfirm
-    );
     let mut cursor_pos = None;
-    let list_area = if !no_search {
+    let list_area = if picker.kind.searchable() {
         let query_budget = inner.width.saturating_sub(4).max(1);
         let visible_query = crate::ui::format::shorten_path_left(&picker.query, query_budget);
         let search_line = if picker.query.is_empty() {

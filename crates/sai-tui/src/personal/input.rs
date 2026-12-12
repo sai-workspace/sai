@@ -37,7 +37,6 @@ pub fn handle_personal_hub_key(state: &mut PersonalHubState, key: KeyEvent) -> P
         (KeyCode::Esc, _) | (KeyCode::Char('q'), KeyModifiers::NONE) => {
             return PersonalHubOutcome::Close;
         }
-        (KeyCode::Char('c'), KeyModifiers::CONTROL) => return PersonalHubOutcome::Close,
         (KeyCode::Tab, KeyModifiers::NONE) | (KeyCode::Right, _) => {
             state.active_tab = state.active_tab.next();
             state.detail_scroll = 0;
@@ -90,7 +89,7 @@ pub fn handle_personal_hub_key(state: &mut PersonalHubState, key: KeyEvent) -> P
     // 3. 分标签页专属操作
     match state.active_tab {
         PersonalTab::Bots => match key.code {
-            KeyCode::Enter | KeyCode::Char('c') => {
+            KeyCode::Enter | KeyCode::Char('c') if key.modifiers.is_empty() => {
                 if let Some(bot) = state.bots.get(state.selected_bot) {
                     return PersonalHubOutcome::StartChat(bot.config.id.clone());
                 }

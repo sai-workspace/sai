@@ -144,37 +144,13 @@ impl App {
                 );
                 return;
             }
-            KeyCode::Backspace
-                if !matches!(
-                    picker.kind,
-                    PickerKind::Help
-                        | PickerKind::Status
-                        | PickerKind::Queue
-                        | PickerKind::ToolLabels
-                        | PickerKind::ThoughtDisplay
-                        | PickerKind::TodosDisplay
-                        | PickerKind::TitleConfig
-                        | PickerKind::Wechat
-                        | PickerKind::YoloConfirm
-                ) =>
+            KeyCode::Backspace if picker.kind.searchable() =>
             {
                 picker.query.pop();
                 picker.selected = 0;
                 selection_moved = true;
             }
-            KeyCode::Char(c)
-                if !matches!(
-                    picker.kind,
-                    PickerKind::Help
-                        | PickerKind::Status
-                        | PickerKind::Queue
-                        | PickerKind::ToolLabels
-                        | PickerKind::ThoughtDisplay
-                        | PickerKind::TodosDisplay
-                        | PickerKind::TitleConfig
-                        | PickerKind::Wechat
-                        | PickerKind::YoloConfirm
-                )
+            KeyCode::Char(c) if picker.kind.searchable()
                     && !key.modifiers.contains(KeyModifiers::CONTROL)
                     && !key.modifiers.contains(KeyModifiers::ALT) =>
             {
@@ -233,6 +209,7 @@ impl App {
 
     pub(super) fn apply_picker_choice(&mut self, kind: PickerKind, item: PickerItem) {
         match kind {
+            PickerKind::Quit => self.confirm_quit(&item.id),
             PickerKind::Model => {
                 self.set_config_option("model", &item.id);
                 let has_local_followup_opts = self.config_options.iter().any(|c| {
