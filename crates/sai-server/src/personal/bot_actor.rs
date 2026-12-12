@@ -320,13 +320,33 @@ impl BotActorHandle {
         tokio::spawn(async move {
             let mut turn_text = String::new();
             while let Some(ev) = event_rx.recv().await {
+                // 【个人助手】【消息同步】输入和模型输出共用事件序列，聊天历史仅记录可见正文和附件标签
+                if let AcpEvent::Update {
+                    update: SessionUpdate::UserMessageChunk { text, images },
+                    ..
+                } = ev {
+                    let labels = images
+                        .iter()
+                        .enumerate()
+                        .map(|(i, img)| {
+                            let mime = img.mime_type.as_deref().unwrap_or("image/png");
+                            format!("图片#{} ({mime})", i + 1)
+                        })
+                        .collect();
+                    hub_ev.ingest_bot_user_prompt(&sid_ev, text, labels);
+                    continue;
+                }
                 hub_ev.ingest_bot_event(&sid_ev, &ev);
                 match &ev {
+                    AcpEvent::Error(_) => turn_text.clear(),
                     AcpEvent::Update {
                         update: SessionUpdate::AgentMessageChunk(chunk),
                         ..
                     } => {
                         turn_text.push_str(chunk);
+                    }
+                    AcpEvent::PromptFinished { stop_reason, .. } if stop_reason == "cancelled" => {
+                        turn_text.clear();
                     }
                     AcpEvent::PromptFinished { .. } => {
                         let raw = std::mem::take(&mut turn_text);
@@ -401,7 +421,7 @@ impl BotActorHandle {
             pending_elicitations,
             paused: false,
             started_at: Utc::now(),
-            next_prompt_id: 1,
+            turns: Default::default(),
             debounce_ms: deps.debounce_ms,
         };
         tokio::spawn(async move {

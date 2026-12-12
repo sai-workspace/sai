@@ -6,21 +6,19 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc, oneshot, watch};
+use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc, oneshot};
 
 use sai_core::acp::{AcpEvent, PermissionRequest, SessionUpdate};
 use sai_core::kernel::agent::hooks::ExecutionMode;
-use sai_core::kernel::agent::loop_runner::{LoopRuntime, run_agent_turn};
-use sai_core::kernel::agent::{ActiveTurnHandle, BuiltinSession, QueuedPromptEntry, TurnQueues};
-use sai_core::kernel::ai::{ContentBlock, LlmMessage, ThinkingLevel};
-use sai_core::kernel::personal::{
-    BotProfile, format_active_workers_ledger, format_worker_event_wakeup,
-};
+use sai_core::kernel::agent::loop_runner::LoopRuntime;
+use sai_core::kernel::agent::BuiltinSession;
+use sai_core::kernel::ai::ThinkingLevel;
+use sai_core::kernel::personal::{BotProfile, format_worker_event_wakeup};
 use sai_core::kernel::tools::background::BackgroundTaskCompleted;
 use sai_core::worker::runtime::WorkerRuntimeEvent;
 
 use crate::hub::SessionHub;
-use crate::protocol::stream::{ClientImagePayload, ClientSessionCommand};
+use crate::protocol::stream::ClientSessionCommand;
 
 use super::bot_actor::{BotInboundMessage, BotOutboundEvent, BotRuntimeStatus};
 use super::bot_elicitation::PendingBotElicitationStore;
@@ -86,7 +84,7 @@ pub(super) struct BotActorLoopState {
     pub pending_elicitations: PendingBotElicitationStore,
     pub paused: bool,
     pub started_at: DateTime<Utc>,
-    pub next_prompt_id: u64,
+    pub turns: super::bot_turn::BotTurns,
     pub debounce_ms: u64,
 }
 
@@ -110,6 +108,9 @@ pub(super) async fn run_actor_loop(
             }
         };
         tokio::select! {
+            result = st.turns.finished() => {
+                st.resume_after_turn(result).await;
+            }
             _ = sleep_fut => {
                 flush_deadline = None;
                 if let Some(msg) = staged_inbound.take() {
@@ -222,9 +223,9 @@ pub(super) async fn run_actor_loop(
                         });
                     }
                     ActorCmd::Shutdown => {
+                        st.turns.stop();
                         st.pending_elicitations
                             .cancel_all_in_hub(&st.hub, &st.session_id);
-                        st.session.lock().await.cancel_active_turn();
                         st.hub.unregister_bot_session(&st.session_id);
                         let tasks = st.runtime.background_tasks.clone();
                         let sid = st.session_id.clone();
@@ -318,9 +319,9 @@ impl BotActorLoopState {
                 }
             }
             ClientSessionCommand::Cancel => {
+                self.turns.stop();
                 self.pending_elicitations
                     .cancel_all_in_hub(&self.hub, &self.session_id);
-                self.session.lock().await.cancel_active_turn();
             }
             ClientSessionCommand::AnswerPermission {
                 request_id,
@@ -423,57 +424,6 @@ impl BotActorLoopState {
             }
             _ => {}
         }
-    }
-
-    async fn dispatch_user_message(&mut self, msg: BotInboundMessage) {
-        self.dispatch_user_message_with_images(msg, Vec::new()).await;
-    }
-
-    async fn dispatch_user_message_with_images(
-        &mut self,
-        msg: BotInboundMessage,
-        images: Vec<ClientImagePayload>,
-    ) {
-        self.update_reply_route(&msg.channel, &msg.sender_id, msg.context_token.clone());
-        let workers = self
-            .worker_bridge
-            .list_worker_summaries(Some(&self.session_id));
-        let live_sessions: Vec<_> = self
-            .worker_bridge
-            .list_live_sessions()
-            .into_iter()
-            .filter(|s| s.session_id != self.session_id)
-            .collect();
-        let ledger_xml = format_active_workers_ledger(&workers, &live_sessions);
-        let full_prompt = if ledger_xml.is_empty() {
-            msg.text.clone()
-        } else {
-            format!("{ledger_xml}\n\n{}", msg.text)
-        };
-        let image_labels: Vec<String> = images
-            .iter()
-            .enumerate()
-            .map(|(i, img)| format!("图片#{} ({})", i + 1, img.mime_type))
-            .collect();
-
-        self.hub
-            .ingest_bot_user_prompt(&self.session_id, msg.text.clone(), image_labels);
-
-        let is_busy = self.session.lock().await.active_turn.is_some();
-        if is_busy {
-            let _ = self.outbound_tx.send(BotOutboundEvent::InstantAck {
-                bot_id: self.profile.config.id.clone(),
-                channel: msg.channel,
-                recipient: msg.sender_id,
-                context_token: msg.context_token,
-                text: format!(
-                    "[Bot:{}] 收到，已实时插话同步到当前处理中，不会阻塞。",
-                    self.profile.config.id
-                ),
-            });
-        }
-        self.dispatch_raw_prompt_with_images(full_prompt, images, true)
-            .await;
     }
 
     async fn handle_worker_event(&mut self, ev: WorkerRuntimeEvent) {
@@ -651,91 +601,6 @@ impl BotActorLoopState {
             let _ = self.ledger.mark_state(&rec.id, DeliveryState::Committed);
             self.dispatch_raw_prompt(wakeup).await;
             let _ = self.ledger.mark_state(&rec.id, DeliveryState::Delivered);
-        }
-    }
-
-    /// 非阻塞投递一轮提示词：运行中走 `TurnQueues::push_steer`，空闲则后台驱动新回合（确保 `prompt_id >= 1` 以发出 `PromptFinished`）。
-    async fn dispatch_raw_prompt(&mut self, text: String) {
-        self.dispatch_raw_prompt_with_images(text, Vec::new(), false)
-            .await;
-    }
-
-    /// 【个人助手】【启动回合】投递正文 `text` 与图片 `images`，`from_user` 标识是否由用户发起，无返回值。
-    async fn dispatch_raw_prompt_with_images(
-        &mut self,
-        text: String,
-        images: Vec<ClientImagePayload>,
-        from_user: bool,
-    ) {
-        self.next_prompt_id = self.next_prompt_id.wrapping_add(1).max(1);
-        let prompt_id = self.next_prompt_id;
-        let mut content = Vec::with_capacity(images.len() + 1);
-        for img in images {
-            if !img.base64_data.trim().is_empty() {
-                content.push(ContentBlock::Image {
-                    mime_type: if img.mime_type.trim().is_empty() {
-                        "image/png".to_owned()
-                    } else {
-                        img.mime_type
-                    },
-                    data: img.base64_data,
-                });
-            }
-        }
-        content.push(ContentBlock::Text { text });
-        let entry = QueuedPromptEntry {
-            prompt_id,
-            message: LlmMessage::User {
-                content,
-                timestamp: Utc::now().timestamp_millis(),
-            },
-        };
-
-        let mut guard = self.session.lock().await;
-        if let Some(turn) = &guard.active_turn {
-            // 【个人助手】【后台通知】系统通知随下一轮处理，不能撤销用户正在确认的审批
-            if from_user {
-                turn.queues.push_steer(entry);
-            } else {
-                turn.queues.push_follow_up(entry);
-            }
-        } else {
-            let (cancel_tx, cancel_rx) = watch::channel(false);
-            let queues = Arc::new(TurnQueues::default());
-            guard.active_turn = Some(ActiveTurnHandle {
-                cancel_tx,
-                queues: Arc::clone(&queues),
-            });
-            drop(guard);
-            // 【个人助手】【绑定文件通道】系统唤醒或非微信回合不得沿用之前的接收人
-            let mut rt = self.runtime.clone();
-            let enabled = self.route_slot.lock().is_ok_and(|mut route| {
-                route.files_enabled =
-                    from_user && route.channel == "wechat" && !route.recipient.trim().is_empty();
-                route.files_enabled
-            });
-            if !enabled {
-                rt.im_runtime = None;
-            }
-            let sess = Arc::clone(&self.session);
-            tokio::spawn(async move {
-                run_agent_turn(rt, sess, entry, queues, cancel_rx).await;
-            });
-        }
-    }
-
-    /// 【个人助手】【切换会话】更新回复通道 `channel`、接收人 `recipient` 和上下文 `context_token`，无返回值。
-    fn update_reply_route(&self, channel: &str, recipient: &str, context_token: Option<String>) {
-        if let Ok(mut guard) = self.route_slot.lock() {
-            // 【个人助手】【切换会话】跨会话插话仅更新文本路由，文件发送需等新回合重新绑定
-            if guard.files_enabled && (guard.channel != channel || guard.recipient != recipient) {
-                guard.files_enabled = false;
-                self.pending_elicitations
-                    .cancel_file_confirmation(&self.hub, &self.session_id);
-            }
-            guard.channel = channel.to_owned();
-            guard.recipient = recipient.to_owned();
-            guard.context_token = context_token;
         }
     }
 }

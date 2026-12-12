@@ -18,8 +18,7 @@ use super::secrets::redact_secrets;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BotRoleMode {
-    /// 常驻总控协调器（默认）：主会话物理禁用写盘与长耗时 Shell 工具（仅自禁、不传染 Worker），
-    /// 保留秒级只读查询与常驻 `worker` 编排，收到任务立刻异步委派并第一时间回复用户
+    /// 常驻协调器默认保留 Bash 和 Worker，长命令自动转入后台，写盘任务优先委派给 Worker。
     #[default]
     Coordinator,
     /// 直连执行模式（逃生舱）：主会话允许直接调用本地工具执行任务

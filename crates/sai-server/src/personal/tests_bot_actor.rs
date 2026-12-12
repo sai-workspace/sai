@@ -666,3 +666,6 @@ async fn bot_ask_user_roundtrip_via_ws_attach_client_succeeds() {
     server.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[path = "tests_bot_rollover.rs"]
+mod rollover;
