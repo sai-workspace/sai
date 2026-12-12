@@ -406,6 +406,10 @@ impl BotActorHandle {
         let runtime_dir = deps.scheduler.bots.bot_runtime_dir(&bot_id)?;
         let ledger = DeliveryLedger::load(runtime_dir.join("deliveries.json"));
         let actor_state = BotActorLoopState {
+            reviews: super::bot_reviews::BotReviews::start(
+                deps.scheduler.clone(), deps.profile.config.clone(), session_id.clone(),
+                session_arc.clone(), runtime.clone(), deps.hub.clone(),
+            ),
             profile: deps.profile,
             session_id: session_id.clone(),
             session: session_arc,

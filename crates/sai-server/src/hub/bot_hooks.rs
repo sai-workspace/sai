@@ -2,6 +2,9 @@
 //! 提供单一真源镜像通道（`/ws/v1/sessions/bot:<id>` 多端同屏投影），并承接从 `WorkerRuntime`
 //! 零拷贝脱离的独立会话注册与活跃会话发现。
 
+/// 【个人助手】【异步审批】持久化请求不阻塞当前会话的输入或执行状态。
+pub(crate) const BOT_REVIEW_PREFIX: &str = "rpc_bot_review_";
+
 use std::collections::HashMap;
 use std::sync::Arc;
 

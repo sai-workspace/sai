@@ -27,6 +27,14 @@ impl WorkerHostBridge for ScopedWorkers {
     /// 【个人助手】【子代理控制】接收工具请求，按所属 Bot 过滤任务和派发范围，返回受限结果。
     fn dispatch<'a>(&'a self, mut request: Request) -> WorkerBridgeFuture<'a, Response> {
         Box::pin(async move {
+            if (self.readonly || self.guard.policy.mode == BotPermissionMode::ReadOnly)
+                && matches!(
+                    &request,
+                    Request::Attach { .. } | Request::Send { .. } | Request::Merge { .. }
+                )
+            {
+                return reject("只读模式不允许接管、追加子任务或合并改动");
+            }
             // 1. 父级权限只经内部通道传递，不能通过模型或外部请求自行声明
             match &mut request {
                 Request::Spawn {

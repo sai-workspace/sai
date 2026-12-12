@@ -175,6 +175,12 @@ impl BotActorLoopState {
             self.turns.pending.push_back(input);
             return;
         }
+        // 【个人助手】【任务授权】每条独立用户输入都使用新编号，既有待批操作仍可按原编号授权
+        if let Some(bound) = guard.bot_guard.as_mut()
+            && (matches!(input, Input::User(..)) || bound.task_key.is_empty())
+        {
+            Arc::make_mut(bound).task_key = crate::auth::mac::random_secret(16);
+        }
         // 2. 在会话锁内选择插话或新回合，防止旧队列在检查后被移除
         let (text, images, from_user) = match input {
             Input::Background(text) => (text, Vec::new(), false),

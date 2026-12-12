@@ -2,6 +2,7 @@
 //! 冻结系统提示词快照、运行期上下文差异基线、永久放行类别集合以及在途回合控制句柄。
 
 mod bot_approval;
+pub use bot_approval::resume_approved_action;
 mod bot_execution;
 pub mod btw_driver;
 pub mod compaction_driver;

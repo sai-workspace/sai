@@ -17,6 +17,7 @@ pub struct PendingAction {
     pub args: Value,
     pub cwd: PathBuf,
     pub task: String,
+    pub profile: super::BotRunProfile,
     pub routine: Option<String>,
     pub single: bool,
     pub claimed: bool,
@@ -43,6 +44,7 @@ impl PendingAction {
             args: args.clone(),
             cwd,
             task: guard.task_key.clone(),
+            profile: guard.run_profile,
             routine: guard.routine_id.clone(),
             single: high_risk
                 || !matches!(
@@ -138,7 +140,8 @@ impl PendingAction {
 
     /// 【个人助手】【匹配操作】接收新调用，仅当工具、原始参数、作用目录和目标均相同时返回真。
     fn matches(&self, next: &Self) -> bool {
-        self.tool == next.tool
+        self.profile == next.profile
+            && self.tool == next.tool
             && self.cwd == next.cwd
             && self.args == next.args
             && self.targets == next.targets

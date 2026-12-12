@@ -173,9 +173,17 @@ impl LiveSessionState {
         self.events_tx.subscribe()
     }
 
+    /// 【个人助手】【运行状态】无参数，仅在工具需要同步回复时标记等待，异步审批单独计数。
+    fn waiting_for_reply(&self) -> bool {
+        !self.pending_permissions.is_empty()
+            || self.pending_elicitations.iter().any(|(id, _)| {
+                !id.starts_with(super::bot_hooks::BOT_REVIEW_PREFIX)
+            })
+    }
+
     /// 计算该会话在手机首页的聚合状态分类。
     pub fn activity_state(&self) -> SessionActivityState {
-        if !self.pending_permissions.is_empty() || !self.pending_elicitations.is_empty() {
+        if self.waiting_for_reply() {
             SessionActivityState::WaitingDecision
         } else if self.running {
             SessionActivityState::Running
@@ -188,7 +196,7 @@ impl LiveSessionState {
 
     /// 返回用于 Bot 协调器与 Worker 发现的细粒度活动态标签（`running` / `waiting_decision` / `waiting_input` / `error`）。
     pub fn activity_label(&self) -> &'static str {
-        if !self.pending_permissions.is_empty() || !self.pending_elicitations.is_empty() {
+        if self.waiting_for_reply() {
             "waiting_decision"
         } else if self.running {
             "running"

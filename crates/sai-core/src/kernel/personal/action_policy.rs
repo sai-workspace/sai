@@ -103,6 +103,24 @@ impl BotExecutionGuard {
         if name == "reload_config" || (name == "worker" && !interactive) {
             return deny("当前 Bot 不能修改运行配置或从巡检任务派生子代理");
         }
+        if name == "bash" {
+            if [
+                "secrets.vault.json",
+                "bot.json",
+                "/etc/sudoers",
+                "/etc/passwd",
+                "/etc/shadow",
+                "/etc/ssh/",
+                "sudo ",
+                "doas ",
+                "pkexec ",
+            ]
+            .iter()
+            .any(|needle| target.to_ascii_lowercase().contains(needle))
+            {
+                return deny("禁止通过命令更改权限或系统配置");
+            }
+        }
         let mut paths = Vec::new();
         let mut deletion = false;
         match name {
@@ -169,22 +187,6 @@ impl BotExecutionGuard {
         }
         // 2. 区分本地受限动作和需要宿主权限的调用；系统权限不可由模型自行指定
         if name == "bash" {
-            if [
-                "secrets.vault.json",
-                "bot.json",
-                "/etc/sudoers",
-                "/etc/passwd",
-                "/etc/shadow",
-                "/etc/ssh/",
-                "sudo ",
-                "doas ",
-                "pkexec ",
-            ]
-            .iter()
-            .any(|needle| target.to_ascii_lowercase().contains(needle))
-            {
-                return deny("禁止通过命令更改权限或系统配置");
-            }
             if bot_shell::eligible(args, cwd)
                 && cwd.canonicalize().is_ok_and(|p| self.inside(cwd, &p))
             {

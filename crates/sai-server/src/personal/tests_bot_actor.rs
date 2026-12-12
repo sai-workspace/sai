@@ -669,3 +669,6 @@ async fn bot_ask_user_roundtrip_via_ws_attach_client_succeeds() {
 
 #[path = "tests_bot_rollover.rs"]
 mod rollover;
+
+#[cfg(unix)]
+mod reviews;

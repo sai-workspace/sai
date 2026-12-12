@@ -37,12 +37,17 @@ fn approval_message(title: &str, input: Option<Value>) -> String {
 /// 【个人助手】【执行审批】将请求转换为一次性确认表单，展示完整参数并默认拒绝。
 pub(super) fn permission_form(req: sai_core::acp::PermissionRequest) -> ElicitationRequest {
     let key = format!("bot_permission_{}", crate::auth::mac::random_secret(16));
+    review_form(key, req.session_id, approval_message(&req.title, req.raw_input))
+}
+
+/// 【个人助手】【授权表单】接收稳定编号、会话和完整摘要，返回默认拒绝的单次确认表单。
+pub(super) fn review_form(key: String, session_id: String, message: String) -> ElicitationRequest {
     ElicitationRequest {
         rpc_id: Value::String(key.clone()),
-        session_id: req.session_id,
+        session_id,
         elicitation_id: key,
         mode: "form".into(),
-        message: approval_message(&req.title, req.raw_input),
+        message,
         url: None,
         fields: vec![sai_core::acp::ElicitationField {
             key: CONFIRM_TOOL.into(),

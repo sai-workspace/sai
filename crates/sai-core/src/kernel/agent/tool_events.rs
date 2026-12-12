@@ -119,7 +119,7 @@ async fn check_permission(
             }
             BotPreflightOutcome::QueuedToInbox { item_id, reason } => {
                 return PreflightDecision::Block(format!(
-                    "已提交至 Needs You 收件箱等待人工审批（ID: {item_id}）：{reason}"
+                    "操作尚未执行，审批单 {item_id} 已提交。{reason}。批准后系统将执行原操作，请勿重试或轮询，可继续处理独立任务。"
                 ));
             }
             BotPreflightOutcome::FallbackInteractive => {

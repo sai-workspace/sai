@@ -69,6 +69,7 @@ pub(super) enum ActorCmd {
 
 /// `BotActor` 主循环独占状态（单任务所有权，零跨线程锁竞争）。
 pub(super) struct BotActorLoopState {
+    pub reviews: super::bot_reviews::BotReviews,
     pub profile: BotProfile,
     pub session_id: String,
     pub session: Arc<AsyncMutex<BuiltinSession>>,
@@ -115,6 +116,13 @@ pub(super) async fn run_actor_loop(
                 flush_deadline = None;
                 if let Some(msg) = staged_inbound.take() {
                     st.dispatch_user_message(msg).await;
+                }
+            }
+            Some((task, text)) = st.reviews.completed.recv() => {
+                // 【个人助手】【审批回传】其他外部用户接手后，不向该渠道发送前一项操作结果
+                let local = st.route_slot.lock().is_ok_and(|r| matches!(r.channel.as_str(), "" | "attach" | "winc" | "tui"));
+                if local || st.session.lock().await.bot_guard.as_ref().is_some_and(|g| !task.is_empty() && g.task_key == task) {
+                    st.dispatch_raw_prompt(text).await;
                 }
             }
             Some(done) = bg_rx.recv() => {
@@ -217,7 +225,7 @@ pub(super) async fn run_actor_loop(
                             auto_connect_im: st.profile.config.auto_connect_im,
                             active_workers,
                             pending_approvals: st.pending_approvals.len()
-                                + st.pending_elicitations.len(),
+                                + st.pending_elicitations.len() + st.reviews.count(),
                             session_entries: entries,
                             started_at: st.started_at,
                         });
@@ -277,7 +285,7 @@ impl BotActorLoopState {
         }
 
         // 单条 Worker 权限卡挂起时，自然语言同意/拒绝直接零延迟放行/拦截
-        if self.pending_approvals.len() == 1
+        if msg.is_local_owner && self.pending_approvals.len() == 1 && self.reviews.count() == 0
             && let Some(allow) = parse_natural_approval_reply(&msg.text)
             && let Some(wid) = self.pending_approvals.keys().next().cloned()
         {
@@ -335,6 +343,9 @@ impl BotActorLoopState {
                 action,
                 content,
             } => {
+                if self.reviews.answer(&request_id, &action, content.as_ref()) {
+                    return;
+                }
                 self.pending_elicitations.resolve_in_hub(
                     &self.hub,
                     &self.session_id,
