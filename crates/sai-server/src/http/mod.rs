@@ -117,7 +117,7 @@ impl ServerAppState {
 /// - 已装配安全中间件的 `axum::Router`
 pub fn build_gateway_router(state: Arc<ServerAppState>) -> Router {
     Router::new()
-        .route("/", get(|| async { Redirect::temporary("/m/") }))
+        .route("/", get(routes_web::home))
         .route("/health", get(routes_pair::health))
         .route("/api/v1/public-access/session", get(routes_pair::session_status))
         .route("/api/v1/public-access/pair", post(routes_pair::submit_pair))
