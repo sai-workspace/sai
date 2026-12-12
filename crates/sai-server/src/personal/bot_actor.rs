@@ -27,6 +27,9 @@ use sai_core::kernel::session::compaction::CompactionSettings;
 use sai_core::kernel::session::jsonl_store::JsonlSessionStore;
 use sai_core::kernel::tools::background::{BackgroundTaskCompleted, BackgroundTaskManager};
 use sai_core::kernel::tools::file_lock::FileLockTable;
+use sai_core::kernel::tools::im::{
+    ImFileChannel, ImFileKind, ImFileReceipt, ImFileRequest, ImOutboundRuntime,
+};
 use sai_core::kernel::tools::web::WebRuntime;
 use sai_core::kernel::tools::{ElicitationAnswer, InteractiveHost, ToolRegistry};
 use sai_core::worker::runtime::WorkerRuntimeEvent;
@@ -38,6 +41,7 @@ use crate::protocol::stream::ClientSessionCommand;
 use super::bot_actor_loop::{ActorCmd, BotActorLoopState, ReplyRoute, run_actor_loop};
 use super::bot_elicitation::{
     ElicitationWaitGuard, PendingBotElicitationStore, format_elicitation_im_card,
+    is_file_confirmation,
 };
 use super::bot_mailbox::{CircuitBreakerState, DeliveryLedger, IdempotencyRing};
 use super::worker_bridge::UnifiedWorkerBridge;
@@ -78,6 +82,17 @@ pub enum BotOutboundEvent {
         recipient: String,
         context_token: Option<String>,
         text: String,
+    },
+    /// 发往当前会话的文件，媒体类型与事件标签分开编码
+    File {
+        bot_id: String,
+        channel: String,
+        recipient: String,
+        context_token: Option<String>,
+        path: PathBuf,
+        caption: Option<String>,
+        #[serde(rename = "media_kind")]
+        kind: ImFileKind,
     },
     /// Worker 触发的待人工审批卡片（已附带自然语言/快捷回复提示）
     ApprovalCard {
@@ -213,8 +228,7 @@ impl BotActorHandle {
         let (bg_tx, mut bg_rx) = mpsc::unbounded_channel::<BackgroundTaskCompleted>();
         let route_slot = Arc::new(Mutex::new(ReplyRoute {
             channel: "system".into(),
-            recipient: String::new(),
-            context_token: None,
+            ..ReplyRoute::default()
         }));
         let pending_elicitations = PendingBotElicitationStore::default();
         let host: Arc<dyn InteractiveHost> = Arc::new(BotActorHost {
@@ -227,6 +241,11 @@ impl BotActorHandle {
             pending_elicitations: pending_elicitations.clone(),
         });
         let web_runtime = Arc::new(WebRuntime::from_shared_config(shared_cfg.clone()));
+        let file_channel = WechatFileChannel {
+            bot_id: bot_id.clone(),
+            route_slot: Arc::clone(&route_slot),
+            outbound_tx: deps.outbound_tx.clone(),
+        };
         let bot_dir = deps.scheduler.bots.bot_dir(&bot_id)?;
         let runtime = LoopRuntime {
             llm: Arc::clone(&deps.llm),
@@ -247,6 +266,7 @@ impl BotActorHandle {
                 .unwrap_or_else(sai_core::paths::kernel_memories_dir),
             worker_bridge: Some(Arc::new(deps.worker_bridge.clone())),
             web_runtime,
+            im_runtime: Some(Arc::new(ImOutboundRuntime::new(Arc::new(file_channel)))),
             worker_depth: 0,
         };
 
@@ -491,6 +511,53 @@ impl BotActorHandle {
     }
 }
 
+/// 【个人助手】【微信文件外发】绑定当前 Bot 的回复路由和出站队列。
+struct WechatFileChannel {
+    bot_id: String,
+    route_slot: Arc<Mutex<ReplyRoute>>,
+    outbound_tx: broadcast::Sender<BotOutboundEvent>,
+}
+
+impl ImFileChannel for WechatFileChannel {
+    /// 【个人助手】【微信文件外发】校验本地文件请求 `request` 并入队，返回排队回执或可公开的错误。
+    fn push_file(
+        &self,
+        request: ImFileRequest,
+    ) -> sai_core::kernel::tools::BoxFuture<'_, Result<ImFileReceipt, String>> {
+        Box::pin(async move {
+            // 1. 【个人助手】【微信文件外发】固定绝对路径，避免独立守护进程按自己的目录解析
+            let path = std::path::absolute(&request.path).map_err(|_| "无法解析文件路径")?;
+            let meta = tokio::fs::metadata(&path)
+                .await
+                .map_err(|_| "文件不存在或不可访问")?;
+            if !meta.is_file() {
+                return Err("待发送路径必须是普通文件".into());
+            }
+
+            // 2. 【个人助手】【微信文件外发】入队时再次核对本轮路由，禁止回退到最近联系人
+            let route = self.route_slot.lock().map_err(|_| "无法读取当前会话")?;
+            if !route.files_enabled
+                || route.channel != "wechat"
+                || route.recipient.trim().is_empty()
+            {
+                return Err("当前回合没有可用的微信文件接收人".into());
+            }
+            self.outbound_tx
+                .send(BotOutboundEvent::File {
+                    bot_id: self.bot_id.clone(),
+                    channel: route.channel.clone(),
+                    recipient: route.recipient.clone(),
+                    context_token: route.context_token.clone(),
+                    path,
+                    caption: request.caption,
+                    kind: request.kind,
+                })
+                .map_err(|_| "微信文件发送通道未连接")?;
+            Ok(ImFileReceipt::Queued)
+        })
+    }
+}
+
 /// 常驻 `BotActor` 内部交互宿主：
 /// - 工具权限沿用 Bot 预检策略放行，复杂任务交由 Worker + 审批中继；
 /// - `ask_user` 结构化提问通过 `SessionHub` 实时广播至 Winc/TUI/手机端，并在微信会话中同步投递可读卡片，
@@ -518,38 +585,45 @@ impl InteractiveHost for BotActorHost {
         Box::pin(async move { opt })
     }
 
+    /// 【个人助手】【发起提问】登记表单 `req` 并转交当前会话，返回等待用户答复或取消的任务。
     fn request_elicitation<'a>(
         &'a self,
         mut req: ElicitationRequest,
     ) -> sai_core::kernel::tools::BoxFuture<'a, Option<ElicitationAnswer>> {
-        // 1. 绑定规范 Bot 会话 ID，保证所有附着端精确命中当前前台提问抽屉
+        // 1. 【个人助手】【外发审批】路由核对和提问登记共用同一把锁，防止切换接收人时遗漏撤销
+        let Ok(route) = self.route_slot.lock() else {
+            return Box::pin(async { None });
+        };
+        let file_confirmation = is_file_confirmation(&req);
+        if file_confirmation && (!route.files_enabled || self.outbound_tx.receiver_count() == 0) {
+            return Box::pin(async { None });
+        }
         req.session_id = self.session_id.clone();
         let (request_id, rx) = self.pending_elicitations.register(req.clone());
-        let _ = self.event_tx.send(AcpEvent::ElicitationRequested(req.clone()));
-
-        // 2. 若最近一次入站来自微信通道，同步推送可读纯文本提问卡片以便直接回复
-        let route = self
-            .route_slot
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_default();
-        if route.channel == "wechat" {
-            let text = format_elicitation_im_card(&self.bot_id, &req);
-            let _ = self.outbound_tx.send(BotOutboundEvent::Reply {
-                bot_id: self.bot_id.clone(),
-                channel: route.channel,
-                recipient: route.recipient,
-                context_token: route.context_token,
-                text,
-            });
-        }
-
         let mut guard = ElicitationWaitGuard::new(
             self.pending_elicitations.clone(),
             Arc::clone(&self.hub),
             self.session_id.clone(),
             request_id,
         );
+        let _ = self
+            .event_tx
+            .send(AcpEvent::ElicitationRequested(req.clone()));
+
+        // 2. 【个人助手】【发起提问】文件确认卡入队失败时立即撤销等待
+        if route.channel == "wechat" {
+            let sent = self.outbound_tx.send(BotOutboundEvent::Reply {
+                bot_id: self.bot_id.clone(),
+                channel: route.channel.clone(),
+                recipient: route.recipient.clone(),
+                context_token: route.context_token.clone(),
+                text: format_elicitation_im_card(&self.bot_id, &req),
+            });
+            if file_confirmation && sent.is_err() {
+                return Box::pin(async { None });
+            }
+        }
+        drop(route);
         Box::pin(async move {
             let answer = match rx.await {
                 Ok(ans) => Some(ans),

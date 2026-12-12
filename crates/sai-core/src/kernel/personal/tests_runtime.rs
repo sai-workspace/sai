@@ -286,6 +286,7 @@ async fn goal_sleeping_and_schedule_wake_tool_transition_cleanly() {
         runtime_bridge: None,
         worker_bridge: None,
         web_runtime: None,
+        im_runtime: None,
         worker_depth: 0,
     };
     let wake_tool = ScheduleWakeTool;

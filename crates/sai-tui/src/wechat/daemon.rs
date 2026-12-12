@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use sai_core::kernel::tools::im::{ImFileKind, ImFileRequest};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, mpsc, watch};
@@ -15,6 +16,7 @@ use tokio::sync::{Notify, mpsc, watch};
 use super::client::WechatClient;
 use super::diag::{log_error, log_info};
 use super::ipc::{BrokerToClient, ClientToBroker};
+use super::media::{OutboundMediaKind, send_local_media};
 use super::poller::run_poll_loop;
 use super::router::SessionRouter;
 use super::store::{
@@ -27,12 +29,19 @@ const INITIAL_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const IDLE_EXIT_GRACE: Duration = Duration::from_secs(30);
 const GRACEFUL_POLL_STOP_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// 守护进程内部出站文本投递任务。
+/// 守护进程串行发送的消息内容。
+#[derive(Debug, Clone)]
+pub(super) enum OutboundPayload {
+    Text(String),
+    File(ImFileRequest),
+}
+
+/// 守护进程内部出站投递任务。
 #[derive(Debug, Clone)]
 pub(super) struct BrokerOutboundTask {
     pub to_user_id: String,
     pub context_token: Option<String>,
-    pub text: String,
+    pub payload: OutboundPayload,
     pub source_instance: Option<u32>,
 }
 
@@ -434,7 +443,7 @@ async fn handle_client_conn(
                     let _ = outbound_tx.send(BrokerOutboundTask {
                         to_user_id: peer.to_user_id,
                         context_token: peer.context_token,
-                        text: formatted,
+                        payload: OutboundPayload::Text(formatted),
                         source_instance: Some(instance_id),
                     });
                 }
@@ -448,10 +457,34 @@ async fn handle_client_conn(
                     let _ = outbound_tx.send(BrokerOutboundTask {
                         to_user_id,
                         context_token,
-                        text,
+                        payload: OutboundPayload::Text(text),
                         source_instance: Some(instance_id),
                     });
                 }
+            }
+            ClientToBroker::SendFileDirect {
+                to_user_id,
+                context_token,
+                path,
+                caption,
+                kind,
+            } => {
+                if to_user_id.trim().is_empty() || !path.is_absolute() {
+                    let _ = client_tx.send(BrokerToClient::OutboundError {
+                        error: "发送文件需要明确的接收人和绝对路径".into(),
+                    });
+                    continue;
+                }
+                let _ = outbound_tx.send(BrokerOutboundTask {
+                    to_user_id,
+                    context_token,
+                    payload: OutboundPayload::File(ImFileRequest {
+                        path,
+                        caption,
+                        kind,
+                    }),
+                    source_instance: Some(instance_id),
+                });
             }
             ClientToBroker::Ping => {
                 if client_tx.send(BrokerToClient::Pong).is_err() {
@@ -477,7 +510,8 @@ async fn handle_client_conn(
     Ok(())
 }
 
-/// 【微信接入】【出站发送协程】串行发送微信文本（实时读取共享最新客户端），失败时记录日志并通知发起实例。
+/// 【微信接入】【出站发送协程】从 `outbound_rx` 串行接收文本和文件，用 `shared_client` 中的最新客户端发送。
+/// 失败时写入 `state_dir` 日志并通过 `state` 通知发起实例，收到 `shutdown_rx` 信号后退出，无返回值。
 async fn run_outbound_loop(
     state_dir: PathBuf,
     shared_client: Arc<RwLock<WechatClient>>,
@@ -498,12 +532,27 @@ async fn run_outbound_loop(
                     .read()
                     .expect("wechat client lock poisoned")
                     .clone();
-                if let Err(err) = client
-                    .send_text(&task.to_user_id, &task.text, task.context_token.as_deref())
-                    .await
-                {
-                    let err_text = format!("{err:#}");
-                    log_error(&state_dir, "出站发送", &format!("发送微信文本失败：{err_text}"));
+                // 1. 【微信接入】【出站投递】共用串行队列，文件校验、加密和上传复用媒体发送流程
+                let recipient = &task.to_user_id;
+                let context = task.context_token.as_deref();
+                let result = match task.payload {
+                    OutboundPayload::Text(text) => client.send_text(recipient, &text, context)
+                        .await.map_err(|err| format!("发送微信文本失败：{err:#}")),
+                    OutboundPayload::File(file) => {
+                        let kind = match file.kind {
+                            ImFileKind::Auto => OutboundMediaKind::infer_from_path(&file.path),
+                            ImFileKind::File => OutboundMediaKind::File,
+                            ImFileKind::Image => OutboundMediaKind::Image,
+                            ImFileKind::Video => OutboundMediaKind::Video,
+                        };
+                        send_local_media(&client, recipient, context, &file.path, file.caption.as_deref(), kind)
+                            .await.map(|_| ()).map_err(|_| "发送微信文件失败，请检查文件类型、大小及会话状态".to_owned())
+                    }
+                };
+
+                // 2. 【微信接入】【出站投递】仅向来源实例报告错误，文件错误不包含上传地址和凭据
+                if let Err(err_text) = result {
+                    log_error(&state_dir, "出站发送", &err_text);
                     if let Some(src_id) = task.source_instance {
                         let maybe_tx = state
                             .lock()
@@ -529,132 +578,5 @@ async fn sleep_until_opt(deadline: Option<tokio::time::Instant>) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::wechat::ipc::{InstanceActivity, OutboundKind};
-
-    async fn connect_and_register(
-        port: u16,
-        token: &str,
-        project: &str,
-    ) -> (
-        tokio::io::Lines<BufReader<tokio::net::tcp::OwnedReadHalf>>,
-        tokio::net::tcp::OwnedWriteHalf,
-        u32,
-    ) {
-        let stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-        let (r, mut w) = stream.into_split();
-        let mut lines = BufReader::new(r).lines();
-        let reg = ClientToBroker::Register {
-            token: token.into(),
-            cwd: format!("/tmp/{project}"),
-            project_name: project.into(),
-            session_id: None,
-            title: None,
-            model: None,
-            activity: InstanceActivity::Idle,
-        };
-        let mut payload = serde_json::to_string(&reg).unwrap();
-        payload.push('\n');
-        w.write_all(payload.as_bytes()).await.unwrap();
-        w.flush().await.unwrap();
-
-        let resp_line = lines.next_line().await.unwrap().unwrap();
-        let resp: BrokerToClient = serde_json::from_str(&resp_line).unwrap();
-        match resp {
-            BrokerToClient::Registered { instance_id, .. } => (lines, w, instance_id),
-            other => panic!("expected Registered, got {other:?}"),
-        }
-    }
-
-    #[tokio::test]
-    async fn multi_client_ipc_routing_heartbeat_and_idle_auto_exit() {
-        let state_dir = std::env::temp_dir().join(format!(
-            "agy_tui_wechat_daemon_{}_{}",
-            std::process::id(),
-            rand::random::<u32>()
-        ));
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let token = "test-secret-token".to_string();
-        let peer = WechatContext {
-            to_user_id: "wx_user@im.wechat".into(),
-            context_token: Some("ctx-1".into()),
-            updated_at: "2026-12-02T00:00:00Z".into(),
-        };
-        let state = Arc::new(Mutex::new(BrokerState::new(
-            "bot@im.bot".into(),
-            "2026-12-02T00:00:00Z".into(),
-            Some(peer),
-        )));
-        let (outbound_tx, mut outbound_rx) = mpsc::unbounded_channel();
-        let idle_notify = Arc::new(Notify::new());
-        let reload_notify = Arc::new(Notify::new());
-        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
-
-        let broker_state = state.clone();
-        let broker_task = tokio::spawn(serve_broker(
-            state_dir.clone(),
-            listener,
-            token.clone(),
-            broker_state,
-            outbound_tx,
-            idle_notify,
-            reload_notify,
-            shutdown_rx,
-            Duration::from_secs(2),
-            Duration::from_millis(80),
-        ));
-
-        // 1. 两个 agy-tui 实例先后连接并注册，校验 Ping/Pong 本地心跳应答
-        let (mut r1, mut w1, id1) = connect_and_register(port, &token, "agy-tui").await;
-        let (_r2, mut w2, id2) = connect_and_register(port, &token, "sai").await;
-        assert_eq!((id1, id2), (1, 2));
-
-        let mut ping = serde_json::to_string(&ClientToBroker::Ping).unwrap();
-        ping.push('\n');
-        w1.write_all(ping.as_bytes()).await.unwrap();
-        w1.flush().await.unwrap();
-        let pong_line = tokio::time::timeout(Duration::from_secs(1), r1.next_line())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        assert!(matches!(
-            serde_json::from_str::<BrokerToClient>(&pong_line).unwrap(),
-            BrokerToClient::Pong
-        ));
-
-        // 2. #2 推送回合回复，校验出站文本带上 [#2 sai] 标识并切换默认焦点为 #2
-        let send = ClientToBroker::SendOutbound {
-            kind: OutboundKind::TurnReply,
-            text: "编译通过".into(),
-        };
-        let mut line = serde_json::to_string(&send).unwrap();
-        line.push('\n');
-        w2.write_all(line.as_bytes()).await.unwrap();
-        w2.flush().await.unwrap();
-
-        let task = tokio::time::timeout(Duration::from_secs(1), outbound_rx.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(task.to_user_id, "wx_user@im.wechat");
-        assert_eq!(task.text, "[#2 sai]\n编译通过");
-
-        // 3. 两个客户端全部断开后，Broker 在短暂空闲宽限期后自动退出
-        let mut bye = serde_json::to_string(&ClientToBroker::Unregister).unwrap();
-        bye.push('\n');
-        w1.write_all(bye.as_bytes()).await.unwrap();
-        w2.write_all(bye.as_bytes()).await.unwrap();
-        drop(w1);
-        drop(w2);
-
-        tokio::time::timeout(Duration::from_secs(2), broker_task)
-            .await
-            .expect("broker should auto-exit after all clients disconnect")
-            .unwrap();
-        assert!(state.lock().unwrap().router.is_empty());
-        let _ = std::fs::remove_dir_all(&state_dir);
-    }
-}
+#[path = "daemon_tests.rs"]
+mod tests;

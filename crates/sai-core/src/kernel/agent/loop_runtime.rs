@@ -43,6 +43,8 @@ pub struct LoopRuntime {
     pub worker_bridge: Option<Arc<dyn crate::worker::bridge::WorkerHostBridge>>,
     /// 多供应商网络搜索与抓取运行时句柄（支持 `reload_config` 热更新与自定义供应商注入）
     pub web_runtime: Arc<WebRuntime>,
+    /// 由宿主绑定当前会话的文件发送通道，未绑定时禁止外发
+    pub im_runtime: Option<Arc<crate::kernel::tools::im::ImOutboundRuntime>>,
     /// 当前内核实例所处的 Worker 嵌套派生深度（主会话为 `0`）
     pub worker_depth: usize,
 }

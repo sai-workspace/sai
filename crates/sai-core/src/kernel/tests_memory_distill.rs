@@ -145,6 +145,7 @@ fn make_tool_ctx(cwd: PathBuf, memories_dir: PathBuf) -> ToolContext {
         runtime_bridge: None,
         worker_bridge: None,
         web_runtime: None,
+        im_runtime: None,
         worker_depth: 0,
     }
 }

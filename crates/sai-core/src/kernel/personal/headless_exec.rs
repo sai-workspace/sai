@@ -28,7 +28,7 @@ use crate::kernel::tools::web::WebRuntime;
 use super::automations::{AutomationKind, UpNextItem, WakeGateDecision};
 use super::bot_store::BotProfile;
 use super::scheduler::{BotRuntimeScheduler, WakeGateInput, evaluate_wake_gate};
-use super::session_binding::apply_bot_to_session;
+use super::session_binding::apply_bot_to_session_with_tools;
 
 /// 无头后台自动化任务执行结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,7 +117,9 @@ pub async fn run_headless_bot_automation(
     // 3. 构造临时隔离无头 BuiltinSession 并绑定强隔离 BotExecutionGuard（unattended = true）
     launch.ephemeral = true;
     let config = SharedRuntimeConfig::new(launch.clone());
-    let tools = Arc::new(ToolRegistry::default_coding_tools());
+    let tools = Arc::new(ToolRegistry::coding_tools_with_im(
+        launch.im_runtime.is_some(),
+    ));
     let (event_tx, mut event_rx) = mpsc::unbounded_channel::<AcpEvent>();
     let (bg_tx, _bg_rx) = mpsc::unbounded_channel::<BackgroundTaskCompleted>();
     let host = Arc::new(AdapterHost::new(event_tx.clone()));
@@ -146,13 +148,14 @@ pub async fn run_headless_bot_automation(
         false,
         false,
     );
-    apply_bot_to_session(
+    apply_bot_to_session_with_tools(
         &mut sess,
         scheduler,
         Some(&profile.config.id),
         due.kind,
         Some(due.automation_id.clone()),
         true,
+        &tools,
     )?;
     // 后台无头自动化回合不触发自动命名标题旁路请求，避免额外网络与 Token 开销
     sess.auto_title_attempted = true;
@@ -174,6 +177,7 @@ pub async fn run_headless_bot_automation(
             .unwrap_or_else(crate::paths::kernel_memories_dir),
         worker_bridge: launch.worker_bridge,
         web_runtime,
+        im_runtime: launch.im_runtime,
         worker_depth: 0,
     };
 
@@ -276,7 +280,9 @@ pub async fn run_headless_bot_prompt(
     }
     launch.ephemeral = true;
     let config = SharedRuntimeConfig::new(launch.clone());
-    let tools = Arc::new(ToolRegistry::default_coding_tools());
+    let tools = Arc::new(ToolRegistry::coding_tools_with_im(
+        launch.im_runtime.is_some(),
+    ));
     let (event_tx, mut event_rx) = mpsc::unbounded_channel::<AcpEvent>();
     let (bg_tx, _bg_rx) = mpsc::unbounded_channel::<BackgroundTaskCompleted>();
     let host = Arc::new(AdapterHost::new(event_tx.clone()));
@@ -303,13 +309,14 @@ pub async fn run_headless_bot_prompt(
         false,
         false,
     );
-    apply_bot_to_session(
+    apply_bot_to_session_with_tools(
         &mut sess,
         scheduler,
         Some(&profile.config.id),
         AutomationKind::Routine,
         Some("channel_direct".into()),
         true,
+        &tools,
     )?;
     sess.auto_title_attempted = true;
 
@@ -330,6 +337,7 @@ pub async fn run_headless_bot_prompt(
             .unwrap_or_else(crate::paths::kernel_memories_dir),
         worker_bridge: launch.worker_bridge,
         web_runtime,
+        im_runtime: launch.im_runtime,
         worker_depth: 0,
     };
     let sess_arc = Arc::new(AsyncMutex::new(sess));

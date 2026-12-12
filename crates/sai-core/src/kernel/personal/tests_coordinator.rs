@@ -307,6 +307,7 @@ async fn worker_tool_supports_sessions_and_attach_via_session_bridge() {
         runtime_bridge: None,
         worker_bridge: Some(Arc::new(runtime.clone())),
         web_runtime: None,
+        im_runtime: None,
         worker_depth: 0,
     };
 

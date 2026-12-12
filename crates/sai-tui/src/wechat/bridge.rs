@@ -7,6 +7,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use sai_core::kernel::tools::im::ImFileKind;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, watch};
@@ -114,6 +115,30 @@ impl WechatBridgeHandle {
                 to_user_id,
                 context_token,
                 text,
+            })
+            .is_ok()
+    }
+
+    /// 【微信接入】【发送文件】向 `to_user_id` 对应的会话 `context_token` 投递本地文件。
+    /// `path` 为绝对路径，`caption` 为可选说明，`kind` 为媒体类型，成功入队返回 `true`。
+    pub fn send_file_direct(
+        &self,
+        to_user_id: String,
+        context_token: Option<String>,
+        path: PathBuf,
+        caption: Option<String>,
+        kind: ImFileKind,
+    ) -> bool {
+        if to_user_id.trim().is_empty() || !path.is_absolute() {
+            return false;
+        }
+        self.cmd_tx
+            .send(ClientToBroker::SendFileDirect {
+                to_user_id,
+                context_token,
+                path,
+                caption,
+                kind,
             })
             .is_ok()
     }
@@ -464,6 +489,7 @@ fn stash_retryable_cmd(queue: &mut VecDeque<ClientToBroker>, cmd: ClientToBroker
         cmd,
         ClientToBroker::SendOutbound { .. }
             | ClientToBroker::SendDirect { .. }
+            | ClientToBroker::SendFileDirect { .. }
             | ClientToBroker::ReloadAccount
     ) {
         return;
@@ -641,6 +667,36 @@ mod tests {
         assert_eq!(compute_reconnect_backoff(4), Duration::from_secs(8));
         assert_eq!(compute_reconnect_backoff(5), Duration::from_secs(10));
         assert_eq!(compute_reconnect_backoff(20), Duration::from_secs(10));
+    }
+
+    /// 验证文件帧要求明确接收人和绝对路径，断线补发保留原始请求。
+    #[test]
+    fn send_file_retry_keeps_original_destination_and_media() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let bridge = WechatBridgeHandle::dummy_for_test(tx);
+        let path = std::env::temp_dir().join("shot.png");
+        assert!(!bridge.send_file_direct(" ".into(), None, path.clone(), None, ImFileKind::Image));
+        assert!(!bridge.send_file_direct(
+            "peer".into(),
+            None,
+            "relative".into(),
+            None,
+            ImFileKind::Auto
+        ));
+        assert!(bridge.send_file_direct(
+            "peer".into(),
+            None,
+            path.clone(),
+            Some("图片".into()),
+            ImFileKind::Image
+        ));
+        let mut queue = VecDeque::new();
+        stash_retryable_cmd(&mut queue, rx.try_recv().unwrap());
+        assert!(
+            matches!(queue.pop_front(), Some(ClientToBroker::SendFileDirect {
+            to_user_id, path: queued_path, caption, kind: ImFileKind::Image, ..
+        }) if to_user_id == "peer" && queued_path == path && caption.as_deref() == Some("图片"))
+        );
     }
 
     #[test]

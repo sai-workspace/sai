@@ -7,11 +7,14 @@ use std::sync::Arc;
 use serde_json::Value;
 use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
 
-use crate::acp::{AcpEvent, PlanItem, SessionUpdate};
+use crate::acp::{
+    AcpEvent, ElicitationField, ElicitationFieldKind, ElicitationRequest, PlanItem, SessionUpdate,
+};
 use crate::kernel::goal::runtime::GoalRuntimeHandle;
 use crate::kernel::tools::history::{
     HISTORY_READ_TOOL_NAME, HISTORY_SEARCH_TOOL_NAME, SessionHistoryHandle,
 };
+use crate::kernel::tools::im::{CONFIRM_SEND_FILE, ImFileRequest, SEND_FILE_TOOL_NAME};
 use crate::kernel::tools::{
     KernelRuntimeBridge, KernelTool, ToolContext, ToolOutput, UserSteerSignal,
 };
@@ -61,6 +64,21 @@ pub(super) async fn run_preflight_with_session(
             guard.bot_guard.clone(),
         )
     };
+    // 【内置内核】【外发审批】不向无通道或只读会话发起文件确认
+    let file = if tool.name() == SEND_FILE_TOOL_NAME {
+        if runtime.im_runtime.is_none() {
+            return PreflightDecision::Block("当前会话没有可用的文件发送通道".into());
+        }
+        if mode == super::hooks::ExecutionMode::Plan {
+            return PreflightDecision::Block("只读模式禁止发送文件".into());
+        }
+        match ImFileRequest::parse(args, cwd.as_ref()) {
+            Ok(request) => Some(request),
+            Err(error) => return PreflightDecision::Block(error.into()),
+        }
+    } else {
+        None
+    };
     if let Some(bg) = bot_guard {
         use crate::kernel::personal::BotPreflightOutcome;
         match bg.preflight_tool(session_id, tool, args) {
@@ -77,7 +95,12 @@ pub(super) async fn run_preflight_with_session(
                     "已提交至 Needs You 收件箱等待人工审批（ID: {item_id}）：{reason}"
                 ));
             }
-            BotPreflightOutcome::FallbackInteractive => {}
+            BotPreflightOutcome::FallbackInteractive => {
+                // 【内置内核】【外发审批】无作用域授权时逐次确认，避免宿主自动批准普通执行权限
+                if let Some(file) = file {
+                    return confirm_file_send(runtime, session_id, call_id, file).await;
+                }
+            }
         }
     }
     let mut effective_audit_cfg = jev_cfg.audit;
@@ -113,6 +136,53 @@ pub(super) async fn run_preflight_with_session(
             .insert(kind.clone());
     }
     decision
+}
+
+/// 【内置内核】【外发审批】通过 `runtime` 向会话 `session_id` 展示调用 `call_id` 的文件请求 `file`，返回本次审批结果。
+async fn confirm_file_send(
+    runtime: &LoopRuntime,
+    session_id: &str,
+    call_id: &str,
+    file: ImFileRequest,
+) -> PreflightDecision {
+    // 1. 【内置内核】【外发审批】展示实际路径和随附文字，默认拒绝
+    let mut message = format!("待发送文件：{}", file.path.display());
+    if let Some(caption) = file.caption {
+        message.push_str(&format!("\n随附说明：{caption}"));
+    }
+    let request = ElicitationRequest {
+        rpc_id: Value::String(format!("send_file_{call_id}")),
+        session_id: session_id.to_owned(),
+        elicitation_id: call_id.to_owned(),
+        mode: "form".into(),
+        message,
+        url: None,
+        fields: vec![ElicitationField {
+            key: CONFIRM_SEND_FILE.into(),
+            title: "允许将此文件发送到当前会话吗？".into(),
+            description: String::new(),
+            required: true,
+            kind: ElicitationFieldKind::Boolean { default: false },
+            other_key: None,
+            other_title: String::new(),
+        }],
+    };
+
+    // 2. 【内置内核】【外发审批】仅接受本次明确的肯定答复
+    if let Some(answer) = runtime.host.request_elicitation(request).await
+        && answer.action == "accept"
+        && answer
+            .content
+            .as_ref()
+            .and_then(|v| v[CONFIRM_SEND_FILE].as_bool())
+            == Some(true)
+    {
+        PreflightDecision::Allow {
+            remember_kind: None,
+        }
+    } else {
+        PreflightDecision::Block("未获确认，文件未发送".into())
+    }
 }
 
 /// 【内置内核】【执行已放行工具】更新召回计数与最新计划缓存，构建上下文运行工具并推送终态事件。
@@ -229,6 +299,7 @@ pub(super) fn build_tool_context(
         runtime_bridge,
         worker_bridge: runtime.worker_bridge.clone(),
         web_runtime: Some(Arc::clone(&runtime.web_runtime)),
+        im_runtime: runtime.im_runtime.clone(),
         worker_depth: runtime.worker_depth,
     }
 }

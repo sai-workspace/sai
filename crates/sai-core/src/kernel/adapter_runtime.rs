@@ -45,6 +45,7 @@ pub(super) fn build_loop_runtime(
         .unwrap_or_else(crate::paths::kernel_memories_dir);
     let worker_bridge = launch.worker_bridge.clone();
     let worker_depth = launch.worker_depth;
+    let im_runtime = launch.im_runtime.clone();
     let custom_web_runtime = launch.web_runtime.clone();
 
     // 2. 【内置内核】【宿主装配】构建共享配置，优先使用宿主提供的服务
@@ -57,7 +58,7 @@ pub(super) fn build_loop_runtime(
 
     LoopRuntime {
         llm,
-        tools: Arc::new(ToolRegistry::default_coding_tools()),
+        tools: Arc::new(ToolRegistry::coding_tools_with_im(im_runtime.is_some())),
         host,
         file_locks: Arc::new(FileLockTable::default()),
         background_tasks: BackgroundTaskManager::new(event_tx.clone(), bg_done_tx),
@@ -70,6 +71,7 @@ pub(super) fn build_loop_runtime(
         memories_dir,
         worker_bridge,
         web_runtime,
+        im_runtime,
         worker_depth,
     }
 }
