@@ -20,6 +20,24 @@ pub struct QueuedMessage {
 }
 
 impl QueuedMessage {
+    /// 【终端会话】【图片输入】从发往 Bot 的正文 text 移除本条消息的界面标签，返回真实问题
+    pub(super) fn bot_prompt(&self, mut text: String) -> String {
+        if self.images.is_empty() {
+            return text;
+        }
+        for image in &self.images {
+            if !image.label.is_empty() {
+                text = text.replacen(&image.label, "", 1);
+            }
+        }
+        let question = text.trim();
+        if question.is_empty() {
+            "请查看并描述随消息附上的图片。".to_owned()
+        } else {
+            question.to_owned()
+        }
+    }
+
     /// 生成单行队列预览文本（折叠换行并在仅附带图片时展示数量占位）。
     ///
     /// 返回:
@@ -136,6 +154,12 @@ impl App {
             )
         } else {
             msg.text.clone()
+        };
+
+        let prompt_text = if self.active_bot.is_some() || sid.starts_with("bot_") {
+            msg.bot_prompt(prompt_text)
+        } else {
+            prompt_text
         };
 
         // 2. 非并发新回合前闭合遗留异步续答并重置回合计时；并发插话保持现有回合计时
@@ -466,6 +490,30 @@ mod tests {
                 byte_len: 3,
                 path: None,
             },
+        }
+    }
+
+    /// 【终端会话】【图片发送】验证单图和多图消息保留附件，模型正文不含预览标签
+    #[test]
+    fn bot_image_labels_stay_in_the_preview() {
+        for (input, expected, count) in [
+            ("[图片 1]", "请查看并描述随消息附上的图片。", 1),
+            ("[图片 1] 对比两张图 [图片 2]", "对比两张图", 2),
+        ] {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let mut app = App::new(Some(BackendHandle::dummy_for_test(tx)), "/tmp".into(), None, false, false);
+            app.connecting = false;
+            app.transcript.session_id = Some("bot_studio".into());
+            app.active_bot = Some(("studio".into(), "Studio".into()));
+            for n in 1..=count {
+                app.pending_images.push(make_test_image(&format!("[图片 {n}]")));
+            }
+            app.submit_text(input.into());
+            let AcpCommand::Prompt { text, images, .. } = rx.try_recv().unwrap() else { panic!("未投递图文消息") };
+            assert_eq!(text, expected);
+            assert_eq!(images.len(), count);
+            assert!(images.iter().all(|img| img.base64_data == "AQID"));
+            assert_eq!(app.in_flight_prompts[0].message.text, input);
         }
     }
 

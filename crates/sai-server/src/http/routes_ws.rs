@@ -62,7 +62,13 @@ pub async fn ws_upgrade(
     let resume = ResumeParams::parse(query.stream.as_deref(), query.ack, query.epoch.as_deref());
     let device_id = caller.device_id;
 
-    ws.max_message_size(1024 * 1024)
+    // 2. 【远程网关】【图片上传】仅本机控制连接接受大图，配对设备保持原有上限
+    let limit = if caller.is_local_control {
+        crate::protocol::stream::LOCAL_PROMPT_BYTES
+    } else {
+        1024 * 1024
+    };
+    ws.max_frame_size(limit).max_message_size(limit)
         .on_upgrade(move |socket| {
             handle_session_socket(socket, state, device_id, session_id, resume, chat)
         })

@@ -76,6 +76,7 @@ pub async fn run_agent_turn_with_options(
     let turn_id = format!("turn-{}", generate_entry_id());
 
     let initial_user_text = extract_user_message_text(&initial_prompt.message);
+    let mut has_user_images = contains_user_images(&initial_prompt.message);
 
     // 1. 判定真实闲置冷窗、冻结静态系统提示词、尾部注入运行期差异并落盘首条用户消息
     let (
@@ -244,6 +245,7 @@ pub async fn run_agent_turn_with_options(
             if !pending_messages.is_empty() {
                 let mut guard = session.lock().await;
                 for item in pending_messages.drain(..) {
+                    has_user_images |= contains_user_images(&item.message);
                     settled_prompt_ids.push(item.prompt_id);
                     let entry = guard.tree.append(SessionEntryKind::Message {
                         message: item.message,
@@ -326,6 +328,15 @@ pub async fn run_agent_turn_with_options(
                     guard.bot_guard.as_ref().map(|g| g.run_profile()),
                 )
             };
+            // 【内置内核】【图文输入】禁止把当前用户的附件静默降级成文本占位符
+            if has_user_images && !model.supports_images {
+                final_stop_reason = "error".into();
+                let _ = runtime.event_tx.send(AcpEvent::Error(format!(
+                    "模型 {} 当前配置仅支持文字。请切换到支持图片输入的模型后重新发送图片。",
+                    model.full_key()
+                )));
+                break 'outer;
+            }
             let tools_schema = match bot_run_profile {
                 Some(crate::kernel::personal::BotRunProfile::MemoryUpkeepToolFree) => Vec::new(),
                 Some(crate::kernel::personal::BotRunProfile::LookAroundReadOnly) => router
@@ -341,11 +352,14 @@ pub async fn run_agent_turn_with_options(
                 _ => router.direct_schemas(),
             };
             let fixed_prefix_tokens = estimate_fixed_prefix_tokens(&system_prompt, &tools_schema);
-            let llm_ctx = LlmContext {
+            let mut llm_ctx = LlmContext {
                 system_prompt,
                 messages: context_messages,
                 tools: tools_schema,
             };
+            if bot_turn && has_user_images {
+                super::bot_execution::keep_image_prompt_last(&mut llm_ctx.messages);
+            }
             let effective_thinking = model.clamp_thinking(thinking);
             let stream_opts = StreamOptions {
                 thinking_level: effective_thinking,
@@ -511,7 +525,8 @@ pub async fn run_agent_turn_with_options(
                     has_more_tool_calls = true;
                     continue;
                 }
-                if !image_recovery_attempted
+                // 【内置内核】【图片异常】仅在当前回合没有图片输入时才允许移除历史图片重试
+                if !has_user_images && !image_recovery_attempted
                     && is_image_request_error(&err_text)
                     && offload_images_for_error_recovery(&runtime, &session, &session_id).await
                 {
@@ -715,4 +730,10 @@ pub fn persist_entry_best_effort(
     if let (Some(st), Some(path)) = (store, file_path) {
         let _ = st.append(path, entry);
     }
+}
+
+/// 【内置内核】【检查附件】返回用户消息 message 是否包含真实图片块
+fn contains_user_images(message: &LlmMessage) -> bool {
+    matches!(message, LlmMessage::User { content, .. }
+        if content.iter().any(|block| matches!(block, ContentBlock::Image { .. })))
 }

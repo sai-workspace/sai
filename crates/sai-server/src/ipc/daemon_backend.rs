@@ -158,12 +158,6 @@ async fn run_daemon_backend_loop(
                     });
                     continue;
                 };
-                if let Ok(mut q) = sess.local_echoes.lock() {
-                    q.push_back(text.trim().to_owned());
-                }
-                if let Ok(mut q) = sess.local_prompt_ids.lock() {
-                    q.push_back(prompt_id);
-                }
                 let wire_images = images
                     .into_iter()
                     .map(|img| ClientImagePayload {
@@ -171,11 +165,14 @@ async fn run_daemon_backend_loop(
                         base64_data: img.base64_data,
                     })
                     .collect();
-                let _ = sess.ws_cmd_tx.send(ClientSessionCommand::Prompt {
+                let command = ClientSessionCommand::Prompt {
                     text,
                     images: wire_images,
                     steer: false,
-                });
+                };
+                if let Err(message) = sess.send_prompt(prompt_id, command) {
+                    let _ = event_tx.send(AcpEvent::PromptRejected { prompt_id, message });
+                }
             }
             AcpCommand::Cancel { session_id } => {
                 if let Some(sess) = sessions.get(&session_id) {
@@ -491,6 +488,15 @@ async fn attach_ws_session(
                 ServerSessionEvent::Pong { .. } => {}
             }
         }
+        // 3. 【原生客户端】【断线收尾】旧守护进程超限断开时结算本机在途请求，避免一直等待
+        if let Ok(mut ids) = pids_pump.lock() {
+            for prompt_id in ids.drain(..) {
+                let _ = tx_pump.send(AcpEvent::PromptRejected {
+                    prompt_id,
+                    message: "与守护进程的连接已断开，未收到执行结果。请检查守护进程版本并重新连接。".into(),
+                });
+            }
+        }
         if !ready_emitted {
             let _ = tx_pump.send(AcpEvent::Error(format!(
                 "常驻会话 `{sid_owned}` 流提前断开"
@@ -623,5 +629,38 @@ fn emit_snapshot_as_acp(
         let _ = tx.send(AcpEvent::ElicitationRequested(
             convert_elicitation_from_dto(req),
         ));
+    }
+}
+
+impl AttachedSession {
+    /// 【原生客户端】【图片上传】校验指令 command 并登记 prompt_id，超限或断连时返回原因
+    fn send_prompt(&self, prompt_id: u64, command: ClientSessionCommand) -> Result<(), String> {
+        let ClientSessionCommand::Prompt { text, images, .. } = &command else {
+            return Err("无效的消息类型".into());
+        };
+        // 1. 给序号与封套预留空间，大消息按实际 JSON 字节数检查
+        let limit = crate::protocol::stream::LOCAL_PROMPT_BYTES - 64;
+        let bytes = images.iter().fold(text.len(), |n, image| {
+            n.saturating_add(image.base64_data.len())
+                .saturating_add(image.mime_type.len())
+                .saturating_add(64)
+        });
+        if bytes > limit
+            || (bytes > limit / 6
+                && serde_json::to_vec(&command).map_err(|e| e.to_string())?.len() > limit)
+        {
+            return Err("图文消息编码后超过 32 MiB，请压缩图片或分次发送。".into());
+        }
+        // 2. 持锁登记回显和回合标识，发送失败时同时回退
+        let mut ids = self.local_prompt_ids.lock().map_err(|_| "会话状态不可用")?;
+        let mut echoes = self.local_echoes.lock().map_err(|_| "会话状态不可用")?;
+        echoes.push_back(text.trim().to_owned());
+        ids.push_back(prompt_id);
+        if self.ws_cmd_tx.send(command).is_err() {
+            echoes.pop_back();
+            ids.pop_back();
+            return Err("守护进程已断开，请重新连接。".into());
+        }
+        Ok(())
     }
 }

@@ -4,7 +4,6 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::Utc;
 use tokio::sync::watch;
 use tokio::task::{JoinError, JoinHandle};
 use tokio::time::Instant;
@@ -12,7 +11,8 @@ use tokio::time::Instant;
 use sai_core::acp::{AcpEvent, SessionUpdate, ToolImage};
 use sai_core::kernel::agent::loop_runner::run_agent_turn;
 use sai_core::kernel::agent::{ActiveTurnHandle, QueuedPromptEntry, TurnQueues};
-use sai_core::kernel::ai::{ContentBlock, LlmMessage};
+use sai_core::kernel::build_user_llm_message;
+use crate::hub::bridge::convert_client_images;
 use sai_core::kernel::personal::format_active_workers_ledger;
 
 use super::bot_actor::{BotInboundMessage, BotOutboundEvent};
@@ -221,26 +221,10 @@ impl BotActorLoopState {
         };
         self.turns.next_prompt_id = self.turns.next_prompt_id.wrapping_add(1).max(1);
         let prompt_id = self.turns.next_prompt_id;
-        let mut content = Vec::with_capacity(images.len() + 1);
-        for img in images {
-            if !img.base64_data.trim().is_empty() {
-                content.push(ContentBlock::Image {
-                    mime_type: if img.mime_type.trim().is_empty() {
-                        "image/png".to_owned()
-                    } else {
-                        img.mime_type
-                    },
-                    data: img.base64_data,
-                });
-            }
-        }
-        content.push(ContentBlock::Text { text });
+        // 3. 【个人助手】【图文输入】与普通会话共用同一组装逻辑，正文在前，图片按原顺序附加
         let entry = QueuedPromptEntry {
             prompt_id,
-            message: LlmMessage::User {
-                content,
-                timestamp: Utc::now().timestamp_millis(),
-            },
+            message: build_user_llm_message(text, convert_client_images(images)),
         };
 
         if let Some(turn) = &guard.active_turn {

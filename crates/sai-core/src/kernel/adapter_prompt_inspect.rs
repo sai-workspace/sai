@@ -513,7 +513,7 @@ pub(super) fn emit_session_ready_bundle(
 ///
 /// 返回:
 /// - 组装完成的 `LlmMessage::User`
-pub(super) fn build_user_llm_message(
+pub fn build_user_llm_message(
     text: String,
     images: Vec<crate::acp::ImagePayload>,
 ) -> super::ai::LlmMessage {

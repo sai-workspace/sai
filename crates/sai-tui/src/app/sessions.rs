@@ -571,6 +571,11 @@ impl App {
         let Some(slot) = self.parallel_sessions.get_mut(slot_key) else {
             return;
         };
+        let prompt_text = if slot.active_bot.is_some() || acp_session_id.starts_with("bot_") {
+            msg.bot_prompt(prompt_text)
+        } else {
+            prompt_text
+        };
         let was_concurrent = !slot.in_flight_prompts.is_empty();
         if !was_concurrent {
             slot.transcript.begin_turn();

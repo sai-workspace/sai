@@ -7,6 +7,9 @@ use super::dto::{
     PlanItemDto, SessionActivityState, TimelineItemDto, ToolDiffDto,
 };
 
+/// 【远程网关】【本机图文】容纳终端允许的 20 MiB 原图、Base64 编码开销及消息正文
+pub(crate) const LOCAL_PROMPT_BYTES: usize = 32 * 1024 * 1024;
+
 /// 权限选项序列化投影。
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]

@@ -29,11 +29,13 @@ use crate::{SaiServerConfig, SaiServerHandle};
 
 struct FixedRepliesLlm {
     replies: Mutex<VecDeque<String>>,
+    received_images: Mutex<Vec<serde_json::Value>>,
 }
 
 impl FixedRepliesLlm {
     fn new(list: Vec<&str>) -> Self {
         Self {
+            received_images: Mutex::default(),
             replies: Mutex::new(list.into_iter().map(str::to_owned).collect()),
         }
     }
@@ -43,11 +45,27 @@ impl LlmClient for FixedRepliesLlm {
     fn stream<'a>(
         &'a self,
         model: &'a ModelSpec,
-        _context: &'a LlmContext,
-        _options: &'a StreamOptions,
+        context: &'a LlmContext,
+        options: &'a StreamOptions,
         delta_tx: Option<mpsc::UnboundedSender<StreamDelta>>,
         _cancel: tokio::sync::watch::Receiver<bool>,
     ) -> StreamFuture<'a> {
+        // 1. 【原生客户端】【图片投递】检查最终协议中的真实图片，而非仅检查会话存储
+        if context.messages.iter().any(|msg| matches!(msg,
+            sai_core::kernel::ai::LlmMessage::User {content,..}
+            if content.iter().any(|b| matches!(b, ContentBlock::Image {..})))) {
+            let sanitized = LlmContext {
+                messages: sai_core::kernel::ai::transform::transform_messages(
+                    &context.messages, &model.provider, model.api,
+                ),
+                system_prompt: context.system_prompt.clone(),
+                tools: context.tools.clone(),
+            };
+            let wire = sai_core::kernel::ai::openai_chat::build_request_body(model, &sanitized, options);
+            if let Some(last) = wire["messages"].as_array().and_then(|items| items.last()) {
+                self.received_images.lock().unwrap().push(last["content"].clone());
+            }
+        }
         let reply = self
             .replies
             .lock()
@@ -123,6 +141,7 @@ async fn daemon_backend_persists_across_client_detach_and_daemon_restart() {
     let root = temp_test_dir("roundtrip");
     let sched1 = build_scheduler(&root);
     let mut cfg = BotConfig::new_safe("alpha", "Alpha Bot", "端到端联调助手").unwrap();
+    cfg.model = Some("openrouter/anthropic/claude-sonnet-4.6".into());
     cfg.auto_start = false;
     cfg.look_around.enabled = false;
     cfg.memory_upkeep.enabled = false;
@@ -133,7 +152,7 @@ async fn daemon_backend_persists_across_client_detach_and_daemon_restart() {
         "你好，已记录第一轮问题。",
         "收到微信消息，后台持续处理中。",
     ]));
-    let (srv1, client1) = start_test_server(&root, llm1).await;
+    let (srv1, client1) = start_test_server(&root, llm1.clone()).await;
 
     let (ev_tx1, mut ev_rx1) = mpsc::unbounded_channel();
     let backend1 = spawn_daemon_backend(client1.clone(), ev_tx1);
@@ -158,12 +177,37 @@ async fn daemon_backend_persists_across_client_detach_and_daemon_restart() {
     }
     assert!(ready1, "附着 bot_alpha 后必须收到 SessionReady");
 
-    // 2. 前端发送首条提问，验证仅收到助手回复与 PromptFinished（无重复用户气泡回显）
+    // 2. 【原生客户端】【超限回退】提前拒绝过大的附件，后续正常请求仍能使用同一连接
+    backend1.send(AcpCommand::Prompt {
+        prompt_id: 41,
+        session_id: "bot_alpha".into(),
+        text: "检查附件大小".into(),
+        images: vec![sai_core::acp::ImagePayload {
+            mime_type: "image/png".into(),
+            base64_data: "A".repeat(crate::protocol::stream::LOCAL_PROMPT_BYTES),
+        }],
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(event) = ev_rx1.recv().await {
+            if let AcpEvent::PromptRejected { prompt_id: 41, message } = event {
+                assert!(message.contains("32 MiB"));
+                return;
+            }
+        }
+        panic!("超限消息导致连接断开");
+    }).await.unwrap();
+
+    // 【原生客户端】【大图回归】模拟超过原 1 MiB 消息上限的 Base64 附件
+    use base64::Engine;
+    let png = base64::engine::general_purpose::STANDARD.encode(vec![42u8; 1_300_000]);
     backend1.send(AcpCommand::Prompt {
         prompt_id: 42,
         session_id: "bot_alpha".into(),
         text: "请帮我值守发布流水线".into(),
-        images: Vec::new(),
+        images: vec![sai_core::acp::ImagePayload {
+            mime_type: "image/png".into(),
+            base64_data: png.clone(),
+        }],
     });
     let mut reply_buf = String::new();
     let mut echoed_user = false;
@@ -184,6 +228,14 @@ async fn daemon_backend_persists_across_client_detach_and_daemon_restart() {
             }
             _ => {}
         }
+    }
+    {
+        let messages = llm1.received_images.lock().unwrap();
+        let parts = messages.first().expect("模型未收到多模态消息");
+        assert_eq!(parts[0]["type"], "text");
+        assert!(parts[0]["text"].as_str().unwrap().contains("请帮我值守发布流水线"));
+        assert_eq!(parts[1]["type"], "image_url");
+        assert!(parts[1]["image_url"]["url"] == format!("data:image/png;base64,{png}"));
     }
     assert!(!echoed_user, "本地发送的消息不应回显重复 UserMessageChunk");
     assert!(reply_buf.contains("已记录第一轮问题"), "实际回复: {reply_buf}");
