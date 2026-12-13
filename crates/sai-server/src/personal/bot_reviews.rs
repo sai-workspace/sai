@@ -11,7 +11,7 @@ use sai_core::kernel::personal::{
 use serde_json::Value;
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::RwLock;
 use std::time::Duration;
 use tokio::sync::{Mutex, mpsc};
 use tokio::task::{JoinHandle, JoinSet};
@@ -21,7 +21,7 @@ use crate::hub::bot_hooks::BOT_REVIEW_PREFIX as PREFIX;
 pub(super) struct BotReviews {
     answers: mpsc::UnboundedSender<(String, bool)>,
     pub completed: mpsc::UnboundedReceiver<(String, String)>,
-    pending: Arc<AtomicUsize>,
+    pending: Arc<RwLock<Option<Vec<String>>>>,
     watcher: JoinHandle<()>,
 }
 
@@ -35,7 +35,12 @@ impl Drop for BotReviews {
 impl BotReviews {
     /// 【个人助手】【统计审批】无参数，返回当前尚未处理的操作数量。
     pub fn count(&self) -> usize {
-        self.pending.load(Ordering::Relaxed)
+        self.pending.read().ok().and_then(|v|v.as_ref().map(Vec::len)).unwrap_or_default()
+    }
+
+    /// 【个人助手】【审批同步】返回本实例已核对的待办编号，首次读取前不推断为空
+    pub fn pending_ids(&self) -> Option<String> {
+        self.pending.read().ok()?.as_ref().map(|ids|ids.join(", "))
     }
 
     /// 【个人助手】【聊天裁决】接收请求编号和表单，仅识别持久化审批。只有明确同意才批准。
@@ -59,7 +64,7 @@ impl BotReviews {
     ) -> Self {
         let (answers, mut rx) = mpsc::unbounded_channel::<(String, bool)>();
         let (tx, completed) = mpsc::unbounded_channel();
-        let pending = Arc::new(AtomicUsize::new(0));
+        let pending = Arc::new(RwLock::new(None));
         let count = pending.clone();
         let watcher = tokio::spawn(async move {
             let store = &scheduler.inbox;
@@ -116,7 +121,11 @@ impl BotReviews {
                 for id in shown.difference(&active) {
                     hub.mark_desktop_decision_resolved(&sid, &format!("{PREFIX}{id}"), true);
                 }
-                count.store(active.len(), Ordering::Relaxed);
+                if let Ok(mut snapshot) = count.write() {
+                    let mut ids: Vec<_> = active.iter().cloned().collect();
+                    ids.sort();
+                    *snapshot = Some(ids);
+                }
                 for (item, _) in rows {
                     let id = item.id;
                     if active.contains(&id) {
@@ -149,7 +158,9 @@ impl BotReviews {
                             return None;
                         };
                         let task = action.task.clone();
-                        let operation = if action.tool == "bash" {
+                        let operation = if action.tool == "worker" {
+                            format!("worker {} {}", action.args["action"],action.args["target"])
+                        } else if action.tool == "bash" {
                             action.summary()
                         } else {
                             action.tool.clone()
@@ -163,7 +174,7 @@ impl BotReviews {
                             &runtime, &session, &sid, &scheduler, &config, &id, action,
                         ).await;
                         let header = format!(
-                            "<runtime-context review=\"{id}\">审批已通过。仅汇报下列操作的实际结果，勿重复执行或推断其他命令的状态。\n{operation}\n"
+                            "<runtime-context review=\"{id}\">审批已通过，此编号不再等待确认。仅汇报下列操作的实际结果，勿重复执行或推断其他命令的状态。\n{operation}\n"
                         );
                         let send = move |result: String| {
                             let text = format!("{header}{result}\n</runtime-context>");

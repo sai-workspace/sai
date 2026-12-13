@@ -94,7 +94,9 @@ impl BotExecutionGuard {
     ) -> PolicyDecision {
         let name = tool.name();
         // 【个人助手】【自我管理】先校验当前输入来源和字段，非法操作不得进入审批
-        if matches!(name, "bot_self" | "bot_items") && let Err(error) = super::self_profile::checked_target(self, name, args) {
+        if matches!(name, "bot_self" | "bot_items")
+            && let Err(error) = super::self_profile::checked_target(self, name, args)
+        {
             return deny(error.to_string());
         }
         let target = extract_target_summary(name, args);
@@ -233,6 +235,16 @@ impl BotExecutionGuard {
                 .unwrap_or("")
                 .trim()
                 .to_ascii_lowercase();
+            // 2. 【个人助手】【Worker编排】所有者交办的前台任务由 Bot 自主维护 Worker 生命周期
+            if self.owner_request
+                && !self.unattended
+                && interactive
+                && (self.policy.mode == BotPermissionMode::FullAccess
+                    || (self.policy.mode == BotPermissionMode::AcceptEdits && action == "detach"))
+                && matches!(action.as_str(), "attach" | "detach" | "merge")
+            {
+                return PolicyDecision::Allow;
+            }
             if action == "spawn" {
                 if args["acp"].as_str().is_some_and(|s| s != "builtin") {
                     return ask("外部后端使用独立的执行环境，需逐次授权");
@@ -350,6 +362,64 @@ mod tests {
             assess(
                 &crate::kernel::tools::worker::WorkerTool,
                 json!({"action":"spawn"})
+            ),
+            PolicyDecision::Deny { .. }
+        ));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// 【个人助手】【Worker编排权限】验证所有者交办的前台任务可自主维护 Worker，后台任务仍禁止控制子代理。
+    #[test]
+    fn owner_task_manages_worker_lifecycle_without_needs_you() {
+        let root =
+            std::env::temp_dir().join(format!("sai-worker-policy-{:x}", rand::random::<u64>()));
+        let work = root.join("project");
+        let state = root.join("state");
+        std::fs::create_dir_all(&work).unwrap();
+        let scheduler = BotRuntimeScheduler::new(
+            BotStore::new(state.join("bots")),
+            InboxStore::new(state.join("inbox.json")),
+            SecretsBroker::new(state.join("vault.json")),
+        );
+        let mut config = BotConfig::new_workspace("coordinator", "Coordinator", "").unwrap();
+        config.permission_mode = BotPermissionMode::FullAccess;
+        let profile = scheduler.bots.create_bot(config, "", "").unwrap();
+        let guard = scheduler.build_guard_for_run(&profile, AutomationKind::Routine, None, false);
+        let tool = crate::kernel::tools::worker::WorkerTool;
+        for action in ["attach", "detach", "merge", "send", "cancel", "close"] {
+            assert_eq!(
+                guard.assess(
+                    &work,
+                    "bot_coordinator",
+                    &tool,
+                    &json!({"action": action, "target": "wa-1"}),
+                ),
+                PolicyDecision::Allow,
+                "owner task should manage worker action {action}"
+            );
+        }
+        let mut restricted = guard.clone();
+        let detach = json!({"action":"detach","target":"wa-1"});
+        restricted.owner_request = false;
+        assert_ne!(restricted.assess(&work,"bot_coordinator",&tool,&detach),PolicyDecision::Allow);
+        restricted.owner_request = true;
+        restricted.policy.mode = BotPermissionMode::Ask;
+        assert_ne!(restricted.assess(&work,"bot_coordinator",&tool,&detach),PolicyDecision::Allow);
+        restricted.policy.mode = BotPermissionMode::AcceptEdits;
+        assert_eq!(restricted.assess(&work,"bot_coordinator",&tool,&detach),PolicyDecision::Allow);
+        let mut background = scheduler.build_guard_for_run(
+            &profile,
+            AutomationKind::Routine,
+            Some("nightly".into()),
+            true,
+        );
+        background.owner_request = false;
+        assert!(matches!(
+            background.assess(
+                &work,
+                "bot_coordinator",
+                &tool,
+                &json!({"action": "detach", "target": "wa-1"}),
             ),
             PolicyDecision::Deny { .. }
         ));
