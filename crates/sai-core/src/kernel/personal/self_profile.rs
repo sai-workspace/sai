@@ -1,6 +1,6 @@
 //! 【个人助手】【自我管理】只接受当前 Bot 可以自行维护的字段，禁止修改授权、后端和路由标识。
 
-use super::bot_store::{check_path, lock_file};
+use super::bot_store::{check_path, lock_profile};
 use super::self_notes::{Change, Section, skills};
 use super::{BotConfig, BotExecutionGuard, BotPermissionMode, BotStore, SecretsBroker};
 use anyhow::{Result, ensure};
@@ -162,7 +162,7 @@ impl Action {
                 mode != BotPermissionMode::ReadOnly,
                 "只读模式下无法修改档案"
             );
-            Some(lock_file(&home.join(".self.lock"))?)
+            Some(lock_profile(&home, ".self.lock")?)
         } else {
             None
         };

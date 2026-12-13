@@ -398,9 +398,9 @@ impl BotStore {
     pub fn save_config(&self, config: &mut BotConfig) -> Result<()> {
         let dir = self.bot_dir(&config.id)?;
         check_path(&dir, true)?;
-        ensure!(dir.is_dir(), "Bot 不存在或已归档");
         // 【个人助手】【并发保存】在同一把锁内复核版本，避免权限切换与自我修改相互覆盖
-        let _lock = lock_file(&dir.join(".config.lock"))?;
+        let _lock = lock_profile(&dir, ".config.lock")?;
+        ensure!(dir.is_dir(), "Bot 不存在或已归档");
         let path = dir.join("bot.json");
         if path.exists() {
             let latest: BotConfig = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
@@ -616,6 +616,21 @@ pub(super) fn check_path(path: &Path, directory: bool) -> Result<()> {
         ensure!(directory || meta.nlink() == 1, "档案文件不允许使用硬链接");
     }
     Ok(())
+}
+
+/// 【个人助手】【归档互斥】传入 Bot 目录和锁名，返回独占句柄，Windows 将锁放在待移动目录外。
+pub(super) fn lock_profile(home: &Path, name: &str) -> Result<fs::File> {
+    #[cfg(windows)]
+    let path = {
+        let id = home
+            .file_name()
+            .and_then(|v| v.to_str())
+            .ok_or_else(|| anyhow::anyhow!("无效的 Bot 目录"))?;
+        home.with_file_name(format!(".{id}{name}"))
+    };
+    #[cfg(not(windows))]
+    let path = home.join(name);
+    lock_file(&path)
 }
 
 /// 【个人助手】【档案互斥】接收锁文件路径，返回独占句柄，争用时立即退出。

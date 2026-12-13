@@ -2,7 +2,7 @@
 
 use super::{
     BotConfig, BotStore, SecretsBroker,
-    bot_store::{check_path, lock_file},
+    bot_store::{check_path, lock_profile},
     items::{Item, Status},
     self_notes::{Change, Section, skills},
 };
@@ -124,7 +124,7 @@ impl BotStore {
     ) -> Result<String> {
         let home = self.bot_dir(id)?;
         check_path(&home, true)?;
-        let _lock = lock_file(&home.join(".self.lock"))?;
+        let _lock = lock_profile(&home, ".self.lock")?;
         ensure!(self.load_bot(id)?.is_some(), "Bot 已移除");
         let (section, name) = note.parts();
         if name.is_some() {
@@ -145,8 +145,8 @@ impl BotStore {
     pub fn archive_bot(&self, expected: &BotConfig) -> Result<PathBuf> {
         let home = self.bot_dir(&expected.id)?;
         check_path(&home, true)?;
-        let _own = lock_file(&home.join(".self.lock"))?;
-        let _cfg = lock_file(&home.join(".config.lock"))?;
+        let _own = lock_profile(&home, ".self.lock")?;
+        let _cfg = lock_profile(&home, ".config.lock")?;
         let current = self
             .load_bot(&expected.id)?
             .ok_or_else(|| anyhow::anyhow!("Bot 已移除"))?;
@@ -223,6 +223,11 @@ mod tests {
         assert!(store.archive_bot(&cfg).is_err());
         cfg.enabled = false;
         store.save_config(&mut cfg).unwrap();
+        // 1. 【个人助手】【归档竞争】编辑期间不能移动目录，释放锁后可立即重试
+        let home = store.bot_dir(&cfg.id).unwrap();
+        let editing = lock_profile(&home, ".self.lock").unwrap();
+        assert!(store.archive_bot(&cfg).is_err());
+        drop(editing);
         let archived = store.archive_bot(&cfg).unwrap();
         assert!(store.list_bots().unwrap().is_empty());
         assert!(store.save_config(&mut cfg).is_err());
