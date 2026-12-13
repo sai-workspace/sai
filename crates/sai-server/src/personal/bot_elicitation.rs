@@ -17,7 +17,7 @@ use crate::hub::bridge::stable_request_id;
 pub(super) const CONFIRM_TOOL: &str = "confirm_bot_tool";
 
 /// 【个人助手】【审批摘要】接收工具标题和原始参数，返回完整内容，避免重复展示 Bash 命令的截断预览。
-fn approval_message(title: &str, input: Option<Value>) -> String {
+pub(super) fn approval_message(title: &str, input: Option<Value>) -> String {
     let Some(mut args) = input else {
         return title.to_owned();
     };

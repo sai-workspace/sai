@@ -8,7 +8,6 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc, oneshot};
 
-use sai_core::acp::PermissionRequest;
 use sai_core::kernel::agent::loop_runner::LoopRuntime;
 use sai_core::kernel::agent::BuiltinSession;
 use sai_core::kernel::personal::{BotProfile, format_worker_event_wakeup};
@@ -24,9 +23,7 @@ use super::bot_mailbox::{
     CircuitBreakerState, DeliveryLedger, DeliveryRecord, DeliveryState, IdempotencyRing,
     parse_natural_approval_reply,
 };
-use super::bot_worker_approval::{
-    PendingWorkerApproval, register_worker_permission_request, resolve_worker_permission,
-};
+use super::bot_worker_approval::PendingWorkerApproval;
 use super::worker_bridge::UnifiedWorkerBridge;
 
 /// 最近一次交互的外部渠道回传锚点（确保异步 Worker 完工后把结果推回用户所在通道）。
@@ -80,6 +77,8 @@ pub(super) struct BotActorLoopState {
     pub dedup: IdempotencyRing,
     pub ledger: DeliveryLedger,
     pub breaker: CircuitBreakerState,
+    pub worker_inbox: sai_core::kernel::personal::InboxStore,
+    pub worker_redactor: sai_core::kernel::personal::SecretsBroker,
     pub pending_approvals: HashMap<String, PendingWorkerApproval>,
     pub pending_elicitations: PendingBotElicitationStore,
     pub paused: bool,
@@ -98,6 +97,9 @@ pub(super) async fn run_actor_loop(
     st.drain_pending_deliveries().await;
 
     let mut permission_changes = super::bot_settings::watch_mode(st.profile.dir.join("bot.json"));
+    let mut review_tick = tokio::time::interval(Duration::from_millis(350));
+    review_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut last_version = None;
     let mut staged_inbound: Option<BotInboundMessage> = None;
     let mut flush_deadline: Option<tokio::time::Instant> = None;
 
@@ -109,6 +111,13 @@ pub(super) async fn run_actor_loop(
             }
         };
         tokio::select! {
+            _ = review_tick.tick() => {
+                // 【子会话】【审批对账】补齐接管前已挂起的请求，接收收件箱和微信端的裁决
+                let version = st.worker_bridge.snapshot_version();
+                if last_version != Some(version) || !st.pending_approvals.is_empty() {
+                    last_version = st.sync_worker_reviews().then_some(version);
+                }
+            }
             Some(()) = permission_changes.recv() => {
                 st.refresh_permission().await;
             }
@@ -212,21 +221,7 @@ pub(super) async fn run_actor_loop(
                         .await;
                     }
                     ActorCmd::CheckedApproval(answer) => {
-                        // 【子会话】【接管审批】接管前挂起的请求可能早于本 Bot 的事件订阅
-                        let valid = if answer.worker.starts_with("wa-") {
-                            let current = st.worker_bridge.detail_snapshots(Some(&st.session_id))
-                                .into_iter().find(|w| w.summary.worker_id == answer.worker)
-                                .and_then(|w|w.pending_permission)
-                                .filter(|r|crate::hub::bridge::stable_request_id(&r.rpc_id,"perm") == answer.request);
-                            let sent = current.is_some_and(|req| st.worker_bridge.answer_adopted(&answer.worker, &req.rpc_id, answer.option.clone()));
-                            if sent && answer.matches(&st.pending_approvals) {
-                                st.pending_approvals.remove(&answer.worker);
-                            }
-                            sent
-                        } else if answer.matches(&st.pending_approvals) {
-                            st.resolve_worker_approval(&answer.worker, answer.option.is_some(), answer.option);
-                            true
-                        } else { false };
+                        let valid = st.answer_checked_worker(&answer);
                         let _ = answer.result.send(valid);
                     }
                     ActorCmd::AnswerApproval { worker_id, allow, option_id } => {
@@ -260,6 +255,7 @@ pub(super) async fn run_actor_loop(
                         });
                     }
                     ActorCmd::Shutdown => {
+                        st.close_all_worker_reviews();
                         st.turns.stop();
                         st.pending_elicitations
                             .cancel_all_in_hub(&st.hub, &st.session_id);
@@ -318,7 +314,7 @@ impl BotActorLoopState {
         }
 
         // 单条 Worker 权限卡挂起时，自然语言同意/拒绝直接零延迟放行/拦截
-        if msg.is_local_owner && self.pending_approvals.len() == 1 && self.reviews.count() == 0
+        if msg.is_local_owner && self.pending_approvals.len() == 1 && self.reviews.count() == 0 && self.pending_elicitations.len() == 0
             && let Some(allow) = parse_natural_approval_reply(&msg.text)
             && let Some(wid) = self.pending_approvals.keys().next().cloned()
         {
@@ -376,7 +372,8 @@ impl BotActorLoopState {
                 action,
                 content,
             } => {
-                if self.reviews.answer(&request_id, &action, content.as_ref()) {
+                if self.answer_worker_form(&request_id,&action,content.as_ref())
+                    || self.reviews.answer(&request_id, &action, content.as_ref()) {
                     return;
                 }
                 self.pending_elicitations.resolve_in_hub(
@@ -400,7 +397,7 @@ impl BotActorLoopState {
     async fn handle_worker_event(&mut self, ev: WorkerRuntimeEvent) {
         match ev {
             WorkerRuntimeEvent::PermissionRequested { worker_id, request } => {
-                self.handle_worker_permission_request(worker_id, *request);
+                self.register_worker_review(worker_id, *request);
             }
             WorkerRuntimeEvent::TurnFinished {
                 worker_id,
@@ -414,7 +411,7 @@ impl BotActorLoopState {
                 recent_user_messages,
                 ..
             } => {
-                self.pending_approvals.remove(&worker_id);
+                self.close_worker_review(&worker_id);
                 let succeeded = error.is_none() && status != "error" && status != "disconnected";
                 let tripped = self.breaker.record_outcome(succeeded);
                 let kind = if error.is_some() || status == "error" {
@@ -523,36 +520,6 @@ impl BotActorLoopState {
             return;
         }
         self.drain_pending_deliveries().await;
-    }
-
-    fn handle_worker_permission_request(&mut self, worker_id: String, req: PermissionRequest) {
-        register_worker_permission_request(
-            &self.profile.config.id,
-            &mut self.pending_approvals,
-            &self.worker_bridge,
-            &self.route_slot,
-            &self.outbound_tx,
-            worker_id,
-            req,
-        );
-    }
-
-    fn resolve_worker_approval(
-        &mut self,
-        worker_id: &str,
-        allow: bool,
-        explicit_option: Option<String>,
-    ) {
-        resolve_worker_permission(
-            &self.profile.config.id,
-            &mut self.pending_approvals,
-            &self.worker_bridge,
-            &self.route_slot,
-            &self.outbound_tx,
-            worker_id,
-            allow,
-            explicit_option,
-        );
     }
 
     /// Commit-Before-LLM：先推进交付账本为 `Committed`，再以非零 `prompt_id` 唤醒主会话生成汇总。

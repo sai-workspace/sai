@@ -35,12 +35,16 @@ impl Drop for BotReviews {
 impl BotReviews {
     /// 【个人助手】【统计审批】无参数，返回当前尚未处理的操作数量。
     pub fn count(&self) -> usize {
-        self.pending.read().ok().and_then(|v|v.as_ref().map(Vec::len)).unwrap_or_default()
+        self.pending
+            .read()
+            .ok()
+            .and_then(|v| v.as_ref().map(Vec::len))
+            .unwrap_or_default()
     }
 
     /// 【个人助手】【审批同步】返回本实例已核对的待办编号，首次读取前不推断为空
     pub fn pending_ids(&self) -> Option<String> {
-        self.pending.read().ok()?.as_ref().map(|ids|ids.join(", "))
+        self.pending.read().ok()?.as_ref().map(|ids| ids.join(", "))
     }
 
     /// 【个人助手】【聊天裁决】接收请求编号和表单，仅识别持久化审批。只有明确同意才批准。
@@ -107,8 +111,12 @@ impl BotReviews {
                     continue;
                 };
                 // 【个人助手】【工作区隔离】同一 Bot 可能在多个网关运行，只允许原工作目录的实例认领
-                let cwd = std::path::Path::new(&session.lock().await.cwd).canonicalize().ok();
-                let rows: Vec<_> = rows.into_iter()
+                let cwd = std::path::Path::new(&session.lock().await.cwd)
+                    .canonicalize()
+                    .ok();
+                let rows: Vec<_> = rows
+                    .into_iter()
+                    .filter(|(item, _)| !item.is_worker_review())
                     .filter(|(_, action)| cwd.as_ref() == Some(&action.cwd))
                     .collect();
                 // 2. 同步跨端状态，关闭已处理或过期的卡片

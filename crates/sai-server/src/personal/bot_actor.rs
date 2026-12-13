@@ -422,6 +422,8 @@ impl BotActorHandle {
             ledger,
             breaker: CircuitBreakerState::default(),
             pending_approvals: HashMap::new(),
+            worker_inbox: deps.scheduler.inbox.clone(),
+            worker_redactor: deps.scheduler.secrets.clone(),
             pending_elicitations,
             paused: false,
             started_at: Utc::now(),

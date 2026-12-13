@@ -1,118 +1,345 @@
-//! 【Personal Agent】【Worker 权限审批中继】管理常驻 `BotActor` 挂起的 Worker 权限审批卡片、
-//! 出站推送与用户批准/拒绝回传逻辑。
-
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
-
-use serde_json::Value;
-use tokio::sync::broadcast;
-
-use sai_core::acp::PermissionRequest;
+//! 【子会话】【审批同步】同一项实时授权在主会话、Worker、微信和收件箱之间共享。
 
 use super::bot_actor::BotOutboundEvent;
-use super::bot_actor_loop::ReplyRoute;
-use super::worker_bridge::UnifiedWorkerBridge;
+use super::bot_actor_loop::BotActorLoopState;
+use super::bot_elicitation::{CONFIRM_TOOL, approval_message, review_form};
+use crate::hub::bot_hooks::BOT_REVIEW_PREFIX;
+use chrono::Utc;
+use sai_core::acp::{AcpEvent, PermissionRequest};
+use sai_core::kernel::personal::{
+    InboxResolutionKind, NeedsYouItem, NeedsYouKind, NeedsYouStatus, format_needs_you_card,
+    short_inbox_id,
+};
+use serde_json::Value;
+use std::collections::HashMap;
 
-/// 记录等待用户自然语言或按钮批复的 Worker 权限条目。
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(super) struct PendingWorkerApproval {
-    pub worker_id: String,
-    pub worker_name: String,
-    pub rpc_id: Value,
-    pub default_allow_option: Option<String>,
-    pub title: String,
+    worker_name: String,
+    rpc_id: Value,
+    session_id: String,
+    call_id: String,
+    default_allow_option: Option<String>,
+    item_id: String,
 }
 
-/// 登记一条挂起中的 Worker 权限请求，并向最近交互渠道发出审批卡片。
-pub(super) fn register_worker_permission_request(
-    bot_id: &str,
-    pending_approvals: &mut HashMap<String, PendingWorkerApproval>,
-    worker_bridge: &UnifiedWorkerBridge,
-    route_slot: &Arc<Mutex<ReplyRoute>>,
-    outbound_tx: &broadcast::Sender<BotOutboundEvent>,
-    worker_id: String,
-    req: PermissionRequest,
-) {
-    let worker_name = worker_bridge
-        .list_worker_summaries(None)
-        .into_iter()
-        .find(|w| w.worker_id == worker_id)
-        .map(|w| w.name)
-        .unwrap_or_else(|| worker_id.clone());
-    let default_allow = req.options.first().map(|o| o.option_id.clone());
-    let card = format!(
-        "[Bot:{bot_id} · Worker审批]\nWorker「{worker_name}」({worker_id}) 请求授权：{}\n直接回复「同意」放行或「拒绝」拦截。",
-        req.title
-    );
-    pending_approvals.insert(
-        worker_id.clone(),
-        PendingWorkerApproval {
-            worker_id: worker_id.clone(),
-            worker_name: worker_name.clone(),
-            rpc_id: req.rpc_id,
-            default_allow_option: default_allow,
-            title: req.title,
-        },
-    );
-    let route = route_slot.lock().map(|g| g.clone()).unwrap_or_default();
-    let _ = outbound_tx.send(BotOutboundEvent::ApprovalCard {
-        bot_id: bot_id.to_owned(),
-        worker_id,
-        worker_name,
-        channel: route.channel,
-        recipient: route.recipient,
-        context_token: route.context_token,
-        text: card,
-    });
+impl PendingWorkerApproval {
+    /// 【子会话】【核对请求】传入实时请求 req，返回原后端、调用与审批编号是否均匹配
+    fn current(&self, req: &PermissionRequest) -> bool {
+        self.rpc_id == req.rpc_id
+            && self.session_id == req.session_id
+            && self.call_id == req.tool_call_id
+    }
 }
 
-/// 消费并执行指定 Worker 的权限裁决，同时向用户回传处理结果。
-#[allow(clippy::too_many_arguments)]
-pub(super) fn resolve_worker_permission(
-    bot_id: &str,
-    pending_approvals: &mut HashMap<String, PendingWorkerApproval>,
-    worker_bridge: &UnifiedWorkerBridge,
-    route_slot: &Arc<Mutex<ReplyRoute>>,
-    outbound_tx: &broadcast::Sender<BotOutboundEvent>,
-    worker_id: &str,
-    allow: bool,
-    explicit_option: Option<String>,
-) {
-    let target_key = if pending_approvals.contains_key(worker_id) {
-        Some(worker_id.to_owned())
-    } else if pending_approvals.len() == 1 {
-        pending_approvals.keys().next().cloned()
-    } else {
-        None
-    };
-    let Some(key) = target_key else {
-        return;
-    };
-    let Some(pending) = pending_approvals.remove(&key) else {
-        return;
-    };
-    let chosen = if allow {
-        explicit_option.or(pending.default_allow_option)
-    } else {
-        None
-    };
-    worker_bridge.answer_permission(pending.worker_id.clone(), pending.rpc_id, chosen);
-    let verdict = if allow {
-        "已批准放行"
-    } else {
-        "已拒绝拦截"
-    };
-    let route = route_slot.lock().map(|g| g.clone()).unwrap_or_default();
-    let _ = outbound_tx.send(BotOutboundEvent::Reply {
-        bot_id: bot_id.to_owned(),
-        channel: route.channel,
-        recipient: route.recipient,
-        context_token: route.context_token,
-        text: format!(
-            "[Bot:{bot_id}] {verdict} Worker「{}」({}) 的请求：{}",
-            pending.worker_name, pending.worker_id, pending.title
-        ),
-    });
+impl BotActorLoopState {
+    /// 【子会话】【微信路由】读取最近一次主人微信上下文，返回定向通知目标
+    fn wechat_route(&self) -> (String, String, Option<String>) {
+        let route = self.route_slot.lock().ok().map(|guard| guard.clone());
+        if let Some(route) =
+            route.filter(|route| route.channel == "wechat" && !route.recipient.trim().is_empty())
+        {
+            return ("wechat".into(), route.recipient, route.context_token);
+        }
+        ("system".into(), String::new(), None)
+    }
+
+    /// 【子会话】【投递审批】将同一审批卡定向投递给主人微信，主会话由 Hub 同步展示
+    fn notify_worker_review_card(&self, worker: &str, name: &str, text: String) {
+        let cfg = &self.profile.config;
+        let prefs = &cfg.preferences;
+        let (channel, recipient, context_token) = self.wechat_route();
+        if !cfg.enabled
+            || !prefs.wechat_enabled
+            || prefs.notifications.muted
+            || !prefs.notifications.decisions
+        {
+            return;
+        }
+        let _ = self.outbound_tx.send(BotOutboundEvent::ApprovalCard {
+            bot_id: cfg.id.clone(),
+            worker_id: worker.into(),
+            worker_name: name.into(),
+            channel,
+            recipient,
+            context_token,
+            text,
+        });
+    }
+
+    /// 【子会话】【投递回执】把统一裁决结果定向回主人微信
+    fn notify_worker_review_result(&self, worker: &str, name: &str, text: String) {
+        let cfg = &self.profile.config;
+        let prefs = &cfg.preferences;
+        let (channel, recipient, context_token) = self.wechat_route();
+        if !cfg.enabled
+            || !prefs.wechat_enabled
+            || prefs.notifications.muted
+            || !prefs.notifications.decisions
+        {
+            return;
+        }
+        let _ = self.outbound_tx.send(BotOutboundEvent::Reply {
+            bot_id: cfg.id.clone(),
+            channel,
+            recipient,
+            context_token,
+            text: format!("[Worker {name} · {worker}] {text}"),
+        });
+    }
+
+    /// 【子会话】【登记审批】为 worker 的请求 req 建立唯一待办，返回是否已同步
+    pub(super) fn register_worker_review(
+        &mut self,
+        worker: String,
+        req: PermissionRequest,
+    ) -> bool {
+        if self
+            .pending_approvals
+            .get(&worker)
+            .is_some_and(|p| p.current(&req))
+        {
+            return true;
+        }
+        let Some(summary) = self
+            .worker_bridge
+            .list_worker_summaries(Some(&self.session_id))
+            .into_iter()
+            .find(|w| w.worker_id == worker && w.session_id.as_ref() == Some(&req.session_id))
+        else {
+            return false;
+        };
+        self.close_worker_review(&worker);
+        // 1. 收件箱只保存供确认的操作说明，原调用继续挂在 Worker 内，不创建第二条执行任务
+        let name = summary.name;
+        let title = format!("子会话 · {name} ({worker})");
+        let message = approval_message(&req.title, req.raw_input);
+        let detail = self
+            .worker_redactor
+            .redact_output(&format!("{title}\n工作目录：{}\n{message}", summary.cwd));
+        let now = Utc::now();
+        let result = self.worker_inbox.enqueue(NeedsYouItem {
+            id: String::new(),
+            bot_id: self.profile.config.id.clone(),
+            bot_name: self.profile.config.name.clone(),
+            session_id: Some(self.session_id.clone()),
+            routine_id: None,
+            title,
+            detail,
+            payload: NeedsYouKind::Approval {
+                tool_name: "worker_permission".into(),
+                target_summary: name.clone(),
+                irreversible: None,
+            },
+            status: NeedsYouStatus::Pending,
+            created_at: now,
+            expires_at: Some(now + chrono::Duration::hours(1)),
+            resolution: None,
+        });
+        let Ok(item) = result else {
+            let _ = self.runtime.event_tx.send(AcpEvent::Error(format!(
+                "【子会话】【登记审批】{worker} 无法写入收件箱，将重试"
+            )));
+            return false;
+        };
+        // 2. 仅按选项类型选择单次允许，拒绝默认值和永久授权均不能当作批准
+        let default_allow_option = req
+            .options
+            .iter()
+            .find(|o| o.kind == "allow_once")
+            .map(|o| o.option_id.clone());
+        self.pending_approvals.insert(
+            worker.clone(),
+            PendingWorkerApproval {
+                worker_name: name.clone(),
+                rpc_id: req.rpc_id,
+                session_id: req.session_id,
+                call_id: req.tool_call_id,
+                item_id: item.id.clone(),
+                default_allow_option,
+            },
+        );
+        let form = review_form(
+            format!("bot_review_{}", item.id),
+            self.session_id.clone(),
+            item.detail.clone(),
+        );
+        self.hub
+            .ingest_bot_event(&self.session_id, &AcpEvent::ElicitationRequested(form));
+        self.notify_worker_review_card(&worker, &name, format_needs_you_card(&item));
+        true
+    }
+
+    /// 【子会话】【主会话裁决】按 request 和表单 action、content 提交决定，返回是否属于子会话
+    pub(super) fn answer_worker_form(
+        &mut self,
+        request: &str,
+        action: &str,
+        content: Option<&Value>,
+    ) -> bool {
+        let Some(id) = request.strip_prefix(BOT_REVIEW_PREFIX) else {
+            return false;
+        };
+        let Some(worker) = self
+            .pending_approvals
+            .iter()
+            .find(|(_, p)| p.item_id == id)
+            .map(|(w, _)| w.clone())
+        else {
+            return false;
+        };
+        let allow = action == "accept" && content.is_some_and(|v| v[CONFIRM_TOOL] == true);
+        self.resolve_worker_approval(&worker, allow, None);
+        true
+    }
+
+    /// 【子会话】【精准裁决】核对 answer 中的 Worker 和原始请求，返回本次是否胜出
+    pub(super) fn answer_checked_worker(&mut self, answer: &CheckedApproval) -> bool {
+        if !answer.matches(&self.pending_approvals) {
+            self.sync_worker_reviews();
+        }
+        if !answer.matches(&self.pending_approvals) {
+            return false;
+        }
+        self.resolve_worker_approval(
+            &answer.worker,
+            answer.option.is_some(),
+            answer.option.clone(),
+        )
+    }
+
+    /// 【子会话】【统一裁决】按 worker 与 allow、option 原子落盘，返回是否首次提交并投递
+    pub(super) fn resolve_worker_approval(
+        &mut self,
+        worker: &str,
+        allow: bool,
+        option: Option<String>,
+    ) -> bool {
+        let Some(p) = self.pending_approvals.get(worker).cloned() else {
+            return false;
+        };
+        let allow = allow
+            && p.default_allow_option.is_some()
+            && (option.is_none() || option == p.default_allow_option);
+        let kind = if allow {
+            InboxResolutionKind::ApproveOnce
+        } else {
+            InboxResolutionKind::Deny { reason: None }
+        };
+        let Ok(item) = self.worker_inbox.resolve(&p.item_id, kind, "bot-worker") else {
+            self.sync_worker_reviews();
+            return false;
+        };
+        self.finish_worker_review(worker, item)
+    }
+
+    /// 【子会话】【对账】从实时快照补齐缺失卡片，按落盘结果唤醒原调用，返回是否全部同步
+    pub(super) fn sync_worker_reviews(&mut self) -> bool {
+        let mut ok = true;
+        let mut live = HashMap::new();
+        for snap in self.worker_bridge.detail_snapshots(Some(&self.session_id)) {
+            if let Some(req) = snap.pending_permission {
+                live.insert(snap.summary.worker_id, req);
+            }
+        }
+        for worker in self.pending_approvals.keys().cloned().collect::<Vec<_>>() {
+            let p = &self.pending_approvals[&worker];
+            if !live.get(&worker).is_some_and(|r| p.current(r)) {
+                self.close_worker_review(&worker);
+                continue;
+            }
+            live.remove(&worker);
+            if let Ok(Some(item)) = self.worker_inbox.get(&p.item_id) {
+                if item.status != NeedsYouStatus::Pending {
+                    self.finish_worker_review(&worker, item);
+                } else if item.expires_at.is_some_and(|t| t <= Utc::now()) {
+                    let _ = self.worker_inbox.list_pending_now(Some(&item.bot_id));
+                }
+            }
+        }
+        for (worker, req) in live {
+            ok &= self.register_worker_review(worker, req);
+        }
+        ok
+    }
+
+    /// 【子会话】【关闭卡片】移除 worker 对应的主会话审批和失效待办
+    pub(super) fn close_worker_review(&mut self, worker: &str) {
+        if let Some(p) = self.pending_approvals.remove(worker) {
+            let _ = self.worker_inbox.resolve(
+                &p.item_id,
+                InboxResolutionKind::Dismiss,
+                "worker-closed",
+            );
+            self.hub.mark_desktop_decision_resolved(
+                &self.session_id,
+                &format!("{BOT_REVIEW_PREFIX}{}", p.item_id),
+                true,
+            );
+        }
+    }
+
+    /// 【子会话】【停止清理】关闭当前 Bot 所属的全部实时卡片
+    pub(super) fn close_all_worker_reviews(&mut self) {
+        for worker in self.pending_approvals.keys().cloned().collect::<Vec<_>>() {
+            self.close_worker_review(&worker);
+        }
+    }
+
+    /// 【子会话】【恢复调用】使用 worker 和已裁决的 item 答复原始 RPC，返回是否成功投递
+    fn finish_worker_review(&mut self, worker: &str, item: NeedsYouItem) -> bool {
+        let Some(p) = self.pending_approvals.remove(worker) else {
+            return false;
+        };
+        self.hub.mark_desktop_decision_resolved(
+            &self.session_id,
+            &format!("{BOT_REVIEW_PREFIX}{}", p.item_id),
+            true,
+        );
+        let approved = item
+            .resolution
+            .is_some_and(|r| r.kind == InboxResolutionKind::ApproveOnce);
+        let choice = if approved {
+            p.default_allow_option.clone()
+        } else {
+            None
+        };
+        let current = self
+            .worker_bridge
+            .detail_snapshots(Some(&self.session_id))
+            .into_iter()
+            .find(|w| w.summary.worker_id == worker)
+            .and_then(|w| w.pending_permission)
+            .is_some_and(|r| p.current(&r));
+        let sent = if !current {
+            false
+        } else if worker.starts_with("wa-") {
+            self.worker_bridge
+                .answer_adopted(worker, &p.rpc_id, choice.clone())
+        } else {
+            self.worker_bridge
+                .answer_permission(worker.into(), p.rpc_id, choice.clone());
+            true
+        };
+        let status = if !sent {
+            "请求已失效"
+        } else if choice.is_some() {
+            "已批准本次操作"
+        } else {
+            "已拒绝"
+        };
+        self.notify_worker_review_result(
+            worker,
+            &p.worker_name,
+            format!(
+                "[{} · {}] #{} {status}",
+                self.profile.config.name,
+                p.worker_name,
+                short_inbox_id(&item.id)
+            ),
+        );
+        sent
+    }
 }
 
 /// 【网页对话】【任务审批】携带点击时的任务与请求编号，避免把过期答复应用到后续请求。
@@ -143,11 +370,12 @@ mod tests {
         pending.insert(
             "w-1".into(),
             PendingWorkerApproval {
-                worker_id: "w-1".into(),
                 worker_name: "review".into(),
                 rpc_id: Value::String("current".into()),
                 default_allow_option: None,
-                title: "read".into(),
+                item_id: "ny-test".into(),
+                session_id: "session-a".into(),
+                call_id: "tc-1".into(),
             },
         );
         let (result, _rx) = tokio::sync::oneshot::channel();
