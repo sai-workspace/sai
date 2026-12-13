@@ -28,7 +28,9 @@ use super::bot_chat::{WechatBotDirective, parse_wechat_bot_directive};
 pub struct DaemonWechatGuard {
     shutdown_tx: Option<oneshot::Sender<()>>,
     runner: Option<PersonalRunnerHandle>,
-    bridge: Option<WechatBridgeHandle>,
+    pub(super) bridge: Arc<WechatBridgeHandle>,
+    pub(super) focus: tokio::sync::watch::Sender<Option<String>>,
+    pub(super) status: tokio::sync::watch::Receiver<crate::wechat::WechatBridgeState>,
 }
 
 impl Drop for DaemonWechatGuard {
@@ -39,9 +41,7 @@ impl Drop for DaemonWechatGuard {
         if let Some(mut r) = self.runner.take() {
             r.signal_stop();
         }
-        if let Some(b) = self.bridge.take() {
-            b.stop();
-        }
+        self.bridge.stop();
     }
 }
 
@@ -51,7 +51,7 @@ impl Drop for DaemonWechatGuard {
 /// - `cwd`: 守护进程默认工作目录
 /// - `launch`: 内核模型配置（用于展示模型元信息）
 /// - `supervisor`: 守护进程唯一常驻 [`BotSupervisor`]
-/// - `enabled`: 为 `false` 时跳过启动（例如传入 `--no-wechat`）
+/// - `default_bot`: 首次接收消息时使用的 Bot 标识
 ///
 /// 返回:
 /// - 启动成功返回 `Some(DaemonWechatGuard)`，未登录微信或禁用时静默返回 `None`
@@ -59,11 +59,8 @@ pub fn start_daemon_wechat_bridge(
     cwd: PathBuf,
     launch: BuiltinLaunchConfig,
     supervisor: Arc<BotSupervisor>,
-    enabled: bool,
+    default_bot: Option<String>,
 ) -> Option<DaemonWechatGuard> {
-    if !enabled {
-        return None;
-    }
     let online_bots = supervisor.online_im_bot_ids();
     let title = if online_bots.is_empty() {
         "sai daemon · Personal Bots".to_owned()
@@ -78,8 +75,10 @@ pub fn start_daemon_wechat_bridge(
         model: launch.model.clone(),
         activity: InstanceActivity::Idle,
     };
-    let (bridge_opt, _state) = spawn_bridge(meta, wx_tx);
+    let (bridge_opt, initial) = spawn_bridge(meta, wx_tx);
     let bridge = bridge_opt?;
+    let (status_tx, status) = tokio::sync::watch::channel(initial);
+    let (focus, mut changes) = tokio::sync::watch::channel(default_bot.clone());
 
     // 1. 启动后台收件箱巡检循环，新 Needs You 条目自动推送微信卡片
     let scheduler = BotRuntimeScheduler::default_scheduler();
@@ -93,12 +92,18 @@ pub fn start_daemon_wechat_bridge(
     let mut outbound_rx = supervisor.subscribe_outbound();
 
     tokio::spawn(async move {
-        let mut active_bot_id: Option<String> = online_bots.first().cloned();
+        let mut active_bot_id = default_bot.or_else(|| online_bots.first().cloned());
         let mut last_pushed_id: Option<String> = None;
 
         loop {
             tokio::select! {
                 _ = &mut shutdown_rx => break,
+                result = changes.changed() => {
+                    if result.is_err() { break; }
+                    // 【微信接入】【切换机器人】仅调整入站焦点，不重启微信实例或重复推送待办
+                    active_bot_id = changes.borrow_and_update().clone()
+                        .or_else(|| supervisor.online_im_bot_ids().into_iter().next());
+                }
                 Ok(out_ev) = outbound_rx.recv() => {
                     forward_bot_outbound_to_wechat(&bridge_loop, out_ev);
                 }
@@ -119,7 +124,9 @@ pub fn start_daemon_wechat_bridge(
                     }
                 }
                 Some(wx_ev) = wx_rx.recv() => {
-                    if let WechatEvent::Inbound {
+                    if let WechatEvent::StatusChanged(state) = wx_ev {
+                        status_tx.send_replace(state);
+                    } else if let WechatEvent::Inbound {
                         from_user_id,
                         context_token,
                         text,
@@ -139,13 +146,15 @@ pub fn start_daemon_wechat_bridge(
                 }
             }
         }
-        bridge_loop.stop();
+
     });
 
     Some(DaemonWechatGuard {
         shutdown_tx: Some(shutdown_tx),
         runner: Some(runner),
-        bridge: None,
+        bridge: bridge_ref,
+        focus,
+        status,
     })
 }
 

@@ -10,6 +10,7 @@ pub mod routes_files;
 pub mod routes_host_bridge;
 pub mod routes_pair;
 pub mod routes_personal;
+pub mod routes_wechat;
 pub mod routes_push;
 pub mod routes_sessions;
 mod routes_web;
@@ -39,6 +40,7 @@ use crate::tunnel::lan::enumerate_private_ipv4;
 
 /// HTTP/WS 路由共享上下文。
 pub struct ServerAppState {
+    pub wechat: std::sync::OnceLock<Arc<routes_wechat::Controller>>,
     pub auth: Arc<AuthManager>,
     pub hub: Arc<SessionHub>,
     pub streams: Arc<ResumableStreamManager>,
@@ -205,6 +207,7 @@ pub fn build_gateway_router(state: Arc<ServerAppState>) -> Router {
             "/api/v1/bots/{id}/undo-memory",
             post(routes_personal::undo_bot_memory),
         )
+        .route("/api/v1/wechat", get(routes_wechat::status).post(routes_wechat::update))
         .route("/api/v1/inbox", get(routes_personal::list_inbox))
         .route(
             "/api/v1/inbox/{id}/resolve",

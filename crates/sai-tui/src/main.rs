@@ -89,12 +89,7 @@ async fn main() -> Result<()> {
                 let wx_enabled = !cli.no_wechat;
                 let wx_launch = launch.clone();
                 sai_server::cli::run_serve_with_hook(serve_args, launch, move |handle| {
-                    personal::daemon_wechat::start_daemon_wechat_bridge(
-                        daemon_cwd,
-                        wx_launch,
-                        handle.bot_supervisor(),
-                        wx_enabled,
-                    )
+                    personal::wechat_settings::install(handle, daemon_cwd, wx_launch, wx_enabled)
                 })
                 .await
             }

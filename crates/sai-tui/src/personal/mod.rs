@@ -9,6 +9,7 @@ pub(crate) mod child_sync;
 pub mod daemon_attach;
 pub mod daemon_ensure;
 pub mod daemon_wechat;
+pub mod wechat_settings;
 pub mod host_mirror;
 pub mod input;
 pub mod live_sync;

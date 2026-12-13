@@ -249,6 +249,16 @@ pub async fn run_cli_login(
 pub fn spawn_tui_login(
     state_dir: PathBuf,
     event_tx: mpsc::UnboundedSender<WechatLoginEvent>,
+    verify_rx: mpsc::UnboundedReceiver<String>,
+    cancel_rx: tokio::sync::oneshot::Receiver<()>,
+) {
+    spawn_login(Some(state_dir), event_tx, verify_rx, cancel_rx);
+}
+
+/// 【微信接入】【共享扫码】接收可选保存目录、事件、验证码和取消通道，网页在核对申请后自行保存。
+pub fn spawn_login(
+    state_dir: Option<PathBuf>,
+    event_tx: mpsc::UnboundedSender<WechatLoginEvent>,
     mut verify_rx: mpsc::UnboundedReceiver<String>,
     mut cancel_rx: tokio::sync::oneshot::Receiver<()>,
 ) {
@@ -256,7 +266,11 @@ pub fn spawn_tui_login(
         let http = build_resilient_http_client(Duration::from_secs(45), 2);
         let mut active_base = DEFAULT_BASE_URL.to_string();
         // 1. 异步获取二维码并生成终端半块矩阵
-        let qr = match fetch_qrcode(&http, &active_base, DEFAULT_BOT_TYPE).await {
+        let response = tokio::select! {
+            _ = &mut cancel_rx => return,
+            response = fetch_qrcode(&http, &active_base, DEFAULT_BOT_TYPE) => response,
+        };
+        let qr = match response {
             Ok(qr) => qr,
             Err(err) => {
                 let _ = event_tx.send(WechatLoginEvent::Failed(format!("获取二维码失败：{err:#}")));
@@ -371,7 +385,7 @@ pub fn spawn_tui_login(
                 }
                 "confirmed" => match build_confirmed_account(status, &active_base) {
                     Ok(account) => {
-                        if let Err(err) = save_account(&state_dir, &account) {
+                        if let Some(dir) = &state_dir && let Err(err) = save_account(dir, &account) {
                             let _ = event_tx.send(WechatLoginEvent::Failed(format!(
                                 "保存微信凭证失败：{err:#}"
                             )));

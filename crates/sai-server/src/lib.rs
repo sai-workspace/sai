@@ -129,6 +129,11 @@ pub struct SaiServerHandle {
 }
 
 impl SaiServerHandle {
+    /// 【微信接入】【注册面板】传入宿主回调，仅在当前网关实例挂载一次。
+    pub fn register_wechat(&self, controller: Arc<http::routes_wechat::Controller>) {
+        let _ = self.state.wechat.set(controller);
+    }
+
     /// 启动远程网关监听、本机控制面、可选 LAN 重定位监听、后台清理任务与初始 `cloudflared` 隧道。
     ///
     /// 参数:
@@ -187,6 +192,7 @@ impl SaiServerHandle {
         let gateway_addr = gateway_listener.local_addr().context("读取网关监听地址失败")?;
         let gateway_port = gateway_addr.port();
         let state = Arc::new(ServerAppState {
+            wechat: Default::default(),
             auth: Arc::clone(&auth),
             hub: Arc::clone(&hub),
             streams: Arc::clone(&streams),
