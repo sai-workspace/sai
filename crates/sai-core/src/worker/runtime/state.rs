@@ -51,6 +51,7 @@ pub struct WorkerDetailSnapshot {
     pub busy: bool,
     /// 当前挂起等待人工审批的权限请求（仅策略裁决为 `Ask` 时存在）
     pub pending_permission: Option<PermissionRequest>,
+    pub config_options: Vec<crate::acp::ConfigOption>,
     /// 最近对话与工具动态记录（按时间正序，最多保留末尾 40 条）
     pub recent_lines: Vec<WorkerTranscriptLine>,
     /// 供 GUI 切换至子 Agent 视图时直接复用的完整结构化对话流快照（`Arc` 共享零拷贝传递）
@@ -105,6 +106,7 @@ pub(super) struct ManagedWorker {
     pub pending_effort: Option<String>,
     pub pending_mode: Option<String>,
     pub pending_permission: Option<PermissionRequest>,
+    pub config_options: Vec<crate::acp::ConfigOption>,
     pub turn_started_at: Option<Instant>,
     pub last_duration_ms: Option<u64>,
     pub transcript: Transcript,
@@ -176,6 +178,7 @@ impl ManagedWorker {
             pending_effort,
             pending_mode,
             pending_permission: None,
+            config_options: Vec::new(),
             turn_started_at: initial_busy.then(Instant::now),
             last_duration_ms: None,
             transcript: Transcript::new(),
@@ -277,6 +280,7 @@ impl ManagedWorker {
             summary: self.to_summary(true),
             busy: self.is_in_flight(),
             pending_permission: self.pending_permission.clone(),
+            config_options: self.config_options.clone(),
             recent_lines: build_worker_recent_lines(&self.transcript),
             transcript: Arc::new(self.transcript.clone()),
         }

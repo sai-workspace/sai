@@ -166,16 +166,22 @@ impl UnifiedWorkerBridge {
         };
         for a in adopted_items {
             let summary = self.adopted_to_summary(&a);
-            let (busy, pending_permission, transcript) =
+            let (busy, pending_permission, config_options, transcript) =
                 match self.hub.snapshot_live_session_transcript(&a.session_id) {
-                    Some(snap) => (snap.running, snap.pending_permission, snap.transcript),
-                    None => (false, None, Transcript::new()),
+                    Some(snap) => (
+                        snap.running,
+                        snap.pending_permission,
+                        snap.config_options,
+                        snap.transcript,
+                    ),
+                    None => (false, None, Vec::new(), Transcript::new()),
                 };
             let recent_lines = build_worker_recent_lines(&transcript);
             out.push(WorkerDetailSnapshot {
                 summary,
                 busy,
                 pending_permission,
+                config_options,
                 recent_lines,
                 transcript: Arc::new(transcript),
             });
@@ -203,31 +209,8 @@ impl UnifiedWorkerBridge {
         option_id: Option<String>,
     ) {
         // 1. 优先检查是否为已纳管普通/ACP 会话，将审批指令透传给 SessionHub
-        let adopted_hit = {
-            let mut guard = self.adopted.lock().expect("adopted 锁中毒");
-            guard.get_mut(&worker_id).map(|a| {
-                let req_id = a
-                    .pending_permission
-                    .take()
-                    .map(|(id, _)| id);
-                (a.session_id.clone(), req_id)
-            })
-        };
-        if let Some((session_id, pending_req_id)) = adopted_hit {
-            let req_id = pending_req_id.or_else(|| {
-                self.hub
-                    .inspect_live_session_detail(&session_id)
-                    .and_then(|d| d.pending_permission_id)
-            });
-            if let Some(request_id) = req_id {
-                let _ = self.hub.dispatch_command(
-                    &session_id,
-                    ClientSessionCommand::AnswerPermission {
-                        request_id,
-                        option_id,
-                    },
-                );
-            }
+        if worker_id.starts_with("wa-") {
+            self.answer_adopted(&worker_id, &rpc_id, option_id);
             return;
         }
         // 2. 否则路由至 WorkerRuntime 内部托管 Worker
@@ -714,3 +697,6 @@ impl WorkerHostBridge for UnifiedWorkerBridge {
         })
     }
 }
+
+#[path = "worker_controls.rs"]
+mod controls;

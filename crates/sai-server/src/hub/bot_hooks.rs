@@ -48,6 +48,7 @@ pub struct LiveSessionTranscriptSnapshot {
     pub detail: LiveSessionDetail,
     pub running: bool,
     pub pending_permission: Option<PermissionRequest>,
+    pub config_options: Vec<ConfigOption>,
     pub transcript: Transcript,
 }
 
@@ -388,6 +389,7 @@ impl SessionHub {
             },
             running: sess.running,
             pending_permission,
+            config_options: sess.config_options.clone(),
             transcript: sess.transcript.clone(),
         })
     }

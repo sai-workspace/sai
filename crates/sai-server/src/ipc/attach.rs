@@ -370,6 +370,57 @@ impl AttachClient {
         Ok((resp.ok, resp.message))
     }
 
+    /// 【子会话】【切换配置】向 bot 下的 worker 投递 session 对应的 key 和 value，返回投递结果
+    pub async fn configure_worker(
+        &self,
+        bot: &str,
+        worker: &str,
+        session: &str,
+        key: &str,
+        value: &str,
+    ) -> Result<()> {
+        self.http
+            .post(format!(
+                "{}/api/v1/bots/{}/workers/{}/action",
+                self.gateway_base,
+                urlencoding::encode(bot),
+                urlencoding::encode(worker)
+            ))
+            .bearer_auth(&self.token)
+            .json(&serde_json::json!({"action":"configure","config":[session,key,value]}))
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(())
+    }
+
+    /// 【子会话】【精确裁决】核对 bot 和 worker 的请求 rpc，再提交 allow 和 option，返回投递结果
+    pub async fn resolve_worker_request(
+        &self,
+        bot: &str,
+        worker: &str,
+        rpc: &serde_json::Value,
+        allow: bool,
+        option: Option<String>,
+    ) -> Result<()> {
+        self.http
+            .post(format!(
+                "{}/api/v1/bots/{}/workers/{}/permission",
+                self.gateway_base,
+                urlencoding::encode(bot),
+                urlencoding::encode(worker)
+            ))
+            .bearer_auth(&self.token)
+            .json(
+                &serde_json::json!({"request_id":crate::hub::bridge::stable_request_id(rpc,"perm"),
+                "rpc_id":rpc, "allow":allow,"option_id":option}),
+            )
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(())
+    }
+
     /// 放行或拒绝指定常驻 Bot 下属 Worker 挂起的权限审批请求。
     pub async fn answer_bot_worker_permission(
         &self,

@@ -212,10 +212,21 @@ pub(super) async fn run_actor_loop(
                         .await;
                     }
                     ActorCmd::CheckedApproval(answer) => {
-                        let valid = answer.matches(&st.pending_approvals);
-                        if valid {
+                        // 【子会话】【接管审批】接管前挂起的请求可能早于本 Bot 的事件订阅
+                        let valid = if answer.worker.starts_with("wa-") {
+                            let current = st.worker_bridge.detail_snapshots(Some(&st.session_id))
+                                .into_iter().find(|w| w.summary.worker_id == answer.worker)
+                                .and_then(|w|w.pending_permission)
+                                .filter(|r|crate::hub::bridge::stable_request_id(&r.rpc_id,"perm") == answer.request);
+                            let sent = current.is_some_and(|req| st.worker_bridge.answer_adopted(&answer.worker, &req.rpc_id, answer.option.clone()));
+                            if sent && answer.matches(&st.pending_approvals) {
+                                st.pending_approvals.remove(&answer.worker);
+                            }
+                            sent
+                        } else if answer.matches(&st.pending_approvals) {
                             st.resolve_worker_approval(&answer.worker, answer.option.is_some(), answer.option);
-                        }
+                            true
+                        } else { false };
                         let _ = answer.result.send(valid);
                     }
                     ActorCmd::AnswerApproval { worker_id, allow, option_id } => {

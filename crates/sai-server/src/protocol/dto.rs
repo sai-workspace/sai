@@ -386,6 +386,8 @@ pub struct TunnelStartRequest {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkerDetailDto {
+    #[serde(default)]
+    pub config_options: Vec<crate::protocol::stream::ConfigOptionDto>,
     pub summary: sai_core::worker::WorkerSummary,
     pub busy: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

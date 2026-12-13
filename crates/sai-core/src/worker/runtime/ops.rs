@@ -290,7 +290,23 @@ impl WorkerActorState {
         option_id: Option<String>,
     ) {
         if let Some(w) = self.workers.get_mut(worker_id) {
-            let label = if option_id.is_some() {
+            // 【子会话】【审批绑定】迟到的点击不得清除下一项审批
+            let Some(req) = w
+                .pending_permission
+                .as_ref()
+                .filter(|req| req.rpc_id == rpc_id)
+            else {
+                return;
+            };
+            let choice = req
+                .options
+                .iter()
+                .find(|opt| Some(&opt.option_id) == option_id.as_ref());
+            if option_id.is_some() && choice.is_none() {
+                return;
+            }
+            let approved = choice.is_some_and(|opt| opt.kind.starts_with("allow"));
+            let label = if approved {
                 "人工已批准权限请求"
             } else {
                 "人工已拒绝权限请求"
@@ -299,7 +315,7 @@ impl WorkerActorState {
             if w.busy {
                 w.status = "running".into();
             }
-            w.transcript.push_notice(label, option_id.is_none());
+            w.transcript.push_notice(label, !approved);
             w.snapshot_dirty = true;
             if let Some(handle) = &w.handle {
                 handle.send(AcpCommand::AnswerPermission { rpc_id, option_id });

@@ -65,10 +65,12 @@ impl WorkerActorState {
             AcpEvent::SessionReady {
                 session_id,
                 current_model_name,
+                config_options,
                 ..
             } => {
                 // 2. 绑定会话 ID、应用角色指定的 model/effort/mode 并派发首轮任务指令
                 if let Some(w) = self.workers.get_mut(worker_id) {
+                    w.config_options = config_options;
                     w.connecting = false;
                     w.session_id = Some(session_id.clone());
                     w.transcript.session_id = Some(session_id.clone());
@@ -204,15 +206,7 @@ impl WorkerActorState {
                 }
             }
             AcpEvent::ConfigUpdated(opts) => {
-                if let Some(w) = self.workers.get_mut(worker_id)
-                    && let Some(m) = opts
-                        .iter()
-                        .find(|o| o.id == "model" || o.category == "model")
-                        .map(|o| o.current_value.clone())
-                        .filter(|s| !s.is_empty())
-                {
-                    w.model = m;
-                }
+                self.apply_session_update(worker_id, SessionUpdate::ConfigOptions(opts));
             }
             AcpEvent::SessionsListed(_)
             | AcpEvent::HostConfigReloaded
@@ -297,9 +291,18 @@ impl WorkerActorState {
                     time_used_seconds,
                 );
             }
+            SessionUpdate::ConfigOptions(opts) => {
+                if let Some(model) = opts
+                    .iter()
+                    .find(|o| o.id == "model" || o.category == "model")
+                    && !model.current_value.is_empty()
+                {
+                    w.model.clone_from(&model.current_value);
+                }
+                w.config_options = opts;
+            }
             SessionUpdate::UserMessageChunk { .. }
             | SessionUpdate::AvailableCommands(_)
-            | SessionUpdate::ConfigOptions(_)
             | SessionUpdate::CurrentMode(_)
             | SessionUpdate::SessionTitle(_)
             | SessionUpdate::Usage { .. }

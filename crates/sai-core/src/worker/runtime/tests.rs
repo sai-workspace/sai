@@ -59,7 +59,17 @@ fn fake_backend_factory(require_permission: bool) -> WorkerBackendFactory {
                         active_sid = format!("sid-{label}-{}", rand::random::<u16>());
                         let _ = ev_tx.send(AcpEvent::SessionReady {
                             session_id: active_sid.clone(),
-                            config_options: Vec::new(),
+                            config_options: vec![crate::acp::ConfigOption {
+                                id: "model".into(),
+                                name: "Model".into(),
+                                category: "model".into(),
+                                current_value: "initial".into(),
+                                options: vec![crate::acp::ConfigChoice {
+                                    value: "fast".into(),
+                                    name: "Fast".into(),
+                                    description: String::new(),
+                                }],
+                            }],
                             modes: Vec::new(),
                             current_mode: None,
                             current_model_name: Some(format!("{label}-model")),
@@ -278,6 +288,25 @@ async fn suspends_ask_permission_for_manual_approval_and_resumes() {
             assert!(snaps
                 .iter()
                 .any(|s| s.summary.worker_id == wid && s.pending_permission.is_some()));
+            // 【子会话】【审批回归】旧审批与无效模型不影响当前挂起操作
+            let worker = snaps.iter().find(|w| w.summary.worker_id == wid).unwrap();
+            let sid = worker.summary.session_id.clone().unwrap();
+            handle.answer_permission(wid.clone(), json!(98), Some("allow_once".into()));
+            assert!(
+                !handle
+                    .set_worker_option(wid.clone(), sid.clone(), "model".into(), "missing".into())
+                    .await
+            );
+            assert!(
+                handle
+                    .set_worker_option(wid.clone(), sid, "model".into(), "fast".into())
+                    .await
+            );
+            assert!(handle.snapshots().iter().any(|w| {
+                w.pending_permission
+                    .as_ref()
+                    .is_some_and(|p| p.rpc_id == rpc_id)
+            }));
             handle.answer_permission(wid, rpc_id, Some("allow_once".into()));
             approved = true;
             break;

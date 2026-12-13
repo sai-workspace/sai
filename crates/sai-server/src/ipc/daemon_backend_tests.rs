@@ -458,7 +458,92 @@ async fn bot_worker_send_routes_only_to_owned_session() {
     }
     assert!(rx.try_recv().is_err());
 
-    // 4. 【常驻 Bot】【关闭后重发】沿用刚关闭的旧编号，不能将消息投给同名 Worker
+    // 4. 【子会话】【操作回归】验证模型和审批都只投递给对应宿主，历史请求不得重复执行
+    use sai_core::acp::{ConfigChoice, ConfigOption, PermissionOption, PermissionRequest};
+    let inject = |event| {
+        server.hub().ingest_host_event(
+            "mock",
+            "winc",
+            "session-a",
+            "agy",
+            &root.to_string_lossy(),
+            &event,
+        )
+    };
+    inject(AcpEvent::ConfigUpdated(vec![ConfigOption {
+        id: "agent_model".into(),
+        name: "Model".into(),
+        category: "model".into(),
+        current_value: "old".into(),
+        options: vec![ConfigChoice {
+            value: "fast".into(),
+            name: "Fast".into(),
+            description: String::new(),
+        }],
+    }]));
+    inject(AcpEvent::PermissionRequested(PermissionRequest {
+        rpc_id: serde_json::json!(42),
+        session_id: "session-a".into(),
+        tool_call_id: "cmd-42".into(),
+        title: "bash: sleep 120".into(),
+        kind: "execute".into(),
+        raw_input: Some(serde_json::json!({"command":"sleep 120"})),
+        audit_escalation: None,
+        options: vec![PermissionOption {
+            option_id: "ok".into(),
+            name: "允许一次".into(),
+            kind: "allow_once".into(),
+        }],
+    }));
+    let (_, detail) = client
+        .list_bot_worker_snapshots("alpha", None)
+        .await
+        .unwrap();
+    let worker = detail.unwrap().remove(0);
+    assert_eq!(worker.config_options[0].id, "agent_model");
+    assert_eq!(worker.pending_permission.unwrap().rpc_id, 42);
+    assert!(
+        client
+            .configure_worker("alpha", id, "session-b", "agent_model", "fast")
+            .await
+            .is_err()
+    );
+    assert!(
+        client
+            .configure_worker("alpha", id, "session-a", "agent_model", "unknown")
+            .await
+            .is_err()
+    );
+    client
+        .configure_worker("alpha", id, "session-a", "agent_model", "fast")
+        .await
+        .unwrap();
+    assert!(
+        matches!(rx.try_recv(),Ok(HostBridgeCommand::SetConfigOption{session_id,config_id,value,..})
+        if session_id=="session-a" && config_id=="agent_model" && value=="fast")
+    );
+    assert!(
+        client
+            .resolve_worker_request("alpha", id, &serde_json::json!(41), true, Some("ok".into()))
+            .await
+            .is_err()
+    );
+    client
+        .resolve_worker_request("alpha", id, &serde_json::json!(42), true, Some("ok".into()))
+        .await
+        .unwrap();
+    assert!(
+        matches!(rx.try_recv(),Ok(HostBridgeCommand::AnswerPermission{session_id,rpc_id,option_id,..})
+        if session_id=="session-a" && rpc_id==42 && option_id.as_deref()==Some("ok"))
+    );
+    assert!(
+        client
+            .resolve_worker_request("alpha", id, &serde_json::json!(42), true, Some("ok".into()))
+            .await
+            .is_err()
+    );
+
+    // 5. 【常驻 Bot】【关闭后重发】沿用刚关闭的旧编号，不能将消息投给同名 Worker
     assert!(
         client
             .bot_worker_action("alpha", id, "close", false, false)

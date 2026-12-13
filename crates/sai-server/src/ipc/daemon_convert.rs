@@ -264,6 +264,7 @@ pub fn convert_worker_detail_from_dto(dto: WorkerDetailDto) -> WorkerDetailSnaps
     let recent_lines = build_worker_recent_lines(&transcript);
     let pending_permission = dto.pending_permission.map(convert_permission_from_dto);
     WorkerDetailSnapshot {
+        config_options: convert_config_options_from_dto(dto.config_options),
         summary: dto.summary,
         busy: dto.busy,
         pending_permission,

@@ -114,6 +114,13 @@ pub(super) enum RuntimeCmd {
         guard: Option<Arc<crate::kernel::personal::BotExecutionGuard>>,
         reply: oneshot::Sender<WorkerRpcResponse>,
     },
+    SetOption {
+        worker: String,
+        session: String,
+        key: String,
+        value: String,
+        reply: oneshot::Sender<bool>,
+    },
     AnswerPermission {
         worker_id: String,
         rpc_id: Value,
@@ -131,6 +138,25 @@ pub struct WorkerRuntimeHandle {
 }
 
 impl WorkerRuntimeHandle {
+    /// 【子会话】【配置投递】按 worker 和 session 定位子进程，返回 key 与 value 是否可用且已投递
+    pub async fn set_worker_option(
+        &self,
+        worker: String,
+        session: String,
+        key: String,
+        value: String,
+    ) -> bool {
+        let (reply, rx) = oneshot::channel();
+        let cmd = RuntimeCmd::SetOption {
+            worker,
+            session,
+            key,
+            value,
+            reply,
+        };
+        self.cmd_tx.send(cmd).is_ok() && rx.await.unwrap_or(false)
+    }
+
     /// 【Worker 编排】【启动统一无头运行时】在当前 Tokio 运行时中拉起后台 Actor 并返回共享句柄。
     ///
     /// 参数:
@@ -294,4 +320,15 @@ pub(super) fn default_backend_factory(
             event_tx,
         )
     }
+}
+
+/// 【子会话】【校验选项】核对会话声明 options 中的 key 和 value，只允许模型和思考等级
+pub fn supports_option(options: &[crate::acp::ConfigOption], key: &str, value: &str) -> bool {
+    options.iter().any(|opt| {
+        opt.id == key
+            && [key, opt.category.as_str()]
+                .iter()
+                .any(|s| matches!(*s, "model" | "thought_level" | "reasoning_effort"))
+            && opt.options.iter().any(|choice| choice.value == value)
+    })
 }

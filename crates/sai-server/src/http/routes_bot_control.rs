@@ -49,6 +49,7 @@ pub struct WorkerSnapshotsQuery {
 #[derive(Debug, Deserialize)]
 pub struct WorkerActionRequest {
     pub action: String,
+    pub config: Option<(String, String, String)>,
     #[serde(default)]
     pub squash: bool,
     #[serde(default)]
@@ -69,6 +70,7 @@ pub struct WorkerSendRequest {
 pub struct AnswerWorkerPermissionRequest {
     #[serde(default)]
     pub request_id: Option<String>,
+    pub rpc_id: Option<serde_json::Value>,
     pub allow: bool,
     #[serde(default)]
     pub option_id: Option<String>,
@@ -204,6 +206,7 @@ pub async fn list_bot_worker_snapshots(
                 convert_permission(req_id, req)
             });
             WorkerDetailDto {
+                config_options: crate::hub::bridge::convert_config_options(&s.config_options),
                 summary: s.summary,
                 busy: s.busy,
                 pending_permission,
@@ -234,6 +237,7 @@ pub async fn bot_worker_send(
         Path(ids),
         Json(WorkerActionRequest {
             action: "send".into(),
+            config: None,
             squash: false,
             keep: false,
             send: req,
@@ -254,6 +258,19 @@ pub async fn bot_worker_action(
     }
     let bridge = state.bot_supervisor.worker_bridge();
     let rpc = match req.action.trim().to_ascii_lowercase().as_str() {
+        "configure" => {
+            let Some((sid, key, value)) = req.config else {
+                return json_error(StatusCode::BAD_REQUEST, "缺少子会话配置");
+            };
+            return if bridge
+                .set_worker_option(&bot_session_key(&id), &worker_id, &sid, key, value)
+                .await
+            {
+                Json(json!({"ok":true})).into_response()
+            } else {
+                json_error(StatusCode::CONFLICT, "子会话已关闭或不支持该选项")
+            };
+        }
         "send" => {
             // 1. 【常驻 Bot】【核对目标】只接受当前 Bot 下属 Worker 的精确标识
             let parent = bot_session_key(&id);
@@ -407,11 +424,23 @@ pub async fn answer_bot_worker_permission(
         let permission = state.bot_supervisor.worker_bridge().detail_snapshots(Some(&parent))
             .into_iter().find(|s| s.summary.worker_id == worker_id)
             .and_then(|s| s.pending_permission)
-            .filter(|r| stable_request_id(&r.rpc_id,"perm") == request_id);
+            .filter(|r| {
+                stable_request_id(&r.rpc_id, "perm") == request_id
+                    && req.rpc_id.as_ref().is_none_or(|rpc| rpc == &r.rpc_id)
+            });
         let Some(permission) = permission else {
             return json_error(StatusCode::CONFLICT, "任务审批已经失效");
         };
-        let option = if req.allow {
+        let option = if let Some(id) = req.option_id {
+            if !permission
+                .options
+                .iter()
+                .any(|o| o.option_id == id && o.kind.starts_with("allow") == req.allow)
+            {
+                return json_error(StatusCode::CONFLICT, "审批选项不匹配");
+            }
+            Some(id)
+        } else if req.allow {
             let Some(choice) = permission.options.iter().find(|o| o.kind == "allow_once") else {
                 return json_error(StatusCode::CONFLICT, "此任务没有单次授权选项");
             };

@@ -110,6 +110,20 @@ pub(super) async fn run_worker_actor(
                     Some(RuntimeCmd::Rpc { request, guard, reply }) => {
                         state.handle_rpc(*request, guard, reply);
                     }
+                    Some(RuntimeCmd::SetOption { worker, session, key, value, reply }) => {
+                        let ok = state.workers.get(&worker).is_some_and(|w| {
+                            let Some(handle) = &w.handle else {return false};
+                            if w.session_id.as_ref() != Some(&session)
+                                || !super::supports_option(&w.config_options, &key, &value) {
+                                return false;
+                            }
+                            handle.send(crate::acp::AcpCommand::SetConfigOption {
+                                session_id: session, config_id: key, value,
+                            });
+                            true
+                        });
+                        let _ = reply.send(ok);
+                    }
                     Some(RuntimeCmd::AnswerPermission { worker_id, rpc_id, option_id }) => {
                         state.handle_answer_permission(&worker_id, rpc_id, option_id);
                     }
