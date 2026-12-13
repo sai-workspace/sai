@@ -65,6 +65,7 @@ impl BotReviews {
             let store = &scheduler.inbox;
             let mut shown = HashSet::<String>::new();
             let mut jobs = JoinSet::new();
+            let mut receipts = JoinSet::new();
             let mut interval = tokio::time::interval(Duration::from_millis(350));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut stamp = None;
@@ -79,7 +80,12 @@ impl BotReviews {
                         }
                         stamp = modified;
                     }
-                    Some(_) = jobs.join_next(), if !jobs.is_empty() => {}
+                    Some(finished) = jobs.join_next(), if !jobs.is_empty() => {
+                        if let Ok(Some(receipt)) = finished {
+                            receipts.spawn(receipt);
+                        }
+                    }
+                    Some(_) = receipts.join_next(), if !receipts.is_empty() => continue,
                     answer = rx.recv() => {
                         let Some((id, allow)) = answer else { break };
                         if !shown.contains(&id) { continue; }
@@ -95,6 +101,11 @@ impl BotReviews {
                     stamp = None;
                     continue;
                 };
+                // 【个人助手】【工作区隔离】同一 Bot 可能在多个网关运行，只允许原工作目录的实例认领
+                let cwd = std::path::Path::new(&session.lock().await.cwd).canonicalize().ok();
+                let rows: Vec<_> = rows.into_iter()
+                    .filter(|(_, action)| cwd.as_ref() == Some(&action.cwd))
+                    .collect();
                 // 2. 同步跨端状态，关闭已处理或过期的卡片
                 let active: HashSet<_> = rows
                     .iter()
@@ -120,7 +131,7 @@ impl BotReviews {
                     if !jobs.is_empty() {
                         continue;
                     }
-                    let (scheduler, config, sid, session, runtime, tx) = (
+                    let (scheduler, config, sid, session, mut runtime, tx) = (
                         scheduler.clone(),
                         config.clone(),
                         sid.clone(),
@@ -135,20 +146,42 @@ impl BotReviews {
                         let Ok(Ok(Some(action))) =
                             tokio::task::spawn_blocking(move || db.claim_action(&bot, &key)).await
                         else {
-                            return;
+                            return None;
                         };
                         let task = action.task.clone();
+                        let operation = if action.tool == "bash" {
+                            action.summary()
+                        } else {
+                            action.tool.clone()
+                        };
+                        // 【个人助手】【独立回执】每次批准只接收原操作的完成事件，其他命令继续走各自的通道
+                        let (tasks, mut done) = runtime.background_tasks.with_receipts();
+                        if action.tool == "bash" && action.args["is_daemon"] != true {
+                            runtime.background_tasks = tasks;
+                        }
                         let result = resume_approved_action(
                             &runtime, &session, &sid, &scheduler, &config, &id, action,
-                        )
-                        .await
-                        .unwrap_or_else(|e| format!("未执行，{e}"));
-                        let _ = tx.send((
-                            task,
-                            format!(
-                                "审批单 {id} 已处理。请根据结果回复，不要重复调用原操作。\n{result}"
-                            ),
-                        ));
+                        ).await;
+                        let header = format!(
+                            "<runtime-context review=\"{id}\">审批已通过。仅汇报下列操作的实际结果，勿重复执行或推断其他命令的状态。\n{operation}\n"
+                        );
+                        let send = move |result: String| {
+                            let text = format!("{header}{result}\n</runtime-context>");
+                            let _ = tx.send((task, scheduler.secrets.redact_output(&text)));
+                        };
+                        match result {
+                            Err(error) => send(format!("复核未通过，操作未执行。{error}")),
+                            Ok(Some(output)) => send(output),
+                            Ok(None) => {
+                                // 【个人助手】【后台结果】释放审批队列，独立等待该进程的终态
+                                return Some(async move {
+                                    if let Some(event) = done.recv().await {
+                                        send(format!("执行编号 bot_exec_{id}\n{}", event.format_wakeup_prompt()));
+                                    }
+                                });
+                            }
+                        }
+                        None
                     });
                 }
                 shown = active;

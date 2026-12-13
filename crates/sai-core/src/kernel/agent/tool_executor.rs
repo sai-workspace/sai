@@ -125,12 +125,16 @@ pub(super) async fn execute_tool_batch(
     cancel: watch::Receiver<bool>,
 ) -> bool {
     // 1. 读取当前会话工具可见性快照，解析网关解包与暴露面并切分并行/串行执行段
-    let visibility = { session.lock().await.tool_visibility.clone() };
+    let (visibility, is_bot) = {
+        let state = session.lock().await;
+        (state.tool_visibility.clone(), state.bot_guard.is_some())
+    };
     let mut results: Vec<Option<ToolSlotResult>> = vec![None; tool_calls.len()];
     let segments = partition_tool_calls(
         runtime,
         router,
         &visibility,
+        is_bot,
         session_id,
         tool_calls,
         &mut results,
@@ -251,6 +255,7 @@ fn partition_tool_calls(
     runtime: &LoopRuntime,
     router: &ToolRouter,
     visibility: &SessionToolVisibility,
+    is_bot: bool,
     session_id: &str,
     tool_calls: &[(String, String, Value)],
     results: &mut [Option<ToolSlotResult>],
@@ -288,19 +293,22 @@ fn partition_tool_calls(
                 }
             };
 
-        let title = tool.title_for_args(&exec_args);
-        let kind = tool.acp_kind();
-        emit_tool_start(
-            &runtime.event_tx,
-            session_id,
-            call_id,
-            &exec_name,
-            &title,
-            kind,
-            "in_progress",
-            &exec_args,
-            None,
-        );
+        // 【个人助手】【审批分离】Bot 由实际执行入口发送开始事件
+        if !is_bot {
+            let title = tool.title_for_args(&exec_args);
+            let kind = tool.acp_kind();
+            emit_tool_start(
+                &runtime.event_tx,
+                session_id,
+                call_id,
+                &exec_name,
+                &title,
+                kind,
+                "in_progress",
+                &exec_args,
+                None,
+            );
+        }
 
         let scheduled = ScheduledCall {
             idx,
@@ -437,9 +445,10 @@ async fn execute_parallel_segment(
                 }
                 match decision {
                     Ok(permit) => permit,
-                    Err(reason) => {
-                        let blocked = ToolOutput::err_text(reason);
-                        emit_tool_finish(&rt.event_tx, &sid, &call_id, &blocked);
+                    Err(blocked) => {
+                        if blocked.is_error {
+                            emit_tool_finish(&rt.event_tx, &sid, &call_id, &blocked);
+                        }
                         return (idx, call_id, wire_name, exec_name, blocked);
                     }
                 }
@@ -529,9 +538,10 @@ async fn execute_sequential_call(
             .await;
     let permit = match decision {
         Ok(permit) => permit,
-        Err(reason) => {
-            let blocked = ToolOutput::err_text(reason);
-            emit_tool_finish(&runtime.event_tx, session_id, &call_id, &blocked);
+        Err(blocked) => {
+            if blocked.is_error {
+                emit_tool_finish(&runtime.event_tx, session_id, &call_id, &blocked);
+            }
             return (idx, call_id, wire_name, exec_name, blocked);
         }
     };

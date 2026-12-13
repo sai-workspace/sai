@@ -123,13 +123,24 @@ pub(super) async fn run_actor_loop(
             }
             Some((task, text)) = st.reviews.completed.recv() => {
                 // 【个人助手】【审批回传】其他外部用户接手后，不向该渠道发送前一项操作结果
-                let local = st.route_slot.lock().is_ok_and(|r| matches!(r.channel.as_str(), "" | "attach" | "winc" | "tui"));
+                let local = st.route_slot.lock().is_ok_and(|mut route| {
+                    // 【个人助手】【恢复审批】重启后没有原微信收件人，只写入本地 Bot 历史
+                    if route.channel == "system" {
+                        route.channel = "attach".into();
+                    }
+                    matches!(route.channel.as_str(), "" | "attach" | "winc" | "tui")
+                });
                 if local || st.session.lock().await.bot_guard.as_ref().is_some_and(|g| !task.is_empty() && g.task_key == task) {
                     st.dispatch_raw_prompt(text).await;
                 }
             }
             Some(done) = bg_rx.recv() => {
-                st.dispatch_raw_prompt(done.format_wakeup_prompt()).await;
+                // 【个人助手】【后台结果】普通后台命令没有审批归属，不能拿它的输出答复其他申请
+                let text = format!(
+                    "<runtime-context task=\"{}\">仅汇报此后台任务的结果，不改变其他命令或审批状态。\n{}\n</runtime-context>",
+                    done.task_id, done.format_wakeup_prompt()
+                );
+                st.dispatch_raw_prompt(text).await;
             }
             maybe_cmd = cmd_rx.recv() => {
                 let Some(cmd) = maybe_cmd else { break; };

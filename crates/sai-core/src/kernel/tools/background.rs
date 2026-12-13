@@ -178,6 +178,12 @@ impl BackgroundTaskManager {
         }
     }
 
+    /// 【后台托管】【独立回执】无参数，返回共享任务表的句柄和仅接收该句柄启动任务的结果通道。
+    pub fn with_receipts(&self) -> (Self, mpsc::UnboundedReceiver<BackgroundTaskCompleted>) {
+        let (completion_tx, rx) = mpsc::unbounded_channel();
+        (Self { completion_tx, ..self.clone() }, rx)
+    }
+
     /// 【后台托管】【接管运行中子进程】将前台 `bash` 子进程转入后台异步监管并立即返回 `task_id`。
     pub fn adopt_running(&self, req: AdoptRunningCommand) -> AdoptedTaskInfo {
         let log_path = req
@@ -693,9 +699,7 @@ fn prune_finished_history(inner: &mut ManagerInner) {
         .iter()
         .filter(|id| {
             inner
-                .tasks
-                .get(*id)
-                .is_some_and(|e| e.status.is_terminal())
+                .tasks.get(*id).is_some_and(|e| e.status.is_terminal())
         })
         .count();
     if finished_count <= MAX_FINISHED_HISTORY {
@@ -704,10 +708,7 @@ fn prune_finished_history(inner: &mut ManagerInner) {
     let mut to_remove = finished_count - MAX_FINISHED_HISTORY;
     inner.order.retain(|id| {
         if to_remove > 0
-            && inner
-                .tasks
-                .get(id)
-                .is_some_and(|e| e.status.is_terminal())
+            && inner.tasks.get(id).is_some_and(|e| e.status.is_terminal())
         {
             inner.tasks.remove(id);
             to_remove -= 1;

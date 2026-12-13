@@ -472,22 +472,25 @@ impl NestedToolDispatcher for CellNestedDispatcher {
                 json!({ "input": arguments })
             };
 
-            let title = tool.title_for_args(&normalized_args);
-            let kind = tool.acp_kind();
-            emit_tool_start(
-                &self.bridge.runtime.event_tx,
-                &self.bridge.session_id,
-                &nested_call_id,
-                &exec_name,
-                &title,
-                kind,
-                "in_progress",
-                &normalized_args,
-                None,
-            );
+            let is_bot = self.bridge.session.lock().await.bot_guard.is_some();
+            if !is_bot {
+                let title = tool.title_for_args(&normalized_args);
+                let kind = tool.acp_kind();
+                emit_tool_start(
+                    &self.bridge.runtime.event_tx,
+                    &self.bridge.session_id,
+                    &nested_call_id,
+                    &exec_name,
+                    &title,
+                    kind,
+                    "in_progress",
+                    &normalized_args,
+                    None,
+                );
+            }
 
             // 3. 可变风险嵌套工具串行通过权限审批（含 Jev 审核与人工弹窗），只读工具直通不排队
-            let permit = if tool.effective_risk(&normalized_args).is_mutating() || self.bridge.session.lock().await.bot_guard.is_some() {
+            let permit = if tool.effective_risk(&normalized_args).is_mutating() || is_bot {
                 let _approval_guard = self.bridge.approval_gate.lock().await;
                 if *cell_cancel.borrow() || *self.bridge.cancel.borrow() {
                     let out = ToolOutput::err_text("工具调用已取消");
@@ -503,15 +506,16 @@ impl NestedToolDispatcher for CellNestedDispatcher {
                     &normalized_args,
                 )
                 .await;
-                decision.map_err(|reason| {
-                    let blocked = ToolOutput::err_text(reason.clone());
-                    emit_tool_finish(
-                        &self.bridge.runtime.event_tx,
-                        &self.bridge.session_id,
-                        &nested_call_id,
-                        &blocked,
-                    );
-                    reason
+                decision.map_err(|blocked| {
+                    if blocked.is_error {
+                        emit_tool_finish(
+                            &self.bridge.runtime.event_tx,
+                            &self.bridge.session_id,
+                            &nested_call_id,
+                            &blocked,
+                        );
+                    }
+                    blocked.display_output
                 })?
             } else {
                 Default::default()

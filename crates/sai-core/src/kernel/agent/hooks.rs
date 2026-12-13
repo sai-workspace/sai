@@ -87,6 +87,8 @@ pub enum PreflightDecision {
     Allow { remember_kind: Option<String> },
     /// 拦截执行，附带返回给模型的可读原因
     Block(String),
+    /// 【个人助手】【等待审批】记录已提交的申请，不代表工具已经运行或失败。
+    Queued { item_id: String, reason: String },
 }
 
 /// 传给前置权限钩子的 Jev 自动审计上下文。

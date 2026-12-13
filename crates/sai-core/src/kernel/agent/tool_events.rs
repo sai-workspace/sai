@@ -52,7 +52,7 @@ pub(super) async fn run_preflight_with_session(
     call_id: &str,
     tool: &dyn KernelTool,
     args: &Value,
-) -> Result<ToolPermit, String> {
+) -> Result<ToolPermit, ToolOutput> {
     let (signals, mut permit) = {
         let guard = session.lock().await;
         let signals = guard.active_turn.as_ref().filter(|_| guard.bot_guard.is_some()).map(|turn| {
@@ -68,13 +68,17 @@ pub(super) async fn run_preflight_with_session(
     };
     let check = check_permission(runtime, session, session_id, call_id, tool, args, &mut permit);
     let decision = if let Some((steer, cancel)) = signals {
-        super::bot_execution::responsive(check, steer, cancel, std::time::Duration::from_secs(300)).await?
+        super::bot_execution::responsive(check, steer, cancel, std::time::Duration::from_secs(300)).await.map_err(ToolOutput::err_text)?
     } else {
         check.await
     };
     match decision {
         PreflightDecision::Allow { .. } => Ok(permit),
-        PreflightDecision::Block(reason) => Err(reason),
+        PreflightDecision::Block(reason) => Err(ToolOutput::err_text(reason)),
+        // 【个人助手】【审批回执】只确认申请已提交，实际执行使用独立调用编号
+        PreflightDecision::Queued { item_id, reason } => Err(ToolOutput::ok_text(format!(
+            "<bot-review id=\"{item_id}\" state=\"pending\"/> 审批已提交，操作尚未执行。{reason}。仅此操作待确认，其他工具仍可用。请勿重试或轮询，以对应编号的执行结果为准。"
+        ))),
     }
 }
 
@@ -139,9 +143,7 @@ async fn check_permission(
                 return PreflightDecision::Block(reason);
             }
             BotPreflightOutcome::QueuedToInbox { item_id, reason } => {
-                return PreflightDecision::Block(format!(
-                    "操作尚未执行，审批单 {item_id} 已提交。{reason}。批准后系统将执行原操作，请勿重试或轮询，可继续处理独立任务。"
-                ));
+                return PreflightDecision::Queued { item_id, reason };
             }
             BotPreflightOutcome::FallbackInteractive => {
                 if let Some(file) = file {
@@ -297,6 +299,13 @@ pub(super) async fn run_approved_tool(
             emit_tool_finish(&runtime.event_tx, session_id, call_id, &out);
             return out;
         }
+    }
+    // 【个人助手】【开始执行】只有通过预检的 Bot 调用才显示工具卡，异步批准后也从这里开始
+    if bot_guard.is_some() {
+        emit_tool_start(
+            &runtime.event_tx, session_id, call_id, name, &tool.title_for_args(&args),
+            tool.acp_kind(), "in_progress", &args, None,
+        );
     }
     let mut ctx = build_tool_context(
         runtime,

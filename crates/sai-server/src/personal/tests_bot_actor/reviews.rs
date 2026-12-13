@@ -168,7 +168,10 @@ async fn local_prompt_runs_bash_while_guest_command_stays_pending() {
 /// 【个人助手】【微信权限】无参数，验证微信主人沿用两种工作模式，访客即使在允许名单内也仍需审批。
 #[tokio::test]
 async fn wechat_owner_runs_bash_in_workspace_and_full() {
-    for mode in [BotPermissionMode::AcceptEdits, BotPermissionMode::FullAccess] {
+    for mode in [
+        BotPermissionMode::AcceptEdits,
+        BotPermissionMode::FullAccess,
+    ] {
         check_command_source(mode, true).await;
     }
 }
@@ -224,6 +227,13 @@ async fn check_command_source(mode: BotPermissionMode, wechat: bool) {
     })
     .await
     .unwrap();
+    // 【个人助手】【审批分离】等待审批期间没有执行事件
+    assert_eq!(
+        hub.inspect_live_session_detail(&sid)
+            .unwrap()
+            .tool_calls_count,
+        0
+    );
     // 2. 通过真实会话入口派发组合命令，检查文件落在工作区内且没有额外审批
     let target = if wechat {
         bot.deliver_inbound(
@@ -355,6 +365,108 @@ async fn owner_self_edit_resumes_after_approval_and_updates_title() {
         cfg.permission_mode,
         sai_core::kernel::personal::BotPermissionMode::Ask
     );
+    bot.shutdown_all();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// 【个人助手】【命令回执】无参数，验证同时批准的慢命令、快命令和未批准的操作互不影响。
+#[cfg(unix)]
+#[tokio::test]
+async fn separate_reviews_preserve_command_and_output_when_finishing_out_of_order() {
+    let dir = temp_bot_dir("review-order");
+    let sched = make_scheduler(&dir.join("state"));
+    let mut cfg = BotConfig::new_safe("chief", "Chief", "").unwrap();
+    cfg.workspaces.push(dir.clone());
+    let profile = sched.bots.create_bot(cfg, "", "").unwrap();
+    let mut guard = sched.build_guard_for_run(&profile, AutomationKind::Routine, None, false);
+    guard.task_key = "review-order".into();
+    let request = |command: &str| {
+        let args = serde_json::json!({"command": command});
+        let BotPreflightOutcome::QueuedToInbox { item_id, .. } =
+            guard.preflight_tool("bot_chief", &BashTool, &args)
+        else {
+            panic!("应等待审批");
+        };
+        item_id
+    };
+    let slow = request("sleep 1 && printf slow | tr a-z A-Z");
+    let fast = request("printf fast | tr a-z A-Z");
+    let pending = request("echo denied > pending");
+    let launch = BuiltinLaunchConfig {
+        models_path: Some(dir.join("models.json")),
+        personal_root: Some(dir.join("state")),
+        ..BuiltinLaunchConfig::default()
+    };
+    let hub = SessionHub::new(
+        dir.clone(),
+        Vec::new(),
+        "builtin".into(),
+        launch.clone(),
+        Arc::new(PushQueueManager::new()),
+    );
+    let llm = Arc::new(RecordingStubLlm::new(vec!["收到", "收到"]));
+    let bot = BotSupervisor::new(
+        sched.clone(),
+        hub.clone(),
+        Some(llm.clone()),
+        launch,
+        dir.clone(),
+        dir.join("manifest.json"),
+        0,
+    );
+    let sid = bot.start_bot("chief").unwrap();
+    // 1. 改变无关的子代理配额，不能导致已批准的 Bash 被错误丢弃
+    let mut cfg = profile.config;
+    cfg.max_concurrent_workers += 1;
+    sched.bots.save_config(&mut cfg).unwrap();
+    for id in [&slow, &fast] {
+        sched
+            .inbox
+            .resolve(id, InboxResolutionKind::ApproveOnce, "chat")
+            .unwrap();
+    }
+    // 2. 只核对每次模型调用收到的新回执，避免将历史消息误判为本次结果
+    let messages = tokio::time::timeout(Duration::from_secs(6), async {
+        loop {
+            let messages: Vec<_> = llm
+                .recorded_requests()
+                .iter()
+                .filter_map(|req| {
+                    req.messages.iter().rev().find_map(|message| {
+                        let sai_core::kernel::ai::LlmMessage::User { content, .. } = message else {
+                            return None;
+                        };
+                        content.iter().find_map(|block| match block {
+                            ContentBlock::Text { text }
+                                if text.contains("<runtime-context review=") =>
+                            {
+                                Some(text.clone())
+                            }
+                            _ => None,
+                        })
+                    })
+                })
+                .collect();
+            if messages.len() >= 2 {
+                break messages;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(messages[0].contains(&format!("bot_exec_{fast}")) && messages[0].contains("FAST"));
+    assert!(!messages[0].contains(&slow));
+    assert!(messages[1].contains(&format!("bot_exec_{slow}")) && messages[1].contains("SLOW"));
+    assert!(messages[1].contains("exit 0") && !messages[1].contains(&fast));
+    assert_eq!(
+        hub.inspect_live_session_detail(&sid)
+            .unwrap()
+            .tool_calls_count,
+        2
+    );
+    assert_eq!(sched.inbox.list_pending_now(None).unwrap()[0].id, pending);
+    assert!(!dir.join("pending").exists());
     bot.shutdown_all();
     let _ = std::fs::remove_dir_all(dir);
 }

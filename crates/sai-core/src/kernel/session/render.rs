@@ -199,6 +199,12 @@ impl SessionTree {
                                     .get(id.as_str())
                                     .cloned()
                                     .unwrap_or_else(|| (String::new(), false));
+                                // 【个人助手】【审批回放】申请回执不生成命令执行记录，兼容旧版回执
+                                if out.starts_with("<bot-review id=")
+                                    || (failed && out.starts_with("操作尚未执行，审批单 ny-"))
+                                {
+                                    continue;
+                                }
                                 updates.push(SessionUpdate::ToolCall {
                                     call_id: id.clone(),
                                     name: name.clone(),
