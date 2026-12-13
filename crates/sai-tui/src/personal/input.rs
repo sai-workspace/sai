@@ -26,6 +26,8 @@ pub enum PersonalHubOutcome {
 /// 返回:
 /// - 外层需执行的 [`PersonalHubOutcome`] 动作
 pub fn handle_personal_hub_key(state: &mut PersonalHubState, key: KeyEvent) -> PersonalHubOutcome {
+    state.pressed = None;
+    state.hover = None;
     // 1. 若处于内联输入模式（新建 Bot / 回复提问），优先消费文本编辑键
     if !matches!(state.prompt, PersonalPromptMode::None) {
         handle_prompt_mode_key(state, key);
@@ -36,6 +38,22 @@ pub fn handle_personal_hub_key(state: &mut PersonalHubState, key: KeyEvent) -> P
     match (key.code, key.modifiers) {
         (KeyCode::Esc, _) | (KeyCode::Char('q'), KeyModifiers::NONE) => {
             return PersonalHubOutcome::Close;
+        }
+        (KeyCode::Char('c'), KeyModifiers::NONE) => {
+            let id = match state.active_tab {
+                PersonalTab::Bots => state.bots.get(state.selected_bot).map(|b| &b.config.id),
+                PersonalTab::Inbox => state
+                    .inbox_items
+                    .get(state.selected_inbox)
+                    .map(|i| &i.bot_id),
+                PersonalTab::Schedule => state
+                    .up_next
+                    .get(state.selected_schedule)
+                    .map(|t| &t.bot_id),
+            };
+            if let Some(id) = id {
+                return PersonalHubOutcome::StartChat(id.clone());
+            }
         }
         (KeyCode::Tab, KeyModifiers::NONE) | (KeyCode::Right, _) => {
             state.active_tab = state.active_tab.next();
@@ -63,8 +81,8 @@ pub fn handle_personal_hub_key(state: &mut PersonalHubState, key: KeyEvent) -> P
             return PersonalHubOutcome::KeepOpen;
         }
         (KeyCode::Char('r'), KeyModifiers::NONE) => {
+            state.set_status("已刷新", false);
             state.refresh();
-            state.set_status("已刷新 Bots / Needs You / Up Next", false);
             return PersonalHubOutcome::KeepOpen;
         }
         (KeyCode::Up | KeyCode::Char('k'), KeyModifiers::NONE) => {
@@ -89,7 +107,7 @@ pub fn handle_personal_hub_key(state: &mut PersonalHubState, key: KeyEvent) -> P
     // 3. 分标签页专属操作
     match state.active_tab {
         PersonalTab::Bots => match key.code {
-            KeyCode::Enter | KeyCode::Char('c') if key.modifiers.is_empty() => {
+            KeyCode::Enter if key.modifiers.is_empty() => {
                 if let Some(bot) = state.bots.get(state.selected_bot) {
                     return PersonalHubOutcome::StartChat(bot.config.id.clone());
                 }
@@ -104,35 +122,39 @@ pub fn handle_personal_hub_key(state: &mut PersonalHubState, key: KeyEvent) -> P
             }
             _ => {}
         },
-        PersonalTab::Inbox => match key.code {
-            KeyCode::Char('a') | KeyCode::Enter => {
-                let resolution = match state.inbox_items.get(state.selected_inbox).map(|i| &i.payload) {
-                    Some(NeedsYouKind::Suggestion { .. }) => InboxResolutionKind::AcceptSuggestion,
-                    _ => InboxResolutionKind::ApproveOnce,
-                };
-                state.resolve_selected_inbox(resolution);
-            }
-            KeyCode::Char('d') => {
-                state.resolve_selected_inbox(InboxResolutionKind::Deny { reason: None });
-            }
-            KeyCode::Char('x') => {
-                state.resolve_selected_inbox(InboxResolutionKind::Dismiss);
-            }
-            KeyCode::Char('i') => {
-                if let Some(item) = state.inbox_items.get(state.selected_inbox) {
+        PersonalTab::Inbox => {
+            let Some(item) = state.inbox_items.get(state.selected_inbox) else {
+                return PersonalHubOutcome::KeepOpen;
+            };
+            use NeedsYouKind::*;
+            let resolution = match (key.code, &item.payload) {
+                (KeyCode::Enter | KeyCode::Char('i'), Question { .. }) => {
                     state.prompt = PersonalPromptMode::AnswerInbox {
                         item_id: item.id.clone(),
                         buffer: String::new(),
                     };
+                    return PersonalHubOutcome::KeepOpen;
                 }
-            }
-            _ => {}
-        },
+                (KeyCode::Enter | KeyCode::Char('a'), Suggestion { .. }) => {
+                    InboxResolutionKind::AcceptSuggestion
+                }
+                (KeyCode::Enter | KeyCode::Char('a'), Approval { .. } | EgressApproval { .. }) => {
+                    InboxResolutionKind::ApproveOnce
+                }
+                (KeyCode::Char('d'), Approval { .. } | EgressApproval { .. }) => {
+                    InboxResolutionKind::Deny { reason: None }
+                }
+                (KeyCode::Char('x'), _) => InboxResolutionKind::Dismiss,
+                _ => return PersonalHubOutcome::KeepOpen,
+            };
+            state.resolve_selected_inbox(resolution);
+        }
         PersonalTab::Schedule => {}
     }
     PersonalHubOutcome::KeepOpen
 }
 
+/// 【个人助手】【列表导航】按 delta 移动 state 的当前选择并重置详情滚动
 fn move_selection(state: &mut PersonalHubState, delta: isize) {
     let (idx, len) = match state.active_tab {
         PersonalTab::Bots => (&mut state.selected_bot, state.bots.len()),
@@ -150,6 +172,7 @@ fn move_selection(state: &mut PersonalHubState, delta: isize) {
     }
 }
 
+/// 【个人助手】【编辑输入】将 key 应用于 state 的新建或回复输入框
 fn handle_prompt_mode_key(state: &mut PersonalHubState, key: KeyEvent) {
     match key.code {
         KeyCode::Esc => {
@@ -171,6 +194,7 @@ fn handle_prompt_mode_key(state: &mut PersonalHubState, key: KeyEvent) {
                 PersonalPromptMode::AnswerInbox { item_id, buffer } => {
                     let trimmed = buffer.trim().to_owned();
                     if trimmed.is_empty() {
+                        state.prompt = PersonalPromptMode::AnswerInbox { item_id, buffer };
                         state.set_status("回复内容不能为空", true);
                         return;
                     }
@@ -186,7 +210,10 @@ fn handle_prompt_mode_key(state: &mut PersonalHubState, key: KeyEvent) {
                             state.refresh();
                             state.set_status(format!("已回复: {}", done.title), false);
                         }
-                        Err(err) => state.set_status(format!("提交回复失败: {err}"), true),
+                        Err(err) => {
+                            state.prompt = PersonalPromptMode::AnswerInbox { item_id, buffer };
+                            state.set_status(format!("提交回复失败: {err}"), true);
+                        }
                     }
                 }
                 PersonalPromptMode::None => {}

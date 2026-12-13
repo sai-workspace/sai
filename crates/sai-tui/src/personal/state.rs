@@ -53,6 +53,9 @@ pub struct PersonalHubState {
     pub selected_bot: usize,
     pub selected_inbox: usize,
     pub selected_schedule: usize,
+    pub(crate) hover: Option<super::hits::Action>,
+    pub(crate) pressed: Option<super::hits::Action>,
+    pub(crate) revision: u64,
     pub detail_scroll: usize,
     pub prompt: PersonalPromptMode,
     pub status_message: Option<(String, bool)>,
@@ -81,6 +84,9 @@ impl PersonalHubState {
             selected_bot: 0,
             selected_inbox: 0,
             selected_schedule: 0,
+            hover: None,
+            pressed: None,
+            revision: 0,
             detail_scroll: 0,
             prompt: PersonalPromptMode::None,
             status_message: None,
@@ -91,6 +97,13 @@ impl PersonalHubState {
 
     /// 重新加载 Bots、Needs You 与 Up Next 磁盘快照并修正选中索引边界。
     pub fn refresh(&mut self) {
+        // 1. 【个人助手】【同步列表】记住对象标识，后台新增请求时禁止沿用旧坐标裁决
+        self.revision = self.revision.wrapping_add(1);
+        self.pressed = None;
+        self.hover = None;
+        let bot = self.bots.get(self.selected_bot).map(|b| b.config.id.clone());
+        let item = self.inbox_items.get(self.selected_inbox).map(|i| i.id.clone());
+        let task = self.up_next.get(self.selected_schedule).map(|t| (t.bot_id.clone(), t.automation_id.clone()));
         let now = Utc::now();
         match self.scheduler.bots.list_bots() {
             Ok(list) => self.bots = list,
@@ -103,6 +116,21 @@ impl PersonalHubState {
         match self.scheduler.list_up_next(now) {
             Ok(list) => self.up_next = list,
             Err(err) => self.set_status(format!("计算 Up Next 失败: {err}"), true),
+        }
+        // 2. 重新定位选择，条目消失时回到邻近行
+        if let Some(id) = bot && let Some(i) = self.bots.iter().position(|b| b.config.id == id) {
+            self.selected_bot = i;
+        }
+        if let Some(id) = item {
+            if let Some(i) = self.inbox_items.iter().position(|b| b.id == id) {
+                self.selected_inbox = i;
+            } else if self.active_tab == PersonalTab::Inbox {
+                self.detail_scroll = 0;
+            }
+        }
+        if let Some((bot, id)) = task
+            && let Some(i) = self.up_next.iter().position(|t| t.bot_id == bot && t.automation_id == id) {
+            self.selected_schedule = i;
         }
         self.clamp_selection();
     }

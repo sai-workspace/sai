@@ -260,7 +260,7 @@ fn attach_ordinary_bg_session_runs_worker_hooks_and_close_preserves_primary_back
     };
     assert!(app.parallel_sessions.contains_key("sess-research"));
     assert!(
-        !app.build_sidebar_sessions()
+        app.build_sidebar_sessions()
             .iter()
             .any(|s| s.session_id == "sess-research")
     );
@@ -307,7 +307,17 @@ fn attach_ordinary_bg_session_runs_worker_hooks_and_close_preserves_primary_back
         1
     );
 
-    // 4. Readonly + Scope 护栏覆盖 Allow / Ask / Deny 三分支
+    // 4. 【终端会话】【激活纳管会话】直接使用原槽位，不丢失工具记录或重复加载
+    app.switch_or_load_session("sess-research".into());
+    assert!(app.active_worker.is_some());
+    assert!(app.build_sidebar_sessions().iter().any(|s| s.session_id == "sess-research"));
+    assert!(app.transcript.entries.iter().any(|e| matches!(
+        &e.kind, crate::transcript::EntryKind::Tool { call_id, .. } if call_id == "tc-read"
+    )));
+    app.switch_or_load_session("sess-main".into());
+    assert!(primary_rx.try_recv().is_err());
+
+    // 5. Readonly + Scope 护栏覆盖 Allow / Ask / Deny 三分支
     app.handle_acp_event(AcpEvent::PermissionRequested(sample_permission(
         "sess-research",
         "read",
@@ -341,7 +351,7 @@ fn attach_ordinary_bg_session_runs_worker_hooks_and_close_preserves_primary_back
         other => panic!("expected deny AnswerPermission, got {other:?}"),
     }
 
-    // 5. 回合结束后自动将结果回传至主会话，且 close 严禁关闭主后端 self.client
+    // 6. 回合结束后自动将结果回传至主会话，且 close 严禁关闭主后端 self.client
     app.handle_acp_event(AcpEvent::Update {
         session_id: "sess-research".into(),
         update: SessionUpdate::AgentMessageChunk("模块边界已完成梳理".into()),

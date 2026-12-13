@@ -84,6 +84,7 @@ pub enum HoverTarget {
 pub struct FrameHits {
     /// 主对话栏区域（不含右侧边栏及其分隔竖线）
     pub main_area: Rect,
+    pub(crate) personal_hub: crate::personal::hits::PersonalHubHits,
     pub(crate) child_tab_hits: Vec<(Rect, super::child_tabs::TabAction)>,
     pub body: Rect,
     /// 正文区纯文字区域（不含右侧滚动条列）

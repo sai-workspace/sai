@@ -39,6 +39,8 @@ pub fn spawn_tui_personal_watcher(
 /// 挂载在 `App` 上的 Personal Agent 实时状态快照（零渲染期磁盘 I/O）。
 #[derive(Default, Clone)]
 pub struct PersonalLiveState {
+    #[cfg(test)]
+    pub test_scheduler: Option<BotRuntimeScheduler>,
     /// 当前待处理的 `Needs You` 条目总数（展示在 TUI 底栏）
     pub pending_inbox_count: usize,
     /// 最近一次已主动推送至微信的 `Needs You` 条目 ID（防止重复推送刷屏）

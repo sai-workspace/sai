@@ -112,15 +112,11 @@ impl App {
                 true
             }
             "inbox" | "needs" | "needs-you" => {
-                self.personal_hub = Some(crate::personal::PersonalHubState::open_default(
-                    crate::personal::PersonalTab::Inbox,
-                ));
+                self.show_personal_tab(crate::personal::PersonalTab::Inbox);
                 true
             }
             "schedule" | "up-next" => {
-                self.personal_hub = Some(crate::personal::PersonalHubState::open_default(
-                    crate::personal::PersonalTab::Schedule,
-                ));
+                self.show_personal_tab(crate::personal::PersonalTab::Schedule);
                 true
             }
             "btw" => self.handle_btw_command(arg),

@@ -65,16 +65,8 @@ impl App {
                 self.request_quit();
                 return;
             }
-            match crate::personal::input::handle_personal_hub_key(hub, key) {
-                crate::personal::input::PersonalHubOutcome::KeepOpen => {}
-                crate::personal::input::PersonalHubOutcome::Close => {
-                    self.personal_hub = None;
-                }
-                crate::personal::input::PersonalHubOutcome::StartChat(bot_id) => {
-                    self.personal_hub = None;
-                    self.enter_daemon_bot_session(&bot_id);
-                }
-            }
+            let outcome = crate::personal::input::handle_personal_hub_key(hub, key);
+            self.apply_personal_outcome(outcome);
             return;
         }
 
@@ -618,6 +610,13 @@ impl App {
             if picker.kind.searchable() {
                 picker.query.push_str(text.trim());
                 picker.selected = 0;
+            }
+            return;
+        }
+        if let Some(hub) = self.personal_hub.as_mut() {
+            use crate::personal::state::PersonalPromptMode::*;
+            if let CreateBotId { buffer } | AnswerInbox { buffer, .. } = &mut hub.prompt {
+                buffer.push_str(&text.replace(['\r', '\n', '\t'], " "));
             }
             return;
         }

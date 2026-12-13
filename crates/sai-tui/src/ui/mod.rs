@@ -129,8 +129,9 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
         return hits;
     }
     if let Some(hub) = view.personal_hub {
-        crate::personal::view::draw(frame, full, hub);
-        let mut hits = finish_fullscreen_overlay(frame, full, None, Vec::new());
+        let panel = crate::personal::view::draw(frame, full, hub, view.sidebar_bots);
+        let mut hits = finish_fullscreen_overlay(frame, full, panel.cursor, Vec::new());
+        hits.personal_hub = panel;
         if let Some(picker) = view.picker.filter(|p| p.kind == overlay::PickerKind::Quit) {
             hits.overlay.picker = overlay::draw_picker(frame, full, picker, view.hover, view.tool_labels).0;
         }
@@ -149,6 +150,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
         && view.transcript.entries.is_empty()
         && !view.busy
         && view.parallel_count <= 1
+        && view.active_worker_header.is_none()
         && view.active_bot_label.is_none();
     if is_home {
         let mut hits = home::draw(frame, full, view);
@@ -573,8 +575,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     let footer_area = Rect::new(content_x + 1, footer_y, content_w.saturating_sub(2), 1);
     let footer_hits = if let Some(tab) = child {
         let waiting = view.permission.is_some() || view.elicitation.is_some();
-        child_tabs::draw_footer(frame, footer_area, tab, waiting);
-        Default::default()
+        child_tabs::draw_footer(frame, footer_area, tab, waiting, view)
     } else {
         footer::draw(frame, footer_area, view, true)
     };
@@ -669,6 +670,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     );
 
     FrameHits {
+        personal_hub: Default::default(),
         child_tab_hits,
         main_area,
         body: body_area,

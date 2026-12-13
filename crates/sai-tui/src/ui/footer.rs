@@ -164,8 +164,8 @@ fn build_left_spans(
             return;
         }
         let shown = if text.width() > avail {
-            if chip == Some(FooterChip::Model) {
-                linebreak::clip(text, avail.max(6) as u16)
+            if matches!(chip, Some(FooterChip::Model | FooterChip::PersonalInbox | FooterChip::PersonalBots)) {
+                linebreak::clip(text, avail as u16)
             } else {
                 return;
             }
@@ -197,6 +197,8 @@ fn build_left_spans(
                 FooterChip::QueueMode => hits.queue_mode = rect,
                 FooterChip::Queue => hits.queue = rect,
                 FooterChip::Goal => hits.goal = rect,
+                FooterChip::PersonalInbox => hits.personal_inbox = rect,
+                FooterChip::PersonalBots => hits.personal_bots = rect,
             }
         }
         left_spans.push(Span::styled(shown, style));
@@ -204,6 +206,14 @@ fn build_left_spans(
     };
 
     let lang = view.tool_labels;
+    if view.personal_inbox_pending > 0 || view.active_bot_label.is_some() {
+        let (label, style) = inbox_label(view.personal_inbox_pending);
+        push_item(&label, style, Some(FooterChip::PersonalInbox));
+    }
+    if let Some(bot_name) = view.active_bot_label {
+        let label = format!("Bot {}", linebreak::clip(bot_name, 18));
+        push_item(&label, theme::accent_bold(), Some(FooterChip::PersonalBots));
+    }
     let model_shown = crate::i18n::localize_banner(view.model_label, lang);
     push_item(&model_shown, theme::model(), Some(FooterChip::Model));
     push_item(view.effort_label, theme::dim(), Some(FooterChip::Effort));
@@ -215,14 +225,6 @@ fn build_left_spans(
         theme::faint()
     };
     push_item(view.mode_label, mode_style, Some(FooterChip::Mode));
-    if let Some(bot_name) = view.active_bot_label {
-        let label = format!("Bot:{bot_name}");
-        push_item(&label, theme::accent_bold(), None);
-    }
-    if view.personal_inbox_pending > 0 {
-        let label = format!("NeedsYou({})", view.personal_inbox_pending);
-        push_item(&label, theme::warn().add_modifier(Modifier::BOLD), None);
-    }
     if let Some(gv) = view.current_goal {
         let (label, tone) = gv.footer_badge(Instant::now(), view.busy);
         let style = match tone {
@@ -442,5 +444,14 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// 【终端界面】【收件箱入口】按待处理数 count 返回底栏标签与强调样式
+pub(super) fn inbox_label(count: usize) -> (String, Style) {
+    if count == 0 {
+        ("Needs You".into(), theme::dim())
+    } else {
+        (format!("Needs You ({count})"), theme::warn().add_modifier(Modifier::BOLD))
     }
 }

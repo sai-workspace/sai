@@ -132,6 +132,9 @@ impl App {
             return Some(true);
         }
         self.child_tabs.active?;
+        if self.last_hits.footer.hit_chip(col, row).is_some() {
+            return None;
+        }
         if rect_contains(self.last_hits.sidebar.area, col, row) {
             if matches!(
                 mouse.kind,

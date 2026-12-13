@@ -166,9 +166,7 @@ impl App {
     pub(crate) fn handle_bot_slash_command(&mut self, arg: &str) {
         let trimmed = arg.trim();
         if trimmed.is_empty() {
-            self.personal_hub = Some(super::PersonalHubState::open_default(
-                super::PersonalTab::Bots,
-            ));
+            self.show_personal_tab(super::PersonalTab::Bots);
             return;
         }
         let lower = trimmed.to_ascii_lowercase();

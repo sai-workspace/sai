@@ -21,6 +21,9 @@ use super::input::{PersonalHubOutcome, handle_personal_hub_key};
 use super::state::{PersonalHubState, PersonalTab};
 use super::view;
 
+#[path = "interaction_tests.rs"]
+mod interactions;
+
 fn temp_tui_personal_dir(tag: &str) -> PathBuf {
     let mut bytes = [0u8; 4];
     rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut bytes);
@@ -167,7 +170,7 @@ fn tui_hub_keyboard_state_transitions_and_render_smoke() {
     let backend = TestBackend::new(100, 28);
     let mut terminal = Terminal::new(backend).unwrap();
     terminal
-        .draw(|f| view::draw(f, f.area(), &hub))
+        .draw(|f| { view::draw(f, f.area(), &hub, &[]); })
         .expect("PersonalHub 渲染成功");
 
     handle_personal_hub_key(

@@ -12,6 +12,8 @@ pub mod daemon_wechat;
 pub mod wechat_settings;
 pub mod host_mirror;
 pub mod input;
+pub(crate) mod hits;
+pub(crate) mod mouse;
 pub mod live_sync;
 pub mod state;
 pub mod view;

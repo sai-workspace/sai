@@ -23,6 +23,7 @@ use super::{
 /// 启动首页可点击快捷操作标识。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HomeAction {
+    PersonalInbox,
     Model,
     Effort,
     Mode,
@@ -388,6 +389,10 @@ fn draw_meta_row(frame: &mut Frame, area: Rect, view: &ViewState<'_>, hits: &mut
 
     let lang = view.tool_labels;
     let model_shown = crate::i18n::localize_banner(view.model_label, lang);
+    if view.personal_inbox_pending > 0 {
+        let label = format!("Needs You ({})", view.personal_inbox_pending);
+        push_chip(&label, theme::warn(), HomeAction::PersonalInbox);
+    }
     push_chip(&model_shown, theme::model(), HomeAction::Model);
     push_chip(view.effort_label, theme::dim(), HomeAction::Effort);
     let mode_style = if view.mode_label.eq_ignore_ascii_case("yolo") {

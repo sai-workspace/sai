@@ -80,7 +80,19 @@ fn click_at(app: &mut App, column: u16, row: u16) {
 fn snapshot(generation: u64, parent: &str) -> DaemonAttachEvent {
     let mut tr = sai_core::transcript::Transcript::new();
     tr.session_id = Some("sess-w1-live".into());
+    tr.push_user("查看工作区".into(), vec![]);
+    tr.upsert_tool(
+        "status".into(),
+        Some("Bash".into()),
+        Some("git status".into()),
+        Some("execute".into()),
+        Some("completed".into()),
+        Some(serde_json::json!({"command":"git status"})),
+        Some("worker-detail-output".into()),
+        vec![],
+    );
     tr.append_assistant("## 子任务结论\n\n**文本已渲染**\n\n```rust\nfn verify() {}\n```");
+    tr.collapse_completed_turns();
     DaemonAttachEvent::ChildSnapshot(Box::new(ChildSnapshot {
         generation,
         result: Ok(Some(WorkerDetailSnapshot {
@@ -286,11 +298,69 @@ fn worker_history_and_ctrl_c_stay_in_the_child_view() {
     app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
     assert_eq!(app.child_tabs.current().unwrap().editor.text(), "原草稿");
     app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
-    assert_eq!(app.picker.as_ref().unwrap().kind, crate::ui::overlay::PickerKind::Quit);
+    assert_eq!(
+        app.picker.as_ref().unwrap().kind,
+        crate::ui::overlay::PickerKind::Quit
+    );
     app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
     assert_eq!(app.child_tabs.current().unwrap().editor.text(), "原草稿");
     app.handle_key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::CONTROL));
     app.select_child_tab(None);
     assert!(app.picker.is_none());
     assert_eq!(app.editor.text(), "未发送的主会话草稿");
+}
+
+/// 【终端会话】【子标签同步】刷新快照后保持工具展开，点击待办不触发主会话工具
+#[test]
+fn worker_refresh_preserves_expanded_tool_and_inbox_entry() {
+    let (mut app, worker, _) = bot_sidebar();
+    click_row(&mut app, worker);
+    app.personal_live.pending_inbox_count = 2;
+    app.handle_daemon_attach_event(snapshot(app.child_tabs.generation, "bot_alpha"));
+    let mut term = Terminal::new(TestBackend::new(100, 35)).unwrap();
+    term.draw(|f| app.render(f)).unwrap();
+    assert!(
+        buffer_text(&term).contains("git status"),
+        "{}",
+        buffer_text(&term)
+    );
+    let tr = &app.child_tabs.current().unwrap().transcript;
+    let id = tr
+        .entries
+        .iter()
+        .find(|e| matches!(e.kind, crate::transcript::EntryKind::Tool { .. }))
+        .unwrap()
+        .id;
+    let row = app
+        .last_hits
+        .body_rows
+        .iter()
+        .find(|(_, entry, toggle, _)| *entry == id && *toggle)
+        .unwrap()
+        .0;
+    click_at(&mut app, 4, row);
+    app.handle_daemon_attach_event(snapshot(app.child_tabs.generation, "bot_alpha"));
+    term.draw(|f| app.render(f)).unwrap();
+    assert!(
+        buffer_text(&term).contains("worker-detail-output"),
+        "{}",
+        buffer_text(&term)
+    );
+    assert!(app.build_sidebar_workers().iter().any(|w| w.is_current));
+    let rect = app.last_hits.footer.personal_inbox;
+    assert!(rect.width > 0);
+    let dir = std::env::temp_dir().join(format!("sai-child-hub-{}", std::process::id()));
+    use sai_core::kernel::personal::{BotRuntimeScheduler, BotStore, InboxStore, SecretsBroker};
+    app.personal_live.test_scheduler = Some(BotRuntimeScheduler::new(
+        BotStore::new(dir.clone()),
+        InboxStore::new(dir.join("inbox.json")),
+        SecretsBroker::new(dir.join("secrets")),
+    ));
+    click_at(&mut app, rect.x, rect.y);
+    assert_eq!(
+        app.personal_hub.as_ref().unwrap().active_tab,
+        crate::personal::PersonalTab::Inbox
+    );
+    assert!(app.child_tabs.current().is_some());
+    let _ = std::fs::remove_dir_all(dir);
 }

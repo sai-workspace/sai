@@ -91,7 +91,7 @@ impl App {
     }
 
     /// 【侧边栏】【激活子标签】按 index 切换时间线，传入空值返回主会话
-    pub(super) fn select_child_tab(&mut self, index: Option<usize>) {
+    pub(crate) fn select_child_tab(&mut self, index: Option<usize>) {
         if index == self.child_tabs.active || index.is_some_and(|i| i >= self.child_tabs.tabs.len())
         {
             return;
@@ -331,7 +331,9 @@ impl App {
                 tab.kind = ChildKind::for_worker(&w.summary);
                 tab.busy = w.busy;
                 tab.status = w.summary.status;
-                tab.transcript = w.transcript;
+                let mut next = w.transcript;
+                Arc::make_mut(&mut next).restore_worker_folds(&tab.transcript);
+                tab.transcript = next;
             }
             Ok(Some(_)) => {}
             Ok(None) => {

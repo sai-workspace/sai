@@ -172,3 +172,38 @@ impl Transcript {
         }
     }
 }
+
+impl Transcript {
+    /// 【对话记录】【同步子会话】从旧快照 previous 恢复同一 Worker 的界面状态，不覆盖新输出
+    pub fn restore_worker_folds(&mut self, previous: &Self) {
+        use super::EntryKind;
+
+        // 1. 新回合展示工具，已有回合沿用用户选择
+        self.expand_all_turn_folds();
+        if self.session_id != previous.session_id {
+            return;
+        }
+        for (id, collapsed) in &mut self.turn_process_folds {
+            *collapsed = previous.is_turn_fold_collapsed(*id);
+        }
+
+        // 2. 工具以调用标识对齐，避免插入新条目后展开错误的输出
+        let tools: std::collections::HashMap<_, _> = previous.entries.iter().filter_map(|entry| {
+            if let EntryKind::Tool { call_id, expanded, image_collapsed, .. } = &entry.kind {
+                Some((call_id, (*expanded, *image_collapsed)))
+            } else {
+                None
+            }
+        }).collect();
+        for entry in &mut self.entries {
+            if let EntryKind::Tool { call_id, expanded, image_collapsed, .. } = &mut entry.kind
+                && let Some(&state) = tools.get(call_id)
+            {
+                (*expanded, *image_collapsed) = state;
+            }
+        }
+        self.expanded_read_groups.clone_from(&previous.expanded_read_groups);
+        self.fold_reveals.clone_from(&previous.fold_reveals);
+        self.full_file_reads.clone_from(&previous.full_file_reads);
+    }
+}

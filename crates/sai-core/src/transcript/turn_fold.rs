@@ -134,7 +134,9 @@ impl Transcript {
         let prev_state = self.turn_process_folds.remove(&anchor_id);
         if resolve_turn_process_start(&self.entries, &self.turn_process_folds, anchor_idx).is_some()
         {
-            self.turn_process_folds.insert(anchor_id, prev_state.unwrap_or(true));
+            // 2. 【对话记录】【默认展示】常驻 Bot 保留工具过程，手动折叠优先
+            let bot = self.session_id.as_deref().is_some_and(|sid| sid.starts_with("bot_"));
+            self.turn_process_folds.insert(anchor_id, prev_state.unwrap_or(!bot));
         }
     }
 

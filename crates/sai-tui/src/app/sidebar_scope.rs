@@ -382,7 +382,8 @@ impl App {
                     model_label: w.model.clone(),
                     role: w.role.clone(),
                     group: w.group.clone(),
-                    is_current: false,
+                    is_current: self.child_tabs.current().and_then(|tab| tab.worker_id.as_ref())
+                        == Some(&w.worker_id),
                     closed,
                     has_error,
                     elapsed_secs: w.duration_ms.map(|ms| ms / 1000),

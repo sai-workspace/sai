@@ -350,6 +350,7 @@ impl App {
             .copied()
         {
             match action {
+                HomeAction::PersonalInbox => self.show_personal_tab(crate::personal::PersonalTab::Inbox),
                 HomeAction::Model => {
                     let title = crate::i18n::t(self.tool_labels, "选择模型", "Select Model");
                     self.open_config_picker("model", title, PickerKind::Model);
@@ -473,6 +474,8 @@ impl App {
                 crate::ui::FooterChip::QueueMode | crate::ui::FooterChip::Queue => {
                     self.open_queue_picker()
                 }
+                crate::ui::FooterChip::PersonalInbox => self.show_personal_tab(crate::personal::PersonalTab::Inbox),
+                crate::ui::FooterChip::PersonalBots => self.show_personal_tab(crate::personal::PersonalTab::Bots),
                 crate::ui::FooterChip::Goal => self.open_goal_panel(),
             }
             return;

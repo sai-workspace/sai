@@ -49,7 +49,7 @@ impl App {
             .filter(|img| self.editor.text().contains(&img.label))
             .collect();
         let background_tasks = self.background.running_tasks();
-        let sidebar_bots = if need_sidebar {
+        let sidebar_bots = if need_sidebar || self.personal_hub.is_some() {
             self.build_sidebar_bots()
         } else {
             Vec::new()
@@ -64,11 +64,7 @@ impl App {
         } else {
             Vec::new()
         };
-        let active_worker_header = if need_sidebar {
-            self.active_worker_header_info()
-        } else {
-            None
-        };
+        let active_worker_header = self.active_worker_header_info();
         let parallel_count = self.parallel_session_count();
         let queued_head_preview = self.queued_messages.front().map(QueuedMessage::preview);
         let child = self.child_tabs.current();
@@ -148,6 +144,11 @@ impl App {
             wechat_login: self.wechat.login_overlay.as_ref(),
         };
         let hits = crate::ui::draw(frame, &view, &mut self.md_cache);
+        if let Some(hub) = &mut self.personal_hub {
+            hub.detail_scroll = hub.detail_scroll.min(hits.personal_hub.max_scroll);
+            self.last_hits = hits;
+            return;
+        }
         let max_s = hits.total_body_rows.saturating_sub(hits.visible_body_rows);
         if let Some(tab) = self.child_tabs.current_mut() {
             tab.scroll = if tab.follow {
