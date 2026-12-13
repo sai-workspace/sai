@@ -136,6 +136,7 @@
     "workspace": "工作区",
     "session": "会话",
     "workerEmpty": "此机器人暂无工作进程",
+    "executionLog": "执行记录",
     "activity": "时间线",
     "history": "历史记录",
     "noActivity": "暂无活动记录",

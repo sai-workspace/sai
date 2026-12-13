@@ -90,6 +90,12 @@ function TimelineRow({ item }: { item: TimelineItemDto }) {
         ) : kind === "tool" ? (
           <>
             <p className="font-medium">{item.title || item.name}</p>
+            {typeof item.raw_input?.command === "string" &&
+              !item.title.includes(item.raw_input.command) && (
+                <div className="mt-1 font-mono text-xs">
+                  <MessageBody text={item.raw_input.command} />
+                </div>
+              )}
             {item.output && (
               <div className="mt-1 rounded-lg bg-muted/60 px-3 py-2 font-mono text-xs">
                 <MessageBody text={item.output} />

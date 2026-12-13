@@ -30,6 +30,7 @@ export type TimelineItemDto =
       name: string;
       title: string;
       status: string;
+      raw_input?: { command?: unknown };
       output: string;
     }
   | { kind: "assistant"; id: number; text: string; done_line?: string }

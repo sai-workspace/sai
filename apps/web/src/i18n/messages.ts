@@ -328,6 +328,7 @@ export const commonMessages = defineMessages("web", {
   workspace: "Workspace",
   session: "Session",
   workerEmpty: "No workers for this bot",
+  executionLog: "Execution log",
   activity: "Activity",
   history: "History",
   noActivity: "No activity yet",
