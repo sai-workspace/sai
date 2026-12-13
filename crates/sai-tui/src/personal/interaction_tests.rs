@@ -338,3 +338,39 @@ fn bot_controls_survive_live_ticks_and_render_rich_profiles() {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
+
+/// 【子会话】【角标回归】无参数，验证跨端回执后及时清空角标，旧计数不能覆盖新结果
+#[tokio::test]
+async fn remote_review_updates_count_immediately() {
+    let dir = temp_tui_personal_dir("remote-review");
+    let scheduler = make_scheduler(&dir);
+    let item = scheduler
+        .inbox
+        .enqueue(request(NeedsYouKind::Approval {
+            tool_name: "worker_permission".into(),
+            target_summary: "test".into(),
+            irreversible: None,
+        }))
+        .unwrap();
+    let mut app = App::new(None, dir.to_string_lossy().into_owned(), None, true, false);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    app.personal_live.test_scheduler = Some(scheduler.clone());
+    app.personal_live.daemon_tx = Some(tx);
+    app.refresh_review_count();
+    let old = rx.recv().await.unwrap();
+    app.refresh_review_count();
+    app.handle_daemon_attach_event(rx.recv().await.unwrap());
+    assert_eq!(app.personal_live.pending_inbox_count, 1);
+    scheduler
+        .inbox
+        .resolve(&item.id, InboxResolutionKind::ApproveOnce, "wechat")
+        .unwrap();
+    app.handle_acp_event(sai_core::acp::AcpEvent::PermissionResolved {
+        session_id: "bot_studio".into(),
+        rpc_id: "bot_review_test".into(),
+    });
+    app.handle_daemon_attach_event(rx.recv().await.unwrap());
+    app.handle_daemon_attach_event(old);
+    assert_eq!(app.personal_live.pending_inbox_count, 0);
+    let _ = std::fs::remove_dir_all(dir);
+}

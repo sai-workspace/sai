@@ -154,6 +154,7 @@ impl App {
                 self.handle_session_update(update);
             }
             AcpEvent::PermissionResolved { session_id, rpc_id } => {
+                self.refresh_review_count();
                 // 【子会话】【关闭审批】迟到的回执不能关闭下一张卡或其他会话的请求
                 if self.permission.as_ref().is_some_and(|(req, _)| {
                     req.session_id == session_id && req.rpc_id == rpc_id
@@ -171,6 +172,9 @@ impl App {
                 }
             }
             AcpEvent::PermissionRequested(req) => {
+                if req.tool_call_id.starts_with("bot_review_") {
+                    self.refresh_review_count();
+                }
                 let is_fg = req.session_id.is_empty()
                     || (self.active_backend_id == 0
                         && self.transcript.session_id.as_deref() == Some(req.session_id.as_str()));

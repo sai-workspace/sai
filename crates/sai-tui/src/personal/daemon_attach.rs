@@ -30,6 +30,7 @@ pub struct CachedBotEntry {
 
 /// 后台守护进程附着与侧栏状态刷新事件。
 pub enum DaemonAttachEvent {
+    ReviewCount { revision: u64, count: usize },
     /// 【终端】【停止回执】退出前收到守护进程停止请求的处理结果
     BotStoppedForQuit { stopped: bool },
     /// 【常驻 Bot】【子会话】当前打开的 Worker 增量快照
@@ -319,6 +320,15 @@ impl App {
                 rpc,
                 error,
             } => self.finish_worker_control(bot, worker, rpc, error),
+            DaemonAttachEvent::ReviewCount {revision,count} => {
+                if self.personal_live.inbox_revision == revision {
+                    self.personal_live.pending_inbox_count = count;
+                    if let Some(hub) = self.personal_hub.as_mut() {
+                        hub.refresh();
+                        self.personal_live.pending_inbox_count = hub.inbox_items.len();
+                    }
+                }
+            }
             DaemonAttachEvent::ChildSnapshot(update) => self.apply_child_snapshot(*update),
             DaemonAttachEvent::WorkerSent {
                 bot_id,

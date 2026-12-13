@@ -43,6 +43,7 @@ pub struct PersonalLiveState {
     pub test_scheduler: Option<BotRuntimeScheduler>,
     /// 当前待处理的 `Needs You` 条目总数（展示在 TUI 底栏）
     pub pending_inbox_count: usize,
+    pub(crate) inbox_revision: u64,
     /// 最近一次已主动推送至微信的 `Needs You` 条目 ID（防止重复推送刷屏）
     pub last_pushed_inbox_id: Option<String>,
     /// 供右侧边栏「Bots」独立分区零阻塞渲染的 Bot 与在线态缓存
@@ -62,6 +63,37 @@ pub struct PersonalLiveState {
 }
 
 impl App {
+    /// 【子会话】【待办刷新】收到权限卡或跨端回执时异步核对数量，返回值为空
+    pub(crate) fn refresh_review_count(&mut self) {
+        let Some(tx) = self.personal_live.daemon_tx.clone() else {
+            return;
+        };
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        self.personal_live.inbox_revision = self.personal_live.inbox_revision.wrapping_add(1);
+        let revision = self.personal_live.inbox_revision;
+        #[cfg(test)]
+        let Some(inbox) = self
+            .personal_live
+            .test_scheduler
+            .as_ref()
+            .map(|s| s.inbox.clone())
+        else {
+            return;
+        };
+        #[cfg(not(test))]
+        let inbox = InboxStore::default_store();
+        rt.spawn_blocking(move || {
+            if let Ok(items) = inbox.list_pending_now(None) {
+                let _ = tx.send(DaemonAttachEvent::ReviewCount {
+                    revision,
+                    count: items.len(),
+                });
+            }
+        });
+    }
+
     /// 消费后台 `spawn_personal_scheduler_loop` 发来的运行时事件，完成角标刷新与微信主动推卡。
     ///
     /// 参数:

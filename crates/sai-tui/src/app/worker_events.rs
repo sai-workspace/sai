@@ -34,6 +34,7 @@ impl App {
 
         match ev {
             AcpEvent::PermissionResolved { session_id, rpc_id } => {
+                self.refresh_review_count();
                 let pending = if is_fg {
                     &mut self.permission
                 } else if let Some(slot) = self.parallel_sessions.get_mut(&slot_key) {
@@ -108,6 +109,9 @@ impl App {
                 }
             }
             AcpEvent::PermissionRequested(req) => {
+                if req.tool_call_id.starts_with("bot_review_") {
+                    self.refresh_review_count();
+                }
                 if is_worker {
                     self.on_worker_permission_requested(backend_id, &slot_key, is_fg, req);
                 } else {
@@ -118,7 +122,9 @@ impl App {
                         self.dragging_scrollbar = false;
                         self.permission = Some((req, 0));
                         self.permission_detail_scroll = 0;
-                        self.notify_wechat_permission_for_slot(None, None, &req_for_wechat);
+                        if !req_for_wechat.tool_call_id.starts_with("bot_review_") {
+                            self.notify_wechat_permission_for_slot(None, None, &req_for_wechat);
+                        }
                     } else if let Some(slot) = self.parallel_sessions.get_mut(&slot_key) {
                         let title = slot.display_title();
                         slot.permission = Some((req, 0));
@@ -127,11 +133,11 @@ impl App {
                             format!("后台会话「{title}」等待权限确认（点击右侧切换）"),
                             false,
                         );
-                        self.notify_wechat_permission_for_slot(
-                            Some(&slot_key),
-                            Some(&format!("后台会话「{title}」")),
-                            &req_for_wechat,
-                        );
+                        if !req_for_wechat.tool_call_id.starts_with("bot_review_") {
+                            self.notify_wechat_permission_for_slot(
+                                Some(&slot_key), Some(&format!("后台会话「{title}」")), &req_for_wechat,
+                            );
+                        }
                     }
                 }
             }
