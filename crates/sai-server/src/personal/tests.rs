@@ -287,6 +287,7 @@ async fn daemon_automatically_executes_due_look_around_and_broadcasts_mobile_pus
         sai_core::kernel::personal::BotConfig::new_safe("auto-bot", "Auto Bot", "定时巡检")
             .unwrap();
     cfg.look_around.enabled = true;
+    cfg.look_around.weekdays_only = false;
     cfg.look_around.interval_hours = 1;
     cfg.look_around.last_run_at = Some(Utc::now() - chrono::Duration::hours(3));
     cfg.memory_upkeep.enabled = false;
