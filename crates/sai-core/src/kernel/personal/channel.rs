@@ -100,6 +100,9 @@ pub trait ChannelAdapter: Send + Sync {
 pub fn format_needs_you_card(item: &NeedsYouItem) -> String {
     let short_id = short_inbox_id(&item.id);
     let mut lines = Vec::new();
+    if item.is_worker_review() {
+        return format!("[{} · 子会话审批 #{}]\n{}\n/approve {} 或 /deny {}", item.bot_name, short_id, item.detail, short_id, short_id);
+    }
     match &item.payload {
         NeedsYouKind::Approval {
             tool_name,

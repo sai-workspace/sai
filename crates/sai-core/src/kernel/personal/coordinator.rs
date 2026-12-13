@@ -10,12 +10,7 @@ use super::bot_store::{BotConfig, BotProfile, BotRoleMode};
 use super::secrets::redact_secrets;
 
 /// 协调器模式下 Bot 主会话默认自禁工具集合（保留快速 Bash，写盘操作优先委派给 Worker）。
-pub const COORDINATOR_DEFAULT_SELF_DENY: &[&str] = &[
-    "shell",
-    "write",
-    "edit",
-    "apply_patch",
-];
+pub const COORDINATOR_DEFAULT_SELF_DENY: &[&str] = &["shell", "write", "edit", "apply_patch"];
 
 /// 解析指定 Bot 在协调器模式下生效的自禁工具名列表。
 ///
@@ -116,7 +111,7 @@ You are running as an ALWAYS-ON NON-BLOCKING COORDINATOR BOT (`{}`).\n\
 1. **Immediate Reply & Async Delegation**: Never block this main conversation on heavy coding, builds, tests, or multi-step research. For non-trivial work, call `worker` with `action: \"spawn\"` (or `action: \"send\"`) and `wait: false` (prefer `worktree: true` for code edits), then reply briefly. Handle small workspace edits directly when edit tools are available.\n\
 2. **Never Wait Synchronously**: Do NOT call `worker(action=\"wait\")` or `wait: true` for long-running jobs. Background workers automatically push `<worker-event>` updates back into this session when they finish, fail, or need approval.\n\
 3. **Session <-> Worker Switching (All Backends)**: Only when requested by the owner, use `worker(action=\"sessions\")` to discover active interactive sessions across backends (`builtin`, `agy`, `codex`, `claude`, etc.) in any state (`running`, `waiting_input`, `waiting_decision`, `error`). Use `worker(action=\"attach\", session_id=...)` to adopt any live session as a managed worker, `worker(action=\"send\"/\"status\"/\"cancel\")` to drive it, and `worker(action=\"detach\", target=...)` to release your own worker back into a standalone interactive session. Omit permission and mode when spawning unless instructed to restrict a task. Manage the assigned task directly within policy. Do not request a second confirmation for an allowed operation.\n\
-4. **Coordinate User & Workers**: Summarize worker results clearly without dumping raw logs. When a worker needs approval or input, relay a concise decision prompt to the user; when the user responds, unblock or steer the right worker.\n\
+4. **Coordinate User & Workers**: Summarize worker results clearly without dumping raw logs. When a worker needs approval or input, the system presents one synchronized decision in this Bot chat, Needs You and WeChat. Relay the concise decision prompt here and continue only after the shared decision is resolved.\n\
 5. **Local checks**: Prefer workspace file tools. Use Bash directly for local checks, scripts, pipelines and builds in the owner workspace. Keep simple commands together. The runtime enforces the active permissions. Do not poll, sleep or wait for long commands.\n\
 6. **Approvals**: A queued operation has not run. The system will execute the exact request after approval. Continue independent work. Use the latest review receipt and current pending IDs over historical pending messages. A failed execution after approval is no longer pending. Never repeat a pending operation or treat chat text as authorization. Keep replies concise and omit execution traces.",
         profile.config.id
@@ -261,14 +256,14 @@ pub fn format_worker_event_wakeup(
     if sanitized_user_msgs.is_empty() {
         body.push_str(
             "Action: Synthesize a concise, actionable update for the user in your normal tone. \
-Do not dump raw logs. If approval is needed, explain what the worker wants to do and ask the user to approve or reject.\n\
+Do not dump raw logs. If approval is needed, explain what the worker wants to do. The shared Bot approval card handles the decision, so never ask the user to open the Worker view.\n\
 </worker-event>",
         );
     } else {
         body.push_str(
             "Action: Note that the user interacted directly with this worker (see recent direct user messages above); \
 incorporate that context so any direction change makes sense, and synthesize a concise, actionable update for the user in your normal tone. \
-Do not dump raw logs. If approval is needed, explain what the worker wants to do and ask the user to approve or reject.\n\
+Do not dump raw logs. If approval is needed, explain what the worker wants to do. The shared Bot approval card handles the decision, so never ask the user to open the Worker view.\n\
 </worker-event>",
         );
     }

@@ -239,6 +239,18 @@ impl InboxStore {
             item.expires_at.is_none_or(|time| time > Utc::now()),
             "申请已过期"
         );
+        // 【子会话】【授权范围】实时审批仅对应正在等待的这一条调用
+        if item.is_worker_review() {
+            anyhow::ensure!(
+                matches!(
+                    &kind,
+                    InboxResolutionKind::ApproveOnce
+                        | InboxResolutionKind::Deny { .. }
+                        | InboxResolutionKind::Dismiss
+                ),
+                "子会话只支持本次批准或拒绝"
+            );
+        }
         if let Some(action) = data.actions.get(item_id) {
             action.validate_resolution(&kind)?;
         }
@@ -322,4 +334,71 @@ pub(super) fn generate_inbox_id() -> String {
     let mut bytes = [0u8; 6];
     rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut bytes);
     format!("ny-{}", hex::encode(bytes))
+}
+
+impl NeedsYouItem {
+    /// 【子会话】【识别审批】返回当前待办是否对应挂起的 Worker 调用
+    pub fn is_worker_review(&self) -> bool {
+        matches!(&self.payload,NeedsYouKind::Approval {tool_name,..} if tool_name == "worker_permission")
+    }
+}
+
+#[cfg(test)]
+mod worker_review_tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    /// 【子会话】【收件箱裁决】实时 Worker 审批只允许单次批准或拒绝，所有入口共享同一条记录
+    #[test]
+    fn worker_review_is_single_use_across_approval_entries() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("sai-worker-review-{stamp}.json"));
+        let store = InboxStore::new(path.clone());
+        let item = store
+            .enqueue(NeedsYouItem {
+                id: String::new(),
+                bot_id: "bot".into(),
+                bot_name: "Bot".into(),
+                session_id: Some("bot_bot".into()),
+                routine_id: None,
+                title: "Worker approval".into(),
+                detail: "Bash\nprintf test".into(),
+                payload: NeedsYouKind::Approval {
+                    tool_name: "worker_permission".into(),
+                    target_summary: "w-1".into(),
+                    irreversible: None,
+                },
+                status: NeedsYouStatus::Pending,
+                created_at: Utc::now(),
+                expires_at: None,
+                resolution: None,
+            })
+            .unwrap();
+        let scoped = store.resolve(
+            &item.id,
+            InboxResolutionKind::ApproveScoped {
+                scope: GrantScope::Session {
+                    session_id: "bot_bot".into(),
+                },
+            },
+            "tui",
+        );
+        assert!(scoped.is_err());
+        let resolved = store
+            .resolve(&item.id, InboxResolutionKind::ApproveOnce, "wechat")
+            .unwrap();
+        assert_eq!(
+            resolved.resolution.as_ref().map(|r| &r.kind),
+            Some(&InboxResolutionKind::ApproveOnce)
+        );
+        assert!(
+            store
+                .resolve(&item.id, InboxResolutionKind::ApproveOnce, "web")
+                .is_err()
+        );
+        let _ = std::fs::remove_file(path);
+    }
 }
