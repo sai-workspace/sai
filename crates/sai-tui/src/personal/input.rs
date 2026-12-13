@@ -1,5 +1,5 @@
 //! 【Personal Agent】【TUI 控制中心按键分发】处理全屏三标签面板的键盘导航、
-//! 快捷操作（启用/停用、权限切换、记忆回滚、审批裁决、新建 Bot 与自由文本回复）。
+//! 快捷操作（启用/停用、权限切换、审批裁决、新建 Bot 与自由文本回复）。
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use sai_core::kernel::personal::{InboxResolutionKind, NeedsYouKind};
@@ -114,7 +114,6 @@ pub fn handle_personal_hub_key(state: &mut PersonalHubState, key: KeyEvent) -> P
             }
             KeyCode::Char(' ') => state.toggle_selected_bot_enabled(),
             KeyCode::Char('m') => state.cycle_selected_bot_mode(),
-            KeyCode::Char('u') => state.undo_selected_bot_memory(),
             KeyCode::Char('n') => {
                 state.prompt = PersonalPromptMode::CreateBotId {
                     buffer: String::new(),

@@ -98,9 +98,7 @@ impl PersonalHubState {
     /// 重新加载 Bots、Needs You 与 Up Next 磁盘快照并修正选中索引边界。
     pub fn refresh(&mut self) {
         // 1. 【个人助手】【同步列表】记住对象标识，后台新增请求时禁止沿用旧坐标裁决
-        self.revision = self.revision.wrapping_add(1);
-        self.pressed = None;
-        self.hover = None;
+        let targets = self.action_targets();
         let bot = self.bots.get(self.selected_bot).map(|b| b.config.id.clone());
         let item = self.inbox_items.get(self.selected_inbox).map(|i| i.id.clone());
         let task = self.up_next.get(self.selected_schedule).map(|t| (t.bot_id.clone(), t.automation_id.clone()));
@@ -133,6 +131,20 @@ impl PersonalHubState {
             self.selected_schedule = i;
         }
         self.clamp_selection();
+        if targets != self.action_targets() {
+            self.revision = self.revision.wrapping_add(1);
+            self.pressed = None;
+            self.hover = None;
+        }
+    }
+
+    /// 【个人助手】【点击保护】返回当前页有序的操作对象，忽略不改变操作含义的在线状态刷新
+    fn action_targets(&self) -> Vec<String> {
+        match self.active_tab {
+            PersonalTab::Bots => self.bots.iter().map(|b|format!("{}:{}:{:?}",b.config.id,b.config.enabled,b.config.permission_mode)).collect(),
+            PersonalTab::Inbox => self.inbox_items.iter().map(|i|i.id.clone()).collect(),
+            PersonalTab::Schedule => self.up_next.iter().map(|t|format!("{}:{}",t.bot_id,t.automation_id)).collect(),
+        }
     }
 
     /// 修正各标签页的选中下标，避免删除或裁决后越界。
@@ -187,33 +199,18 @@ impl PersonalHubState {
             BotPermissionMode::AcceptEdits => BotPermissionMode::FullAccess,
             BotPermissionMode::FullAccess => BotPermissionMode::ReadOnly,
         };
-        let next_mode = profile.config.permission_mode;
+        let next_mode = mode_label(profile.config.permission_mode);
         match self.scheduler.bots.save_config(&mut profile.config) {
             Ok(()) => {
                 let id = profile.config.id.clone();
                 self.refresh();
-                self.set_status(format!("Bot `{id}` 权限模式已切换为 {next_mode:?}"), false);
+                self.set_status(format!("{id} 已切换为{next_mode}"), false);
             }
             Err(err) => self.set_status(format!("切换权限模式失败: {err}"), true),
         }
     }
 
-    /// 一键回滚当前选中 Bot 的最近一次 `MEMORY.md` 变更。
-    pub fn undo_selected_bot_memory(&mut self) {
-        let Some(bot_id) = self.bots.get(self.selected_bot).map(|b| b.config.id.clone()) else {
-            return;
-        };
-        match self.scheduler.bots.undo_memory(&bot_id) {
-            Ok(Some(_)) => {
-                self.refresh();
-                self.set_status(format!("已将 Bot `{bot_id}` 的 MEMORY.md 回滚至上一份快照"), false);
-            }
-            Ok(None) => self.set_status(format!("Bot `{bot_id}` 暂无可回滚的记忆备份"), false),
-            Err(err) => self.set_status(format!("记忆回滚失败: {err}"), true),
-        }
-    }
-
-    /// 以安全默认配置快速创建新 Bot。
+    /// 【个人助手】【新建】按 raw_id 创建档案，结果写入状态栏
     pub fn create_bot_by_id(&mut self, raw_id: &str) {
         let trimmed = raw_id.trim();
         if trimmed.is_empty() {
@@ -252,4 +249,14 @@ impl PersonalHubState {
             Err(err) => self.set_status(format!("处理收件箱条目失败: {err}"), true),
         }
     }
+}
+
+/// 【个人助手】【权限展示】根据 mode 返回与操作栏一致的中文名称
+pub(super) fn mode_label(mode: BotPermissionMode) -> &'static str {
+    match mode {
+    BotPermissionMode::Ask => "每次询问",
+    BotPermissionMode::AcceptEdits => "接受编辑",
+    BotPermissionMode::FullAccess => "完全访问",
+    BotPermissionMode::ReadOnly => "只读",
+}
 }

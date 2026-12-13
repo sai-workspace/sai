@@ -279,3 +279,62 @@ fn bot_tool_output_opens_in_place_after_a_completed_turn() {
             .any(|(_, id, clickable, _)| *id == tool && *clickable)
     );
 }
+
+/// 【个人助手】【底栏点击】验证跨刷新点击、档案排版和新建时取消，使用隔离目录
+#[test]
+fn bot_controls_survive_live_ticks_and_render_rich_profiles() {
+    for width in [48, 122] {
+        let dir = temp_tui_personal_dir("bot-controls");
+        let scheduler = make_scheduler(&dir);
+        scheduler
+            .bots
+            .create_bot(
+                BotConfig::new_safe("studio", "Studio", "").unwrap(),
+                "## 角色标题\n\n- **检查工作区**",
+                "记住 `sample.txt`",
+            )
+            .unwrap();
+        let mut app = App::new(None, dir.to_string_lossy().into_owned(), None, true, false);
+        app.personal_live.test_scheduler = Some(scheduler);
+        app.show_personal_tab(PersonalTab::Bots);
+        let mut term = Terminal::new(TestBackend::new(width, 42)).unwrap();
+        term.draw(|f| app.render(f)).unwrap();
+        let text = term
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol().trim())
+            .collect::<String>();
+        for word in ["角色标题", "检查工作区", "sample.txt"] {
+            assert!(text.contains(word), "{text}");
+        }
+        for word in ["##角色标题", "**检查工作区", "回滚记忆", "`sample.txt`"] {
+            assert!(!text.contains(word), "{text}");
+        }
+        for key in [
+            KeyCode::Char('m'),
+            KeyCode::Char(' '),
+            KeyCode::Char('n'),
+            KeyCode::Esc,
+        ] {
+            let rect = target(&app, Action::Key(key));
+            send(&mut app, rect, Down(Left));
+            app.personal_hub.as_mut().unwrap().refresh();
+            term.draw(|f| app.render(f)).unwrap();
+            send(&mut app, rect, Up(Left));
+            term.draw(|f| app.render(f)).unwrap();
+        }
+        let state = app.personal_hub.as_ref().unwrap();
+        assert_eq!(
+            state.bots[0].config.permission_mode,
+            BotPermissionMode::AcceptEdits
+        );
+        assert!(!state.bots[0].config.enabled);
+        assert_eq!(
+            state.prompt,
+            crate::personal::state::PersonalPromptMode::None
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

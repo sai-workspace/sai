@@ -143,7 +143,7 @@ fn tui_hub_keyboard_state_transitions_and_render_smoke() {
     assert_eq!(hub.bots.len(), 1);
     assert_eq!(hub.inbox_items.len(), 1);
 
-    // 1. 按 m 切换权限模式 Ask -> AcceptEdits，按 u 回滚记忆，按 Enter 发起对话
+    // 1. 按 m 切换权限模式 Ask -> AcceptEdits，按 u 保持记忆不变，按 Enter 发起对话
     assert_eq!(
         handle_personal_hub_key(&mut hub, KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE)),
         PersonalHubOutcome::KeepOpen
@@ -156,7 +156,7 @@ fn tui_hub_keyboard_state_transitions_and_render_smoke() {
         handle_personal_hub_key(&mut hub, KeyEvent::new(KeyCode::Char('u'), KeyModifiers::NONE)),
         PersonalHubOutcome::KeepOpen
     );
-    assert_eq!(hub.bots[0].memory.trim(), "初始记忆");
+    assert_eq!(hub.bots[0].memory.trim(), "更新后的记忆");
     assert_eq!(
         handle_personal_hub_key(&mut hub, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
         PersonalHubOutcome::StartChat("code-bot".into())

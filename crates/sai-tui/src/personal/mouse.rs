@@ -74,6 +74,7 @@ pub(crate) fn handle(app: &mut App, mouse: MouseEvent) -> bool {
             return changed;
         }
         MouseEventKind::Down(MouseButton::Left) => state.pressed = target,
+        MouseEventKind::Drag(MouseButton::Left) if state.pressed == target => return false,
         MouseEventKind::Up(MouseButton::Left) => {
             // 1. 刷新、拖出或切换焦点后取消点击，禁止误批另一张卡片
             let Some(action) = state.pressed.take().filter(|a| Some(*a) == target) else {
