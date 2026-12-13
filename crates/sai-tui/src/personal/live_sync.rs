@@ -118,7 +118,8 @@ impl App {
                             );
                         }
                         // 通过活跃微信桥接立即主动投递格式化的 Needs You 审批/建议卡片
-                        if self.wechat.enabled
+                        if !item.is_worker_review()
+                            && self.wechat.enabled
                             && let Some(bridge) = &self.wechat.bridge
                         {
                             let card = format_needs_you_card(&item);
