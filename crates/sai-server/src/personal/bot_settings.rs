@@ -10,6 +10,7 @@ use sai_core::kernel::ai::ThinkingLevel;
 use sai_core::kernel::personal::session_binding::sync_bot_permission;
 use sai_core::kernel::personal::{BotPermissionMode, build_bot_persona_prompt};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
@@ -77,6 +78,15 @@ impl BotActorLoopState {
         let bots = self.bots.clone();
         let id = self.profile.config.id.clone();
         let previous = self.profile.config.permission_mode;
+        let name = self.profile.config.name.clone();
+        let description = self.profile.config.description.clone();
+        let secrets = self
+            .session
+            .lock()
+            .await
+            .bot_guard
+            .as_ref()
+            .map(|g| g.secrets.clone());
         let changed = tokio::task::spawn_blocking(move || -> Result<_> {
             let mut profile = bots
                 .load_bot(&id)?
@@ -89,18 +99,48 @@ impl BotActorLoopState {
                 bots.save_config(&mut profile.config)?;
             }
             let mode = profile.config.permission_mode;
-            Ok((mode != previous).then(|| (mode, build_bot_persona_prompt(&profile))))
+            let changed = mode != previous
+                || profile.config.name != name
+                || profile.config.description != description;
+            Ok(changed.then(|| {
+                let mut persona = build_bot_persona_prompt(&profile);
+                if let Some(broker) = secrets {
+                    persona = broker.redact_output(&persona);
+                }
+                (profile.config, persona)
+            }))
         })
         .await??;
-        let Some((mode, persona)) = changed else {
+        let Some((cfg, persona)) = changed else {
             return Ok(false);
         };
-        // 2. 在同一把会话锁内更新工具路由和权限，保留正在进行的对话
+        // 2. 【个人助手】【在线档案】保留当前任务、模型和输入来源，只同步本次变动的字段
+        let renamed = self.profile.config.name != cfg.name;
         let mut session = self.session.lock().await;
-        self.profile.config.permission_mode = mode;
-        sync_bot_permission(&mut session, &self.profile, &self.runtime.tools);
-        session.bot_persona_prompt = Some(persona);
-        session.frozen_system_prompt = None;
+        self.profile.config.permission_mode = cfg.permission_mode;
+        self.profile.config.name = cfg.name.clone();
+        self.profile.config.description = cfg.description;
+        if let Some(guard) = session.bot_guard.as_mut() {
+            Arc::make_mut(guard).bot_name = cfg.name.clone();
+        }
+        if previous != cfg.permission_mode {
+            sync_bot_permission(&mut session, &self.profile, &self.runtime.tools);
+        }
+        if session.bot_persona_prompt.as_ref() != Some(&persona) {
+            session.bot_persona_prompt = Some(persona);
+            session.frozen_system_prompt = None;
+        }
+        drop(session);
+        // 3. 【个人助手】【名称广播】沿用创建会话时的标题格式，不更改路由和历史记录
+        if renamed {
+            self.hub.ingest_bot_event(
+                &self.session_id,
+                &AcpEvent::Update {
+                    session_id: self.session_id.clone(),
+                    update: SessionUpdate::SessionTitle(format!("Bot: {}", cfg.name)),
+                },
+            );
+        }
         Ok(true)
     }
 

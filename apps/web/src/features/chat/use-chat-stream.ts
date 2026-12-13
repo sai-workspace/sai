@@ -90,6 +90,10 @@ export function useChatStream(sessionId?: string) {
             });
         }
         setSnapshot((previous) => applyEvent(previous, event));
+        // 【网页对话】【档案刷新】常驻 Bot 改名后同步聊天标题和联系人列表
+        if (event.type === "session_title") {
+          void client.invalidateQueries({ queryKey: ["bots", "profiles"] });
+        }
         if (
           [
             "prompt_finished",

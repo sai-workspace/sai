@@ -106,6 +106,7 @@ impl LlmClient for CommandModel {
         let target = match context.messages.last() {
             Some(sai_core::kernel::ai::LlmMessage::User { content, .. }) => {
                 content.iter().find_map(|c| match c {
+                    ContentBlock::Text { text } if text.ends_with("rename-check") => Some("rename"),
                     ContentBlock::Text { text } if text.ends_with("local-check") => Some("local"),
                     ContentBlock::Text { text } if text.ends_with("guest-check") => Some("guest"),
                     _ => None,
@@ -114,7 +115,17 @@ impl LlmClient for CommandModel {
             _ => None,
         };
         Box::pin(async move {
-            let (block, stop_reason) = if let Some(file) = target {
+            let (block, stop_reason) = if target == Some("rename") {
+                (
+                    ContentBlock::ToolCall {
+                        id: "self_rename".into(),
+                        name: "bot_self".into(),
+                        arguments: serde_json::json!({"action":"profile","name":"松鼠"}),
+                        raw_arguments: None,
+                    },
+                    StopReason::ToolUse,
+                )
+            } else if let Some(file) = target {
                 (
                     ContentBlock::ToolCall {
                         id: format!("call_{file}"),
@@ -217,6 +228,99 @@ async fn local_prompt_runs_bash_while_guest_command_stays_pending() {
     assert_eq!(pending.len(), 1);
     assert!(pending[0].detail.contains("> guest"));
     assert!(!dir.join("src/guest").exists());
+    bot.shutdown_all();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// 【个人助手】【档案审批】无参数，验证外部消息无法触发自我修改，本机聊天单次批准后同步在线名称。
+#[tokio::test]
+async fn owner_self_edit_resumes_after_approval_and_updates_title() {
+    let dir = temp_bot_dir("self-review");
+    let sched = make_scheduler(&dir.join("state"));
+    let mut cfg = BotConfig::new_safe("chief", "Chief", "").unwrap();
+    cfg.who_can_ask.push("guest".into());
+    sched.bots.create_bot(cfg, "", "").unwrap();
+    let launch = BuiltinLaunchConfig {
+        models_path: Some(dir.join("models.json")),
+        personal_root: Some(dir.join("state")),
+        ..BuiltinLaunchConfig::default()
+    };
+    let hub = SessionHub::new(
+        dir.clone(),
+        Vec::new(),
+        "builtin".into(),
+        launch.clone(),
+        Arc::new(PushQueueManager::new()),
+    );
+    let bot = BotSupervisor::new(
+        sched.clone(),
+        hub.clone(),
+        Some(Arc::new(CommandModel)),
+        launch,
+        dir.clone(),
+        dir.join("manifest.json"),
+        0,
+    );
+    let sid = bot.start_bot("chief").unwrap();
+    let mut replies = bot.subscribe_outbound();
+    bot.deliver_inbound(
+        "chief",
+        BotInboundMessage {
+            channel: "external".into(),
+            sender_id: "guest".into(),
+            text: "rename-check".into(),
+            dedup_key: None,
+            context_token: None,
+            is_local_owner: false,
+        },
+    )
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), replies.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(sched.inbox.list_pending_now(None).unwrap().is_empty());
+    hub.dispatch_command(
+        &sid,
+        ClientSessionCommand::Prompt {
+            text: "rename-check".into(),
+            images: vec![],
+            steer: false,
+        },
+    )
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while hub.stats().1 == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let pending = sched.inbox.list_pending_now(Some("chief")).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert!(pending[0].detail.contains("松鼠"));
+    assert_eq!(
+        sched.bots.load_bot("chief").unwrap().unwrap().config.name,
+        "Chief"
+    );
+    sched
+        .inbox
+        .resolve(&pending[0].id, InboxResolutionKind::ApproveOnce, "chat")
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while hub.session_snapshot(&sid).unwrap().title != "Bot: 松鼠" {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let cfg = sched.bots.load_bot("chief").unwrap().unwrap().config;
+    assert_eq!(cfg.name, "松鼠");
+    assert_eq!(cfg.id, "chief");
+    assert_eq!(
+        cfg.permission_mode,
+        sai_core::kernel::personal::BotPermissionMode::Ask
+    );
     bot.shutdown_all();
     let _ = std::fs::remove_dir_all(dir);
 }
