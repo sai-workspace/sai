@@ -94,7 +94,7 @@ impl BotExecutionGuard {
     ) -> PolicyDecision {
         let name = tool.name();
         // 【个人助手】【自我管理】先校验当前输入来源和字段，非法操作不得进入审批
-        if name == "bot_self" && let Err(error) = super::self_profile::checked_target(self, args) {
+        if matches!(name, "bot_self" | "bot_items") && let Err(error) = super::self_profile::checked_target(self, name, args) {
             return deny(error.to_string());
         }
         let target = extract_target_summary(name, args);

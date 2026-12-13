@@ -255,7 +255,11 @@ impl Action {
 }
 
 /// 【个人助手】【预检目标】接收当前守卫和输入，只允许所有者交互访问对应档案，返回审批快照路径。
-pub(crate) fn checked_target(guard: &BotExecutionGuard, args: &Value) -> Result<PathBuf> {
+pub(crate) fn checked_target(
+    guard: &BotExecutionGuard,
+    tool: &str,
+    args: &Value,
+) -> Result<PathBuf> {
     ensure!(
         guard.owner_request
             && !guard.unattended
@@ -267,6 +271,12 @@ pub(crate) fn checked_target(guard: &BotExecutionGuard, args: &Value) -> Result<
         .bot_store
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("当前会话未绑定档案"))?;
+    if tool == "bot_items" {
+        if !matches!(args["action"].as_str(), Some("list" | "show")) {
+            serde_json::from_value::<super::items::Edit>(args.clone())?;
+        }
+        return super::items::path(store, &guard.bot_id);
+    }
     Action::parse(args, &guard.secrets)?.target(store, &guard.bot_id)
 }
 

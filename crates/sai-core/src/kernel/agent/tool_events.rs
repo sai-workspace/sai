@@ -286,7 +286,7 @@ pub(super) async fn run_approved_tool(
         capture_latest_plan(session, &args).await;
     }
     let ToolPermit { bot_guard, isolated_shell } = permit;
-    if name == "bot_self" {
+    if matches!(name, "bot_self" | "bot_items") {
         // 【个人助手】【复核绑定】等待审批或排队期间若已解绑或切换，旧工具不得继续使用其捕获的档案
         let state = session.lock().await;
         let current = bot_guard.as_ref().is_some_and(|g| {

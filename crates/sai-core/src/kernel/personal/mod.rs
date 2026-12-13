@@ -17,6 +17,7 @@ pub mod coordinator;
 pub mod guard;
 pub mod headless_exec;
 pub mod inbox;
+pub mod items;
 pub mod policy;
 pub mod runner;
 pub mod scheduler;

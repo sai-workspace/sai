@@ -10,6 +10,7 @@ pub mod routes_files;
 pub mod routes_host_bridge;
 pub mod routes_pair;
 pub mod routes_personal;
+mod routes_items;
 pub mod routes_wechat;
 pub mod routes_push;
 pub mod routes_sessions;
@@ -208,6 +209,8 @@ pub fn build_gateway_router(state: Arc<ServerAppState>) -> Router {
             post(routes_personal::undo_bot_memory),
         )
         .route("/api/v1/wechat", get(routes_wechat::status).post(routes_wechat::update))
+        .route("/api/v1/items", get(routes_items::list))
+        .route("/api/v1/items/{bot}", post(routes_items::save))
         .route("/api/v1/inbox", get(routes_personal::list_inbox))
         .route(
             "/api/v1/inbox/{id}/resolve",

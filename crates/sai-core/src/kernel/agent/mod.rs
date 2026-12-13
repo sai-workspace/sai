@@ -317,6 +317,12 @@ impl BuiltinSession {
                 mode: guard.policy.mode,
                 secrets: guard.secrets.clone(),
             }));
+            scoped.register(Arc::new(crate::kernel::tools::bot_items::BotItems {
+                store: store.clone(),
+                id: guard.bot_id.clone(),
+                mode: guard.policy.mode,
+                secrets: guard.secrets.clone(),
+            }));
             &scoped
         } else {
             tools
