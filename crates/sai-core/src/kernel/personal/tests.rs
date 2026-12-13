@@ -364,6 +364,7 @@ fn automations_compute_up_next_and_wake_catch_up_cleanly() {
     let look = LookAroundConfig {
         enabled: true,
         interval_hours: 4,
+        enabled_at: None,
         weekdays_only: true,
         last_run_at: None,
     };
@@ -390,4 +391,55 @@ fn automations_compute_up_next_and_wake_catch_up_cleanly() {
         up_next[1].kind.forced_run_profile(),
         BotRunProfile::LookAroundReadOnly
     );
+}
+
+/// 【个人助手】【调度回归】无参数，验证首次巡检不会推迟，关闭补做时仍能准点整理且只触发一次。
+#[test]
+fn first_inspection_and_upkeep_keep_their_scheduled_time() {
+    let friday = Utc.with_ymd_and_hms(2026, 12, 11, 22, 0, 0).unwrap();
+    let monday = Utc.with_ymd_and_hms(2026, 12, 14, 0, 0, 0).unwrap();
+    let look = LookAroundConfig {
+        enabled: true,
+        enabled_at: Some(friday),
+        ..Default::default()
+    };
+    let mut upkeep = MemoryUpkeepConfig {
+        catch_up_on_wake: false,
+        ..Default::default()
+    };
+    let plans = |now, upkeep: &MemoryUpkeepConfig| {
+        list_up_next(
+            &[BotScheduleInput {
+                bot_id: "watch",
+                bot_name: "Watch",
+                enabled: true,
+                automations: &[],
+                look_around: &look,
+                memory_upkeep: upkeep,
+            }],
+            now,
+        )
+    };
+    for now in [friday, friday + chrono::Duration::days(1), monday] {
+        let plan = plans(now, &upkeep);
+        let first = plan
+            .iter()
+            .find(|p| p.kind == AutomationKind::LookAround)
+            .unwrap();
+        assert_eq!(first.next_fire_at, monday);
+    }
+    let tick = monday + chrono::Duration::seconds(3 * 3600 + 25);
+    let item = |when, settings: &MemoryUpkeepConfig| {
+        plans(when, settings)
+            .into_iter()
+            .find(|p| p.kind == AutomationKind::MemoryUpkeep)
+            .unwrap()
+    };
+    assert_eq!(item(tick, &upkeep).next_fire_at, tick);
+    assert!(
+        item(tick + chrono::Duration::hours(1), &upkeep).next_fire_at
+            > tick + chrono::Duration::hours(1)
+    );
+    upkeep.last_run_at = Some(tick);
+    assert!(item(tick, &upkeep).next_fire_at > tick);
 }

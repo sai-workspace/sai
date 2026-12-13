@@ -379,6 +379,8 @@ async fn background_runner_emits_due_automation_and_inbox_updates_once() {
         SecretsBroker::new(dir.join("secrets.json")),
     );
     let mut cfg = BotConfig::new_safe("tick-bot", "Tick Bot", "测试定时巡检").unwrap();
+    cfg.look_around.weekdays_only = false;
+    cfg.memory_upkeep.enabled = false;
     cfg.look_around.enabled = true;
     cfg.look_around.interval_hours = 1;
     cfg.look_around.last_run_at = Some(Utc::now() - chrono::Duration::hours(2));

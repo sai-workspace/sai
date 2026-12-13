@@ -165,7 +165,14 @@ impl BotRuntimeScheduler {
 
     /// 计算全机全部已启用 Bot 的 `Up Next` 计划列表（升序）。
     pub fn list_up_next(&self, now: DateTime<Utc>) -> Result<Vec<UpNextItem>> {
-        let profiles = self.bots.list_bots()?;
+        let mut profiles = self.bots.list_bots()?;
+        // 【个人助手】【兼容旧档案】仅在内存中为旧配置补上首次巡检的固定起点
+        for profile in &mut profiles {
+            let cfg = &mut profile.config;
+            if cfg.look_around.last_run_at.is_none() {
+                cfg.look_around.enabled_at.get_or_insert(cfg.created_at);
+            }
+        }
         let inputs: Vec<BotScheduleInput<'_>> = profiles
             .iter()
             .map(|p| BotScheduleInput {

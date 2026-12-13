@@ -1,7 +1,7 @@
 //! 【Personal Agent】【调度触发与硬隔离运行配置】支撑 `Up Next` 计划队列、
 //! `Look around` 只读巡检、`Memory upkeep` 零工具夜间整理以及两级唤醒闸门（`Jev` 预筛）。
 
-use chrono::{DateTime, Datelike, Duration, NaiveTime, TimeZone, Utc, Weekday};
+use chrono::{DateTime, Datelike, Duration, NaiveTime, TimeZone, Timelike, Utc, Weekday};
 use serde::{Deserialize, Serialize};
 
 use super::policy::BotRunProfile;
@@ -96,6 +96,9 @@ pub struct LookAroundConfig {
     /// 仅在工作日执行
     #[serde(default = "default_true")]
     pub weekdays_only: bool,
+    /// 【个人助手】【巡检起点】启用时间独立于真实执行记录，避免首次执行随每次轮询后移
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled_at: Option<DateTime<Utc>>,
     /// 上次巡检时间
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_run_at: Option<DateTime<Utc>>,
@@ -107,6 +110,7 @@ impl Default for LookAroundConfig {
             enabled: false,
             interval_hours: default_look_around_hours(),
             weekdays_only: true,
+            enabled_at: None,
             last_run_at: None,
         }
     }
@@ -322,7 +326,16 @@ pub fn list_up_next(bots: &[BotScheduleInput<'_>], now: DateTime<Utc>) -> Vec<Up
             let spec = ScheduleSpec::IntervalMinutes {
                 minutes: u32::from(look_around.interval_hours.max(1)) * 60,
             };
-            if let Some(next_fire_at) = compute_next_fire(&spec, look_around.last_run_at, now) {
+            let anchor = look_around.last_run_at.max(look_around.enabled_at);
+            if let Some(mut next_fire_at) = compute_next_fire(&spec, anchor, now) {
+                // 【个人助手】【工作日巡检】周末已到期的巡检统一顺延至周一零点
+                if look_around.weekdays_only {
+                    while matches!(next_fire_at.weekday(), Weekday::Sat | Weekday::Sun) {
+                        next_fire_at = (next_fire_at.date_naive() + Duration::days(1))
+                            .and_time(NaiveTime::MIN)
+                            .and_utc();
+                    }
+                }
                 items.push(UpNextItem {
                     bot_id: bot_id.to_owned(),
                     bot_name: bot_name.to_owned(),
@@ -342,9 +355,13 @@ pub fn list_up_next(bots: &[BotScheduleInput<'_>], now: DateTime<Utc>) -> Vec<Up
                 minute: 0,
                 weekdays_only: false,
             };
-            let catch_up_due = memory_upkeep.catch_up_on_wake
-                && is_catch_up_due(&spec, memory_upkeep.last_run_at, now);
-            let next_fire_at = if catch_up_due {
+            // 【个人助手】【记忆整理】正常触发窗口独立于补做开关，完成记录防止同一分钟重复执行
+            let due = is_catch_up_due(&spec, memory_upkeep.last_run_at, now);
+            let on_time = due
+                && now.time().minute() == 0
+                && now.time().hour() == u32::from(memory_upkeep.hour_utc);
+            let catch_up_due = memory_upkeep.catch_up_on_wake && due && !on_time;
+            let next_fire_at = if on_time || catch_up_due {
                 now
             } else if let Some(ts) = compute_next_fire(&spec, memory_upkeep.last_run_at, now) {
                 ts
