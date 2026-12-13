@@ -124,8 +124,8 @@ impl BotExecutionGuard {
         if name == "reload_config" || (name == "worker" && !interactive) {
             return deny("当前 Bot 不能修改运行配置或从巡检任务派生子代理");
         }
-        if name == "bash" {
-            if [
+        if name == "bash"
+            && [
                 "secrets.vault.json",
                 "bot.json",
                 "/etc/sudoers",
@@ -138,9 +138,8 @@ impl BotExecutionGuard {
             ]
             .iter()
             .any(|needle| target.to_ascii_lowercase().contains(needle))
-            {
-                return deny("禁止通过命令更改权限或系统配置");
-            }
+        {
+            return deny("禁止通过命令更改权限或系统配置");
         }
         let mut paths = Vec::new();
         let mut deletion = false;

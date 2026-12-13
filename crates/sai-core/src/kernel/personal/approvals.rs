@@ -11,6 +11,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
+/// 【个人助手】【目标快照】规范路径及可选的文件长度、修改时间戳
+type TargetSnapshot = (PathBuf, Option<(u64, u128)>);
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PendingAction {
     pub tool: String,
@@ -23,7 +26,7 @@ pub struct PendingAction {
     pub claimed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) self_target: Option<PathBuf>,
-    targets: Vec<(PathBuf, Option<(u64, u128)>)>,
+    targets: Vec<TargetSnapshot>,
 }
 
 impl PendingAction {
@@ -65,7 +68,7 @@ impl PendingAction {
     }
 
     /// 【个人助手】【目标快照】无参数，返回规范文件路径和修改标记，防止审批期间链接改向或文件变化。
-    fn snapshot(&self) -> Result<Vec<(PathBuf, Option<(u64, u128)>)>> {
+    fn snapshot(&self) -> Result<Vec<TargetSnapshot>> {
         let paths = match self.tool.as_str() {
             "bot_self" | "bot_items" => {
                 let target = self.self_target.as_ref().ok_or_else(|| anyhow::anyhow!("缺少档案快照"))?;
