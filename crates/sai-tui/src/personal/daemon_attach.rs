@@ -34,6 +34,12 @@ pub enum DaemonAttachEvent {
     BotStoppedForQuit { stopped: bool },
     /// 【常驻 Bot】【子会话】当前打开的 Worker 增量快照
     ChildSnapshot(Box<super::child_sync::ChildSnapshot>),
+    WorkerControl {
+        bot: String,
+        worker: String,
+        rpc: Option<serde_json::Value>,
+        error: Option<String>,
+    },
     /// 【常驻 Bot】【发送回执】按原始 Bot、Worker 和请求编号确认草稿
     WorkerSent {
         bot_id: String,
@@ -307,6 +313,12 @@ impl App {
     pub fn handle_daemon_attach_event(&mut self, ev: DaemonAttachEvent) {
         match ev {
             DaemonAttachEvent::BotStoppedForQuit { stopped } => self.finish_bot_quit(stopped),
+            DaemonAttachEvent::WorkerControl {
+                bot,
+                worker,
+                rpc,
+                error,
+            } => self.finish_worker_control(bot, worker, rpc, error),
             DaemonAttachEvent::ChildSnapshot(update) => self.apply_child_snapshot(*update),
             DaemonAttachEvent::WorkerSent {
                 bot_id,

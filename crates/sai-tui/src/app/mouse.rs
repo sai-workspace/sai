@@ -335,7 +335,7 @@ impl App {
         ratatui::layout::Rect::new(0, 0, cols, rows)
     }
 
-    fn handle_left_click(&mut self, col: u16, row: u16) {
+    pub(super) fn handle_left_click(&mut self, col: u16, row: u16) {
         // 0.0 输入框顶部图片缩略图左键点击直接用系统看图器打开
         if self.open_composer_image_at(col, row) {
             return;

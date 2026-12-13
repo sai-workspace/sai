@@ -18,6 +18,21 @@ impl App {
             return;
         };
         let prompt = tab.editor.expanded_text();
+        if matches!(prompt.trim(), "/model" | "/effort") {
+            let model = prompt.trim() == "/model";
+            self.child_tabs
+                .current_mut()
+                .unwrap()
+                .editor
+                .take_and_record();
+            use crate::ui::overlay::PickerKind;
+            if model {
+                self.open_config_picker("model", "选择模型", PickerKind::Model);
+            } else {
+                self.open_config_picker("thought_level", "选择思考等级", PickerKind::Effort);
+            }
+            return;
+        }
         if prompt.trim().is_empty() {
             return;
         }

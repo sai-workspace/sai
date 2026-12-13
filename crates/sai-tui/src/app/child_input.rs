@@ -27,6 +27,15 @@ impl App {
         let editable = tab.kind == ChildKind::Interactive;
         let page = self.last_hits.visible_body_rows.max(1) as isize;
         match key.code {
+            KeyCode::Char('o') if key.modifiers == KeyModifiers::CONTROL => {
+                let tab = self.child_tabs.current_mut().unwrap();
+                tab.controls.expanded = !tab.controls.expanded;
+                std::sync::Arc::make_mut(&mut tab.transcript)
+                    .toggle_all_details(tab.controls.expanded);
+            }
+            KeyCode::Char('t') if key.modifiers == KeyModifiers::CONTROL => {
+                self.with_child_body(Self::toggle_todo_bar)
+            }
             KeyCode::Esc => self.select_child_tab(None),
             KeyCode::Char('q') if !editable => self.select_child_tab(None),
             KeyCode::Char('w') if key.modifiers == KeyModifiers::CONTROL => {
@@ -132,7 +141,9 @@ impl App {
             return Some(true);
         }
         self.child_tabs.active?;
-        if self.last_hits.footer.hit_chip(col, row).is_some() {
+        if self.last_hits.footer.hit_chip(col, row).is_some()
+            || rect_contains(self.last_hits.sticky_prompt.sidebar_toggle_area, col, row)
+        {
             return None;
         }
         if rect_contains(self.last_hits.sidebar.area, col, row) {
@@ -162,9 +173,11 @@ impl App {
             }
             MouseEventKind::Up(MouseButton::Left) if !self.dragging => {
                 self.selection = None;
-                self.toggle_child_row(row);
+                self.with_child_body(|app| app.handle_left_click(col, row));
             }
-            MouseEventKind::Down(MouseButton::Right) => return Some(false),
+            MouseEventKind::Down(MouseButton::Right) => {
+                return Some(self.with_child_body(|app| app.reveal_fold_at(col, row, true)));
+            }
             _ => return None,
         }
         Some(true)
@@ -185,20 +198,25 @@ impl App {
         }
     }
 
-    /// 【侧边栏】【子会话折叠】只调整子标签内 row 对应条目的折叠状态
-    fn toggle_child_row(&mut self, row: u16) {
-        let Some(tab) = self.child_tabs.current_mut() else {
-            return;
-        };
-        let tr = std::sync::Arc::make_mut(&mut tab.transcript);
-        if let Some(&id) = self.last_hits.turn_fold_rows.get(&row) {
-            tr.toggle_turn_fold(id);
-        } else if let Some(&id) = self.last_hits.read_group_rows.get(&row) {
-            tr.toggle_read_group(id);
-        } else if let Some((_, id, true, _)) =
-            self.last_hits.body_rows.iter().find(|(y, ..)| *y == row)
-        {
-            tr.toggle_entry(*id);
-        }
+    /// 【子会话】【复用正文交互】在当前标签上下文执行同步操作 action，返回原交互结果
+    fn with_child_body<T>(&mut self, action: impl FnOnce(&mut Self) -> T) -> T {
+        // 1. 只切换正文、视口和待办栏，不切换客户端与会话所有权
+        self.swap_child_body();
+        let result = action(self);
+        // 2. 所有折叠与滚动状态随原标签保存
+        self.swap_child_body();
+        result
+    }
+
+    /// 【子会话】【交换视口】无参数，在父会话和前台子标签之间交换本地阅读状态
+    fn swap_child_body(&mut self) {
+        let tab = self.child_tabs.current_mut().expect("前台子会话");
+        std::mem::swap(
+            &mut self.transcript,
+            std::sync::Arc::make_mut(&mut tab.transcript),
+        );
+        std::mem::swap(&mut self.scroll, &mut tab.scroll);
+        std::mem::swap(&mut self.auto_follow, &mut tab.follow);
+        std::mem::swap(&mut self.todo_bar_expanded, &mut tab.controls.todo_expanded);
     }
 }

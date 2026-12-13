@@ -210,6 +210,61 @@ fn build_left_spans(
         let (label, style) = inbox_label(view.personal_inbox_pending);
         push_item(&label, style, Some(FooterChip::PersonalInbox));
     }
+    if let Some(tab) = view.child_tabs.current() {
+        // 【子会话】【底栏】共用普通会话的排版、悬停和点击区域，配置来自当前 Worker
+        for (key, chip) in [
+            ("model", FooterChip::Model),
+            ("thought_level", FooterChip::Effort),
+        ] {
+            if let Some(opt) = tab.controls.option(key).filter(|o| !o.options.is_empty()) {
+                let text = opt
+                    .options
+                    .iter()
+                    .find(|o| o.value == opt.current_value && !o.name.is_empty())
+                    .map_or(opt.current_value.as_str(), |o| o.name.as_str());
+                let label = if text.is_empty() {
+                    opt.name.as_str()
+                } else {
+                    text
+                };
+                let budget = if chip == FooterChip::Model {
+                    (area.width / 2).max(8)
+                } else {
+                    16
+                };
+                push_item(&linebreak::clip(label, budget), theme::model(), Some(chip));
+            } else if chip == FooterChip::Model {
+                push_item(
+                    &linebreak::clip(&tab.controls.model, area.width / 2),
+                    theme::model(),
+                    None,
+                );
+            }
+        }
+        let hint = if view.permission.is_some() {
+            "等待审批"
+        } else if tab.pending_send.is_some() {
+            "正在发送"
+        } else if tab.kind == crate::app::child_tabs::ChildKind::Interactive {
+            "Enter 发送给 Worker"
+        } else {
+            "只读"
+        };
+        push_item(
+            &format!("{hint} {}", tab.worker_id.as_deref().unwrap_or_default()),
+            theme::dim(),
+            None,
+        );
+        if let Some(name) = view.active_bot_label {
+            push_item(
+                &format!("Bot {}", linebreak::clip(name, 18)),
+                theme::accent_bold(),
+                Some(FooterChip::PersonalBots),
+            );
+        }
+        push_item("Esc 返回", theme::faint(), None);
+        return (left_spans, used);
+    }
     if let Some(bot_name) = view.active_bot_label {
         let label = format!("Bot {}", linebreak::clip(bot_name, 18));
         push_item(&label, theme::accent_bold(), Some(FooterChip::PersonalBots));

@@ -96,6 +96,7 @@ fn snapshot(generation: u64, parent: &str) -> DaemonAttachEvent {
     DaemonAttachEvent::ChildSnapshot(Box::new(ChildSnapshot {
         generation,
         result: Ok(Some(WorkerDetailSnapshot {
+            config_options: vec![],
             summary: make_worker_summary(
                 "w-1",
                 "winc-fixer",
@@ -338,7 +339,8 @@ fn worker_refresh_preserves_expanded_tool_and_inbox_entry() {
         .find(|(_, entry, toggle, _)| *entry == id && *toggle)
         .unwrap()
         .0;
-    click_at(&mut app, 4, row);
+    let x = app.last_hits.body.x + 1;
+    click_at(&mut app, x, row);
     app.handle_daemon_attach_event(snapshot(app.child_tabs.generation, "bot_alpha"));
     term.draw(|f| app.render(f)).unwrap();
     assert!(
@@ -363,4 +365,96 @@ fn worker_refresh_preserves_expanded_tool_and_inbox_entry() {
     );
     assert!(app.child_tabs.current().is_some());
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// 【子会话】【交互回归】验证审批、模型与思考等级都绑定子标签，父会话状态保持独立
+#[test]
+fn worker_approval_and_model_controls_are_live_and_session_scoped() {
+    use crate::ui::overlay::PickerKind;
+    use sai_core::acp::{ConfigChoice, ConfigOption, PermissionOption, PermissionRequest};
+    let (mut app, worker, _) = bot_sidebar();
+    click_row(&mut app, worker);
+    let mut term = Terminal::new(TestBackend::new(132, 42)).unwrap();
+    let DaemonAttachEvent::ChildSnapshot(mut update) =
+        snapshot(app.child_tabs.generation, "bot_alpha")
+    else {
+        unreachable!()
+    };
+    let detail = update.result.as_mut().unwrap().as_mut().unwrap();
+    detail.summary.status = "waiting_permission".into();
+    detail.pending_permission = Some(PermissionRequest {
+        rpc_id: serde_json::json!(13),
+        session_id: "sess-w1-live".into(),
+        tool_call_id: "pending".into(),
+        title: "Bash".into(),
+        kind: "execute".into(),
+        raw_input: Some(serde_json::json!({"command":"sleep 120"})),
+        audit_escalation: None,
+        options: ["allow_once", "reject_once"]
+            .into_iter()
+            .map(|s| PermissionOption {
+                option_id: s.into(),
+                name: s.into(),
+                kind: s.into(),
+            })
+            .collect(),
+    });
+    let mut parent = detail.pending_permission.clone().unwrap();
+    parent.rpc_id = serde_json::json!(98);
+    parent.title = "parent command".into();
+    app.permission = Some((parent, 1));
+    detail.config_options = [("model", "WorkerModel"), ("thought_level", "High")]
+        .into_iter()
+        .map(|(key, name)| ConfigOption {
+            id: format!("custom_{key}"),
+            category: key.into(),
+            name: key.into(),
+            current_value: "v1".into(),
+            options: vec![ConfigChoice {
+                value: "v1".into(),
+                name: name.into(),
+                description: "child only".into(),
+            }],
+        })
+        .collect();
+    app.apply_child_snapshot(*update);
+    term.draw(|f| app.render(f)).unwrap();
+    let body = buffer_text(&term);
+    for text in ["sleep 120", "git status", "WorkerModel", "High"] {
+        assert!(body.contains(text), "{body}");
+    }
+    assert!(!body.contains("parent command"));
+    let option = app.last_hits.overlay.permission.options[0].0;
+    click_at(&mut app, option.x + 1, option.y);
+    assert!(
+        app.toast
+            .as_ref()
+            .is_some_and(|(m, ..)| m.contains("未连接当前 Bot"))
+    );
+    assert_eq!(app.permission.as_ref().unwrap().0.rpc_id, 98);
+    assert_eq!(app.permission.as_ref().unwrap().1, 1);
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    assert_eq!(
+        app.child_tabs
+            .current()
+            .unwrap()
+            .controls
+            .permission
+            .as_ref()
+            .unwrap()
+            .1,
+        1
+    );
+    for (model, kind) in [(true, PickerKind::Model), (false, PickerKind::Effort)] {
+        term.draw(|f| app.render(f)).unwrap();
+        let hits = &app.last_hits.footer;
+        let button = if model { hits.model } else { hits.effort };
+        assert!(button.width > 0);
+        click_at(&mut app, button.x + 1, button.y);
+        assert!(app.picker.as_ref().is_some_and(|p| p.kind == kind));
+        term.draw(|f| app.render(f)).unwrap();
+        assert!(buffer_text(&term).contains("child only"));
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    }
+    assert_eq!(app.editor.text(), "未发送的主会话草稿");
 }

@@ -164,7 +164,9 @@ impl App {
             return;
         }
         if self.child_tabs.active.is_some() {
-            if !self.handle_child_key(key) {
+            if self.child_waiting() {
+                self.with_child_permission(|app| app.handle_permission_key(key));
+            } else if !self.handle_child_key(key) {
                 self.edit_child_message(key);
             }
             self.windows_paste.reset();

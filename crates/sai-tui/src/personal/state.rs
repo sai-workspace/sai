@@ -254,9 +254,9 @@ impl PersonalHubState {
 /// 【个人助手】【权限展示】根据 mode 返回与操作栏一致的中文名称
 pub(super) fn mode_label(mode: BotPermissionMode) -> &'static str {
     match mode {
-    BotPermissionMode::Ask => "每次询问",
-    BotPermissionMode::AcceptEdits => "接受编辑",
-    BotPermissionMode::FullAccess => "完全访问",
-    BotPermissionMode::ReadOnly => "只读",
-}
+        BotPermissionMode::Ask => "每次询问",
+        BotPermissionMode::AcceptEdits => "接受编辑",
+        BotPermissionMode::FullAccess => "完全访问",
+        BotPermissionMode::ReadOnly => "只读",
+    }
 }

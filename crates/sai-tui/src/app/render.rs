@@ -42,7 +42,11 @@ impl App {
         let toast = self.toast.as_ref().and_then(|(m, err, at)| {
             (at.elapsed() < Duration::from_secs(3)).then_some((m.as_str(), *err))
         });
-        let permission = self.permission.as_ref().map(|(r, s)| (r, *s));
+        let child = self.child_tabs.current();
+        let permission = child
+            .map_or(&self.permission, |tab| &tab.controls.permission)
+            .as_ref()
+            .map(|(r, s)| (r, *s));
         let active_pending_images: Vec<&PendingImage> = self
             .pending_images
             .iter()
@@ -67,7 +71,6 @@ impl App {
         let active_worker_header = self.active_worker_header_info();
         let parallel_count = self.parallel_session_count();
         let queued_head_preview = self.queued_messages.front().map(QueuedMessage::preview);
-        let child = self.child_tabs.current();
         let scroll_target_entry = if child.is_none() {
             self.pending_scroll_to_entry.take()
         } else {
@@ -75,18 +78,18 @@ impl App {
         };
         let view = ViewState {
             child_tabs: &self.child_tabs,
-            transcript: &self.transcript,
+            transcript: child.map_or(&self.transcript, |tab| tab.transcript.as_ref()),
             editor: child.map_or(&self.editor, |tab| &tab.editor),
-            cwd: &self.cwd,
-            git_branch: git_branch.as_deref(),
+            cwd: child.map_or(&self.cwd, |tab| &tab.controls.cwd),
+            git_branch: git_branch.as_deref().filter(|_| child.is_none()),
             agent_banner: &self.agent_banner,
             model_label: &model,
             effort_label: &effort,
             mode_label: &mode,
             code_mode_badge,
             tier: self.tier.as_deref(),
-            busy: self.is_generating(),
-            connecting: self.connecting,
+            busy: child.map_or_else(|| self.is_generating(), |tab| tab.busy),
+            connecting: child.is_none() && self.connecting,
             scroll: child.map_or(self.scroll, |tab| tab.scroll),
             scroll_target_entry,
             sidebar_scroll: self.sidebar_scroll,
@@ -94,12 +97,16 @@ impl App {
             sidebar_changes_items: &sidebar_changes_items,
             auto_follow: child.map_or(self.auto_follow, |tab| tab.follow),
             show_sidebar: self.show_sidebar,
-            todo_bar_expanded: self.todo_bar_expanded,
+            todo_bar_expanded: child.map_or(self.todo_bar_expanded, |t| t.controls.todo_expanded),
             dragging_scrollbar: self.dragging_scrollbar,
             tool_labels: self.tool_labels,
             started_at: self.started_at,
             toast,
-            background_tasks: &background_tasks,
+            background_tasks: if child.is_some() {
+                &[]
+            } else {
+                &background_tasks
+            },
             subagents: &self.subagents.agents,
             recent_sessions: &self.recent_sessions,
             sidebar_bots: &sidebar_bots,
@@ -139,8 +146,9 @@ impl App {
             active_bot_label: self.active_bot.as_ref().map(|(_, name)| name.as_str()),
             personal_inbox_pending: self.personal_live.pending_inbox_count,
             permission,
-            permission_detail_scroll: self.permission_detail_scroll,
-            elicitation: self.elicitation.as_ref(),
+            permission_detail_scroll: child
+                .map_or(self.permission_detail_scroll, |t| t.controls.scroll),
+            elicitation: self.elicitation.as_ref().filter(|_| child.is_none()),
             wechat_login: self.wechat.login_overlay.as_ref(),
         };
         let hits = crate::ui::draw(frame, &view, &mut self.md_cache);
@@ -167,9 +175,13 @@ impl App {
             self.scroll = self.scroll.min(max_s);
         }
         self.sidebar_scroll = self.sidebar_scroll.min(hits.sidebar.max_scroll);
-        self.permission_detail_scroll = self
-            .permission_detail_scroll
-            .min(hits.overlay.permission.detail_max_scroll);
+        let detail = self
+            .child_tabs
+            .current_mut()
+            .map_or(&mut self.permission_detail_scroll, |t| {
+                &mut t.controls.scroll
+            });
+        *detail = (*detail).min(hits.overlay.permission.detail_max_scroll);
         self.sync_overlay_scroll_bounds(&hits);
         self.last_hits = hits;
     }

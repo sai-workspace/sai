@@ -39,6 +39,7 @@ pub(crate) struct ChildTab {
     pub worker_id: Option<String>,
     log_id: Option<String>,
     pub editor: InputEditor,
+    pub controls: super::child_controls::ChildControls,
     pub(crate) pending_send: Option<u64>,
     pub title: String,
     pub transcript: Arc<Transcript>,
@@ -153,6 +154,7 @@ impl App {
                 log_id,
                 kind,
                 editor: InputEditor::new(),
+                controls: Default::default(),
                 pending_send: None,
                 title,
                 status,
@@ -330,6 +332,14 @@ impl App {
             {
                 tab.kind = ChildKind::for_worker(&w.summary);
                 tab.busy = w.busy;
+                tab.controls.cwd = w.summary.cwd;
+                tab.controls.model = w.summary.model;
+                let options = if tab.kind == ChildKind::Interactive {
+                    w.config_options
+                } else {
+                    Vec::new()
+                };
+                tab.controls.refresh(w.pending_permission, options);
                 tab.status = w.summary.status;
                 let mut next = w.transcript;
                 Arc::make_mut(&mut next).restore_worker_folds(&tab.transcript);
@@ -338,6 +348,7 @@ impl App {
             Ok(Some(_)) => {}
             Ok(None) => {
                 tab.kind = ChildKind::ReadOnly;
+                tab.controls = Default::default();
                 tab.status = "Worker 已移除".into();
                 tab.busy = false;
             }

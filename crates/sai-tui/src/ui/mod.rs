@@ -204,11 +204,11 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     let footer_h = 1u16;
     let footer_y = main_area.bottom().saturating_sub(footer_h);
 
-    let read_only =
-        child.is_some_and(|tab| tab.kind == crate::app::child_tabs::ChildKind::ReadOnly);
+    let read_only = view.permission.is_none()
+        && child.is_some_and(|tab| tab.kind == crate::app::child_tabs::ChildKind::ReadOnly);
     let (box_area, pulse_y, input_text_w) = if read_only {
         (Rect::default(), footer_y, input_text_width(content_w))
-    } else if let Some((req, _)) = view.permission.filter(|_| child.is_none()) {
+    } else if let Some((req, _)) = view.permission {
         let max_dh = ((u32::from(main_area.height) * 3) / 5)
             .min(u32::from(main_area.height.saturating_sub(3)))
             .max(1) as u16;
@@ -235,15 +235,11 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     let body_top = main_area.y + 1;
     // 至少为正文区保底 3 行可读空间 + 1 行呼吸空白，防止矮屏下 todo_bar 将正文压没至 0 行
     let avail_for_todo = pulse_y.saturating_sub(body_top.saturating_add(4));
-    let raw_todo_h = if child.is_some() {
-        0
-    } else {
-        todo_bar::measure_height(
-            &view.transcript.latest_plan,
-            view.todo_bar_expanded,
-            main_area.height,
-        )
-    };
+    let raw_todo_h = todo_bar::measure_height(
+        &transcript.latest_plan,
+        view.todo_bar_expanded,
+        main_area.height,
+    );
     // 剩余高度不足以展开完整任务栏时自动降级为 1 行紧凑条，避免整栏凭空消失
     let todo_bar_h = if raw_todo_h == 0 || avail_for_todo == 0 {
         0
@@ -288,10 +284,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     let sticky_visible = usize::from(body_bottom.saturating_sub(sticky_body_top));
     let sticky_max_scroll = total_rows.saturating_sub(sticky_visible);
     // 仅当内容超过一屏可滚动且高度足够时启用顶部黏性条，并用实际滚动偏移判定避免底部临界闪烁
-    let sticky_data = if child.is_none()
-        && body_bottom >= main_area.y.saturating_add(6)
-        && total_rows > base_visible
-    {
+    let sticky_data = if body_bottom >= main_area.y.saturating_add(6) && total_rows > base_visible {
         let probe_scroll = if view.auto_follow {
             sticky_max_scroll
         } else {
@@ -310,9 +303,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
 
     // 宽屏（>= 115 列）在正文顶部最右侧提供侧边栏显隐切换小按钮 `[◂]` / `[▸]`
     let sidebar_toggle = (full.width >= 115).then_some(side_w > 0);
-    let (actual_body_top, sticky_hit) = if child.is_some() {
-        (body_top, sticky_prompt::StickyPromptHit::default())
-    } else if let Some((eid, raw_text)) = sticky_data {
+    let (actual_body_top, sticky_hit) = if let Some((eid, raw_text)) = sticky_data {
         // 顶部保留 1 行呼吸上边距（与右侧边栏顶沿齐平），黏性条下方再留 1 行空白分隔正文
         let sticky_area = Rect::new(content_x, main_area.y.saturating_add(1), content_w, 1);
         let hit = sticky_prompt::draw(
@@ -507,7 +498,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
 
     // 2. 流光运行状态行 / Toast / 可点击的「回到底部」按钮（与输入框内沿、底栏左右对齐）
     let mut bottom_button = Rect::default();
-    if pulse_y >= body_top && pulse_y < box_area.y && (child.is_none() || view.toast.is_some()) {
+    if pulse_y >= body_top && pulse_y < box_area.y {
         let pulse_area = Rect::new(
             content_x + 1,
             pulse_y,
@@ -526,7 +517,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     let mut overlay_hits = OverlayHits::default();
     let mut input_layout = if read_only {
         InputBoxLayout::default()
-    } else if let Some((req, sel)) = view.permission.filter(|_| child.is_none()) {
+    } else if let Some((req, sel)) = view.permission {
         overlay_hits.permission = overlay::draw_permission_drawer(
             frame,
             box_area,
@@ -559,12 +550,20 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
             mask.allow_cursor,
             false,
             InputBoxStatus {
-                pending_images: view.pending_images,
+                pending_images: if child.is_some() {
+                    &[]
+                } else {
+                    view.pending_images
+                },
                 allow_native_graphics: mask.allow_composer_native,
                 queued_mode: view.queued_mode,
-                queued_count: view.queued_count,
+                queued_count: if child.is_some() {
+                    0
+                } else {
+                    view.queued_count
+                },
                 queued_head_preview: view.queued_head_preview,
-                busy: child.is_none() && view.busy,
+                busy: view.busy,
                 lang: view.tool_labels,
             },
         )
@@ -573,12 +572,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
 
     // 4. 极简底栏（左侧可点击配置芯片，右下角分层着色展示用量、工作目录与 Git 分支）
     let footer_area = Rect::new(content_x + 1, footer_y, content_w.saturating_sub(2), 1);
-    let footer_hits = if let Some(tab) = child {
-        let waiting = view.permission.is_some() || view.elicitation.is_some();
-        child_tabs::draw_footer(frame, footer_area, tab, waiting, view)
-    } else {
-        footer::draw(frame, footer_area, view, true)
-    };
+    let footer_hits = footer::draw(frame, footer_area, view, true);
 
     // 5. 右侧边栏
     let sidebar_hits = if side_w > 0 {

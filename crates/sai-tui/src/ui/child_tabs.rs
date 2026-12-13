@@ -2,7 +2,7 @@
 
 use ratatui::{Frame, layout::Rect, widgets::Paragraph};
 
-use crate::app::child_tabs::{ChildTab, ChildTabs};
+use crate::app::child_tabs::ChildTabs;
 use crate::{linebreak, theme};
 
 /// 子标签与选中区分开登记，防止关闭标签时切换会话
@@ -54,46 +54,4 @@ pub(super) fn draw_tabs(
     area.y += 1;
     area.height -= 1;
     (area, hits)
-}
-
-/// 【终端界面】【输入状态】在 frame 的 area 内显示当前 tab 的状态、主会话提醒 waiting 和 view 的待办数，返回底栏热区
-pub(super) fn draw_footer(
-    frame: &mut Frame,
-    mut area: Rect,
-    tab: &ChildTab,
-    waiting: bool,
-    view: &super::ViewState<'_>,
-) -> super::footer_hits::FooterHits {
-    let mut hits = super::footer_hits::FooterHits::default();
-    if view.personal_inbox_pending > 0 || view.active_bot_label.is_some() {
-        let (label, mut style) = super::footer::inbox_label(view.personal_inbox_pending);
-        let width = (label.len() as u16).min(area.width);
-        hits.personal_inbox = Rect::new(area.x, area.y, width, area.height);
-        if matches!(
-            view.hover,
-            super::HoverTarget::FooterChip(super::FooterChip::PersonalInbox)
-        ) {
-            style = style.bg(theme::palette().row_focus_bg);
-        }
-        frame.render_widget(Paragraph::new(label).style(style), hits.personal_inbox);
-        let step = (width + 2).min(area.width);
-        area.x += step;
-        area.width -= step;
-    }
-    let hint = if waiting {
-        "主会话待确认"
-    } else if tab.pending_send.is_some() {
-        "正在发送"
-    } else if tab.kind == crate::app::child_tabs::ChildKind::Interactive {
-        "Enter 发送给 Worker"
-    } else {
-        "只读"
-    };
-    let id = tab.worker_id.as_deref().unwrap_or_default();
-    let status = format!("Esc 返回 · {hint} {id} · {}", tab.status);
-    frame.render_widget(
-        Paragraph::new(linebreak::clip(&status, area.width)).style(theme::dim()),
-        area,
-    );
-    hits
 }

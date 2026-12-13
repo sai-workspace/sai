@@ -44,6 +44,7 @@ pub mod model_config;
 mod mouse;
 mod mouse_media;
 mod mouse_overlay;
+mod mouse_permission;
 mod picker;
 mod picker_info;
 mod prefs;
@@ -66,6 +67,7 @@ mod sidebar_sessions;
 pub(crate) mod child_tabs;
 mod child_input;
 mod child_send;
+pub(crate) mod child_controls;
 #[cfg(test)]
 mod sessions_tests;
 mod sidebar_scope;

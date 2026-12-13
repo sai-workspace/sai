@@ -81,6 +81,10 @@ impl App {
     }
 
     pub(super) fn answer_permission(&mut self, option_id: Option<String>) {
+        if self.child_tabs.active.is_some() {
+            self.submit_child_permission(option_id);
+            return;
+        }
         self.permission_detail_scroll = 0;
         if let Some((req, _)) = self.permission.take()
             && let Some(client) = self.active_client()
@@ -210,6 +214,19 @@ impl App {
     }
 
     pub(super) fn apply_picker_choice(&mut self, kind: PickerKind, item: PickerItem) {
+        if self.child_tabs.active.is_some()
+            && matches!(kind, PickerKind::Model | PickerKind::Effort)
+        {
+            self.submit_child_option(
+                if kind == PickerKind::Model {
+                    "model"
+                } else {
+                    "thought_level"
+                },
+                item.id,
+            );
+            return;
+        }
         match kind {
             PickerKind::Quit => self.confirm_quit(&item.id),
             PickerKind::Model => {
@@ -274,8 +291,13 @@ impl App {
                 if let Ok(eid) = item.id.parse::<u64>()
                     && let Some(&target_row) = self.last_hits.entry_starts.get(&eid)
                 {
-                    self.auto_follow = false;
-                    self.scroll = target_row;
+                    if let Some(tab) = self.child_tabs.current_mut() {
+                        tab.follow = false;
+                        tab.scroll = target_row;
+                    } else {
+                        self.auto_follow = false;
+                        self.scroll = target_row;
+                    }
                 }
             }
             PickerKind::Theme => {
@@ -387,12 +409,15 @@ impl App {
 
     pub(super) fn open_config_picker(&mut self, config_id: &str, title: &str, kind: PickerKind) {
         let lang = self.tool_labels;
-        let Some(opt) = self
-            .config_options
-            .iter()
-            .find(|c| c.id == config_id || c.category == config_id
-                || (config_id == "thought_level" && c.id == "reasoning_effort"))
-        else {
+        let options = self
+            .child_tabs
+            .current()
+            .map_or(&self.config_options, |tab| &tab.controls.options);
+        let Some(opt) = options.iter().find(|c| {
+            c.id == config_id
+                || c.category == config_id
+                || (config_id == "thought_level" && c.id == "reasoning_effort")
+        }) else {
             let msg = if is_en(lang) {
                 format!("Current ACP backend does not provide {title} options")
             } else {
