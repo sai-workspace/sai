@@ -101,7 +101,16 @@ export function WechatPage() {
             />
           )}
           {data && !data.available && (
-            <p className="text-sm text-app-muted">{t(m.wxDisabled)}</p>
+            <div role="status" className="flex flex-wrap items-center gap-3 text-sm text-app-muted">
+              <span>{t(m.wxDisabled)}</span>
+              <Button
+                size="compact"
+                loading={state.isFetching}
+                onClick={() => void state.refetch()}
+              >
+                {t(m.retry)}
+              </Button>
+            </div>
           )}
           {data?.available && (
             <>
@@ -123,7 +132,7 @@ export function WechatPage() {
                   </StatusPill>
                 </div>
                 <p className="text-sm text-app-muted">
-                  {t(data.connection === "paused" ? m.wxPaused : m.wxPanel)}
+                  {t(!data.account ? m.wxSignInHelp : data.connection === "paused" ? m.wxPaused : m.wxPanel)}
                 </p>
                 {login && (
                   <div
@@ -164,7 +173,7 @@ export function WechatPage() {
                   </div>
                 )}
                 <div className="flex flex-wrap gap-2">
-                  {!login && data.account && (
+                  {!login && data.account && data.connection !== "expired" && (
                     <Button
                       disabled={busy}
                       tone={data.enabled ? "secondary" : "primary"}
@@ -182,7 +191,7 @@ export function WechatPage() {
                   {(!login || retry) && (
                     <Button
                       disabled={busy}
-                      tone={data.account && !retry ? "secondary" : "primary"}
+                      tone={data.account && !retry && data.connection !== "expired" ? "secondary" : "primary"}
                       onClick={() => action.mutate({ action: "login" })}
                     >
                       {t(retry || data.account ? m.wxOther : m.wxLogin)}

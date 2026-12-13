@@ -44,15 +44,28 @@ struct Panel {
     login: Option<Login>,
 }
 
-/// 【微信接入】【装配面板】传入网关、工作目录、模型配置和开关，恢复连接并挂载本机控制器。
-pub fn install(handle: &SaiServerHandle, cwd: PathBuf, launch: BuiltinLaunchConfig, enabled: bool) {
-    if !enabled {
-        return;
-    }
+/// 【微信接入】【装配面板】传入网关、工作目录、模型配置和自动连接开关，挂载配对设备的微信设置。
+pub fn install(
+    handle: &SaiServerHandle,
+    cwd: PathBuf,
+    launch: BuiltinLaunchConfig,
+    auto_connect: bool,
+) {
     let Ok(dir) = store::default_state_dir() else {
         return;
     };
-    let prefs = match std::fs::read(dir.join("gateway.json")) {
+    install_at(handle, cwd, launch, auto_connect, dir);
+}
+
+/// 【微信接入】【恢复设置】传入宿主、工作目录、模型配置、自动连接开关和微信目录，恢复本次启动状态。
+fn install_at(
+    handle: &SaiServerHandle,
+    cwd: PathBuf,
+    launch: BuiltinLaunchConfig,
+    auto_connect: bool,
+    dir: PathBuf,
+) {
+    let mut prefs = match std::fs::read(dir.join("gateway.json")) {
         Ok(raw) => serde_json::from_slice(&raw).unwrap_or(Preferences {
             enabled: false,
             bot_id: None,
@@ -62,6 +75,8 @@ pub fn install(handle: &SaiServerHandle, cwd: PathBuf, launch: BuiltinLaunchConf
             bot_id: None,
         },
     };
+    // 1. 【微信接入】【启动暂停】本次不自动连接时仍保留面板和默认机器人，不改写磁盘偏好
+    prefs.enabled &= auto_connect;
     let mut panel = Panel {
         dir,
         cwd,
@@ -262,8 +277,8 @@ impl Panel {
             )
         });
         let connection = match &self.bridge {
-            None if !self.prefs.enabled => "paused",
             None if account.is_none() => "offline",
+            None if !self.prefs.enabled => "paused",
             None => "error",
             Some(guard) => match &*guard.status.borrow() {
                 WechatBridgeState::Running { .. } => "online",
@@ -290,6 +305,129 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 【微信接入】【启动暂停】无参数，验证关闭自动连接时仍能通过已配对设备读取面板，且不改写已保存的偏好。
+    #[tokio::test]
+    async fn paused_start_keeps_the_paired_wechat_panel_available() {
+        use sai_server::protocol::auth::{
+            PairClaimRequest, PairClaimResponse, PairClientType, PairSubmitRequest,
+            PairSubmitResponse,
+        };
+        let root = std::env::temp_dir().join(format!("sai-wx-paused-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&root).unwrap();
+        let server = SaiServerHandle::start(sai_server::SaiServerConfig {
+            bind_addr: std::net::Ipv4Addr::LOCALHOST.into(),
+            port: 0,
+            enable_lan_relocate: false,
+            write_lock_file: false,
+            device_store_path: Some(root.join("devices.json")),
+            personal_root: Some(root.join("state")),
+            default_cwd: root.clone(),
+            initial_tunnel_mode: sai_server::protocol::dto::TunnelMode::LocalOnly,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let prefs_path = root.join("gateway.json");
+        let saved = br#"{"enabled":true,"bot_id":"local"}"#;
+        std::fs::write(&prefs_path, saved).unwrap();
+        install_at(
+            &server,
+            root.clone(),
+            Default::default(),
+            false,
+            root.clone(),
+        );
+
+        // 1. 通过真实配对流程获取本次测试设备的访问权限
+        let url = format!("http://127.0.0.1:{}/api/v1", server.gateway_port());
+        let client = reqwest::Client::new();
+        let panel = format!("{url}/wechat");
+        assert_eq!(client.get(&panel).send().await.unwrap().status(), 401);
+        let submitted: PairSubmitResponse = client
+            .post(format!("{url}/public-access/pair"))
+            .json(&PairSubmitRequest {
+                secret: server.issue_pairing().secret,
+                name: Some("test".into()),
+                client_type: Some(PairClientType::Native),
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        server.approve_pair(&submitted.id).unwrap();
+        let claim: PairClaimResponse = client
+            .post(format!("{url}/public-access/claim"))
+            .json(&PairClaimRequest {
+                id: submitted.id,
+                claim_secret: submitted.claim_secret,
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let token = claim.token.unwrap();
+        let view: serde_json::Value = client
+            .get(&panel)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(view["available"], true);
+        assert_eq!(view["connection"], "offline");
+        assert_eq!(view["enabled"], false);
+        assert_eq!(view["bot_id"], "local");
+
+        // 2. 已有账号显示可恢复的暂停状态，读取面板不会触发登录或覆盖偏好
+        store::save_account(
+            &root,
+            &store::WechatAccount {
+                account_id: "test-1234".into(),
+                token: "test-secret".into(),
+                base_url: String::new(),
+                cdn_base_url: String::new(),
+                user_id: None,
+                saved_at: String::new(),
+            },
+        )
+        .unwrap();
+        let view: serde_json::Value = client
+            .get(&panel)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(view["connection"], "paused");
+        assert_eq!(view["account"], "••••1234");
+        assert!(!view.to_string().contains("test-secret"));
+        assert_eq!(std::fs::read(&prefs_path).unwrap(), saved);
+        let view: serde_json::Value = client
+            .post(&panel)
+            .bearer_auth(&token)
+            .json(&serde_json::json!({"action":"configure","enabled":false,"bot_id":null}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(view["enabled"], false);
+        assert!(view["bot_id"].is_null());
+        server.shutdown().await;
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     /// 【微信接入】【扫码隔离】无参数，模拟扫码和验证码事件，核对设备隔离、取消、账号遮蔽与暂停持久化。
     #[tokio::test]
