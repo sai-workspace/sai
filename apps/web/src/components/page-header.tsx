@@ -13,10 +13,12 @@ import { Icon } from "./ui/icon";
 export function PageHeader({
   title,
   back = false,
+  showGateway = true,
   children,
 }: {
   title: string;
   back?: boolean | string;
+  showGateway?: boolean;
   children?: ReactNode;
 }) {
   const gateway = useGateway();
@@ -37,7 +39,9 @@ export function PageHeader({
         {title}
       </h1>
       {children}
-      {gateway.isSuccess && gateway.data.authenticated && <ConnectionBanner />}
+      {showGateway && gateway.isSuccess && gateway.data.authenticated && (
+        <ConnectionBanner />
+      )}
     </header>
   );
 }

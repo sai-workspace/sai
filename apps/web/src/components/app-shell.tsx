@@ -13,13 +13,17 @@ export function AppShell() {
   const { pathname } = useLocation();
   const t = useT();
   const title =
-    pathname === "/inbox"
-      ? m.inbox
-      : pathname === "/up-next"
-        ? m.upNext
-        : pathname.startsWith("/bots")
-          ? m.bots
-          : m.chat;
+    pathname === "/items"
+      ? m.workItems
+      : pathname === "/wechat"
+        ? m.wxTitle
+        : pathname === "/inbox"
+          ? m.inbox
+          : pathname === "/up-next"
+            ? m.upNext
+            : pathname.startsWith("/bots")
+              ? m.bots
+              : m.chat;
   return (
     <MobileNavigation>
       {gateway.isSuccess && gateway.data.authenticated ? (

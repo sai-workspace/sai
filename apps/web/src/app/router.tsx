@@ -30,6 +30,20 @@ export function createAppRoutes(): RouteObject[] {
             },
             { path: "bots", element: <Navigate replace to="/chat" /> },
             { path: "bots/:botId", Component: BotDetailPage },
+            {
+              path: "items",
+              lazy: async () => ({
+                Component: (await import("@/features/items/items-page"))
+                  .ItemsPage,
+              }),
+            },
+            {
+              path: "wechat",
+              lazy: async () => ({
+                Component: (await import("@/features/wechat/wechat-page"))
+                  .WechatPage,
+              }),
+            },
             { path: "inbox", Component: InboxPage },
             { path: "up-next", Component: UpNextPage },
             { path: "sessions", element: <Navigate replace to="/chat" /> },

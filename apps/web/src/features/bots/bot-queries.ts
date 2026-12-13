@@ -18,6 +18,8 @@ export function useBots() {
           model,
           role_mode,
           max_concurrent_workers,
+          enabled,
+          auto_connect_im,
           updated_at,
         } = config;
         return {
@@ -28,6 +30,8 @@ export function useBots() {
           model,
           role_mode,
           max_concurrent_workers,
+          enabled,
+          auto_connect_im,
           updated_at,
         };
       });

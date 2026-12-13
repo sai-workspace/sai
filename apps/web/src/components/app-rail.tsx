@@ -1,5 +1,7 @@
 import {
   BubbleChatIcon,
+  CheckListIcon,
+  MessageMultiple01Icon,
   Calendar03Icon,
   Cancel01Icon,
   InboxIcon,
@@ -20,8 +22,10 @@ import { Icon } from "./ui/icon";
 
 const links = [
   { to: "/chat", label: m.chat, icon: BubbleChatIcon },
+  { to: "/items", label: m.workItems, icon: CheckListIcon },
   { to: "/inbox", label: m.inbox, icon: InboxIcon },
   { to: "/up-next", label: m.upNext, icon: Calendar03Icon },
+  { to: "/wechat", label: m.wechat, icon: MessageMultiple01Icon },
 ];
 
 /** 接收抽屉状态、关闭回调和节点引用，返回一级入口和语言菜单。 */

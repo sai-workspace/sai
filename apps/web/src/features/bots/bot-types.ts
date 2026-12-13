@@ -9,6 +9,8 @@ export interface BotConfig {
   model?: string;
   role_mode: RoleMode;
   max_concurrent_workers: number;
+  enabled?: boolean;
+  auto_connect_im?: boolean;
   updated_at: string;
 }
 
