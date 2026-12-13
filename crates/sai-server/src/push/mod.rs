@@ -13,6 +13,7 @@ use crate::auth::now_ms;
 use crate::protocol::dto::{HostOriginAnnouncement, PullPushResponse, PushNotificationItem};
 
 use self::triggers::PendingPushEvent;
+use sai_core::kernel::personal::preferences::BotNotifications;
 
 /// 单台设备最多保留的未确认推送条目上限。
 pub const MAX_QUEUE_PER_DEVICE: usize = 32;
@@ -33,12 +34,23 @@ struct DevicePushQueue {
 #[derive(Default)]
 pub struct PushQueueManager {
     queues: Mutex<HashMap<String, DevicePushQueue>>,
+    bot_notifications: Mutex<HashMap<String, BotNotifications>>,
 }
 
 impl PushQueueManager {
     /// 创建空推送队列管理器。
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// 【远程网关】【通知范围】按会话键 sid 更新在线 Bot 的推送设置，传入空值清除，无返回值。
+    pub(crate) fn configure_bot(&self, sid: &str, settings: Option<BotNotifications>) {
+        let mut prefs = self.bot_notifications.lock().expect("通知配置锁中毒");
+        if let Some(value) = settings {
+            prefs.insert(sid.to_owned(), value);
+        } else {
+            prefs.remove(sid);
+        }
     }
 
     /// 注册或更新指定设备的桌面长轮询推送通道。
@@ -87,6 +99,27 @@ impl PushQueueManager {
     /// 参数:
     /// - `event`: 通知事件内容
     pub fn broadcast(&self, event: PendingPushEvent) {
+        let prefs = self
+            .bot_notifications
+            .lock()
+            .expect("通知配置锁中毒")
+            .get(&event.session_id)
+            .copied()
+            .unwrap_or_default();
+        self.broadcast_with(event, prefs);
+    }
+
+    /// 【远程网关】【通知过滤】按 prefs 过滤 event，仅影响推送，不改动聊天与审批收件箱，无返回值。
+    pub(crate) fn broadcast_with(&self, event: PendingPushEvent, prefs: BotNotifications) {
+        let enabled = match event.channel {
+            triggers::CHANNEL_DECISIONS => prefs.decisions,
+            triggers::CHANNEL_COMPLETED => prefs.completed,
+            triggers::CHANNEL_ERRORS => prefs.errors,
+            _ => true,
+        };
+        if prefs.muted || !enabled {
+            return;
+        }
         let now = now_ms();
         let mut guard = self.queues.lock().expect("PushQueueManager 锁中毒");
         for queue in guard.values_mut() {
@@ -138,7 +171,11 @@ impl PushQueueManager {
         ack: u64,
         wait_secs: Option<u64>,
     ) -> Option<PullPushResponse> {
-        let hold = Duration::from_secs(wait_secs.unwrap_or(MAX_PULL_WAIT_SECS).clamp(1, MAX_PULL_WAIT_SECS));
+        let hold = Duration::from_secs(
+            wait_secs
+                .unwrap_or(MAX_PULL_WAIT_SECS)
+                .clamp(1, MAX_PULL_WAIT_SECS),
+        );
 
         // 1. 先按 ack 裁剪队列；若立刻有待投递项或公网地址更新，无需等待直接返回
         let notify = {
@@ -184,6 +221,29 @@ fn snapshot_response(queue: &mut DevicePushQueue) -> PullPushResponse {
 mod tests {
     use super::*;
 
+    /// 【远程网关】【通知隔离】无参数，检查静音和分类不会影响其他会话，无返回值。
+    #[test]
+    fn notifications_are_scoped_to_one_bot() {
+        let mgr = PushQueueManager::new();
+        mgr.register("dev", "phone".into());
+        let mut prefs = BotNotifications {
+            completed: false,
+            ..Default::default()
+        };
+        mgr.configure_bot("bot_a", Some(prefs));
+        mgr.broadcast(triggers::from_prompt_finished("bot_a", "", "stop"));
+        mgr.broadcast(triggers::from_session_error("bot_a", "error"));
+        prefs.muted = true;
+        mgr.configure_bot("bot_a", Some(prefs));
+        mgr.broadcast(triggers::from_session_error("bot_a", "hidden"));
+        mgr.broadcast(triggers::from_prompt_finished("bot_b", "", "stop"));
+        let queues = mgr.queues.lock().unwrap();
+        let items = &queues["dev"].items;
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].channel, triggers::CHANNEL_ERRORS);
+        assert_eq!(items[1].session_id, "bot_b");
+    }
+
     #[tokio::test]
     async fn long_poll_wakes_immediately_on_broadcast_and_respects_ack() {
         let mgr = Arc::new(PushQueueManager::new());
@@ -193,7 +253,11 @@ mod tests {
         let pull_task = tokio::spawn(async move { mgr_bg.pull("dev-a", 0, Some(5)).await });
 
         tokio::time::sleep(Duration::from_millis(30)).await;
-        mgr.broadcast(triggers::from_prompt_finished("sess-1", "修复构建", "end_turn"));
+        mgr.broadcast(triggers::from_prompt_finished(
+            "sess-1",
+            "修复构建",
+            "end_turn",
+        ));
 
         let first = pull_task.await.unwrap().expect("应返回拉取结果");
         assert_eq!(first.items.len(), 1);

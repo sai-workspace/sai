@@ -58,8 +58,12 @@ pub(super) fn watch_mode(path: PathBuf) -> mpsc::Receiver<()> {
             tokio::select! {
                 _ = tx.closed() => break,
                 _ = timer.tick() => {
-                    let Ok(meta) = tokio::fs::metadata(&path).await else { continue };
-                    let current = Some((meta.modified().ok(), meta.len()));
+                    let Some(home) = path.parent() else { break };
+                    let mut files = Vec::new();
+                    for file in ["bot.json", "SOUL.md", "MEMORY.md", "skills"] {
+                        files.push(tokio::fs::metadata(home.join(file)).await.ok().map(|m| (m.modified().ok(), m.len())));
+                    }
+                    let current = Some(files);
                     if current != stamp {
                         stamp = current;
                         let _ = tx.try_send(());
@@ -77,9 +81,7 @@ impl BotActorLoopState {
         // 1. 基于磁盘最新配置修改单个字段，写入失败时不向客户端发布新状态
         let bots = self.bots.clone();
         let id = self.profile.config.id.clone();
-        let previous = self.profile.config.permission_mode;
-        let name = self.profile.config.name.clone();
-        let description = self.profile.config.description.clone();
+        let previous = self.profile.config.clone();
         let secrets = self
             .session
             .lock()
@@ -87,7 +89,7 @@ impl BotActorLoopState {
             .bot_guard
             .as_ref()
             .map(|g| g.secrets.clone());
-        let changed = tokio::task::spawn_blocking(move || -> Result<_> {
+        let (profile, persona) = tokio::task::spawn_blocking(move || -> Result<_> {
             let mut profile = bots
                 .load_bot(&id)?
                 .ok_or_else(|| anyhow::anyhow!("Bot 已移除"))?;
@@ -98,33 +100,35 @@ impl BotActorLoopState {
                 profile.config.permission_mode = mode;
                 bots.save_config(&mut profile.config)?;
             }
-            let mode = profile.config.permission_mode;
-            let changed = mode != previous
-                || profile.config.name != name
-                || profile.config.description != description;
-            Ok(changed.then(|| {
-                let mut persona = build_bot_persona_prompt(&profile);
-                if let Some(broker) = secrets {
-                    persona = broker.redact_output(&persona);
-                }
-                (profile.config, persona)
-            }))
+            let mut persona = build_bot_persona_prompt(&profile);
+            if let Some(broker) = secrets {
+                persona = broker.redact_output(&persona);
+            }
+            Ok((profile, persona))
         })
         .await??;
-        let Some((cfg, persona)) = changed else {
-            return Ok(false);
-        };
-        // 2. 【个人助手】【在线档案】保留当前任务、模型和输入来源，只同步本次变动的字段
-        let renamed = self.profile.config.name != cfg.name;
+        // 2. 【个人助手】【在线档案】保持当前会话工作目录和任务身份，更新后续消息的策略
+        let cfg = &profile.config;
+        let renamed = previous.name != cfg.name;
         let mut session = self.session.lock().await;
-        self.profile.config.permission_mode = cfg.permission_mode;
-        self.profile.config.name = cfg.name.clone();
-        self.profile.config.description = cfg.description;
-        if let Some(guard) = session.bot_guard.as_mut() {
-            Arc::make_mut(guard).bot_name = cfg.name.clone();
+        if previous == *cfg && session.bot_persona_prompt.as_ref() == Some(&persona) {
+            return Ok(false);
         }
-        if previous != cfg.permission_mode {
-            sync_bot_permission(&mut session, &self.profile, &self.runtime.tools);
+        self.hub
+            .push
+            .configure_bot(&self.session_id, Some(cfg.preferences.notifications));
+        if let Some(guard) = session.bot_guard.as_mut() {
+            let guard = Arc::make_mut(guard);
+            guard.bot_name.clone_from(&cfg.name);
+            guard.max_concurrent_workers = cfg.max_concurrent_workers;
+            guard.max_daily_worker_spawns = cfg.max_daily_worker_spawns;
+            guard.workspaces.clone_from(&cfg.workspaces);
+        }
+        if previous.permission_mode != cfg.permission_mode
+            || previous.role_mode != cfg.role_mode
+            || previous.coordinator_self_deny != cfg.coordinator_self_deny
+        {
+            sync_bot_permission(&mut session, &profile, &self.runtime.tools);
         }
         if session.bot_persona_prompt.as_ref() != Some(&persona) {
             session.bot_persona_prompt = Some(persona);
@@ -141,14 +145,26 @@ impl BotActorLoopState {
                 },
             );
         }
+        self.profile = profile;
         Ok(true)
+    }
+
+    /// 【个人助手】【提问授权】无参数，按当前档案更新授权，读取失败时拒绝外部输入。
+    pub(super) async fn refresh_access(&mut self) -> bool {
+        match self.sync_mode(None).await {
+            Ok(changed) => {
+                if changed {
+                    self.broadcast_settings().await;
+                }
+                true
+            }
+            Err(_) => false,
+        }
     }
 
     /// 【个人助手】【跨端刷新】无参数，TUI、Winc 或命令行更改权限时同步到在线会话。
     pub(super) async fn refresh_permission(&mut self) {
-        if matches!(self.sync_mode(None).await, Ok(true)) {
-            self.broadcast_settings().await;
-        }
+        let _ = self.refresh_access().await;
     }
 
     /// 【个人助手】【切换设置】接收设置名和选择值，保存有效选择并通知所有已连接的客户端。

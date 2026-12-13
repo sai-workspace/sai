@@ -170,6 +170,17 @@ impl BotActorLoopState {
             self.turns.pending.push_back(input);
             return;
         }
+        // 1. 【个人助手】【投递复核】防抖和排队期间可能撤销授权，执行前再按最新档案核对
+        if let Input::User(msg, _) = &input {
+            if (!msg.is_local_owner && !self.refresh_access().await)
+                || !self.profile.config.enabled
+                || (msg.channel == "wechat" && !self.profile.config.preferences.wechat_enabled)
+                || !self.profile.config.allows_requester(&msg.sender_id, msg.is_local_owner)
+            {
+                let _ = self.runtime.event_tx.send(AcpEvent::Error("Bot 已停用、档案不可用或消息授权已撤销".into()));
+                return;
+            }
+        }
         let mut guard = self.session.lock().await;
         if self.turns.current.is_some() && guard.active_turn.is_none() {
             self.turns.pending.push_back(input);

@@ -112,3 +112,73 @@ async fn full_access_is_persisted_and_restored_on_reconnect() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// 【个人助手】【消息授权】无参数，验证拒绝微信冷启动、授权立即生效和撤销后不再调用模型，无返回值。
+#[tokio::test]
+async fn live_bot_respects_connector_and_guest_settings() {
+    let dir = temp_bot_dir("guest-settings");
+    let sched = make_scheduler(&dir);
+    let mut cfg = BotConfig::new_safe("studio", "Studio", "").unwrap();
+    cfg.preferences.wechat_enabled = false;
+    cfg.who_can_ask.push("guest".into());
+    sched.bots.create_bot(cfg.clone(), "", "").unwrap();
+    let launch = BuiltinLaunchConfig {
+        models_path: Some(dir.join("models.json")),
+        personal_root: Some(dir.clone()),
+        ..Default::default()
+    };
+    let hub = SessionHub::new(
+        dir.clone(),
+        vec![],
+        "builtin".into(),
+        launch.clone(),
+        Arc::new(PushQueueManager::new()),
+    );
+    let llm = Arc::new(RecordingStubLlm::new(vec!["来自测试"]));
+    let bot = BotSupervisor::new(
+        sched.clone(),
+        hub,
+        Some(llm.clone()),
+        launch,
+        dir.clone(),
+        dir.join("manifest.json"),
+        0,
+    );
+    let send = || {
+        bot.deliver_inbound(
+            "studio",
+            BotInboundMessage {
+                channel: "wechat".into(),
+                sender_id: "guest".into(),
+                text: "一条测试消息".into(),
+                is_local_owner: false,
+                dedup_key: None,
+                context_token: Some("ctx".into()),
+            },
+        )
+    };
+    assert!(send().is_err());
+    cfg.preferences.wechat_enabled = true;
+    sched.bots.save_config(&mut cfg).unwrap();
+    let mut replies = bot.subscribe_outbound();
+    send().unwrap();
+    let first = tokio::time::timeout(Duration::from_secs(5), replies.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(first,BotOutboundEvent::Reply{text,..} if text.contains("来自测试")));
+    cfg.preferences.sharing_paused = true;
+    sched.bots.save_config(&mut cfg).unwrap();
+    send().unwrap();
+    let second = tokio::time::timeout(Duration::from_secs(5), replies.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(second,BotOutboundEvent::Reply{text,..} if text.contains("who_can_ask")));
+    assert_eq!(llm.recorded_requests().len(), 1);
+    cfg.enabled = false;
+    sched.bots.save_config(&mut cfg).unwrap();
+    assert!(send().is_err());
+    bot.shutdown_all();
+    let _ = std::fs::remove_dir_all(dir);
+}

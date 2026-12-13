@@ -288,6 +288,7 @@ impl BotActorHandle {
             Some(initial_model_label.clone()),
             hub_cmd_tx,
         );
+        deps.hub.push.configure_bot(&session_id, Some(deps.profile.config.preferences.notifications));
         deps.hub.hydrate_bot_session_state(
             &session_id,
             &replay_updates,

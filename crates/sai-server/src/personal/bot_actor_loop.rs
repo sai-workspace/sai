@@ -146,6 +146,9 @@ pub(super) async fn run_actor_loop(
                 let Some(cmd) = maybe_cmd else { break; };
                 match cmd {
                     ActorCmd::Inbound(msg) => {
+                        if !msg.is_local_owner && !st.refresh_access().await {
+                            continue;
+                        }
                         if !st.handle_inbound_fast_path(&msg) {
                             continue;
                         }
@@ -265,6 +268,10 @@ pub(super) async fn run_actor_loop(
 
 impl BotActorLoopState {
     fn handle_inbound_fast_path(&mut self, msg: &BotInboundMessage) -> bool {
+        if !self.profile.config.enabled || (msg.channel == "wechat" && !self.profile.config.preferences.wechat_enabled) {
+            let _ = self.runtime.event_tx.send(sai_core::acp::AcpEvent::Error("Bot 或微信接入已停用".into()));
+            return false;
+        }
         if !self.dedup.check_and_insert(msg.dedup_key.as_deref()) {
             return false;
         }

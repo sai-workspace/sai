@@ -137,6 +137,7 @@ impl SessionHub {
     pub fn unregister_bot_session(&self, session_id: &str) {
         let mut guard = self.inner.lock().expect("SessionHub 锁中毒");
         guard.bot_sinks.remove(session_id);
+        self.push.configure_bot(session_id, None);
         if let Some(chat) = guard.bot_history.get_mut(session_id) {
             chat.finish();
         }

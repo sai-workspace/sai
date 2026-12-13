@@ -178,6 +178,9 @@ impl BotSupervisor {
         let Some(profile) = self.scheduler.bots.load_bot(&clean_id)? else {
             bail!("未找到 Bot `{clean_id}`");
         };
+        if !profile.config.enabled {
+            bail!("Bot 已停用，请先在设置中启用");
+        }
         // 【个人助手】【启动去重】仅串行化同一 Bot 的冷启动，多个设备同时打开仍只注册一个 Actor
         let start = self.starts.lock().expect("启动锁中毒").entry(clean_id.clone()).or_default().clone();
         let _guard = start.lock().expect("启动锁中毒");
@@ -224,6 +227,11 @@ impl BotSupervisor {
     /// 向指定 Bot 非阻塞投递一条用户入站消息（若配置已启用且尚未启动，自动按需拉起）。
     pub fn deliver_inbound(&self, bot_id: &str, msg: BotInboundMessage) -> Result<()> {
         let clean_id = bot_id.trim().to_ascii_lowercase();
+        // 1. 【个人助手】【渠道准入】先检查磁盘配置，已停用的渠道不能触发冷启动
+        let profile = self.scheduler.bots.load_bot(&clean_id)?.ok_or_else(|| anyhow::anyhow!("Bot 不存在"))?;
+        if !profile.config.enabled || (msg.channel == "wechat" && !profile.config.preferences.wechat_enabled) {
+            bail!("Bot 或微信接入已停用");
+        }
         let actor = match self.get_actor(&clean_id) {
             Some(a) => a,
             None => {
@@ -428,7 +436,7 @@ impl BotSupervisor {
                     .load_bot(id)
                     .ok()
                     .flatten()
-                    .is_some_and(|p| p.config.auto_connect_im)
+                    .is_some_and(|p| p.config.enabled && p.config.preferences.wechat_enabled && p.config.auto_connect_im)
             })
             .collect()
     }

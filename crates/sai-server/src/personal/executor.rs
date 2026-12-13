@@ -101,7 +101,9 @@ impl AutomationExecutor {
                 && let Ok(pending) = personal.scheduler.inbox.list_pending_now(Some(&due.bot_id))
                 && let Some(latest) = pending.first()
             {
-                push.broadcast(triggers::from_needs_you_item(latest));
+                if let Ok(Some(bot)) = personal.scheduler.bots.load_bot(&due.bot_id) {
+                    push.broadcast_with(triggers::from_needs_you_item(latest), bot.config.preferences.notifications);
+                }
             }
         });
     }
