@@ -520,3 +520,40 @@ fn bot_hub_ctrl_c_shows_quit_picker_without_losing_the_hub() {
     assert!(app.should_quit);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// 【个人助手】【审批去重】无参数，当前聊天不重复提示，其他 Bot 的申请仍提醒并更新总数。
+#[test]
+fn current_chat_review_does_not_duplicate_inbox_toast() {
+    use sai_core::kernel::personal::{AutomationKind, BotPreflightOutcome, PersonalRuntimeEvent};
+    use sai_core::kernel::tools::bash::BashTool;
+
+    let dir = temp_tui_personal_dir("review-toast");
+    let sched = make_scheduler(&dir);
+    let mut app = crate::app::App::new(None, dir.to_string_lossy().into_owned(), None, false, false);
+    app.transcript.session_id = Some("bot_alpha".into());
+    for (id, pending_count) in [("alpha", 1), ("beta", 2)] {
+        let mut cfg = BotConfig::new_safe(id, id, "").unwrap();
+        cfg.workspaces.push(dir.clone());
+        let profile = sched.bots.create_bot(cfg, "", "").unwrap();
+        let mut guard = sched.build_guard_for_run(&profile, AutomationKind::Routine, None, false);
+        guard.task_key = "toast".into();
+        let BotPreflightOutcome::QueuedToInbox { item_id, .. } = guard.preflight_tool(
+            &format!("bot_{id}"),
+            &BashTool,
+            &serde_json::json!({"command":"printf example > example.txt"}),
+        ) else {
+            panic!("应当产生审批单");
+        };
+        app.toast = None;
+        app.handle_personal_runtime_event_with_store(
+            PersonalRuntimeEvent::InboxPendingUpdated {
+                pending_count,
+                latest_pending_id: Some(item_id),
+            },
+            &sched.inbox,
+        );
+        assert_eq!(app.personal_live.pending_inbox_count, pending_count);
+        assert_eq!(app.toast.is_some(), id == "beta");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -362,9 +362,7 @@ impl App {
                 }
                 if self.active_backend_id == backend_id {
                     self.toast(
-                        format!(
-                            "已接入常驻 Bot「{bot_name}」（后台常驻运行，关闭 sai 不中断，/bots 随时回来）"
-                        ),
+                        format!("已连接「{bot_name}」，关闭窗口后继续运行"),
                         false,
                     );
                 }

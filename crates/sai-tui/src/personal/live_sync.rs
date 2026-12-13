@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use sai_core::kernel::personal::{
-    BotRuntimeScheduler, InboxStore, PersonalRunnerHandle, PersonalRuntimeEvent,
+    BotRuntimeScheduler, InboxStore, NeedsYouKind, PersonalRunnerHandle, PersonalRuntimeEvent,
     format_needs_you_card, short_inbox_id, spawn_personal_scheduler_loop,
 };
 use sai_core::worker::WorkerSummary;
@@ -96,10 +96,18 @@ impl App {
                     if let Ok(items) = inbox.list_pending_now(None)
                         && let Some(item) = items.into_iter().find(|i| i.id == latest_id)
                     {
-                        if pending_count > prev_count {
+                        // 【个人助手】【审批提示】当前聊天已经有独立的权限抽屉，其他会话仍使用收件箱提醒
+                        let in_chat = matches!(
+                            item.payload,
+                            NeedsYouKind::Approval { .. } | NeedsYouKind::EgressApproval { .. }
+                        ) && item.session_id.as_deref().is_some_and(|sid| {
+                            sid.strip_prefix("bot_") == Some(item.bot_id.as_str())
+                                && self.transcript.session_id.as_deref() == Some(sid)
+                        });
+                        if pending_count > prev_count && !in_chat {
                             self.toast(
                                 format!(
-                                    "Needs You 新增 #{} [{}]: {}（输入 /inbox 处理）",
+                                    "待处理 #{} · {} · {}（/inbox）",
                                     short_inbox_id(&item.id),
                                     item.bot_name,
                                     item.title
