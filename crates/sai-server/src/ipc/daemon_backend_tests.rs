@@ -445,7 +445,7 @@ async fn bot_worker_send_routes_only_to_owned_session() {
 /// 【个人助手】【审批往返】无参数，通过真实网关验证客户端按顺序处理两次裁决，只有获准操作会执行。
 #[cfg(unix)]
 #[tokio::test]
-async fn desktop_bot_approvals_do_not_appear_as_questions_or_commands() {
+async fn native_bot_reviews_show_only_approved_executions() {
     use sai_core::kernel::personal::{AutomationKind, BotPreflightOutcome};
     use sai_core::kernel::tools::bash::BashTool;
 
@@ -472,7 +472,9 @@ async fn desktop_bot_approvals_do_not_appear_as_questions_or_commands() {
         session_id: "bot_alpha".into(),
         cwd: root.to_string_lossy().into_owned(),
     });
-    // 2. 审批应走权限抽屉，执行和回执期间不产生工具卡片或问答记录
+    // 2. 【个人助手】【执行回执】只有批准后的真实执行生成工具事件，编号与审批请求不同
+    let mut executed = None;
+    let mut completed = false;
     let mut decisions = 0;
     let mut finished = false;
     tokio::time::timeout(Duration::from_secs(6), async {
@@ -480,11 +482,20 @@ async fn desktop_bot_approvals_do_not_appear_as_questions_or_commands() {
             match event {
                 AcpEvent::ElicitationRequested(_) => panic!("审批不应显示为提问"),
                 AcpEvent::Update {
-                    update: SessionUpdate::ToolCall { .. }
-                        | SessionUpdate::ToolCallUpdate { .. }
-                        | SessionUpdate::ToolCallOutputDelta { .. },
+                    update: SessionUpdate::ToolCall { call_id, raw_input, .. },
                     ..
-                } => panic!("聊天不得显示执行日志"),
+                } => {
+                    assert!(call_id.starts_with("bot_exec_"));
+                    assert_eq!(raw_input.unwrap()["command"], "echo accepted >> allowed");
+                    assert!(executed.replace(call_id).is_none());
+                }
+                AcpEvent::Update {
+                    update: SessionUpdate::ToolCallUpdate { call_id, status, .. },
+                    ..
+                } => {
+                    assert_eq!(executed.as_ref(), Some(&call_id));
+                    completed |= status.as_deref() == Some("completed");
+                }
                 AcpEvent::PermissionRequested(req) => {
                     let args = req.raw_input.unwrap();
                     let choice = match args["command"].as_str() {
@@ -501,7 +512,7 @@ async fn desktop_bot_approvals_do_not_appear_as_questions_or_commands() {
                 AcpEvent::PromptFinished { .. } => finished = true,
                 _ => {}
             }
-            if decisions == 2 && finished {
+            if decisions == 2 && finished && completed {
                 break;
             }
         }

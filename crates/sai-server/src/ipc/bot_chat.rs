@@ -1,7 +1,6 @@
-//! 【个人助手】【聊天视图】终端和桌面共用消息投影，工具执行记录留在服务端，审批与普通提问分开处理。
+//! 【个人助手】【原生聊天视图】为 TUI 和桌面客户端保留完整执行流，并单独整理 Bot 审批。
 
 use crate::hub::bot_hooks::BOT_REVIEW_PREFIX;
-use crate::protocol::dto::TimelineItemDto;
 use crate::protocol::stream::{
     ClientSessionCommand, ElicitationRequestDto, PermissionOptionDto, PermissionRequestDto,
     ServerSessionEvent as Event,
@@ -11,8 +10,6 @@ use std::collections::VecDeque;
 #[derive(Default)]
 pub(super) struct BotChat {
     reviews: VecDeque<PermissionRequestDto>,
-    has_text: bool,
-    separate: bool,
 }
 
 /// 【个人助手】【审批识别】传入提问表单，只有服务端单次审批使用权限界面。
@@ -72,26 +69,17 @@ pub(super) fn answer(
 }
 
 impl BotChat {
-    /// 【个人助手】【聊天投影】接收服务端事件，返回界面需要的事件，运行中复用客户端已有的单行状态。
+    /// 【个人助手】【原生事件流】接收 Bot 事件，保留思考、计划、工具调用和工具输出。
+    ///
+    /// 参数:
+    /// - `event`: 服务端发送的原始会话事件
+    ///
+    /// 返回:
+    /// - 原生客户端应继续渲染的事件，特殊 Bot 审批会转换为权限卡
     pub(super) fn project(&mut self, event: Event) -> Option<Event> {
         match event {
             Event::Snapshot { mut snapshot } => {
                 *self = Self::default();
-                snapshot.timeline.retain_mut(|item| match item {
-                    TimelineItemDto::User { .. } => {
-                        self.has_text = false;
-                        true
-                    }
-                    TimelineItemDto::Assistant { text, .. } => {
-                        if self.has_text {
-                            text.insert_str(0, "\n\n");
-                        }
-                        self.has_text = true;
-                        true
-                    }
-                    TimelineItemDto::Notice { is_error, .. } => *is_error,
-                    _ => false,
-                });
                 snapshot.pending_elicitations.retain(|req| {
                     if is_review(req) {
                         self.reviews.push_back(permission(req.clone()));
@@ -104,26 +92,6 @@ impl BotChat {
                     .pending_permissions
                     .extend(self.reviews.front().cloned());
                 Some(Event::Snapshot { snapshot })
-            }
-            Event::ToolCall { .. } | Event::Plan { .. } | Event::AgentThoughtChunk { .. } => {
-                self.separate = self.has_text;
-                None
-            }
-            Event::ToolCallUpdate { .. } | Event::ToolCallOutputDelta { .. } => None,
-            Event::AgentMessageChunk { mut text } if !text.is_empty() => {
-                if self.separate {
-                    text.insert_str(0, "\n\n");
-                }
-                self.has_text = true;
-                self.separate = false;
-                Some(Event::AgentMessageChunk { text })
-            }
-            Event::UserMessage { .. }
-            | Event::PromptFinished { .. }
-            | Event::PromptRejected { .. } => {
-                self.has_text = false;
-                self.separate = false;
-                Some(event)
             }
             Event::ElicitationRequested { request } if is_review(&request) => {
                 if self
@@ -159,7 +127,7 @@ impl BotChat {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::dto::SessionActivityState;
+    use crate::protocol::dto::{SessionActivityState, TimelineItemDto};
     use crate::protocol::stream::{
         ElicitationFieldDto, ElicitationFieldKindDto, SessionSnapshotDto,
     };
@@ -188,9 +156,9 @@ mod tests {
         }
     }
 
-    /// 【个人助手】【回放过滤】无参数，验证重连和实时事件只展示消息，审批与问答互不占用。
+    /// 【个人助手】【原生回放】无参数，验证重连和实时事件保留完整工具过程，审批仍单独呈现。
     #[test]
-    fn history_and_live_events_hide_tools_but_keep_decisions() {
+    fn native_replay_and_live_tools_preserve_separate_approvals() {
         let mut chat = BotChat::default();
         let mut question = review("question");
         question.request_id = "rpc_question".into();
@@ -239,7 +207,9 @@ mod tests {
         let Some(Event::Snapshot { snapshot }) = chat.project(Event::Snapshot { snapshot }) else {
             panic!("应保留聊天快照");
         };
-        assert_eq!(snapshot.timeline.len(), 2);
+        assert_eq!(snapshot.timeline.len(), 4);
+        assert!(matches!(&snapshot.timeline[2], TimelineItemDto::Tool { call_id, output, .. }
+            if call_id == "call" && output == "执行记录"));
         assert_eq!(snapshot.pending_elicitations[0].request_id, "rpc_question");
         assert_eq!(snapshot.pending_permissions.len(), 1);
         let card = &snapshot.pending_permissions[0];
@@ -259,13 +229,13 @@ mod tests {
                 call_id: "a".into(),
                 chunk: "日志".into()
             })
-            .is_none()
+            .is_some()
         );
         assert!(
             chat.project(Event::AgentThoughtChunk {
                 text: "思考".into()
             })
-            .is_none()
+            .is_some()
         );
         assert!(
             matches!(chat.project(Event::AgentMessageChunk { text: "结果".into() }), Some(Event::AgentMessageChunk { text }) if text.ends_with("结果"))

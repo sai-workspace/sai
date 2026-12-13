@@ -283,7 +283,7 @@ async fn attach_ws_session(
         let mut ready_emitted = false;
         let mut bot = sid_owned.starts_with("bot_").then(BotChat::default);
         while let Some(mut ev) = ws_ev_rx.recv().await {
-            // 【个人助手】【聊天视图】只过滤 Bot 主聊天，普通会话和子代理仍可查看完整执行过程
+            // 【个人助手】【聊天视图】仅将 Bot 审批转换为权限卡，完整保留原生时间线
             if let Some(chat) = bot.as_mut() {
                 if let ServerSessionEvent::ElicitationResolved { request_id } = &ev
                     && let Some(next) = chat.resolve(request_id)
