@@ -441,3 +441,79 @@ async fn bot_worker_send_routes_only_to_owned_session() {
     server.shutdown().await;
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// 【个人助手】【审批往返】无参数，通过真实网关验证客户端按顺序处理两次裁决，只有获准操作会执行。
+#[cfg(unix)]
+#[tokio::test]
+async fn desktop_bot_approvals_do_not_appear_as_questions_or_commands() {
+    use sai_core::kernel::personal::{AutomationKind, BotPreflightOutcome};
+    use sai_core::kernel::tools::bash::BashTool;
+
+    let root = temp_test_dir("bot-review");
+    let scheduler = build_scheduler(&root);
+    let mut config = BotConfig::new_safe("alpha", "Alpha", "").unwrap();
+    config.workspaces.push(root.clone());
+    config.auto_start = false;
+    let profile = scheduler.bots.create_bot(config, "", "").unwrap();
+    let mut guard = scheduler.build_guard_for_run(&profile, AutomationKind::Routine, None, false);
+    guard.task_key = "test-order".into();
+    // 1. 模拟断开期间产生的两次申请
+    for command in ["echo accepted >> allowed", "echo rejected >> denied"] {
+        let args = serde_json::json!({"command": command});
+        assert!(matches!(
+            guard.preflight_tool("bot_alpha", &BashTool, &args),
+            BotPreflightOutcome::QueuedToInbox { .. }
+        ));
+    }
+    let (server, client) = start_test_server(&root, Arc::new(FixedRepliesLlm::new(vec!["完成"]))).await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let backend = spawn_daemon_backend(client, tx);
+    backend.send(AcpCommand::LoadSession {
+        session_id: "bot_alpha".into(),
+        cwd: root.to_string_lossy().into_owned(),
+    });
+    // 2. 审批应走权限抽屉，执行和回执期间不产生工具卡片或问答记录
+    let mut decisions = 0;
+    let mut finished = false;
+    tokio::time::timeout(Duration::from_secs(6), async {
+        while let Some(event) = rx.recv().await {
+            match event {
+                AcpEvent::ElicitationRequested(_) => panic!("审批不应显示为提问"),
+                AcpEvent::Update {
+                    update: SessionUpdate::ToolCall { .. }
+                        | SessionUpdate::ToolCallUpdate { .. }
+                        | SessionUpdate::ToolCallOutputDelta { .. },
+                    ..
+                } => panic!("聊天不得显示执行日志"),
+                AcpEvent::PermissionRequested(req) => {
+                    let args = req.raw_input.unwrap();
+                    let choice = match args["command"].as_str() {
+                        Some("echo accepted >> allowed") => "allow_once",
+                        Some("echo rejected >> denied") => "reject_once",
+                        _ => panic!("权限卡必须展示原始命令"),
+                    };
+                    backend.send(AcpCommand::AnswerPermission {
+                        rpc_id: req.rpc_id,
+                        option_id: Some(choice.into()),
+                    });
+                    decisions += 1;
+                }
+                AcpEvent::PromptFinished { .. } => finished = true,
+                _ => {}
+            }
+            if decisions == 2 && finished {
+                break;
+            }
+        }
+        while !scheduler.inbox.list_pending_now(None).unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await.unwrap();
+    assert_eq!(decisions, 2);
+    assert!(finished);
+    assert_eq!(std::fs::read_to_string(root.join("allowed")).unwrap(), "accepted\n");
+    assert!(!root.join("denied").exists());
+    backend.shutdown().await;
+    server.shutdown().await;
+    let _ = std::fs::remove_dir_all(&root);
+}

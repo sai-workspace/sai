@@ -21,6 +21,7 @@ use crate::protocol::stream::{
 };
 
 use super::attach::AttachClient;
+use super::bot_chat::{self, BotChat};
 use super::daemon_convert::{
     convert_config_options_from_dto, convert_diffs_from_dto, convert_elicitation_from_dto,
     convert_permission_from_dto, convert_usage_from_dto, default_daemon_modes, rpc_id_key,
@@ -211,10 +212,7 @@ async fn run_daemon_backend_loop(
                     .and_then(|mut m| m.remove(&key))
                     && let Some(sess) = sessions.get(&sid)
                 {
-                    let _ = sess.ws_cmd_tx.send(ClientSessionCommand::AnswerPermission {
-                        request_id: req_id,
-                        option_id,
-                    });
+                    let _ = sess.ws_cmd_tx.send(bot_chat::answer(&sid, req_id, option_id));
                 }
             }
             AcpCommand::AnswerElicitation {
@@ -283,7 +281,21 @@ async fn attach_ws_session(
     // 2. 启动单会话下行事件泵：将 ServerSessionEvent 无损投影为 AcpEvent
     let pump_task = tokio::spawn(async move {
         let mut ready_emitted = false;
-        while let Some(ev) = ws_ev_rx.recv().await {
+        let mut bot = sid_owned.starts_with("bot_").then(BotChat::default);
+        while let Some(mut ev) = ws_ev_rx.recv().await {
+            // 【个人助手】【聊天视图】只过滤 Bot 主聊天，普通会话和子代理仍可查看完整执行过程
+            if let Some(chat) = bot.as_mut() {
+                if let ServerSessionEvent::ElicitationResolved { request_id } = &ev
+                    && let Some(next) = chat.resolve(request_id)
+                {
+                    if let Ok(mut idx) = req_idx.lock() {
+                        idx.retain(|_, (_, rid)| rid != request_id);
+                    }
+                    ev = next;
+                }
+                let Some(visible) = chat.project(ev) else { continue };
+                ev = visible;
+            }
             match ev {
                 ServerSessionEvent::Snapshot { snapshot } => {
                     emit_snapshot_as_acp(
