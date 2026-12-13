@@ -21,6 +21,8 @@ pub struct PendingAction {
     pub routine: Option<String>,
     pub single: bool,
     pub claimed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) self_target: Option<PathBuf>,
     targets: Vec<(PathBuf, Option<(u64, u128)>)>,
 }
 
@@ -53,6 +55,9 @@ impl PendingAction {
                     "read" | "find" | "grep" | "ls" | "web_fetch" | "web_search" | "edit" | "write"
                 ),
             claimed: false,
+            self_target: (tool == "bot_self")
+                .then(|| super::self_profile::checked_target(guard, args))
+                .transpose()?,
             targets: Vec::new(),
         };
         action.targets = action.snapshot()?;
@@ -62,6 +67,10 @@ impl PendingAction {
     /// 【个人助手】【目标快照】无参数，返回规范文件路径和修改标记，防止审批期间链接改向或文件变化。
     fn snapshot(&self) -> Result<Vec<(PathBuf, Option<(u64, u128)>)>> {
         let paths = match self.tool.as_str() {
+            "bot_self" => {
+                let target = self.self_target.as_ref().ok_or_else(|| anyhow::anyhow!("缺少档案快照"))?;
+                vec![target.to_string_lossy().into_owned()]
+            }
             "apply_patch" => {
                 crate::kernel::tools::apply_patch::review_paths(&self.args)
                     .map_err(anyhow::Error::msg)?

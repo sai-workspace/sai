@@ -286,6 +286,18 @@ pub(super) async fn run_approved_tool(
         capture_latest_plan(session, &args).await;
     }
     let ToolPermit { bot_guard, isolated_shell } = permit;
+    if name == "bot_self" {
+        // 【个人助手】【复核绑定】等待审批或排队期间若已解绑或切换，旧工具不得继续使用其捕获的档案
+        let state = session.lock().await;
+        let current = bot_guard.as_ref().is_some_and(|g| {
+            g.owner_request && state.active_bot_id.as_ref() == Some(&g.bot_id)
+        }) && state.tool_router.get(name).is_some_and(|entry| Arc::ptr_eq(&entry.tool, &tool));
+        if !current {
+            let out = ToolOutput::err_text("Bot 绑定或权限已变化，请重新发起操作");
+            emit_tool_finish(&runtime.event_tx, session_id, call_id, &out);
+            return out;
+        }
+    }
     let mut ctx = build_tool_context(
         runtime,
         session_id,
@@ -310,12 +322,18 @@ pub(super) async fn run_approved_tool(
             }
         }
     }
+    let update_profile = name == "bot_self" && tool.effective_risk(&args).is_mutating();
     let mut out = if bot_guard.is_some() {
         super::bot_execution::execute(tool.as_ref(), call_id, args, ctx, isolated_shell).await
     } else {
         tool.execute(call_id, args, ctx).await
     };
     if let Some(ref bg) = bot_guard {
+        if update_profile && !out.is_error
+            && crate::kernel::personal::session_binding::refresh_after_edit(session, bg).await.is_err()
+        {
+            out = ToolOutput::ok_text("档案已保存，当前会话刷新失败，请重新连接，勿重复写入");
+        }
         bg.redact_tool_output(&mut out);
     }
     emit_tool_finish(&runtime.event_tx, session_id, call_id, &out);

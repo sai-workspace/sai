@@ -6,6 +6,7 @@ pub mod background;
 pub mod bash;
 pub(crate) mod bot_shell;
 pub mod bm25;
+pub(crate) mod bot_self;
 pub mod discovery;
 pub mod edit;
 pub mod exposure;
@@ -409,6 +410,7 @@ pub trait KernelTool: Send + Sync {
 }
 
 /// 内置工具注册表（维护有序工具列表与按名称 O(1) 查找）。
+#[derive(Clone)]
 pub struct ToolRegistry {
     order: Vec<String>,
     tools: HashMap<String, Arc<dyn KernelTool>>,

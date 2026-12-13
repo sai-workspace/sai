@@ -221,6 +221,8 @@ impl BotRuntimeScheduler {
         BotExecutionGuard {
             bot_id: profile.config.id.clone(),
             bot_name: profile.config.name.clone(),
+            bot_store: (!unattended && kind == AutomationKind::Routine && routine_id.is_none())
+                .then(|| self.bots.clone()),
             task_key: String::new(),
             owner_request: !unattended && routine_id.is_none(),
             max_concurrent_workers: profile.config.max_concurrent_workers,

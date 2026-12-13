@@ -209,6 +209,7 @@ fn send_file_policy_matches_only_the_target_path() {
         granted_at: chrono::Utc::now(),
     });
     let guard = BotExecutionGuard {
+        bot_store: None,
         state_root: None,
         task_key: String::new(),
         owner_request: true,

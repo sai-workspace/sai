@@ -89,6 +89,12 @@ pub async fn resume_approved_action(
     guard.policy = current.policy_engine();
     guard.run_profile = action.profile;
     guard.routine_id = action.routine.clone();
+    if action.tool == "bot_self" {
+        // 【个人助手】【恢复档案操作】只在本次审批副本上恢复原请求身份，核对档案路径后再执行
+        guard.owner_request = true;
+        let target = crate::kernel::personal::self_profile::checked_target(&guard, &action.args)?;
+        ensure!(action.single && action.self_target.as_ref() == Some(&target), "档案目标已变化");
+    }
     ensure!(
         std::path::Path::new(&cwd).canonicalize()? == action.cwd && action.unchanged(),
         "工作目录或目标文件已变化，请重新申请"

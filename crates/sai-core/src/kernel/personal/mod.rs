@@ -21,6 +21,8 @@ pub mod policy;
 pub mod runner;
 pub mod scheduler;
 pub mod secrets;
+mod self_notes;
+pub(crate) mod self_profile;
 pub mod session_binding;
 pub(crate) mod worker_access;
 pub mod worker_protocol;
@@ -38,6 +40,10 @@ mod tests_coordinator;
 mod tests_e2e_bot;
 #[cfg(test)]
 mod tests_runtime;
+#[cfg(test)]
+mod tests_self_e2e;
+#[cfg(test)]
+mod tests_self;
 
 pub use automations::{
     AutomationKind, AutomationSpec, BotScheduleInput, LookAroundConfig, MemoryUpkeepConfig,

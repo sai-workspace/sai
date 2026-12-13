@@ -61,6 +61,9 @@ pub fn build_coordinator_tool_policy(
     config: &BotConfig,
 ) -> ToolPolicyConfig {
     let mut policy = base.clone();
+    if !policy.direct_only_tools.iter().any(|name| name == "bot_self") {
+        policy.direct_only_tools.push("bot_self".into());
+    }
 
     // 1. 无论 Coordinator 还是 Direct 模式，均将 `worker` 提升为顶层直连暴露以消除检索延迟
     if !policy

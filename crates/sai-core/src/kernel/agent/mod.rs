@@ -304,6 +304,23 @@ impl BuiltinSession {
     /// 使用当前会话策略、Jev 路由开关与动态门控态（压缩/Goal）原地重建不可变 `ToolRouter` 快照
     /// （供 `/codemode`、`/jev`、`reload_config`、首轮压缩与 Goal 启停后使用）。
     pub fn rebuild_tool_router(&mut self, tools: &ToolRegistry) {
+        // 【个人助手】【工具绑定】只扩展本会话快照，共享注册表和下派的子代理保持原样
+        let mut scoped;
+        let tools = if let Some(guard) = self.bot_guard.as_ref()
+            && self.active_bot_id.as_ref() == Some(&guard.bot_id)
+            && let Some(store) = guard.bot_store.as_ref()
+        {
+            scoped = tools.clone();
+            scoped.register(Arc::new(crate::kernel::tools::bot_self::BotSelfTool {
+                store: store.clone(),
+                id: guard.bot_id.clone(),
+                mode: guard.policy.mode,
+                secrets: guard.secrets.clone(),
+            }));
+            &scoped
+        } else {
+            tools
+        };
         self.tool_router = Arc::new(ToolRouter::build_with_gates(
             tools,
             &self.tool_policy,

@@ -187,6 +187,8 @@ fn coordinator_self_deny_blocks_heavy_tools_and_restores_on_unbind() {
     assert!(!coord_names.contains(&"apply_patch"));
     assert!(coord_names.contains(&"read"));
     assert!(coord_names.contains(&"worker"));
+    assert!(coord_names.contains(&"bot_self"));
+    assert!(tools.get("bot_self").is_none());
 
     let persona = build_bot_persona_prompt(&profile);
     assert!(persona.contains("COORDINATOR RUNTIME DISCIPLINE"));
@@ -222,6 +224,7 @@ fn coordinator_self_deny_blocks_heavy_tools_and_restores_on_unbind() {
     assert!(restored.contains(&"bash"));
     assert!(restored.contains(&"edit"));
     assert!(!restored.contains(&"worker"));
+    assert!(!restored.contains(&"bot_self"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

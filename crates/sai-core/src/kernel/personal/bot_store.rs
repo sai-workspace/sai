@@ -4,11 +4,13 @@
 //! - 密钥与 OAuth 凭据严禁写入 `bot.json`，统一由 `SecretsBroker` 独立保管；
 //! - 更新 `MEMORY.md` 时自动保留前版备份快照，支持一键 `undo_memory` 回滚。
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::fs;
 
 use super::automations::{AutomationSpec, LookAroundConfig, MemoryUpkeepConfig};
 use super::policy::{BotPermissionMode, EgressPolicy, PolicyEngine, PolicyRule, ScopedGrant};
@@ -102,7 +104,6 @@ impl BotConfig {
         config.permission_mode = BotPermissionMode::AcceptEdits;
         Ok(config)
     }
-
 
     /// 创建一份默认安全（`Ask` 权限 + 开启 Egress 白名单 + 默认不向外开放）的 Bot 配置。
     ///
@@ -308,7 +309,10 @@ impl BotStore {
         } else {
             soul.to_owned()
         };
-        write_atomic(&dir.join("bot.json"), &serde_json::to_string_pretty(&config)?)?;
+        write_atomic(
+            &dir.join("bot.json"),
+            &serde_json::to_string_pretty(&config)?,
+        )?;
         write_atomic(&dir.join("SOUL.md"), &soul_text)?;
         write_atomic(&dir.join("MEMORY.md"), memory)?;
 
@@ -330,6 +334,11 @@ impl BotStore {
     pub fn load_bot(&self, bot_id: &str) -> Result<Option<BotProfile>> {
         let dir = self.bot_dir(bot_id)?;
         let cfg_path = dir.join("bot.json");
+        // 【个人助手】【档案读取】恢复会话和主动读取使用相同的文件边界
+        check_path(&dir, true)?;
+        for file in [&cfg_path, &dir.join("SOUL.md"), &dir.join("MEMORY.md")] {
+            check_path(file, false)?;
+        }
         if !cfg_path.exists() {
             return Ok(None);
         }
@@ -337,6 +346,10 @@ impl BotStore {
             .with_context(|| format!("读取 Bot 配置失败：{}", cfg_path.display()))?;
         let config: BotConfig = serde_json::from_str(&raw)
             .with_context(|| format!("解析 Bot 配置 JSON 失败：{}", cfg_path.display()))?;
+        ensure!(
+            config.id == sanitize_bot_id(bot_id)?,
+            "Bot 档案标识与目录不匹配"
+        );
         let soul = std::fs::read_to_string(dir.join("SOUL.md")).unwrap_or_default();
         let memory = std::fs::read_to_string(dir.join("MEMORY.md")).unwrap_or_default();
         Ok(Some(BotProfile {
@@ -380,8 +393,21 @@ impl BotStore {
     pub fn save_config(&self, config: &mut BotConfig) -> Result<()> {
         let dir = self.bot_dir(&config.id)?;
         std::fs::create_dir_all(&dir)?;
-        config.updated_at = Utc::now();
-        write_atomic(&dir.join("bot.json"), &serde_json::to_string_pretty(config)?)
+        // 【个人助手】【并发保存】在同一把锁内复核版本，避免权限切换与自我修改相互覆盖
+        let _lock = lock_file(&dir.join(".config.lock"))?;
+        let path = dir.join("bot.json");
+        if path.exists() {
+            let latest: BotConfig = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
+            anyhow::ensure!(
+                latest.updated_at == config.updated_at && latest.id == config.id,
+                "Bot 配置已变更，请重新读取后再修改"
+            );
+        }
+        let mut next = config.clone();
+        next.updated_at = Utc::now();
+        write_atomic(&path, &serde_json::to_string_pretty(&next)?)?;
+        *config = next;
+        Ok(())
     }
 
     /// 更新指定 Bot 的 `SOUL.md` 文本。
@@ -413,14 +439,16 @@ impl BotStore {
         let dir = self.bot_dir(bot_id)?;
         let mem_path = dir.join("MEMORY.md");
         let backup_dir = dir.join(".memory-backups");
+        check_path(&mem_path, false)?;
+        check_path(&backup_dir, true)?;
         std::fs::create_dir_all(&backup_dir)?;
 
         let mut backup_written = None;
         // 1. 存在旧内容且内容发生变化时落盘时间戳快照
         if mem_path.exists() {
-            let old = std::fs::read_to_string(&mem_path).unwrap_or_default();
+            let old = std::fs::read_to_string(&mem_path)?;
             if old != new_memory {
-                let stamp = Utc::now().format("%Y%m%dT%H%M%S%.3fZ");
+                let stamp = Utc::now().format("%Y%m%dT%H%M%S%.9fZ");
                 let backup_path = backup_dir.join(format!("MEMORY-{stamp}.md"));
                 write_atomic(&backup_path, &old)?;
                 backup_written = Some(backup_path);
@@ -442,6 +470,7 @@ impl BotStore {
     pub fn list_memory_backups(&self, bot_id: &str) -> Result<Vec<BotMemoryBackup>> {
         let dir = self.bot_dir(bot_id)?;
         let backup_dir = dir.join(".memory-backups");
+        check_path(&backup_dir, true)?;
         if !backup_dir.exists() {
             return Ok(Vec::new());
         }
@@ -481,6 +510,7 @@ impl BotStore {
         let Some(latest) = backups.first() else {
             return Ok(None);
         };
+        check_path(&latest.path, false)?;
         let restored = std::fs::read_to_string(&latest.path)?;
         let dir = self.bot_dir(bot_id)?;
         write_atomic(&dir.join("MEMORY.md"), &restored)?;
@@ -554,17 +584,69 @@ fn default_soul_template(name: &str, description: &str) -> String {
     } else {
         description.trim()
     };
-    format!("# {name}\n\n## 职责\n{role}\n\n## 边界\n- 不可逆操作（删除、推送、外发消息）须先提交审批。\n- 不在输出或记忆中保存任何明文密钥与凭据。\n")
+    format!(
+        "# {name}\n\n## 职责\n{role}\n\n## 边界\n- 不可逆操作（删除、推送、外发消息）须先提交审批。\n- 不在输出或记忆中保存任何明文密钥与凭据。\n"
+    )
 }
 
-fn write_atomic(path: &Path, content: &str) -> Result<()> {
+/// 【个人助手】【检查路径】接收受管文件或目录路径和预期类型，拒绝链接、特殊文件和越界硬链接。
+pub(super) fn check_path(path: &Path, directory: bool) -> Result<()> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    ensure!(
+        if directory {
+            meta.is_dir()
+        } else {
+            meta.is_file()
+        },
+        "档案路径不是普通文件或目录"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        ensure!(directory || meta.nlink() == 1, "档案文件不允许使用硬链接");
+    }
+    Ok(())
+}
+
+/// 【个人助手】【档案互斥】接收锁文件路径，返回独占句柄，争用时立即退出。
+pub(super) fn lock_file(path: &Path) -> Result<std::fs::File> {
+    check_path(path, false)?;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?;
+    file.try_lock()
+        .map_err(|_| anyhow::anyhow!("档案正在修改，请稍后重试"))?;
+    Ok(file)
+}
+
+/// 【个人助手】【原子写入】接收目标和正文，使用独立临时文件替换目标，失败时清理残留。
+pub(super) fn write_atomic(path: &Path, content: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, content)?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    let tmp = path.with_extension(format!("{:016x}.tmp", rand::random::<u64>()));
+    let mut options = std::fs::OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&tmp)?;
+    let result = file.write_all(content.as_bytes());
+    drop(file);
+    let result = result.and_then(|_| std::fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Ok(result?)
 }
 
 fn prune_old_backups(backup_dir: &Path, keep: usize) {

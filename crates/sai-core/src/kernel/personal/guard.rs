@@ -34,6 +34,8 @@ pub enum BotPreflightOutcome {
 pub struct BotExecutionGuard {
     pub bot_id: String,
     pub bot_name: String,
+    /// 【个人助手】【专属档案】仅绑定主对话，其他运行环境无自我管理入口。
+    pub bot_store: Option<super::BotStore>,
     /// 同一用户任务内的临时授权标识，独立于长存的 Bot 会话编号。
     pub task_key: String,
     /// 仅受信任的所有者交互可直接使用工作区 Shell，后台任务和外部输入不继承该标记。
