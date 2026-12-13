@@ -80,12 +80,11 @@ impl WorkerActorState {
             .or_else(|| role_preset.as_ref().and_then(|r| r.timeout_secs));
         let eff_oneshot = args.oneshot || role_preset.as_ref().is_some_and(|r| r.oneshot);
         let eff_worktree = args.worktree || role_preset.as_ref().is_some_and(|r| r.worktree);
+        let requested = args.permission.or_else(|| role_preset.as_ref().and_then(|r| r.permission));
         let mut eff_permission = if args.readonly {
             WorkerPermissionPolicy::Readonly
         } else {
-            args.permission
-                .or_else(|| role_preset.as_ref().and_then(|r| r.permission))
-                .unwrap_or(WorkerPermissionPolicy::Ask)
+            requested.unwrap_or(WorkerPermissionPolicy::Ask)
         };
         let eff_prompt = apply_role_prompt(
             role_preset
@@ -135,6 +134,7 @@ impl WorkerActorState {
                 });
                 return;
             }
+            // 1. 【子会话】【权限边界】内核先执行继承的策略，剩余审批不能被通用 Auto 再次放行
             if eff_permission == WorkerPermissionPolicy::Auto {
                 eff_permission = WorkerPermissionPolicy::Ask;
             }
@@ -147,7 +147,15 @@ impl WorkerActorState {
                 });
                 return;
             }
-            eff_mode = Some(if readonly { "plan" } else { "default" }.into());
+            if spec.is_builtin {
+                let mode = inherited_mode(parent.policy.mode, readonly, requested, eff_mode.as_deref());
+                eff_mode = Some(crate::kernel::personal::map_bot_permission_to_execution_mode(mode).as_str().into());
+                if mode == BotPermissionMode::ReadOnly && eff_permission != WorkerPermissionPolicy::Deny {
+                    eff_permission = WorkerPermissionPolicy::Readonly;
+                }
+            } else {
+                eff_mode = Some(if readonly { "plan" } else { "default" }.into());
+            }
         }
         // 【个人助手】【预留配额】只有后端启动成功才计入当天派发次数
         let slot = match args.guard.as_deref().map(WorkerSlot::reserve).transpose() {
@@ -189,10 +197,9 @@ impl WorkerActorState {
         child_launch.worker_depth = next_depth;
         if let Some(parent) = args.guard.take() {
             let mut inherited = (*parent).clone();
-            if eff_mode.as_deref() == Some("plan") || eff_permission == WorkerPermissionPolicy::Deny
-            {
-                inherited.policy.mode = BotPermissionMode::ReadOnly;
-            }
+            inherited.policy.mode = inherited_mode(
+                parent.policy.mode, eff_mode.as_deref() == Some("plan"), requested, eff_mode.as_deref(),
+            );
             // 【个人助手】【子代理范围】工作树属于当前子代理，禁止继承宿主的外发渠道和继续派生权限
             let mut root = PathBuf::from(&run_cwd);
             if let Some(scope) = &args.scope {
@@ -221,7 +228,8 @@ impl WorkerActorState {
             inherited.workspaces = vec![root];
             inherited.policy.grants.clear();
             inherited.task_key.clear();
-            inherited.owner_request = false;
+            // 2. 【子会话】【所有者委托】只继承本次交办来源，不继承档案管理权和临时审批
+            inherited.bot_store = None;
             child_launch.worker_guard = Some(Arc::new(inherited));
             child_launch.default_bot_id = None;
             child_launch.worker_bridge = None;
@@ -399,4 +407,44 @@ pub(super) struct SpawnArgs {
     pub(super) wait: bool,
     pub(super) parent_session_id: Option<String>,
     pub(super) caller_depth: usize,
+}
+
+/// 【子会话】【权限继承】按父级 parent、只读约束 readonly、显式策略 requested 和模式 mode 返回有效权限
+fn inherited_mode(
+    parent: BotPermissionMode,
+    readonly: bool,
+    requested: Option<WorkerPermissionPolicy>,
+    mode: Option<&str>,
+) -> BotPermissionMode {
+    use BotPermissionMode::*;
+    use crate::kernel::agent::hooks::ExecutionMode;
+    let mode = mode.and_then(ExecutionMode::parse);
+    if readonly || parent == ReadOnly || mode == Some(ExecutionMode::Plan)
+        || matches!(requested, Some(WorkerPermissionPolicy::Readonly | WorkerPermissionPolicy::Deny)) {
+        return ReadOnly;
+    }
+    if parent == Ask || requested == Some(WorkerPermissionPolicy::Ask) || mode == Some(ExecutionMode::Default) {
+        return Ask;
+    }
+    if parent == AcceptEdits || mode == Some(ExecutionMode::AcceptEdits) {
+        return AcceptEdits;
+    }
+    FullAccess
+}
+
+#[cfg(test)]
+mod inheritance_tests {
+    use super::*;
+    /// 【子会话】【权限回归】验证默认继承、手动收紧及禁止向上越权
+    #[test]
+    fn child_never_exceeds_parent() {
+        use BotPermissionMode::*;
+        for parent in [ReadOnly, Ask, AcceptEdits, FullAccess] {
+            assert_eq!(inherited_mode(parent,false,None,None),parent);
+            assert_eq!(inherited_mode(parent,false,Some(WorkerPermissionPolicy::Auto),Some("yolo")),parent);
+            assert_eq!(inherited_mode(parent,true,None,None),ReadOnly);
+        }
+        assert_eq!(inherited_mode(FullAccess,false,Some(WorkerPermissionPolicy::Ask),None),Ask);
+        assert_eq!(inherited_mode(FullAccess,false,None,Some("accept-edits")),AcceptEdits);
+    }
 }

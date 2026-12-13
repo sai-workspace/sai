@@ -104,6 +104,10 @@ impl WorkerHostBridge for ScopedWorkers {
                 }
                 _ => {}
             }
+            // 【个人助手】【任务来源】访客输入不得接续已获得所有者工作区授权的子会话
+            if !self.guard.owner_request && matches!(request, Request::Send { .. }) {
+                return reject("只有所有者可以向既有子会话追加指令");
+            }
             // 2. 名称只在本 Bot 内解析，操作前换成不可混淆的任务编号
             let Response::Ok { mut workers, .. } = self.bridge.dispatch(Request::List).await else {
                 return reject("无法核对子代理归属");

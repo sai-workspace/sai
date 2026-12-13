@@ -85,7 +85,7 @@ impl KernelTool for WorkerTool {
                 "permission": {
                     "type": "string",
                     "enum": ["ask", "readonly", "auto", "deny"],
-                    "description": "Permission policy for spawn (defaults to role preset or ask)"
+                    "description": "Permission for spawn. Omit to inherit the Bot policy. Use ask or readonly only to narrow access."
                 },
                 "readonly": {
                     "type": "boolean",
