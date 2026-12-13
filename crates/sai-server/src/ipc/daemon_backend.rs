@@ -283,12 +283,18 @@ async fn attach_ws_session(
             // 【个人助手】【聊天视图】仅将 Bot 审批转换为权限卡，完整保留原生时间线
             if let Some(chat) = bot.as_mut() {
                 if let ServerSessionEvent::ElicitationResolved { request_id } = &ev
-                    && let Some(next) = chat.resolve(request_id)
+                    && let Some(key) = request_id.strip_prefix(crate::hub::bot_hooks::BOT_REVIEW_PREFIX)
                 {
                     if let Ok(mut idx) = req_idx.lock() {
-                        idx.retain(|_, (_, rid)| rid != request_id);
+                        idx.retain(|_, (sid, rid)| sid != &sid_owned || rid != request_id);
                     }
-                    ev = next;
+                    let _ = tx_pump.send(AcpEvent::PermissionResolved {
+                        session_id: sid_owned.clone(),
+                        rpc_id: serde_json::json!(format!("bot_review_{key}")),
+                    });
+                    if let Some(next) = chat.resolve(request_id) {
+                        ev = next;
+                    }
                 }
                 let Some(visible) = chat.project(ev) else { continue };
                 ev = visible;

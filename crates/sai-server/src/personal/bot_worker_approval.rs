@@ -33,22 +33,21 @@ impl PendingWorkerApproval {
 }
 
 impl BotActorLoopState {
-    /// 【子会话】【微信路由】读取最近一次主人微信上下文，返回定向通知目标
-    fn wechat_route(&self) -> (String, String, Option<String>) {
-        let route = self.route_slot.lock().ok().map(|guard| guard.clone());
-        if let Some(route) =
-            route.filter(|route| route.channel == "wechat" && !route.recipient.trim().is_empty())
-        {
-            return ("wechat".into(), route.recipient, route.context_token);
-        }
-        ("system".into(), String::new(), None)
+    /// 【子会话】【待办索引】按编号整理当前卡片，供所有者查询审批进度
+    pub(super) fn worker_review_ids(&self) -> Vec<String> {
+        let mut ids: Vec<_> = self
+            .pending_approvals
+            .values()
+            .map(|p| p.item_id.clone())
+            .collect();
+        ids.sort();
+        ids
     }
 
-    /// 【子会话】【投递审批】将同一审批卡定向投递给主人微信，主会话由 Hub 同步展示
-    fn notify_worker_review_card(&self, worker: &str, name: &str, text: String) {
+    /// 【子会话】【微信通知】将 worker 的名称 name 和消息 text 交由微信桥核验主人后投递
+    fn notify_worker_review(&self, worker: &str, name: &str, text: String) {
         let cfg = &self.profile.config;
         let prefs = &cfg.preferences;
-        let (channel, recipient, context_token) = self.wechat_route();
         if !cfg.enabled
             || !prefs.wechat_enabled
             || prefs.notifications.muted
@@ -56,35 +55,22 @@ impl BotActorLoopState {
         {
             return;
         }
+        // 1. 最近的聊天对象可能是访客，只允许使用当前扫码主人对应的上下文
+        let route = self
+            .route_slot
+            .lock()
+            .ok()
+            .map(|route| route.clone())
+            .filter(|route| route.channel == "wechat")
+            .unwrap_or_default();
         let _ = self.outbound_tx.send(BotOutboundEvent::ApprovalCard {
             bot_id: cfg.id.clone(),
             worker_id: worker.into(),
             worker_name: name.into(),
-            channel,
-            recipient,
-            context_token,
+            channel: "worker_owner".into(),
+            recipient: route.recipient,
+            context_token: route.context_token,
             text,
-        });
-    }
-
-    /// 【子会话】【投递回执】把统一裁决结果定向回主人微信
-    fn notify_worker_review_result(&self, worker: &str, name: &str, text: String) {
-        let cfg = &self.profile.config;
-        let prefs = &cfg.preferences;
-        let (channel, recipient, context_token) = self.wechat_route();
-        if !cfg.enabled
-            || !prefs.wechat_enabled
-            || prefs.notifications.muted
-            || !prefs.notifications.decisions
-        {
-            return;
-        }
-        let _ = self.outbound_tx.send(BotOutboundEvent::Reply {
-            bot_id: cfg.id.clone(),
-            channel,
-            recipient,
-            context_token,
-            text: format!("[Worker {name} · {worker}] {text}"),
         });
     }
 
@@ -94,6 +80,14 @@ impl BotActorLoopState {
         worker: String,
         req: PermissionRequest,
     ) -> bool {
+        // 【子会话】【重复事件】后端消费裁决前，旧快照可能仍有相同请求
+        if self
+            .completed_worker_reviews
+            .get(&worker)
+            .is_some_and(|p| p.current(&req))
+        {
+            return true;
+        }
         if self
             .pending_approvals
             .get(&worker)
@@ -166,7 +160,7 @@ impl BotActorLoopState {
         );
         self.hub
             .ingest_bot_event(&self.session_id, &AcpEvent::ElicitationRequested(form));
-        self.notify_worker_review_card(&worker, &name, format_needs_you_card(&item));
+        self.notify_worker_review(&worker, &name, format_needs_you_card(&item));
         true
     }
 
@@ -201,11 +195,9 @@ impl BotActorLoopState {
         if !answer.matches(&self.pending_approvals) {
             return false;
         }
-        self.resolve_worker_approval(
-            &answer.worker,
-            answer.option.is_some(),
-            answer.option.clone(),
-        )
+        let approved = answer.option.is_some()
+            && answer.option == self.pending_approvals[&answer.worker].default_allow_option;
+        self.resolve_worker_approval(&answer.worker, approved, answer.option.clone())
     }
 
     /// 【子会话】【统一裁决】按 worker 与 allow、option 原子落盘，返回是否首次提交并投递
@@ -218,9 +210,10 @@ impl BotActorLoopState {
         let Some(p) = self.pending_approvals.get(worker).cloned() else {
             return false;
         };
-        let allow = allow
-            && p.default_allow_option.is_some()
-            && (option.is_none() || option == p.default_allow_option);
+        if allow && option.is_some() && option != p.default_allow_option {
+            return false;
+        }
+        let allow = allow && p.default_allow_option.is_some();
         let kind = if allow {
             InboxResolutionKind::ApproveOnce
         } else {
@@ -242,6 +235,8 @@ impl BotActorLoopState {
                 live.insert(snap.summary.worker_id, req);
             }
         }
+        self.completed_worker_reviews
+            .retain(|id, p| live.get(id).is_some_and(|r| p.current(r)));
         for worker in self.pending_approvals.keys().cloned().collect::<Vec<_>>() {
             let p = &self.pending_approvals[&worker];
             if !live.get(&worker).is_some_and(|r| p.current(r)) {
@@ -266,11 +261,22 @@ impl BotActorLoopState {
     /// 【子会话】【关闭卡片】移除 worker 对应的主会话审批和失效待办
     pub(super) fn close_worker_review(&mut self, worker: &str) {
         if let Some(p) = self.pending_approvals.remove(worker) {
-            let _ = self.worker_inbox.resolve(
+            let dismissed = self.worker_inbox.resolve(
                 &p.item_id,
                 InboxResolutionKind::Dismiss,
                 "worker-closed",
             );
+            if dismissed.is_ok() {
+                self.notify_worker_review(
+                    worker,
+                    &p.worker_name,
+                    format!(
+                        "{} #{} 请求已结束",
+                        p.worker_name,
+                        short_inbox_id(&p.item_id)
+                    ),
+                );
+            }
             self.hub.mark_desktop_decision_resolved(
                 &self.session_id,
                 &format!("{BOT_REVIEW_PREFIX}{}", p.item_id),
@@ -311,6 +317,10 @@ impl BotActorLoopState {
             .find(|w| w.summary.worker_id == worker)
             .and_then(|w| w.pending_permission)
             .is_some_and(|r| p.current(&r));
+        if current {
+            self.completed_worker_reviews
+                .insert(worker.to_owned(), p.clone());
+        }
         let sent = if !current {
             false
         } else if worker.starts_with("wa-") {
@@ -328,7 +338,7 @@ impl BotActorLoopState {
         } else {
             "已拒绝"
         };
-        self.notify_worker_review_result(
+        self.notify_worker_review(
             worker,
             &p.worker_name,
             format!(

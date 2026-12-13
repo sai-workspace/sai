@@ -33,6 +33,19 @@ impl App {
         };
 
         match ev {
+            AcpEvent::PermissionResolved { session_id, rpc_id } => {
+                let pending = if is_fg {
+                    &mut self.permission
+                } else if let Some(slot) = self.parallel_sessions.get_mut(&slot_key) {
+                    &mut slot.permission
+                } else {
+                    return;
+                };
+                if pending.as_ref().is_some_and(|(req, _)| req.session_id == session_id && req.rpc_id == rpc_id) {
+                    *pending = None;
+                    self.sync_wechat_state();
+                }
+            }
             AcpEvent::Initialized { .. } => {
                 let (cwd, resume_sid) = if is_fg {
                     (self.cwd.clone(), self.pending_resume.clone())

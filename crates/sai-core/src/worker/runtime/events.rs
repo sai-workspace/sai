@@ -122,6 +122,13 @@ impl WorkerActorState {
             AcpEvent::Update { update, .. } => {
                 self.apply_session_update(worker_id, update);
             }
+            AcpEvent::PermissionResolved { session_id, rpc_id } => {
+                if let Some(w) = self.workers.get_mut(worker_id)
+                    && w.pending_permission.as_ref().is_some_and(|p|p.rpc_id == rpc_id && p.session_id == session_id)
+                {
+                    w.pending_permission = None;
+                }
+            }
             AcpEvent::PermissionRequested(req) => {
                 // 3. 按策略档位与 `--scope` 目录护栏裁决：自动放行/拒绝，或挂起通知 GUI 人工审批
                 let decision = match self.workers.get(worker_id) {

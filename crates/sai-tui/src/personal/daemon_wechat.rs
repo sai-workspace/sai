@@ -105,7 +105,15 @@ pub fn start_daemon_wechat_bridge(
                         .or_else(|| supervisor.online_im_bot_ids().into_iter().next());
                 }
                 Ok(out_ev) = outbound_rx.recv() => {
-                    forward_bot_outbound_to_wechat(&bridge_loop, out_ev);
+                    if let BotOutboundEvent::ApprovalCard {channel, recipient, context_token, text,..} = &out_ev
+                        && channel == "worker_owner"
+                    {
+                        let account = store::default_state_dir().ok()
+                            .and_then(|dir| store::load_account(&dir).ok().flatten());
+                        send_worker_card(&bridge_loop, &status_tx.borrow(), account.as_ref(), recipient, context_token.clone(), text.clone());
+                    } else {
+                        forward_bot_outbound_to_wechat(&bridge_loop, out_ev);
+                    }
                 }
                 Some(ev) = ev_rx.recv() => {
                     if let PersonalRuntimeEvent::InboxPendingUpdated {
@@ -232,6 +240,26 @@ fn forward_bot_outbound_to_wechat(bridge: &Arc<WechatBridgeHandle>, ev: BotOutbo
     }
 }
 
+/// 【微信接入】【审批投递】用 state 核对 account，仅向扫码主人发送 text，其他联系人的上下文不能复用
+fn send_worker_card(
+    bridge: &WechatBridgeHandle,
+    state: &WechatBridgeState,
+    account: Option<&store::WechatAccount>,
+    recipient: &str,
+    context: Option<String>,
+    text: String,
+) -> bool {
+    let Some(owner) = account.and_then(|a| a.user_id.as_deref()).map(str::trim) else {
+        return false;
+    };
+    verified_owner(state, account, owner)
+        && bridge.send_direct(
+            owner.to_owned(),
+            context.filter(|_| owner == recipient),
+            text,
+        )
+}
+
 /// 【微信接入】【核对主人】传入桥接状态、扫码账号和发送者，返回是否为当前账号的扫码本人。
 fn verified_owner(
     state: &WechatBridgeState,
@@ -279,7 +307,47 @@ fn handle_daemon_wechat_message(
         return;
     }
 
-    // 1. 优先响应 /bots /inbox /schedule /approve /deny /accept /dismiss /answer
+    // 1. 【微信接入】【跨 Bot 审批】唯一待办允许直接回复，多张卡必须指明编号
+    if message.is_local_owner
+        && let Some(allow) =
+            sai_server::personal::bot_mailbox::parse_natural_approval_reply(trimmed)
+        && let Ok(items) = scheduler.inbox.list_pending_now(None)
+        && items.iter().any(|i| i.is_worker_review())
+    {
+        use sai_core::kernel::personal::InboxResolutionKind;
+        let decisions: Vec<_> = items
+            .iter()
+            .filter(|i| {
+                matches!(
+                    i.payload,
+                    sai_core::kernel::personal::NeedsYouKind::Approval { .. }
+                        | sai_core::kernel::personal::NeedsYouKind::EgressApproval { .. }
+                        | sai_core::kernel::personal::NeedsYouKind::Question { .. }
+                )
+            })
+            .collect();
+        if let [only] = decisions.as_slice()
+            && only.is_worker_review()
+        {
+            let kind = if allow {
+                InboxResolutionKind::ApproveOnce
+            } else {
+                InboxResolutionKind::Deny { reason: None }
+            };
+            if let Err(err) = scheduler.inbox.resolve(&only.id, kind, "wechat-daemon") {
+                let _ = bridge.send_direct(from_user_id, context_token, err.to_string());
+            }
+        } else {
+            let _ = bridge.send_direct(
+                from_user_id,
+                context_token,
+                "有多条待处理请求，请回复 /approve 编号 或 /deny 编号。".into(),
+            );
+        }
+        return;
+    }
+
+    // 2. 优先响应 /bots /inbox /schedule /approve /deny /accept /dismiss /answer
     if let Some(action) = action {
         let reply = execute_channel_action(scheduler, action, "wechat-daemon")
             .unwrap_or_else(|e| format!("执行指令失败: {e}"));
@@ -429,6 +497,46 @@ mod tests {
         account.account_id = "another".into();
         account.user_id = Some("owner".into());
         assert!(!verified_owner(&state, Some(&account), "owner"));
+    }
+
+    /// 【微信接入】【定向回归】验证访客上下文不会收到主人的审批卡或回执
+    #[test]
+    fn worker_card_targets_only_verified_owner() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let bridge = WechatBridgeHandle::dummy_for_test(tx);
+        let state = WechatBridgeState::Running {
+            instance_id: 1,
+            account_id: "instance".into(),
+        };
+        let account = store::WechatAccount {
+            account_id: "instance".into(),
+            user_id: Some("owner".into()),
+            token: String::new(),
+            base_url: String::new(),
+            cdn_base_url: String::new(),
+            saved_at: String::new(),
+        };
+        assert!(!send_worker_card(
+            &bridge,
+            &state,
+            None,
+            "guest",
+            None,
+            "skip".into()
+        ));
+        assert!(send_worker_card(
+            &bridge,
+            &state,
+            Some(&account),
+            "guest",
+            Some("guest-context".into()),
+            "review".into()
+        ));
+        assert!(
+            matches!(rx.try_recv(),Ok(ClientToBroker::SendDirect{to_user_id,context_token:None,text})
+            if to_user_id=="owner" && text=="review")
+        );
+        assert!(rx.try_recv().is_err());
     }
 
     /// 验证只有明确指定当前微信接收人的文件事件可以进入桥接队列。

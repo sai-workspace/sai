@@ -80,6 +80,7 @@ pub(super) struct BotActorLoopState {
     pub worker_inbox: sai_core::kernel::personal::InboxStore,
     pub worker_redactor: sai_core::kernel::personal::SecretsBroker,
     pub pending_approvals: HashMap<String, PendingWorkerApproval>,
+    pub completed_worker_reviews: HashMap<String, PendingWorkerApproval>,
     pub pending_elicitations: PendingBotElicitationStore,
     pub paused: bool,
     pub started_at: DateTime<Utc>,

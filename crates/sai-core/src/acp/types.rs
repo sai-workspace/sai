@@ -495,6 +495,8 @@ pub enum AcpEvent {
         session_id: String,
         update: SessionUpdate,
     },
+    /// 【子会话】【跨端同步】其他入口已裁决指定会话的原始请求
+    PermissionResolved { session_id: String, rpc_id: Value },
     PermissionRequested(PermissionRequest),
     ElicitationRequested(ElicitationRequest),
     PromptFinished {

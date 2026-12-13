@@ -123,10 +123,15 @@ impl BotActorLoopState {
             .collect();
         let mut ledger_xml = format_active_workers_ledger(&workers, &live_sessions);
         // 【个人助手】【审批同步】只向所有者提供当前工作区仍待处理的审批编号
-        if msg.is_local_owner && let Some(ids) = self.reviews.pending_ids()
-            && (!ids.is_empty() || msg.text.contains("审批") || msg.text.contains("ny-"))
-        {
-            ledger_xml.push_str(&format!("\n<pending-bot-reviews>{ids}</pending-bot-reviews>"));
+        if msg.is_local_owner && let Some(ids) = self.reviews.pending_ids() {
+            let mut pending = self.worker_review_ids();
+            if !ids.is_empty() {
+                pending.push(ids);
+            }
+            if !pending.is_empty() || msg.text.contains("审批") || msg.text.contains("ny-") {
+                let ids = pending.join(", ");
+                ledger_xml.push_str(&format!("\n<pending-bot-reviews>{ids}</pending-bot-reviews>"));
+            }
         }
         let full_prompt = if ledger_xml.is_empty() {
             msg.text.clone()

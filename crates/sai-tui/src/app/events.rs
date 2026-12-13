@@ -153,6 +153,23 @@ impl App {
                 }
                 self.handle_session_update(update);
             }
+            AcpEvent::PermissionResolved { session_id, rpc_id } => {
+                // 【子会话】【关闭审批】迟到的回执不能关闭下一张卡或其他会话的请求
+                if self.permission.as_ref().is_some_and(|(req, _)| {
+                    req.session_id == session_id && req.rpc_id == rpc_id
+                }) {
+                    self.permission = None;
+                    self.permission_detail_scroll = 0;
+                    self.sync_wechat_state();
+                }
+                for slot in self.parallel_sessions.values_mut() {
+                    if slot.permission.as_ref().is_some_and(|(req, _)| {
+                        req.session_id == session_id && req.rpc_id == rpc_id
+                    }) {
+                        slot.permission = None;
+                    }
+                }
+            }
             AcpEvent::PermissionRequested(req) => {
                 let is_fg = req.session_id.is_empty()
                     || (self.active_backend_id == 0
@@ -180,7 +197,9 @@ impl App {
                     let req_for_wechat = fg_req.clone();
                     self.permission = Some((fg_req, 0));
                     self.permission_detail_scroll = 0;
-                    self.notify_wechat_permission_for_slot(None, None, &req_for_wechat);
+                    if !req_for_wechat.tool_call_id.starts_with("bot_review_") {
+                        self.notify_wechat_permission_for_slot(None, None, &req_for_wechat);
+                    }
                 }
             }
             AcpEvent::ElicitationRequested(req) => {

@@ -665,3 +665,6 @@ async fn native_bot_reviews_show_only_approved_executions() {
     server.shutdown().await;
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[path = "worker_review_tests.rs"]
+mod worker_review_tests;
