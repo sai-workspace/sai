@@ -30,7 +30,7 @@ fn ask(reason: &str) -> PolicyDecision {
 /// 【个人助手】【文件范围】接收工作目录与目标，解析现有路径及符号链接；无法确定范围时保守处理。
 fn target_path(cwd: &Path, raw: &str) -> Option<PathBuf> {
     let path = resolve_tool_path(cwd, raw);
-    path.canonicalize()
+    crate::paths::canonicalize_clean(&path)
         .ok()
         .or_else(|| resolve_safe_write_path(cwd, raw).ok())
 }
@@ -62,12 +62,11 @@ impl BotExecutionGuard {
     /// 【个人助手】【工作区边界】接收当前工作目录和规范路径，返回是否位于显式授权范围内。
     pub(crate) fn inside(&self, cwd: &Path, path: &Path) -> bool {
         if self.workspaces.is_empty() {
-            return cwd
-                .canonicalize()
+            return crate::paths::canonicalize_clean(cwd)
                 .is_ok_and(|p| p.parent().is_some() && path.starts_with(p));
         }
         self.workspaces.iter().any(|root| {
-            root.canonicalize()
+            crate::paths::canonicalize_clean(root)
                 .is_ok_and(|r| r.parent().is_some() && path.starts_with(r))
         })
     }
@@ -81,7 +80,7 @@ impl BotExecutionGuard {
                 self.policy.mode,
                 BotPermissionMode::AcceptEdits | BotPermissionMode::FullAccess
             )
-            && cwd.canonicalize().is_ok_and(|path| self.inside(cwd, &path))
+            && crate::paths::canonicalize_clean(cwd).is_ok_and(|path| self.inside(cwd, &path))
     }
 
     /// 【个人助手】【动作审核】接收运行目录、会话、工具和实际参数，返回允许、等待审批或硬拒绝。
@@ -222,7 +221,7 @@ impl BotExecutionGuard {
                 return PolicyDecision::Allow;
             }
             if bot_shell::eligible(args, cwd)
-                && cwd.canonicalize().is_ok_and(|p| self.inside(cwd, &p))
+                && crate::paths::canonicalize_clean(cwd).is_ok_and(|p| self.inside(cwd, &p))
             {
                 return PolicyDecision::Allow;
             }
@@ -289,7 +288,7 @@ mod tests {
         config.policy_rules.push(super::super::PolicyRule {
             id: "deny".into(),
             tool_pattern: "read".into(),
-            target_contains: Some("private".into()),
+            target_contains: Some("restricted-test-file".into()),
             action: PolicyAction::Deny,
             reason: "禁止".into(),
         });
@@ -301,12 +300,22 @@ mod tests {
             check(&WriteTool, json!({"path":"file"})),
             PolicyDecision::Allow
         );
+        // 1. 【个人助手】【路径比较】已存在和待创建的目标应使用一致的目录边界
+        std::fs::write(work.join("existing"), "test").unwrap();
+        assert_eq!(
+            check(&WriteTool, json!({"path":"existing"})),
+            PolicyDecision::Allow
+        );
+        assert!(matches!(
+            check(&ReadTool, json!({"path":"../state/bots/demo/SOUL.md"})),
+            PolicyDecision::Deny { .. }
+        ));
         assert!(matches!(
             check(&WriteTool, json!({"path":"../other"})),
             PolicyDecision::Deny { .. }
         ));
         assert!(matches!(
-            check(&ReadTool, json!({"path":"private"})),
+            check(&ReadTool, json!({"path":"restricted-test-file"})),
             PolicyDecision::Deny { .. }
         ));
         assert!(matches!(

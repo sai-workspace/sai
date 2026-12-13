@@ -214,7 +214,12 @@ impl WorkerActorState {
                 };
                 root.push(relative);
             }
-            if !root.is_dir() || !root.canonicalize().is_ok_and(|p| p.starts_with(&run_cwd)) {
+            // 1. 【子会话】【范围校验】用同一规范路径比较根目录与子目录，避免系统路径别名影响判断
+            let base = crate::paths::canonicalize_clean(Path::new(&run_cwd));
+            let target = crate::paths::canonicalize_clean(&root);
+            let Some(root) = base.ok().zip(target.ok()).and_then(|(base, target)| {
+                (target.is_dir() && target.starts_with(base)).then_some(target)
+            }) else {
                 if let Some(wt) = worktree {
                     remove_worktree(&wt);
                 }
@@ -222,7 +227,7 @@ impl WorkerActorState {
                     message: "子代理工作目录无效".into(),
                 });
                 return;
-            }
+            };
             run_cwd = root.to_string_lossy().into_owned();
             args.scope = Some(run_cwd.clone());
             inherited.workspaces = vec![root];

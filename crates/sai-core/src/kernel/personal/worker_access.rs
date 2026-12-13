@@ -49,10 +49,7 @@ impl WorkerHostBridge for ScopedWorkers {
                     ..
                 } => {
                     let mut ceiling = (*self.guard).clone();
-                    let Some(root) = self
-                        .cwd
-                        .join(&*cwd)
-                        .canonicalize()
+                    let Some(root) = crate::paths::canonicalize_clean(&self.cwd.join(&*cwd))
                         .ok()
                         .filter(|p| p.is_dir() && ceiling.inside(&self.cwd, p))
                     else {
@@ -60,7 +57,7 @@ impl WorkerHostBridge for ScopedWorkers {
                     };
                     *cwd = root.to_string_lossy().into_owned();
                     if let Some(sub) = scope {
-                        let Ok(subroot) = root.join(&*sub).canonicalize() else {
+                        let Ok(subroot) = crate::paths::canonicalize_clean(&root.join(&*sub)) else {
                             return reject("子代理范围不存在");
                         };
                         if !subroot.starts_with(&root) || !subroot.is_dir() {

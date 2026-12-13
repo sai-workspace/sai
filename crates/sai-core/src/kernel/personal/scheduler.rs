@@ -228,7 +228,11 @@ impl BotRuntimeScheduler {
             max_concurrent_workers: profile.config.max_concurrent_workers,
             max_daily_worker_spawns: profile.config.max_daily_worker_spawns,
             workspaces: profile.config.workspaces.clone(),
-            state_root: self.inbox.path().parent().and_then(|p| p.canonicalize().ok()),
+            state_root: self
+                .inbox
+                .path()
+                .parent()
+                .and_then(|p| crate::paths::canonicalize_clean(p).ok()),
             routine_id,
             run_profile: kind.forced_run_profile(),
             policy: profile.config.policy_engine(),
