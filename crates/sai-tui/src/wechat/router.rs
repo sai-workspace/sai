@@ -40,8 +40,13 @@ pub struct SessionRouter {
     sessions: BTreeMap<u32, SessionEntry>,
     active_id: Option<u32>,
     seq: u64,
+    staged: BTreeMap<String, StagedMedia>,
+}
+
+#[derive(Debug, Default)]
+struct StagedMedia {
     buffer: WechatMediaBuffer,
-    staged_target_id: Option<u32>,
+    target_id: Option<u32>,
 }
 
 impl SessionRouter {
@@ -94,8 +99,10 @@ impl SessionRouter {
     /// - `id`: 断开连接的实例编号
     pub fn unregister(&mut self, id: u32) {
         self.sessions.remove(&id);
-        if self.staged_target_id == Some(id) {
-            self.staged_target_id = None;
+        for media in self.staged.values_mut() {
+            if media.target_id == Some(id) {
+                media.target_id = None;
+            }
         }
         if self.active_id == Some(id) {
             self.active_id = self.most_recently_active_id();
@@ -185,15 +192,18 @@ impl SessionRouter {
         }
     }
 
-    /// 【微信接入】【路由入站消息】按显式定向、管理指令、多卡防串台、发图暂存与最近会话优先级分发。
-    ///
-    /// 参数:
-    /// - `text`: 微信用户发送的原始文本
-    /// - `images`: 本条消息解密后的图片列表
-    ///
-    /// 返回:
-    /// - `RouteDecision::DeliverToInstance` 或 `RouteDecision::ReplyUser`
-    pub fn route_inbound(&mut self, text: String, images: Vec<LoadedImage>) -> RouteDecision {
+    /// 【微信接入】【路由入站消息】接收发送者、正文和图片，返回投递或回复结果，暂存图文只归原发送者。
+    pub fn route_inbound(&mut self, sender: &str, text: String, images: Vec<LoadedImage>) -> RouteDecision {
+        let mut media = self.staged.remove(sender).unwrap_or_default();
+        let decision = self.route_message(&mut media, text, images);
+        if media.buffer.image_count() > 0 {
+            self.staged.insert(sender.to_owned(), media);
+        }
+        decision
+    }
+
+    /// 【微信接入】【路由选择】传入发送者的暂存内容、本条正文和图片，返回管理指令回复或目标会话。
+    fn route_message(&mut self, media: &mut StagedMedia, text: String, images: Vec<LoadedImage>) -> RouteDecision {
         let trimmed = text.trim();
 
         // 1. Broker 内置会话管理指令（/ls、/list、/sessions、/use、/to）绝不转发给 agy-cli
@@ -209,7 +219,7 @@ impl SessionRouter {
         // 2. 处理 `/end`（支持 `/end`、`/end 补充内容`、`/end #2 补充内容`）与暂存态 `/cancel`
         if let Some(after_end) = strip_cmd_prefix(trimmed, "/end") {
             let (explicit_target, clean_tail) = self.extract_target_prefix(after_end);
-            match self.buffer.handle_message(
+            match media.buffer.handle_message(
                 if clean_tail.is_empty() {
                     "/end".to_string()
                 } else {
@@ -219,10 +229,10 @@ impl SessionRouter {
             ) {
                 BufferAction::Flush { text, images } => {
                     let chosen = explicit_target
-                        .or(self.staged_target_id.take())
+                        .or(media.target_id.take())
                         .filter(|id| self.sessions.contains_key(id))
                         .or_else(|| self.resolve_default_target());
-                    self.staged_target_id = None;
+                    media.target_id = None;
                     return match chosen {
                         Some(id) => {
                             self.touch_active(id);
@@ -254,8 +264,8 @@ impl SessionRouter {
             }
             self.touch_active(target_id);
             if !images.is_empty() {
-                self.staged_target_id = Some(target_id);
-                return match self
+                media.target_id = Some(target_id);
+                return match media
                     .buffer
                     .handle_message(stripped_text.to_string(), images)
                 {
@@ -291,8 +301,8 @@ impl SessionRouter {
         if images.is_empty()
             && !active_in_dialog
             && !trimmed.starts_with('/')
-            && self.staged_target_id.is_none()
-            && self.buffer.image_count() == 0
+            && media.target_id.is_none()
+            && media.buffer.image_count() == 0
         {
             let waiting: Vec<&SessionEntry> = self
                 .sessions
@@ -325,16 +335,16 @@ impl SessionRouter {
 
         // 5. 经过发图暂存状态机（收图暂存，普通纯文本立即路由至最近会话）
         let default_target = self.resolve_default_target();
-        if !images.is_empty() && self.staged_target_id.is_none() {
-            self.staged_target_id = default_target;
+        if !images.is_empty() && media.target_id.is_none() {
+            media.target_id = default_target;
         }
-        match self.buffer.handle_message(text, images) {
+        match media.buffer.handle_message(text, images) {
             BufferAction::Buffered { ack } | BufferAction::Notice(ack) => {
-                if self.buffer.image_count() == 0 {
-                    self.staged_target_id = None;
+                if media.buffer.image_count() == 0 {
+                    media.target_id = None;
                 }
-                let prefix = self
-                    .staged_target_id
+                let prefix = media
+                    .target_id
                     .or(default_target)
                     .map(|id| format!("[{}] ", self.instance_label(id)))
                     .unwrap_or_default();
@@ -574,7 +584,7 @@ mod tests {
         // 1. #2 推送完回复后成为最近会话，无前缀消息自动路由给 #2
         let out = router.prepare_outbound(id2, OutboundKind::TurnReply, "构建完成");
         assert!(out.starts_with("[#2 sai]\n构建完成"));
-        match router.route_inbound("继续部署".into(), Vec::new()) {
+        match router.route_inbound("owner", "继续部署".into(), Vec::new()) {
             RouteDecision::DeliverToInstance {
                 instance_id, text, ..
             } => {
@@ -585,7 +595,7 @@ mod tests {
         }
 
         // 2. #1 显式前缀定向到 #1，且剥离前缀保留原样提示词
-        match router.route_inbound("#1 检查测试".into(), Vec::new()) {
+        match router.route_inbound("owner", "#1 检查测试".into(), Vec::new()) {
             RouteDecision::DeliverToInstance {
                 instance_id, text, ..
             } => {
@@ -596,7 +606,7 @@ mod tests {
         }
 
         // 3. /ls 展示在线列表、模型与焦点标记，/use sai 切换默认焦点
-        match router.route_inbound("/ls".into(), Vec::new()) {
+        match router.route_inbound("owner", "/ls".into(), Vec::new()) {
             RouteDecision::ReplyUser(list) => {
                 assert!(list.contains("* #1 agy-tui [空闲] · Gemini 4 Neon"));
                 assert!(list.contains("  #2 sai"));
@@ -604,10 +614,10 @@ mod tests {
             other => panic!("expected ReplyUser for /ls, got {other:?}"),
         }
         assert!(matches!(
-            router.route_inbound("/use sai".into(), Vec::new()),
+            router.route_inbound("owner", "/use sai".into(), Vec::new()),
             RouteDecision::ReplyUser(_)
         ));
-        match router.route_inbound("hello".into(), Vec::new()) {
+        match router.route_inbound("owner", "hello".into(), Vec::new()) {
             RouteDecision::DeliverToInstance { instance_id, .. } => assert_eq!(instance_id, 2),
             other => panic!("expected deliver to #2 after /use, got {other:?}"),
         }
@@ -634,8 +644,8 @@ mod tests {
         );
 
         // 1. 仅 #1 等待权限卡：即使焦点切到 #2，直接回复 1 也安全路由到唯一等待卡的 #1
-        let _ = router.route_inbound("/use 2".into(), Vec::new());
-        match router.route_inbound("1".into(), Vec::new()) {
+        let _ = router.route_inbound("owner", "/use 2".into(), Vec::new());
+        match router.route_inbound("owner", "1".into(), Vec::new()) {
             RouteDecision::DeliverToInstance {
                 instance_id, text, ..
             } => {
@@ -646,7 +656,7 @@ mod tests {
         }
 
         // 1b. 若焦点 #2 正处于文本菜单选择态，回复序号 2 必须留给 #2 而不被 #1 权限卡抢走
-        let _ = router.route_inbound("/use 2".into(), Vec::new());
+        let _ = router.route_inbound("owner", "/use 2".into(), Vec::new());
         router.update_state(
             id2,
             None,
@@ -656,7 +666,7 @@ mod tests {
             None,
             InstanceActivity::WaitingDialog,
         );
-        match router.route_inbound("2".into(), Vec::new()) {
+        match router.route_inbound("owner", "2".into(), Vec::new()) {
             RouteDecision::DeliverToInstance {
                 instance_id, text, ..
             } => {
@@ -676,7 +686,7 @@ mod tests {
             None,
             InstanceActivity::WaitingElicitation,
         );
-        match router.route_inbound("1".into(), Vec::new()) {
+        match router.route_inbound("owner", "1".into(), Vec::new()) {
             RouteDecision::ReplyUser(msg) => {
                 assert!(msg.contains("#1 proj-a"));
                 assert!(msg.contains("#2 proj-b"));
@@ -684,7 +694,7 @@ mod tests {
             other => panic!("expected conflict warning, got {other:?}"),
         }
         // 带 #2 前缀精准放行给 #2
-        match router.route_inbound("#2 y".into(), Vec::new()) {
+        match router.route_inbound("owner", "#2 y".into(), Vec::new()) {
             RouteDecision::DeliverToInstance {
                 instance_id, text, ..
             } => {
@@ -698,10 +708,19 @@ mod tests {
         router.update_state(id1, None, None, None, None, None, InstanceActivity::Idle);
         router.update_state(id2, None, None, None, None, None, InstanceActivity::Idle);
         assert!(matches!(
-            router.route_inbound(String::new(), vec![fake_img("IMG1")]),
+            router.route_inbound("owner", String::new(), vec![fake_img("IMG1")]),
             RouteDecision::ReplyUser(_)
         ));
-        match router.route_inbound("/end #1 看看这张图".into(), Vec::new()) {
+        // 【微信接入】【身份隔离】另一位发送者不能向主人的暂存图文追加指令或结束暂存
+        assert!(matches!(
+            router.route_inbound("guest", "访客消息".into(), Vec::new()),
+            RouteDecision::DeliverToInstance { text, .. } if text == "访客消息"
+        ));
+        assert!(matches!(
+            router.route_inbound("guest", "/end".into(), Vec::new()),
+            RouteDecision::ReplyUser(_)
+        ));
+        match router.route_inbound("owner", "/end #1 看看这张图".into(), Vec::new()) {
             RouteDecision::DeliverToInstance {
                 instance_id,
                 text,

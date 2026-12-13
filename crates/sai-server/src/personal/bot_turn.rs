@@ -178,11 +178,18 @@ impl BotActorLoopState {
         // 【个人助手】【任务授权】每条独立用户输入都使用新编号，既有待批操作仍可按原编号授权
         let idle = guard.active_turn.is_none();
         if let Some(bound) = guard.bot_guard.as_mut() {
-            if let Input::User(msg, _) = &input {
+            let owner_request = matches!(&input, Input::User(msg, _)
+                if msg.is_local_owner && matches!(msg.channel.as_str(),
+                    "attach" | "local" | "tui" | "winc" | "mobile" | "wechat"));
+            // 【个人助手】【权限隔离】不同权限的输入分回合执行，避免访客或后台通知借用主人权限
+            if !idle && bound.owner_request != owner_request {
+                self.turns.pending.push_back(input);
+                return;
+            }
+            if matches!(&input, Input::User(..)) {
                 let access = Arc::make_mut(bound);
                 access.task_key = crate::auth::mac::random_secret(16);
-                access.owner_request = msg.is_local_owner
-                    && matches!(msg.channel.as_str(), "attach" | "local" | "tui" | "winc" | "mobile");
+                access.owner_request = owner_request;
             } else if idle {
                 // 后台唤醒不借用上一个用户的直接执行权限
                 let access = Arc::make_mut(bound);

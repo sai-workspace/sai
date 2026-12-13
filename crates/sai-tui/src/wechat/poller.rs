@@ -379,7 +379,7 @@ async fn handle_inbound_raw_message(
     // 3. 经由路由器分发：管理指令/暂存回执直接回微信，用户正文原样送达目标实例
     let decision = {
         let mut guard = state.lock().expect("broker state lock poisoned");
-        guard.router.route_inbound(parsed.text, images)
+        guard.router.route_inbound(&parsed.from_user_id, parsed.text, images)
     };
     match decision {
         RouteDecision::ReplyUser(reply) => {

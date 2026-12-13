@@ -148,7 +148,8 @@ pub(super) async fn run_actor_loop(
                             match &mut staged_inbound {
                                 Some(prev)
                                     if prev.channel == msg.channel
-                                        && prev.sender_id == msg.sender_id =>
+                                        && prev.sender_id == msg.sender_id
+                                        && prev.is_local_owner == msg.is_local_owner =>
                                 {
                                     prev.text.push('\n');
                                     prev.text.push_str(msg.text.trim());

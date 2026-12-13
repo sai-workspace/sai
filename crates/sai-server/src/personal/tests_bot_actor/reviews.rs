@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::protocol::stream::ClientSessionCommand;
-use sai_core::kernel::personal::{AutomationKind, BotPreflightOutcome, InboxResolutionKind};
+use sai_core::kernel::personal::{
+    AutomationKind, BotPermissionMode, BotPreflightOutcome, InboxResolutionKind,
+};
 use sai_core::kernel::tools::bash::BashTool;
 
 /// 【个人助手】【跨端竞争】无参数，验证重启后恢复审批卡、聊天与收件箱同时确认只执行一次。
@@ -108,6 +110,7 @@ impl LlmClient for CommandModel {
                 content.iter().find_map(|c| match c {
                     ContentBlock::Text { text } if text.ends_with("rename-check") => Some("rename"),
                     ContentBlock::Text { text } if text.ends_with("local-check") => Some("local"),
+                    ContentBlock::Text { text } if text.ends_with("wechat-check") => Some("wechat"),
                     ContentBlock::Text { text } if text.ends_with("guest-check") => Some("guest"),
                     _ => None,
                 })
@@ -159,10 +162,24 @@ impl LlmClient for CommandModel {
 /// 【个人助手】【命令来源】无参数，验证同一 Bot 外部请求仍需确认，切换到已配对客户端后允许本地组合命令。
 #[tokio::test]
 async fn local_prompt_runs_bash_while_guest_command_stays_pending() {
+    check_command_source(BotPermissionMode::AcceptEdits, false).await;
+}
+
+/// 【个人助手】【微信权限】无参数，验证微信主人沿用两种工作模式，访客即使在允许名单内也仍需审批。
+#[tokio::test]
+async fn wechat_owner_runs_bash_in_workspace_and_full() {
+    for mode in [BotPermissionMode::AcceptEdits, BotPermissionMode::FullAccess] {
+        check_command_source(mode, true).await;
+    }
+}
+
+/// 【个人助手】【命令来源】传入权限模式和是否经微信投递，验证真实文件内容与待审批数量，无返回值。
+async fn check_command_source(mode: BotPermissionMode, wechat: bool) {
     let dir = temp_bot_dir("command-source");
     std::fs::create_dir_all(dir.join("src")).unwrap();
     let sched = make_scheduler(&dir.join("state"));
     let mut cfg = BotConfig::new_workspace("local", "Local", "").unwrap();
+    cfg.permission_mode = mode;
     cfg.who_can_ask.push("guest".into());
     sched.bots.create_bot(cfg, "", "").unwrap();
     let launch = BuiltinLaunchConfig {
@@ -191,7 +208,7 @@ async fn local_prompt_runs_bash_while_guest_command_stays_pending() {
     bot.deliver_inbound(
         "local",
         BotInboundMessage {
-            channel: "external".into(),
+            channel: if wechat { "wechat" } else { "external" }.into(),
             sender_id: "guest".into(),
             text: "guest-check".into(),
             dedup_key: None,
@@ -208,17 +225,34 @@ async fn local_prompt_runs_bash_while_guest_command_stays_pending() {
     .await
     .unwrap();
     // 2. 通过真实会话入口派发组合命令，检查文件落在工作区内且没有额外审批
-    hub.dispatch_command(
-        &sid,
-        ClientSessionCommand::Prompt {
-            text: "local-check".into(),
-            images: vec![],
-            steer: false,
-        },
-    )
-    .unwrap();
+    let target = if wechat {
+        bot.deliver_inbound(
+            "local",
+            BotInboundMessage {
+                channel: "wechat".into(),
+                sender_id: "owner".into(),
+                text: "wechat-check".into(),
+                dedup_key: None,
+                context_token: None,
+                is_local_owner: true,
+            },
+        )
+        .unwrap();
+        dir.join("src/wechat")
+    } else {
+        hub.dispatch_command(
+            &sid,
+            ClientSessionCommand::Prompt {
+                text: "local-check".into(),
+                images: vec![],
+                steer: false,
+            },
+        )
+        .unwrap();
+        dir.join("src/local")
+    };
     tokio::time::timeout(Duration::from_secs(5), async {
-        while std::fs::read_to_string(dir.join("src/local")).unwrap_or_default() != "HELLO WORLD" {
+        while std::fs::read_to_string(&target).unwrap_or_default() != "HELLO WORLD" {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })

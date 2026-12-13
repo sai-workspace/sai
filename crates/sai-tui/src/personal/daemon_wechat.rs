@@ -18,8 +18,8 @@ use sai_server::personal::supervisor::BotSupervisor;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::wechat::{
-    InitialSessionMeta, InstanceActivity, OutboundKind, WechatBridgeHandle, WechatEvent,
-    spawn_bridge,
+    InitialSessionMeta, InstanceActivity, OutboundKind, WechatBridgeHandle, WechatBridgeState,
+    WechatEvent, spawn_bridge, store,
 };
 
 use super::bot_chat::{WechatBotDirective, parse_wechat_bot_directive};
@@ -133,20 +133,30 @@ pub fn start_daemon_wechat_bridge(
                         ..
                     } = wx_ev
                     {
+                        // 【微信接入】【核对主人】每次使用当前扫码账号，换号后旧的联系人不再拥有执行权限
+                        let account = store::default_state_dir().ok()
+                            .and_then(|dir| store::load_account(&dir).ok().flatten());
+                        let is_local_owner = verified_owner(
+                            &status_tx.borrow(), account.as_ref(), &from_user_id,
+                        );
                         handle_daemon_wechat_message(
                             &scheduler,
                             &supervisor,
                             &bridge_loop,
                             &mut active_bot_id,
-                            from_user_id,
-                            context_token,
-                            text,
+                            BotInboundMessage {
+                                channel: "wechat".into(),
+                                sender_id: from_user_id,
+                                context_token,
+                                text,
+                                dedup_key: None,
+                                is_local_owner,
+                            },
                         );
                     }
                 }
             }
         }
-
     });
 
     Some(DaemonWechatGuard {
@@ -220,19 +230,55 @@ fn forward_bot_outbound_to_wechat(bridge: &Arc<WechatBridgeHandle>, ev: BotOutbo
     }
 }
 
+/// 【微信接入】【核对主人】传入桥接状态、扫码账号和发送者，返回是否为当前账号的扫码本人。
+fn verified_owner(
+    state: &WechatBridgeState,
+    account: Option<&store::WechatAccount>,
+    sender: &str,
+) -> bool {
+    let (WechatBridgeState::Running { account_id, .. }, Some(account)) = (state, account) else {
+        return false;
+    };
+    !account_id.trim().is_empty()
+        && *account_id == account.account_id
+        && !sender.trim().is_empty()
+        && account.user_id.as_deref().map(str::trim) == Some(sender)
+}
+
+/// 【微信接入】【消息投递】传入调度器、常驻服务、桥接、当前焦点和已核验的消息，处理控制指令或投递对话。
 fn handle_daemon_wechat_message(
     scheduler: &BotRuntimeScheduler,
     supervisor: &Arc<BotSupervisor>,
     bridge: &Arc<WechatBridgeHandle>,
     active_bot_id: &mut Option<String>,
-    from_user_id: String,
-    context_token: Option<String>,
-    text: String,
+    mut message: BotInboundMessage,
 ) {
-    let trimmed = text.trim();
+    let trimmed = message.text.trim();
+    let from_user_id = message.sender_id.clone();
+    let context_token = message.context_token.clone();
+    let action = parse_channel_inbox_command(trimmed);
+    let directive = parse_wechat_bot_directive(trimmed, &scheduler.bots);
+    // 【微信接入】【管理权限】访客可以向获准访问的 Bot 发消息，不能裁决审批或更改全局焦点
+    if !message.is_local_owner
+        && (action.is_some()
+            || matches!(
+                directive,
+                Some(WechatBotDirective::SwitchBot(_) | WechatBotDirective::ClearBot)
+            )
+            || ["/workers", "/pause", "/resume"]
+                .iter()
+                .any(|cmd| trimmed.eq_ignore_ascii_case(cmd)))
+    {
+        let _ = bridge.send_direct(
+            from_user_id,
+            context_token,
+            "仅扫码绑定的微信账号可使用管理指令。".into(),
+        );
+        return;
+    }
 
     // 1. 优先响应 /bots /inbox /schedule /approve /deny /accept /dismiss /answer
-    if let Some(action) = parse_channel_inbox_command(trimmed) {
+    if let Some(action) = action {
         let reply = execute_channel_action(scheduler, action, "wechat-daemon")
             .unwrap_or_else(|e| format!("执行指令失败: {e}"));
         let _ = bridge.send_direct(from_user_id, context_token, reply);
@@ -252,7 +298,11 @@ fn handle_daemon_wechat_message(
                 .iter()
                 .map(|w| format!("- {} ({}) [{}] {}", w.worker_id, w.name, w.status, w.cwd))
                 .collect();
-            format!("当前 Worker 列表（{}）：\n{}", lines.len(), lines.join("\n"))
+            format!(
+                "当前 Worker 列表（{}）：\n{}",
+                lines.len(),
+                lines.join("\n")
+            )
         };
         let _ = bridge.send_direct(from_user_id, context_token, reply);
         return;
@@ -281,7 +331,7 @@ fn handle_daemon_wechat_message(
     }
 
     // 3. 响应 /bot <id>、/bot off 或 @<bot_id> <任务>
-    let direct_prompt = match parse_wechat_bot_directive(trimmed, &scheduler.bots) {
+    let direct_prompt = match directive {
         Some(WechatBotDirective::SwitchBot(id)) => {
             let reply = match supervisor.start_bot(&id) {
                 Ok(sid) => {
@@ -300,49 +350,40 @@ fn handle_daemon_wechat_message(
             let _ = bridge.send_direct(
                 from_user_id,
                 context_token,
-                "已退出当前微信焦点 Bot。发送 `/bot <id>` 或 `@<bot_id> <任务>` 可继续协作。".into(),
+                "已退出当前微信焦点 Bot。发送 `/bot <id>` 或 `@<bot_id> <任务>` 可继续协作。"
+                    .into(),
             );
             return;
         }
         Some(WechatBotDirective::DirectChat { bot_id, prompt }) => {
-            *active_bot_id = Some(bot_id.clone());
+            if message.is_local_owner {
+                *active_bot_id = Some(bot_id.clone());
+            }
             Some((bot_id, prompt))
         }
-        None => {
-            if active_bot_id.is_none() {
-                *active_bot_id = supervisor.online_im_bot_ids().into_iter().next();
-            }
-            active_bot_id
-                .clone()
-                .filter(|_| !trimmed.is_empty())
-                .map(|bot_id| (bot_id, trimmed.to_owned()))
-        }
+        None => active_bot_id
+            .clone()
+            .or_else(|| supervisor.online_im_bot_ids().into_iter().next())
+            .filter(|_| !trimmed.is_empty())
+            .map(|bot_id| (bot_id, trimmed.to_owned())),
     };
 
     let Some((bot_id, prompt)) = direct_prompt else {
         let _ = bridge.send_direct(
             from_user_id,
             context_token,
-            "sai daemon 在线，当前暂无已启用的常驻 Bot。请先创建并启用 Bot，或发送 `/bots` 查看。".into(),
+            "sai daemon 在线，当前暂无已启用的常驻 Bot。请先创建并启用 Bot，或发送 `/bots` 查看。"
+                .into(),
         );
         return;
     };
 
     // 4. 非阻塞投递给常驻持久化 BotActor（支持防抖合批、steer 插话、异步派发 Worker 与结果主动回推）
-    let dedup_key = context_token
+    message.dedup_key = context_token
         .as_deref()
         .map(|tok| format!("wx:{tok}:{}", prompt.len()));
-    if let Err(err) = supervisor.deliver_inbound(
-        &bot_id,
-        BotInboundMessage {
-            channel: "wechat".into(),
-            sender_id: from_user_id.clone(),
-            context_token: context_token.clone(),
-            text: prompt,
-            dedup_key,
-            is_local_owner: true,
-        },
-    ) {
+    message.text = prompt;
+    if let Err(err) = supervisor.deliver_inbound(&bot_id, message) {
         let _ = bridge.send_direct(
             from_user_id,
             context_token,
@@ -356,6 +397,37 @@ mod tests {
     use super::*;
     use crate::wechat::ipc::ClientToBroker;
     use sai_core::kernel::tools::im::ImFileKind;
+
+    /// 【微信接入】【核对主人】无参数，验证换号、会话过期和身份缺失时均不授予主人的权限。
+    #[test]
+    fn only_current_scan_owner_is_trusted() {
+        let state = WechatBridgeState::Running {
+            instance_id: 1,
+            account_id: "bot".into(),
+        };
+        let mut account = store::WechatAccount {
+            account_id: "bot".into(),
+            user_id: Some("owner".into()),
+            token: String::new(),
+            base_url: String::new(),
+            cdn_base_url: String::new(),
+            saved_at: String::new(),
+        };
+        assert!(verified_owner(&state, Some(&account), "owner"));
+        assert!(!verified_owner(&state, Some(&account), "guest"));
+        assert!(!verified_owner(&state, None, "owner"));
+        let expired = WechatBridgeState::SessionExpired {
+            account_id: "bot".into(),
+        };
+        assert!(!verified_owner(&expired, Some(&account), "owner"));
+        account.user_id = None;
+        assert!(!verified_owner(&state, Some(&account), "owner"));
+        account.user_id = Some("".into());
+        assert!(!verified_owner(&state, Some(&account), ""));
+        account.account_id = "another".into();
+        account.user_id = Some("owner".into());
+        assert!(!verified_owner(&state, Some(&account), "owner"));
+    }
 
     /// 验证只有明确指定当前微信接收人的文件事件可以进入桥接队列。
     #[test]
