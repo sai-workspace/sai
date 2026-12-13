@@ -70,6 +70,9 @@ pub struct BotConfig {
     /// 允许通过外部渠道（微信/Slack/GitHub）向该 Bot 派活的发送者白名单；留空表示仅限本机所有者
     #[serde(default)]
     pub who_can_ask: Vec<String>,
+    /// 每个 Bot 独立的消息、事项与推送偏好。旧档案沿用原有行为。
+    #[serde(default)]
+    pub preferences: super::preferences::BotPreferences,
     /// 自定义声明式权限规则
     #[serde(default)]
     pub policy_rules: Vec<PolicyRule>,
@@ -136,6 +139,7 @@ impl BotConfig {
             max_concurrent_workers: default_max_concurrent_workers(),
             max_daily_worker_spawns: default_max_daily_worker_spawns(),
             who_can_ask: Vec::new(),
+            preferences: Default::default(),
             policy_rules: Vec::new(),
             grants: Vec::new(),
             egress: EgressPolicy::default(),
@@ -174,7 +178,8 @@ impl BotConfig {
             return true;
         }
         let target = sender_id.trim();
-        !target.is_empty()
+        !self.preferences.sharing_paused
+            && !target.is_empty()
             && self
                 .who_can_ask
                 .iter()
@@ -392,7 +397,8 @@ impl BotStore {
     /// - `config`: 更新后的配置（自动刷新 `updated_at`）
     pub fn save_config(&self, config: &mut BotConfig) -> Result<()> {
         let dir = self.bot_dir(&config.id)?;
-        std::fs::create_dir_all(&dir)?;
+        check_path(&dir, true)?;
+        ensure!(dir.is_dir(), "Bot 不存在或已归档");
         // 【个人助手】【并发保存】在同一把锁内复核版本，避免权限切换与自我修改相互覆盖
         let _lock = lock_file(&dir.join(".config.lock"))?;
         let path = dir.join("bot.json");

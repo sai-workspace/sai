@@ -19,6 +19,7 @@ pub mod headless_exec;
 pub mod inbox;
 pub mod items;
 pub mod policy;
+pub mod preferences;
 pub mod runner;
 pub mod scheduler;
 pub mod secrets;

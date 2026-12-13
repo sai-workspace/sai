@@ -18,6 +18,7 @@ pub(crate) enum Section {
 #[derive(Debug)]
 pub(crate) enum Change {
     Read,
+    OwnerEdit { expected: Option<String>, next: String },
     Append(String),
     Replace { old: String, new: String },
     Forget(String),
@@ -154,7 +155,14 @@ impl Section {
             return Ok(format!("已撤销 {label} 最近一次修改"));
         }
         // 2. 只做追加或唯一片段替换，避免整篇重写覆盖其他人刚补充的内容
-        let next = self.apply(old, change)?;
+        let next = match change {
+            Change::OwnerEdit { expected, next } => {
+                ensure!(before == expected, "档案已变化，请重新打开后编辑");
+                ensure!(!next.contains('\0'), "正文包含无效字符");
+                next
+            }
+            other => self.apply(old, other)?,
+        };
         if old == next {
             return Ok(format!("{label} 内容未变"));
         }
