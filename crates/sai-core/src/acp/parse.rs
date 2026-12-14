@@ -54,7 +54,7 @@ pub(super) fn parse_session_update(u: &Value) -> Option<SessionUpdate> {
             let content = &u["content"];
             let images = extract_content_images(content);
             let text = extract_user_chunk_text(content, !images.is_empty());
-            Some(SessionUpdate::UserMessageChunk { text, images })
+            Some(SessionUpdate::UserMessageChunk { text, images, sent_at_ms: u["sent_at_ms"].as_i64() })
         }
         "agent_message_chunk" => Some(SessionUpdate::AgentMessageChunk(extract_text(&u["content"]))),
         "agent_thought_chunk" => Some(SessionUpdate::AgentThoughtChunk(extract_text(&u["content"]))),

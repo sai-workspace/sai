@@ -170,6 +170,7 @@ mod tests {
             state: SessionActivityState::Idle,
             timeline: vec![
                 TimelineItemDto::User {
+                    sent_at_ms: None,
                     id: 1,
                     text: "开始".into(),
                     image_labels: vec![],

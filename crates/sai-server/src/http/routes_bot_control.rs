@@ -200,7 +200,7 @@ pub async fn list_bot_worker_snapshots(
         .detail_snapshots(Some(&parent))
         .into_iter()
         .map(|s| {
-            let timeline = project_transcript_timeline(&s.transcript.entries);
+            let timeline = project_transcript_timeline(&s.transcript);
             let pending_permission = s.pending_permission.as_ref().map(|req| {
                 let req_id = stable_request_id(&req.rpc_id, "perm");
                 convert_permission(req_id, req)

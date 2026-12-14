@@ -389,8 +389,8 @@ impl App {
 
     pub(super) fn handle_session_update(&mut self, update: SessionUpdate) {
         match update {
-            SessionUpdate::UserMessageChunk { text, images } => {
-                self.transcript.append_user_chunk(&text, images);
+            SessionUpdate::UserMessageChunk { text, images, sent_at_ms } => {
+                self.transcript.append_user_chunk_at(&text, images, sent_at_ms);
             }
             SessionUpdate::AgentThoughtChunk(text) => {
                 if !text.is_empty() {

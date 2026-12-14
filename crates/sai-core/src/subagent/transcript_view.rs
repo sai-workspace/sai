@@ -94,7 +94,7 @@ pub fn load_local_agy_transcript(
                 let text = first_non_empty_str(&row, &["content", "text", "prompt", "message"]);
                 if !text.is_empty() {
                     transcript.begin_turn();
-                    transcript.push_user(text.to_owned(), Vec::new());
+                    transcript.push_user_at(text.to_owned(), Vec::new(), row["sent_at_ms"].as_i64());
                 }
             }
             "PLANNER_RESPONSE" => {
@@ -205,8 +205,8 @@ pub fn load_builtin_session_transcript(child_id: &str) -> Option<Transcript> {
 /// 将单条历史回放 `SessionUpdate` 写入只读 `Transcript`。
 fn apply_replay_update(transcript: &mut Transcript, update: SessionUpdate) {
     match update {
-        SessionUpdate::UserMessageChunk { text, .. } => {
-            transcript.push_user(text, Vec::new());
+        SessionUpdate::UserMessageChunk { text, sent_at_ms, .. } => {
+            transcript.push_user_at(text, Vec::new(), sent_at_ms);
         }
         SessionUpdate::AgentMessageChunk(text) => transcript.append_assistant(&text),
         SessionUpdate::AgentThoughtChunk(text) => transcript.append_thought(&text),

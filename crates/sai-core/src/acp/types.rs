@@ -335,6 +335,8 @@ pub enum GoalCommandOp {
 #[derive(Debug, Clone)]
 pub enum SessionUpdate {
     UserMessageChunk {
+        /// 发送时间的 Unix 毫秒数，缺少时间的协议或旧会话为空。
+        sent_at_ms: Option<i64>,
         text: String,
         images: Vec<ToolImage>,
     },

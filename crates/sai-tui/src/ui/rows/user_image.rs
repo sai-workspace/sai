@@ -517,6 +517,7 @@ mod tests {
         app.handle_acp_event(AcpEvent::Update {
             session_id: String::new(),
             update: SessionUpdate::UserMessageChunk {
+                sent_at_ms: None,
                 text: "[图片 4] 这是啥".into(),
                 images: Vec::new(),
             },
@@ -524,6 +525,7 @@ mod tests {
         app.handle_acp_event(AcpEvent::Update {
             session_id: String::new(),
             update: SessionUpdate::UserMessageChunk {
+                sent_at_ms: None,
                 text: String::new(),
                 images: vec![ToolImage {
                     path: None,

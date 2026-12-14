@@ -197,7 +197,7 @@ pub fn convert_worker_detail_from_dto(dto: WorkerDetailDto) -> WorkerDetailSnaps
     for item in dto.timeline {
         match item {
             TimelineItemDto::User {
-                text, image_labels, ..
+                text, image_labels, sent_at_ms, ..
             } => {
                 transcript.begin_turn();
                 let chips = image_labels
@@ -210,7 +210,7 @@ pub fn convert_worker_detail_from_dto(dto: WorkerDetailDto) -> WorkerDetailSnaps
                         expanded: false,
                     })
                     .collect();
-                transcript.push_user(text, chips);
+                transcript.push_user_at(text, chips, sent_at_ms);
             }
             TimelineItemDto::Thought { text, .. } => {
                 transcript.append_thought(&text);

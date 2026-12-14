@@ -18,6 +18,7 @@ mod tool_labels_tests;
 mod tool_labels_ui;
 mod tool_merge;
 mod turn_fold;
+mod user;
 pub use changes::{FileChangeKind, FileChangeSummary};
 pub use fold::{FoldReveal, FoldSection, ThoughtDisplay};
 pub use format::{format_duration, format_short, short_id};
@@ -103,6 +104,7 @@ pub struct Transcript {
     pub session_id: Option<String>,
     pub title: Option<String>,
     pub entries: Vec<Entry>,
+    user_times: HashMap<u64, i64>,
     pub latest_plan: Vec<PlanItem>,
     pub latest_plan_entry_id: Option<u64>,
     /// 新建思考块的默认展示形态（可由 `/thought` 配置为单行收起或 3 行预览）
@@ -144,6 +146,7 @@ impl Transcript {
             session_id: None,
             title: None,
             entries: Vec::new(),
+            user_times: HashMap::new(),
             latest_plan: Vec::new(),
             latest_plan_entry_id: None,
             default_thought_display: ThoughtDisplay::Preview,
@@ -171,6 +174,7 @@ impl Transcript {
     #[allow(dead_code)]
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.user_times.clear();
         self.latest_plan.clear();
         self.latest_plan_entry_id = None;
         self.title = None;
@@ -210,50 +214,6 @@ impl Transcript {
         let id = self.next_id;
         self.next_id += 1;
         id
-    }
-
-    pub fn push_user(&mut self, text: String, images: Vec<ImageChip>) {
-        if let Some(last) = self.entries.last_mut()
-            && matches!(last.kind, EntryKind::User { .. })
-                && self.turn_started.is_none()
-                && last.text.is_empty()
-            {
-                last.text = text;
-                last.kind = EntryKind::User { images };
-                return;
-            }
-        let id = self.alloc_id();
-        self.entries.push(Entry {
-            id,
-            text,
-            kind: EntryKind::User { images },
-        });
-    }
-
-    /// 追加用户消息流式片段（兼容会话恢复 `user_message_chunk` 携带文本与图片块）。
-    ///
-    /// 参数:
-    /// - `chunk`: 本次到达的用户文本片段
-    /// - `new_images`: 本次片段内附带的 ACP 图片块列表
-    pub fn append_user_chunk(&mut self, chunk: &str, new_images: Vec<crate::acp::ToolImage>) {
-        if let Some(last) = self.entries.last_mut()
-            && let EntryKind::User { images } = &mut last.kind
-        {
-            if !chunk.is_empty() {
-                last.text.push_str(chunk);
-            }
-            format::merge_user_chunk_images(&last.text, images, new_images);
-            return;
-        }
-        let id = self.alloc_id();
-        let mut images = Vec::new();
-        let text = chunk.to_string();
-        format::merge_user_chunk_images(&text, &mut images, new_images);
-        self.entries.push(Entry {
-            id,
-            text,
-            kind: EntryKind::User { images },
-        });
     }
 
     pub fn append_thought(&mut self, chunk: &str) {

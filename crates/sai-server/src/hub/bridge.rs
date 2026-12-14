@@ -8,7 +8,7 @@ use sai_core::acp::{
     AuditEscalation, ConfigOption, ElicitationField, ElicitationFieldKind, ElicitationRequest,
     ImagePayload, PermissionRequest, PlanItem, ToolDiff, TurnUsage,
 };
-use sai_core::transcript::{Entry, EntryKind};
+use sai_core::transcript::{EntryKind, Transcript};
 
 use crate::protocol::dto::{PlanItemDto, TimelineItemDto, ToolDiffDto};
 use crate::protocol::stream::{
@@ -260,12 +260,13 @@ pub fn convert_usage(usage: &TurnUsage) -> TurnUsageDto {
     }
 }
 
-/// 将 `sai-core::Transcript` 的条目列表投影为移动端时间线 DTO 数组。
-pub fn project_transcript_timeline(entries: &[Entry]) -> Vec<TimelineItemDto> {
-    entries
+/// 【远程网关】【历史投影】接收会话 transcript，返回带原始发送时间的时间线条目。
+pub fn project_transcript_timeline(transcript: &Transcript) -> Vec<TimelineItemDto> {
+    transcript.entries
         .iter()
         .map(|e| match &e.kind {
             EntryKind::User { images } => TimelineItemDto::User {
+                sent_at_ms: transcript.user_sent_at(e.id),
                 id: e.id,
                 text: e.text.clone(),
                 image_labels: images.iter().map(|i| i.label.clone()).collect(),

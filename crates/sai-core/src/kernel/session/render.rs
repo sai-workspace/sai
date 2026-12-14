@@ -171,6 +171,9 @@ impl SessionTree {
                         visible.to_owned()
                     };
                     updates.push(SessionUpdate::UserMessageChunk {
+                        sent_at_ms: chrono::DateTime::parse_from_rfc3339(&entry.timestamp)
+                            .ok()
+                            .map(|time| time.timestamp_millis()),
                         text: final_text,
                         images,
                     });

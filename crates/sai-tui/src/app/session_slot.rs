@@ -330,8 +330,8 @@ impl SessionSlot {
         self.last_activity_at = Instant::now();
         self.updated_at = chrono::Utc::now().to_rfc3339();
         match update {
-            SessionUpdate::UserMessageChunk { text, images } => {
-                self.transcript.append_user_chunk(&text, images);
+            SessionUpdate::UserMessageChunk { text, images, sent_at_ms } => {
+                self.transcript.append_user_chunk_at(&text, images, sent_at_ms);
             }
             SessionUpdate::AgentThoughtChunk(text) => {
                 if !text.is_empty() {

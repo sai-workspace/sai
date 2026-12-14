@@ -330,7 +330,7 @@ async fn attach_ws_session(
                             .collect();
                         let _ = tx_pump.send(AcpEvent::Update {
                             session_id: sid_owned.clone(),
-                            update: SessionUpdate::UserMessageChunk { text, images },
+                            update: SessionUpdate::UserMessageChunk { text, images, sent_at_ms: Some(chrono::Utc::now().timestamp_millis()) },
                         });
                     }
                 }
@@ -533,8 +533,9 @@ fn emit_snapshot_as_acp(
     for item in snapshot.timeline {
         let update = match item {
             TimelineItemDto::User {
-                text, image_labels, ..
+                text, image_labels, sent_at_ms, ..
             } => SessionUpdate::UserMessageChunk {
+                sent_at_ms,
                 text,
                 images: image_labels
                     .into_iter()

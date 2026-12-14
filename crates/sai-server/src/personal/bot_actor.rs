@@ -321,7 +321,7 @@ impl BotActorHandle {
             while let Some(ev) = event_rx.recv().await {
                 // 【个人助手】【消息同步】输入和模型输出共用事件序列，聊天历史仅记录可见正文和附件标签
                 if let AcpEvent::Update {
-                    update: SessionUpdate::UserMessageChunk { text, images },
+                    update: SessionUpdate::UserMessageChunk { text, images, .. },
                     ..
                 } = ev {
                     let labels = images

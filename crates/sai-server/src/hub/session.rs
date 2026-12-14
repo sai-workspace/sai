@@ -97,9 +97,9 @@ impl LiveSessionState {
         self.transcript.entries.clear();
         for update in updates {
             match update {
-                SessionUpdate::UserMessageChunk { text, images } => {
+                SessionUpdate::UserMessageChunk { text, images, sent_at_ms } => {
                     self.transcript.begin_turn();
-                    self.transcript.append_user_chunk(text, images.clone());
+                    self.transcript.append_user_chunk_at(text, images.clone(), *sent_at_ms);
                 }
                 SessionUpdate::AgentMessageChunk(chunk) => {
                     self.transcript.append_assistant(chunk);
@@ -426,7 +426,7 @@ impl LiveSessionState {
 
     /// 生成完整历史与挂起决策快照（冷同步专用）。
     pub fn to_snapshot(&self) -> SessionSnapshotDto {
-        self.snapshot_with_timeline(project_transcript_timeline(&self.transcript.entries))
+        self.snapshot_with_timeline(project_transcript_timeline(&self.transcript))
     }
 
     /// 【网页对话】【会话快照】接收限定范围的时间线，附加当前配置与待处理请求并返回。
@@ -472,8 +472,8 @@ impl LiveSessionState {
 
     fn apply_session_update(&mut self, update: &SessionUpdate) {
         match update {
-            SessionUpdate::UserMessageChunk { text, images } => {
-                self.transcript.append_user_chunk(text, images.clone());
+            SessionUpdate::UserMessageChunk { text, images, sent_at_ms } => {
+                self.transcript.append_user_chunk_at(text, images.clone(), *sent_at_ms);
                 let labels = images
                     .iter()
                     .filter_map(|i| i.path.clone().or_else(|| i.mime_type.clone()))

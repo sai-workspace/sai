@@ -150,6 +150,7 @@ impl BotActorLoopState {
         let _ = self.runtime.event_tx.send(AcpEvent::Update {
             session_id: self.session_id.clone(),
             update: SessionUpdate::UserMessageChunk {
+                sent_at_ms: Some(chrono::Utc::now().timestamp_millis()),
                 text: msg.text,
                 images: labels,
             },
