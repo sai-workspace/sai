@@ -15,6 +15,7 @@ pub mod codemode_config_ui;
 mod commands;
 pub(crate) mod context_inspector;
 pub mod completion_async;
+mod composer_images;
 mod connect;
 #[cfg(test)]
 mod connect_tests;

@@ -4,14 +4,14 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
-use crate::clipboard::{self, ClipboardContent, LoadedImage};
+use crate::clipboard::{self, ClipboardContent};
 use crate::completion::CompletionKind;
 use crate::input::AtomKind;
 use crate::paste::WindowsPasteOutcome;
 
 use crate::ui::overlay::PickerKind;
 
-use super::{App, PendingImage};
+use super::App;
 
 impl App {
     #[cfg(test)]
@@ -692,33 +692,6 @@ impl App {
             }
         }
     }
-
-    fn prune_pending_images(&mut self) {
-        let current = self.editor.text();
-        self.pending_images
-            .retain(|img| current.contains(&img.label));
-    }
-
-    pub(super) fn attach_images(&mut self, imgs: Vec<LoadedImage>) {
-        if imgs.is_empty() {
-            return;
-        }
-        let mut labels = Vec::new();
-        let mut total_kb = 0usize;
-        for img in imgs {
-            self.image_seq += 1;
-            let label = format!("[图片 {}]", self.image_seq);
-            total_kb += img.byte_len.div_ceil(1024);
-            self.editor.insert_image_atom(label.clone());
-            labels.push(label.clone());
-            self.pending_images.push(PendingImage { label, image: img });
-        }
-        self.toast(
-            format!("已附加 {} ({total_kb} KB，退格一键删除)", labels.join(" ")),
-            false,
-        );
-    }
-
 }
 
 fn is_ctrl_char(code: KeyCode, modifiers: KeyModifiers, target: char) -> bool {

@@ -139,3 +139,63 @@ fn ctrl_h_includes_restored_user_messages_only_in_their_own_session() {
     assert!(app.picker.is_none());
     assert!(app.editor.is_empty());
 }
+
+/// 【TUI】【图片编号】用 data 构造可区分载荷的测试附件，返回内存中的 PNG 图片。
+fn composer_image_fixture(data: &str) -> crate::clipboard::LoadedImage {
+    crate::clipboard::LoadedImage {
+        mime_type: "image/png".into(),
+        base64_data: data.into(),
+        path: None,
+        byte_len: 3,
+    }
+}
+
+/// 【TUI】【图片编号】无参数，验证反复删除和粘贴始终复用首个编号，无返回值。
+#[test]
+fn composer_image_reuses_number_after_keyboard_removal() {
+    let mut app = App::new(None, "/tmp".into(), None, false, false);
+    app.editor.set_text("说明 ");
+    for _ in 0..12 {
+        app.attach_images(vec![composer_image_fixture("AQID")]);
+        assert_eq!(app.editor.text(), "说明 [图片 1]");
+        app.handle_key(KeyCode::Backspace.into());
+        assert!(app.pending_images.is_empty());
+    }
+    app.editor.set_text("引用 [图片 1] ");
+    app.attach_images(vec![composer_image_fixture("AQID")]);
+    assert_eq!(app.editor.text(), "引用 [图片 1] [图片 2]");
+    app.handle_key(KeyCode::Left.into());
+    app.handle_key(KeyCode::Delete.into());
+    assert_eq!(app.editor.text(), "引用 [图片 1] ");
+    assert!(app.pending_images.is_empty());
+}
+
+/// 【TUI】【图片编号】无参数，验证替换中间图片后标签和发送顺序一致，新草稿重新编号，无返回值。
+#[test]
+fn composer_image_replacement_preserves_payload_order() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let client = crate::backend::BackendHandle::dummy_for_test(tx);
+    let mut app = App::new(Some(client), "/tmp".into(), None, false, false);
+    app.connecting = false;
+    app.transcript.session_id = Some("image-test".into());
+    app.attach_images(vec![
+        composer_image_fixture("AQID"),
+        composer_image_fixture("BAUG"),
+        composer_image_fixture("BwgJ"),
+    ]);
+    for code in [KeyCode::Left, KeyCode::Left, KeyCode::Backspace] {
+        app.handle_key(code.into());
+    }
+    assert_eq!(app.pending_images.len(), 2);
+    assert_eq!(app.pending_images[1].label, "[图片 3]");
+    app.attach_images(vec![composer_image_fixture("CgsM")]);
+    assert_eq!(app.editor.text(), "[图片 1] [图片 2] [图片 3]");
+    app.handle_key(KeyCode::Enter.into());
+    let crate::acp::AcpCommand::Prompt { images, .. } = rx.try_recv().unwrap() else {
+        panic!("未发送图片");
+    };
+    let data: Vec<_> = images.iter().map(|img| img.base64_data.as_str()).collect();
+    assert_eq!(data, ["AQID", "CgsM", "BwgJ"]);
+    app.attach_images(vec![composer_image_fixture("AQID")]);
+    assert_eq!(app.editor.text(), "[图片 1]");
+}
