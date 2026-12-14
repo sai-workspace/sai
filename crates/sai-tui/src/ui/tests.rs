@@ -170,13 +170,9 @@ fn demo_screen_renders_cleanly_at_wide_and_narrow_sizes() {
                 row: ctx.bottom() - 1,
                 modifiers: crossterm::event::KeyModifiers::NONE,
             });
-            assert!(
-                app.picker
-                    .as_ref()
-                    .is_some_and(|p| p.kind == crate::ui::overlay::PickerKind::Status),
-                "clicking context progress bar should open status/compact picker"
-            );
-            app.picker = None;
+            assert!(app.context_inspector.is_some(), "context bar should open the inspector");
+            app.handle_key(crossterm::event::KeyCode::Char('q').into());
+            assert!(app.context_inspector.is_none());
 
             // 4) 验证读取与编辑工具均默认折叠（显示行号范围/增删统计），展开后呈现 sai 风格预览与 Diff
             app.auto_follow = false;

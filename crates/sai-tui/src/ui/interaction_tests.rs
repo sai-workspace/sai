@@ -556,16 +556,18 @@ fn overlay_popups_and_drawers_support_mouse_hover_click_and_dismiss() {
     app.transcript.context_window = 1_000_000;
     app.transcript.push_user("测试弹窗鼠标交互".into(), Vec::new());
 
-    // 1. 状态弹窗（与用户截图同款）：点击底栏用量打开、悬停切高亮、点击外部关闭、点击选项直接执行
+    // 1. 点击底栏用量进入上下文，从阅读器切换到状态菜单
     term.draw(|f| app.render(f)).unwrap();
     let usage_rect = app.last_hits.footer.usage_cell;
     assert!(usage_rect.width > 0, "usage cell should be clickable");
     mouse(&mut app, MouseEventKind::Down(MouseButton::Left), usage_rect.x + 1, usage_rect.y);
     mouse(&mut app, MouseEventKind::Up(MouseButton::Left), usage_rect.x + 1, usage_rect.y);
+    assert!(app.context_inspector.is_some());
+    app.handle_key(crossterm::event::KeyCode::Char('s').into());
     assert!(app.picker.as_ref().is_some_and(|p| p.kind == PickerKind::Status));
     term.draw(|f| app.render(f)).unwrap();
     let status_items = app.last_hits.overlay.picker.items.clone();
-    assert_eq!(status_items.len(), 5, "status picker should expose 5 clickable rows");
+    assert_eq!(status_items.len(), 6, "status picker should include context details");
     let third_row = status_items[2].0;
     assert!(mouse(&mut app, MouseEventKind::Moved, third_row.x + 2, third_row.y));
     assert_eq!(app.picker.as_ref().unwrap().selected, 2);
@@ -574,9 +576,8 @@ fn overlay_popups_and_drawers_support_mouse_hover_click_and_dismiss() {
     mouse(&mut app, MouseEventKind::Up(MouseButton::Left), 0, 0);
     assert!(app.picker.is_none(), "clicking outside status picker should close it");
 
-    // 重新通过底栏打开状态弹窗并单击「复制完整会话 ID」执行动作
-    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), usage_rect.x + 1, usage_rect.y);
-    mouse(&mut app, MouseEventKind::Up(MouseButton::Left), usage_rect.x + 1, usage_rect.y);
+    // 2. 重新通过命令打开状态弹窗并单击「复制完整会话 ID」
+    app.submit_text("/status".into());
     term.draw(|f| app.render(f)).unwrap();
     let copy_row = app.last_hits.overlay.picker.items[2].0;
     mouse(&mut app, MouseEventKind::Down(MouseButton::Left), copy_row.x + 2, copy_row.y);

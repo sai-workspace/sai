@@ -458,3 +458,26 @@ fn worker_approval_and_model_controls_are_live_and_session_scoped() {
     }
     assert_eq!(app.editor.text(), "未发送的主会话草稿");
 }
+
+/// 【TUI】【子会话上下文】无参数，验证查看 Worker 明细只读取子会话并保留主会话草稿，无返回值。
+#[test]
+fn context_inspector_stays_in_active_worker() {
+    let (mut app, worker, _) = bot_sidebar();
+    click_row(&mut app, worker);
+    app.handle_daemon_attach_event(snapshot(app.child_tabs.generation, "bot_alpha"));
+    app.transcript.push_user("主会话独有内容".into(), vec![]);
+    app.transcript.context_window = 256_000;
+    app.handle_paste("/ctx info".into());
+    app.handle_key(KeyCode::Enter.into());
+    let mut term = Terminal::new(TestBackend::new(112, 24)).unwrap();
+    term.draw(|f| app.render(f)).unwrap();
+    let view = app.context_inspector.as_ref().expect("子会话上下文面板");
+    assert!(view.owner.child.is_some());
+    assert_ne!(view.report.capacity, 256_000);
+    let items = &view.report.items;
+    assert!(items.iter().any(|i| i.text == "worker-detail-output"));
+    assert!(items.iter().all(|i| !i.text.contains("主会话独有内容")));
+    app.handle_key(KeyCode::Char('q').into());
+    assert!(app.child_tabs.current().unwrap().editor.is_empty());
+    assert_eq!(app.editor.text(), "未发送的主会话草稿");
+}

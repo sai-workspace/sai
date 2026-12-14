@@ -7,6 +7,11 @@ use std::time::Duration;
 impl App {
     /// 【终端界面】【渲染】把当前会话绘制到 frame，更新下一次交互所需的区域
     pub fn render(&mut self, frame: &mut ratatui::Frame) {
+        if self.inspecting_context() && let Some(view) = &mut self.context_inspector {
+            crate::ui::context_inspector::draw(frame, view);
+            self.last_hits = Default::default();
+            return;
+        }
         if let Some(viewer) = &mut self.prompt_viewer {
             let text_w = crate::ui::prompt_viewer::compute_text_width(frame.area());
             viewer.ensure_rendered_styled(text_w, self.tool_labels);

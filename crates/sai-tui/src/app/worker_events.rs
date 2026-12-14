@@ -231,9 +231,7 @@ impl App {
                 self.completion_cache.invalidate();
             }
             AcpEvent::SystemPromptSnapshot(snapshot) => {
-                if is_fg {
-                    self.open_system_prompt_viewer(snapshot);
-                }
+                self.route_prompt_snapshot(backend_id, snapshot);
             }
             AcpEvent::SessionTreeSnapshot(snapshot) => {
                 if is_fg {

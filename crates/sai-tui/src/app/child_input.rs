@@ -141,7 +141,9 @@ impl App {
             return Some(true);
         }
         self.child_tabs.active?;
-        if self.last_hits.footer.hit_chip(col, row).is_some()
+        if rect_contains(self.last_hits.footer.usage_cell, col, row)
+            || rect_contains(self.last_hits.sidebar.context_area, col, row)
+            || self.last_hits.footer.hit_chip(col, row).is_some()
             || rect_contains(self.last_hits.sticky_prompt.sidebar_toggle_area, col, row)
         {
             return None;

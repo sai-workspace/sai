@@ -190,10 +190,12 @@ fn picker_footer_hint_buttons_align_hover_without_bg_and_trigger_actions() {
     app.transcript.context_window = 1_000_000;
     app.transcript.push_user("测试底栏提示按钮".into(), Vec::new());
 
-    // 1. 点击底栏用量格打开「上下文与会话状态」弹窗
+    // 1. 通过底栏用量格进入详情，按 s 打开「上下文与会话状态」弹窗
     term.draw(|f| app.render(f)).unwrap();
     let usage = app.last_hits.footer.usage_cell;
     click(&mut app, usage.x + 1, usage.y);
+    assert!(app.context_inspector.is_some());
+    app.handle_key(crossterm::event::KeyCode::Char('s').into());
     assert!(app.picker.as_ref().is_some_and(|p| p.kind == PickerKind::Status));
     term.draw(|f| app.render(f)).unwrap();
 
@@ -249,6 +251,8 @@ fn picker_footer_hint_buttons_align_hover_without_bg_and_trigger_actions() {
 
     // 5. 再次打开并选中第 3 项，点击「Enter 确认」直接执行复制会话 ID
     click(&mut app, usage.x + 1, usage.y);
+    assert!(app.context_inspector.is_some());
+    app.handle_key(crossterm::event::KeyCode::Char('s').into());
     app.picker.as_mut().unwrap().selected = 2;
     term.draw(|f| app.render(f)).unwrap();
     let confirm_rect = app

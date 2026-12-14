@@ -131,7 +131,11 @@ impl App {
                 true
             }
             "context" | "ctx" => {
-                self.handle_context_command(arg);
+                if arg.trim().eq_ignore_ascii_case("info") {
+                    self.open_context_inspector();
+                } else {
+                    self.handle_context_command(arg);
+                }
                 true
             }
             "title" | "title-config" | "auto-title" => {

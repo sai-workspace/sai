@@ -207,6 +207,12 @@ impl App {
                 false,
             ));
         }
+        items.push(PickerItem::simple(
+            "context_info",
+            t(lang, "上下文详情 (/ctx info)", "Context details (/ctx info)"),
+            t(lang, "查看用量、提示词、工具及对话明细", "Inspect token usage, prompt, tools and messages"),
+            false,
+        ));
         self.picker = Some(PickerState::new(
             PickerKind::Status,
             t(lang, "上下文与会话状态", "Context & Session Status"),

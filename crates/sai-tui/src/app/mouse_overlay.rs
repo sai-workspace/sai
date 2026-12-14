@@ -21,6 +21,10 @@ impl App {
     /// - `Some(redraw)` 表示事件已被浮层消费（`redraw` 指示是否需要重绘）
     /// - `None` 表示当前无活跃浮层拦截，交由主界面鼠标逻辑继续处理
     pub(super) fn handle_overlay_mouse(&mut self, mouse: MouseEvent) -> Option<bool> {
+        if self.inspecting_context() {
+            self.context_mouse(mouse);
+            return Some(true);
+        }
         if self.personal_hub.is_some() && !self.picker.as_ref().is_some_and(|p| p.kind == PickerKind::Quit) {
             return Some(crate::personal::mouse::handle(self, mouse));
         }

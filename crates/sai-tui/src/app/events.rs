@@ -289,11 +289,7 @@ impl App {
                 }
             }
             AcpEvent::SystemPromptSnapshot(snapshot) => {
-                if self.active_backend_id == 0
-                    && self.transcript.session_id.as_deref() == Some(snapshot.session_id.as_str())
-                {
-                    self.open_system_prompt_viewer(snapshot);
-                }
+                self.route_prompt_snapshot(0, snapshot);
             }
             AcpEvent::SessionTreeSnapshot(snapshot) => {
                 if self.active_backend_id == 0

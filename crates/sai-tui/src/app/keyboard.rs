@@ -37,6 +37,12 @@ impl App {
             return;
         }
 
+        if self.inspecting_context() {
+            self.windows_paste.reset();
+            self.context_key(key);
+            return;
+        }
+
         // -1. `/system-prompt` 全屏离屏阅读器独占捕获全部按键（q/Esc 返回主界面）
         if self.prompt_viewer.is_some() {
             self.windows_paste.reset();
@@ -613,6 +619,10 @@ impl App {
                 picker.query.push_str(text.trim());
                 picker.selected = 0;
             }
+            return;
+        }
+        if let Some(view) = self.context_inspector.as_mut() {
+            view.push_query(&text);
             return;
         }
         if let Some(hub) = self.personal_hub.as_mut() {

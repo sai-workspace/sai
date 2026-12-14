@@ -122,6 +122,7 @@ const CONTEXT_ARGS: &[SlashArgSpec] = &[
     SlashArgSpec::leaf("400k", "将上下文窗口上限设为 400k", "Set context window cap to 400k"),
     SlashArgSpec::leaf("500k", "将上下文窗口上限设为 500k", "Set context window cap to 500k"),
     SlashArgSpec::leaf("max", "恢复模型最大上下文容量", "Restore model maximum context window"),
+    SlashArgSpec::leaf("info", "查看上下文用量与分类明细", "Inspect context usage and contents"),
 ];
 
 const PROMPT_CONFIG_ARGS: &[SlashArgSpec] = &[

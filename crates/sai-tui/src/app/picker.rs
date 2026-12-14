@@ -332,6 +332,7 @@ impl App {
                     let title = t(self.tool_labels, "选择模型", "Select Model");
                     self.open_config_picker("model", title, PickerKind::Model);
                 }
+                "context_info" => self.open_context_inspector(),
                 "context" => self.open_context_modal(),
                 "title" => self.open_title_config_picker(),
                 "usage" => self.open_usage_modal(false),

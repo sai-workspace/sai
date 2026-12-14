@@ -1,0 +1,279 @@
+//! 【TUI】【上下文回归】验证快照隔离、双语布局、交互与长内容复制。
+
+use super::*;
+use crate::acp::{AcpEvent, ToolDefinitionSnapshot};
+use crate::backend::BackendHandle;
+use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::{Terminal, backend::TestBackend};
+use tokio::sync::mpsc;
+use unicode_width::UnicodeWidthStr;
+
+/// 【TUI】【上下文样本】无参数，返回有用量、文件与调用结果的离线会话。
+fn sample() -> App {
+    let mut app = App::new(None, "/workspace".into(), None, true, false);
+    app.connecting = false;
+    app.tool_labels = UiLang::Zh;
+    app.primary_host.is_builtin = true;
+    app.fallback_model_name = "example/model".into();
+    let tr = &mut app.transcript;
+    tr.session_id = Some("test".into());
+    tr.push_user("检查工作区里的配置文件".into(), vec![]);
+    for (name, path, body) in [
+        ("read", "src/lib.rs", "fn report() {}\n".repeat(96)),
+        ("bash", "cargo test", "test result: ok".into()),
+    ] {
+        tr.upsert_tool(
+            name.into(),
+            Some(name.into()),
+            Some(path.into()),
+            Some(name.into()),
+            Some("completed".into()),
+            Some(serde_json::json!({"path":path})),
+            Some(body),
+            vec![],
+        );
+    }
+    tr.append_assistant("已检查 **项目配置**，测试通过。");
+    tr.context_used = 32_000;
+    tr.context_window = 128_000;
+    tr.total_cached_read = 8_000;
+    tr.total_input = 2_000;
+    app
+}
+
+/// 【TUI】【内核样本】无参数，返回含两类技能和未解锁工具的只读快照。
+fn snapshot() -> SystemPromptSnapshot {
+    let tool = ToolDefinitionSnapshot {
+        name: "read".into(),
+        namespace: "fs".into(),
+        description: "读取工作区文件".into(),
+        parameters_json: "{\"type\":\"object\"}".into(),
+        estimated_tokens: 170,
+        direct: true,
+        unlocked: true,
+    };
+    SystemPromptSnapshot {
+        session_id: "test".into(),
+        model_label: "example/model".into(),
+        api_protocol: "native".into(),
+        execution_mode: "default".into(),
+        tool_mode: "direct".into(),
+        cwd: "/workspace".into(),
+        frozen: true,
+        instruction_file: None,
+        system_prompt: concat!(
+            "## 工作规则\n按项目规范编写代码。\n",
+            "<sai_builtin_skills>builtin</sai_builtin_skills>\n",
+            "<available_skills>design</available_skills>"
+        )
+        .into(),
+        system_prompt_tokens: 192,
+        direct_tools_tokens: 170,
+        runtime_contexts: vec!["<runtime-context>项目提醒</runtime-context>".into()],
+        direct_tools: vec![tool.clone()],
+        deferred_tools: vec![ToolDefinitionSnapshot {
+            direct: false,
+            unlocked: false,
+            name: "unavailable".into(),
+            ..tool
+        }],
+        skills_summary: String::new(),
+    }
+}
+
+/// 【TUI】【离屏绘制】按宽高绘制 app，返回按终端列宽还原的纯文本。
+fn screen(app: &mut App, w: u16, h: u16) -> String {
+    let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+    term.draw(|f| app.render(f)).unwrap();
+    let buf = term.backend().buffer();
+    (0..h)
+        .map(|y| {
+            let mut line = String::new();
+            let mut x = 0;
+            while x < w {
+                let symbol = buf[(x, y)].symbol();
+                line.push_str(symbol);
+                x += symbol.width().max(1) as u16;
+            }
+            line
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// 【TUI】【鼠标点击】从 app 查找对应 action 的实际热区并点击，无返回值。
+fn click(app: &mut App, action: Action) {
+    let rect = app
+        .context_inspector
+        .as_ref()
+        .unwrap()
+        .layout
+        .targets
+        .iter()
+        .find(|(_, a)| *a == action)
+        .unwrap()
+        .0;
+    for kind in [
+        MouseEventKind::Moved,
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        app.handle_mouse(MouseEvent {
+            kind,
+            column: rect.x,
+            row: rect.y,
+            modifiers: KeyModifiers::NONE,
+        });
+    }
+}
+
+/// 【TUI】【快照与导航】无参数，验证真实命令分派、七分类、点击和折返，无返回值。
+#[test]
+fn live_snapshot_and_mouse_navigation() {
+    let mut app = sample();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    app.client = Some(BackendHandle::dummy_for_test(tx));
+    app.submit_text("/ctx info".into());
+    assert!(
+        matches!(rx.try_recv(),Ok(AcpCommand::InspectSystemPrompt{session_id}) if session_id=="test")
+    );
+    app.handle_acp_event(AcpEvent::SystemPromptSnapshot(snapshot()));
+    let text = screen(&mut app, 112, 20);
+    assert!(text.contains("25.0%") && text.contains("80.0%") && text.contains("src/lib.rs"));
+    let v = app.context_inspector.as_ref().unwrap();
+    assert!(v.report.sums.iter().all(|n| *n > 0));
+    assert!(!text.contains("系统提示词  系统提示词"));
+    assert!(text.contains("32,000 / 128,000") && text.contains("96,000"));
+    assert!(text.contains("46%") && text.contains("2%    13"));
+    assert_eq!(v.report.sums[Category::Tools as usize], 170);
+    assert_eq!(
+        v.report
+            .items
+            .iter()
+            .filter(|i| i.category == Category::Skills)
+            .count(),
+        2
+    );
+    assert!(
+        !v.report
+            .items
+            .iter()
+            .any(|i| i.category == Category::System && i.text.contains("skills>"))
+    );
+    click(&mut app, Action::Category(5));
+    screen(&mut app, 112, 20);
+    click(&mut app, Action::Entry(0));
+    assert!(screen(&mut app, 112, 20).contains("fn report()"));
+    click(&mut app, Action::Next);
+    assert!(app.context_inspector.as_ref().unwrap().detail.offset > 0);
+    screen(&mut app, 112, 20);
+    click(&mut app, Action::Back);
+    screen(&mut app, 112, 20);
+    click(&mut app, Action::Close);
+    assert!(app.context_inspector.is_none() && app.prompt_viewer.is_none());
+    assert!(rx.try_recv().is_err());
+}
+
+/// 【TUI】【迟到快照】无参数，验证关闭后或其他会话的回包不会弹出系统提示词，无返回值。
+#[test]
+fn delayed_snapshot_never_opens_a_reader() {
+    let mut app = sample();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    app.client = Some(BackendHandle::dummy_for_test(tx));
+    app.submit_text("/context info".into());
+    app.handle_key(KeyCode::Esc.into());
+    app.handle_acp_event(AcpEvent::SystemPromptSnapshot(snapshot()));
+    assert!(app.context_inspector.is_none() && app.prompt_viewer.is_none());
+    app.submit_text("/ctx info".into());
+    app.transcript.session_id = Some("other".into());
+    app.handle_acp_event(AcpEvent::SystemPromptSnapshot(snapshot()));
+    screen(&mut app, 80, 24);
+    assert!(app.context_inspector.is_none() && app.prompt_viewer.is_none());
+}
+
+/// 【TUI】【窄屏检视】无参数，验证英文界面、搜索、粘贴隔离、超长内容翻页与复制，无返回值。
+#[test]
+fn narrow_external_search_and_long_content() {
+    let mut app = sample();
+    app.primary_host.is_builtin = false;
+    app.tool_labels = UiLang::Semantic;
+    let original = "中文\n".repeat(12_345);
+    app.transcript.push_user(original.clone(), vec![]);
+    let size = app.transcript.entries.len();
+    app.editor.insert_char('x');
+    app.submit_text("/context info".into());
+    let text = screen(&mut app, 42, 16);
+    assert!(text.contains("Visible history") && text.contains("Messages"));
+    assert!(!text.contains('…'));
+    assert!(text.contains("32k / 128k"));
+    app.handle_key(KeyCode::Char('r').into());
+    let refreshed = screen(&mut app, 42, 16);
+    assert!(refreshed.contains("Refreshed") && refreshed.contains("/ Search"));
+    app.handle_key(KeyCode::Char('/').into());
+    app.handle_paste("中文".into());
+    app.handle_key(KeyCode::Enter.into());
+    assert_eq!(app.context_inspector.as_ref().unwrap().matches.len(), 1);
+    app.handle_key(KeyCode::Enter.into());
+    screen(&mut app, 42, 16);
+    app.handle_key(KeyCode::End.into());
+    screen(&mut app, 42, 16);
+    let v = app.context_inspector.as_ref().unwrap();
+    assert!(v.detail.pages > 1 && v.detail.page + 1 == v.detail.pages);
+    assert_eq!(v.copy_text(), Some(original.as_str()));
+    for (w, h) in [(1, 1), (24, 6), (28, 8), (90, 14), (180, 40)] {
+        screen(&mut app, w, h);
+    }
+    app.handle_key(KeyCode::Char('q').into());
+    assert_eq!(app.editor.text(), "x");
+    assert_eq!(app.transcript.entries.len(), size);
+}
+
+/// 【TUI】【状态入口】无参数，验证状态菜单可往返浏览且快速刷新不会排队请求，无返回值。
+#[test]
+fn status_round_trip_and_refresh() {
+    let mut app = sample();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    app.client = Some(BackendHandle::dummy_for_test(tx));
+    app.submit_text("/status".into());
+    let picker = app.picker.as_mut().unwrap();
+    picker.selected = picker
+        .items
+        .iter()
+        .position(|item| item.id == "context_info")
+        .unwrap();
+    app.handle_key(KeyCode::Enter.into());
+    assert!(screen(&mut app, 90, 20).contains("正在读取内核快照"));
+    app.handle_key(KeyCode::Char('r').into());
+    assert!(rx.try_recv().is_ok() && rx.try_recv().is_err());
+    app.handle_key(KeyCode::Char('s').into());
+    assert!(app.picker.is_some() && app.context_inspector.is_none());
+    app.handle_acp_event(AcpEvent::SystemPromptSnapshot(snapshot()));
+    assert!(app.prompt_viewer.is_none());
+    app.handle_key(KeyCode::Esc.into());
+    app.submit_text("/system-prompt".into());
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(AcpCommand::InspectSystemPrompt { .. })
+    ));
+    app.handle_acp_event(AcpEvent::SystemPromptSnapshot(snapshot()));
+    assert!(app.prompt_viewer.is_some());
+}
+
+/// 【TUI】【超时重试】无参数，验证重复回包不会累加明细或误开提示词阅读器，无返回值。
+#[test]
+fn expired_request_can_be_retried_without_duplicate_content() {
+    let mut app = sample();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    app.client = Some(BackendHandle::dummy_for_test(tx));
+    app.submit_text("/ctx info".into());
+    let sent = Instant::now() - PROMPT_TIMEOUT;
+    app.context_inspector.as_mut().unwrap().loading = Some(sent);
+    app.context_requests.values_mut().next().unwrap().sent = sent;
+    assert!(screen(&mut app, 90, 20).contains("快照超时"));
+    app.handle_key(KeyCode::Char('r').into());
+    assert!(rx.try_recv().is_ok() && rx.try_recv().is_ok());
+    app.handle_acp_event(AcpEvent::SystemPromptSnapshot(snapshot()));
+    app.handle_key(KeyCode::Char('q').into());
+    app.handle_acp_event(AcpEvent::SystemPromptSnapshot(snapshot()));
+    assert!(app.prompt_viewer.is_none() && app.context_requests.is_empty());
+}

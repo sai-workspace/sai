@@ -6,6 +6,7 @@ pub mod activity;
 mod btw_modal;
 pub(crate) mod child_tabs;
 mod codemode_config_panel;
+pub(crate) mod context_inspector;
 mod connect_modal;
 mod connect_modal_catalog;
 mod connect_modal_form;

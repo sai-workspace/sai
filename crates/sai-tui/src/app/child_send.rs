@@ -18,6 +18,11 @@ impl App {
             return;
         };
         let prompt = tab.editor.expanded_text();
+        if matches!(prompt.trim(), "/context info" | "/ctx info") {
+            self.child_tabs.current_mut().unwrap().editor.take_and_record();
+            self.open_context_inspector();
+            return;
+        }
         if matches!(prompt.trim(), "/model" | "/effort") {
             let model = prompt.trim() == "/model";
             self.child_tabs

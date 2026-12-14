@@ -13,6 +13,7 @@ mod btw_tests;
 mod codemode_commands;
 pub mod codemode_config_ui;
 mod commands;
+pub(crate) mod context_inspector;
 pub mod completion_async;
 mod connect;
 #[cfg(test)]
@@ -254,6 +255,8 @@ pub struct App {
     pub model_config_modal: Option<ModelConfigModalState>,
     pub acp_config_modal: Option<AcpConfigModalState>,
     pub prompt_config_modal: Option<PromptConfigModalState>,
+    pub(crate) context_inspector: Option<context_inspector::Inspector>,
+    context_requests: HashMap<(u64, u64, String), context_inspector::Pending>,
     pub usage_cache: UsageCacheState,
     pub usage_modal: Option<UsageModalState>,
     /// `/btw` 旁路追问独立浮窗状态（不写入主对话流，支持运行中并发提问）
@@ -389,6 +392,8 @@ impl App {
             acp_config_modal: None,
             prompt_config_modal: None,
             usage_cache: UsageCacheState::default(),
+            context_inspector: None,
+            context_requests: Default::default(),
             usage_modal: None,
             btw_modal: None,
             next_btw_id: 1,

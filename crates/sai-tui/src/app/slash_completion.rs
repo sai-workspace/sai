@@ -446,6 +446,7 @@ mod tests {
         app.editor.set_text("/ctx ");
         let ctx_menu = app.active_completion_menu().expect("expected /ctx subcommands");
         assert_eq!(ctx_menu.items[0].label, "/ctx 200k");
+        assert!(ctx_menu.items.iter().any(|item| item.label == "/ctx info"));
 
         // 3. 完整叶子子命令带尾随空格（如 `/prompt-config reset `）按 Enter 不得误升级为 `reset all`
         app.editor.set_text("/prompt-config reset ");

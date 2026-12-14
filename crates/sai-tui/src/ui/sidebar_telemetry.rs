@@ -171,7 +171,7 @@ pub(super) fn append_context_section(
     };
     let right_spans = if ctx_hover {
         vec![Span::styled(
-            data.tool_labels.sidebar_hover_action("status"),
+            crate::i18n::t(data.tool_labels, "查看明细", "Details"),
             theme::accent().patch(row_bg),
         )]
     } else {
