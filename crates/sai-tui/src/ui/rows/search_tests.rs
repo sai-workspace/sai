@@ -80,14 +80,23 @@ fn mixed_group_preserves_scoped_links_and_child_expansion() {
         (1, "src/ui/view.rs"),
         (2, "src/main.rs"),
         (3, "src/ui/view.rs"),
-        (4, "https://doc.rust-lang.org/"),
     ] {
+        // 【终端】【链接校验】本地文件按平台路径组件比较，兼容 Windows 的目录分隔符
+        let path = std::path::Path::new(expected);
         assert!(
             rows.iter().any(|r| r.entry_id == ids[index]
-                && r.links.iter().any(|(_, _, target)| target == expected)),
+                && r.links
+                    .iter()
+                    .any(|(_, _, target)| std::path::Path::new(target) == path)),
             "{expected}"
         );
     }
+    assert!(rows.iter().any(|r| {
+        r.entry_id == ids[4]
+            && r.links
+                .iter()
+                .any(|(_, _, target)| target == "https://doc.rust-lang.org/")
+    }));
     // 3. 窄屏切换语言后整组收起，再展开仍保留子项
     let narrow = render(&transcript, 32, ToolLabelStyle::Semantic);
     for row in &narrow {
