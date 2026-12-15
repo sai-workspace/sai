@@ -169,6 +169,32 @@ fn sidebar_rows_share_interactive_child_tab_and_render_markdown() {
     }
 }
 
+/// 【终端】【消息速览】子标签跳转不能移动主会话，也不能改变主会话跟随状态。
+#[test]
+fn message_overview_jumps_only_in_active_child() {
+    let (mut app, worker, _) = bot_sidebar();
+    app.show_message_overview = true;
+    click_row(&mut app, worker);
+    app.handle_daemon_attach_event(snapshot(app.child_tabs.generation, "bot_alpha"));
+    let tab = app.child_tabs.current_mut().unwrap();
+    let transcript = Arc::make_mut(&mut tab.transcript);
+    for n in 1..15 {
+        transcript.push_user(format!("子会话消息 {n}"), vec![]);
+        transcript.append_assistant("已收到");
+    }
+    let mut term = Terminal::new(TestBackend::new(140, 35)).unwrap();
+    term.draw(|f| app.render(f)).unwrap();
+    let parent = (app.scroll, app.auto_follow);
+    let hits = &app.last_hits.overview;
+    let (x, y) = (hits.area.x, hits.ticks[1].row);
+    let target = app.last_hits.entry_starts[&hits.ticks[1].entry];
+    click_at(&mut app, x, y);
+    term.draw(|f| app.render(f)).unwrap();
+    let tab = app.child_tabs.current().unwrap();
+    assert_eq!((tab.scroll, tab.follow), (target, false));
+    assert_eq!((app.scroll, app.auto_follow), parent);
+}
+
 /// 【侧边栏】【快照隔离】拒绝其他 Bot 的快照以及关闭后迟到的旧响应
 #[test]
 fn stale_and_foreign_snapshots_cannot_replace_child() {

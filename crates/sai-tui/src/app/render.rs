@@ -102,6 +102,7 @@ impl App {
             sidebar_changes_items: &sidebar_changes_items,
             auto_follow: child.map_or(self.auto_follow, |tab| tab.follow),
             show_sidebar: self.show_sidebar,
+            show_message_overview: self.show_message_overview,
             todo_bar_expanded: child.map_or(self.todo_bar_expanded, |t| t.controls.todo_expanded),
             dragging_scrollbar: self.dragging_scrollbar,
             tool_labels: self.tool_labels,

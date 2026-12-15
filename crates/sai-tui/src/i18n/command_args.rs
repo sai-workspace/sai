@@ -325,6 +325,11 @@ pub fn canonical_command_name(cmd_lower: &str) -> &str {
     }
 }
 
+const OVERVIEW_ARGS: &[SlashArgSpec] = &[
+    SlashArgSpec::leaf("on", "开启右侧消息速览", "Show message overview"),
+    SlashArgSpec::leaf("off", "关闭右侧消息速览", "Hide message overview"),
+];
+
 /// 返回指定命令支持的固定子命令/参数清单（支持命令别名）。
 ///
 /// 参数:
@@ -354,6 +359,7 @@ pub fn command_subcommands(cmd: &str) -> &'static [SlashArgSpec] {
         "thought" => THOUGHT_ARGS,
         "todos" => TODOS_ARGS,
         "wechat" => WECHAT_ARGS,
+        "overview" => OVERVIEW_ARGS,
         "copy" => COPY_ARGS,
         "codemode" => CODEMODE_ARGS,
         "usage" => USAGE_ARGS,
@@ -420,7 +426,7 @@ pub fn command_category_badge(cmd: &str, lang: UiLang) -> Option<&'static str> {
         "mode" | "yolo" | "plan" | "queue" | "codemode" | "tools" => t(lang, "模式", "mode"),
         "worker" | "goal" | "skills" | "memory" | "bg-tools" => t(lang, "任务", "agent"),
         "context" | "system-prompt" | "image" | "theme" | "lang" | "thought" | "todos" | "bg"
-        | "sidebar" | "copy" => t(lang, "视图", "view"),
+        | "sidebar" | "overview" | "copy" => t(lang, "视图", "view"),
         "acp-config" | "prompt-config" | "jev" | "wechat" | "mouse" | "usage" | "status"
         | "help" | "quit" => t(lang, "系统", "system"),
         _ => return None,

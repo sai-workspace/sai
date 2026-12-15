@@ -673,6 +673,7 @@ impl App {
 
         // 2. 同步侧边栏、排队模式、工具标签风格、思考/Todo 折叠与默认思考等级偏好
         self.show_sidebar = prefs.show_sidebar;
+        self.show_message_overview = prefs.show_message_overview;
         self.queued_mode = prefs.queued_mode;
         self.tool_labels = prefs.tool_labels;
         self.apply_display_prefs(prefs.thought_compact, prefs.todos_compact);

@@ -287,6 +287,10 @@ impl App {
                 );
                 true
             }
+            "overview" => {
+                self.set_message_overview(arg);
+                true
+            }
             "sidebar" => {
                 self.toggle_sidebar();
                 true

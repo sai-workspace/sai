@@ -43,6 +43,9 @@ mod prompt_config_modal;
 pub mod prompt_viewer;
 mod prompt_viewer_doc;
 mod pulse_line;
+pub(crate) mod message_overview;
+#[cfg(test)]
+mod message_overview_tests;
 #[cfg(test)]
 mod preview_tests;
 #[cfg(test)]
@@ -202,6 +205,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
             .saturating_sub(2)
             .max(16.min(main_area.width))
     };
+    let content_w = message_overview::content_width(view, main_area, content_w);
     let content_x = main_area.x + (main_area.width.saturating_sub(content_w)) / 2;
 
     // 底部区域：footer (1) + input/drawer + pulse (1) + gap
@@ -426,6 +430,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     // 1.1 统一 Z-Order 掩码与补全菜单矩形预判：被补全菜单遮挡的图片保留半块回退，避免出现空白空洞
     let mask = zorder::OverlayMask::from_view(view);
     let predicted_comp_rect = zorder::predict_completion_rect(box_area, view);
+    let overview = message_overview::layout(view, body_area, scroll, &built.entry_starts, mask);
     let mut image_placements = zorder::collect_body_image_placements(
         &built.inline_images,
         &mut render_lines,
@@ -433,7 +438,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
         text_room,
         scroll,
         visible_rows,
-        predicted_comp_rect,
+        predicted_comp_rect.or(overview.popup),
         mask.allow_body_native,
     );
 
@@ -610,6 +615,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
         SidebarHits::default()
     };
 
+    overview.draw(frame, view);
     // 6. 统一输入补全悬浮菜单（/ 命令 · # Skills · @ 文件） & 顶层互斥阻断模态栈
     if view.permission.is_none()
         && view.elicitation.is_none()
@@ -669,6 +675,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     );
 
     FrameHits {
+        overview,
         previews: built.previews.into_iter().filter(|item| item.start < scroll + visible_rows && item.end > scroll).collect(),
         personal_hub: Default::default(),
         child_tab_hits,

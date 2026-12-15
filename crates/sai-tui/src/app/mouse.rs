@@ -24,6 +24,9 @@ impl App {
             return redraw;
         }
 
+        if let Some(changed) = self.handle_overview_mouse(mouse) {
+            return changed;
+        }
         if let Some(changed) = self.handle_child_mouse(mouse) {
             return changed;
         }

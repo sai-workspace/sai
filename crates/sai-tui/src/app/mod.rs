@@ -43,6 +43,7 @@ mod knowledge_manager_tests;
 mod local_commands;
 pub mod memory_manager_ops;
 mod mode_commands;
+mod message_overview;
 mod model_cache;
 pub mod model_config;
 mod model_picker;
@@ -240,6 +241,7 @@ pub struct App {
     pub sidebar_changes: crate::ui::sidebar_changes::SidebarChangesState,
     pub auto_follow: bool,
     pub show_sidebar: bool,
+    pub show_message_overview: bool,
     pub tool_labels: ToolLabelStyle,
     pub mouse_capture: bool,
     pub mouse_toggle_pending: Option<bool>,
@@ -377,6 +379,7 @@ impl App {
             sidebar_changes: Default::default(),
             auto_follow: true,
             show_sidebar,
+            show_message_overview: false,
             tool_labels: ToolLabelStyle::default(),
             mouse_capture: true,
             mouse_toggle_pending: None,

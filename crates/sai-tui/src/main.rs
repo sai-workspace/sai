@@ -243,6 +243,7 @@ async fn main() -> Result<()> {
         prefs.show_sidebar
     };
     let mut app = App::new(client, cwd, cli.resume, show_sidebar, cli.demo);
+    app.show_message_overview = prefs.show_message_overview;
     app.configure_connect_channel(connect_tx);
     if !cli.demo {
         app.configure_primary_host(

@@ -299,16 +299,8 @@ impl App {
             }
             PickerKind::InputHistory => self.apply_input_history(item),
             PickerKind::UserMessages => {
-                if let Ok(eid) = item.id.parse::<u64>()
-                    && let Some(&target_row) = self.last_hits.entry_starts.get(&eid)
-                {
-                    if let Some(tab) = self.child_tabs.current_mut() {
-                        tab.follow = false;
-                        tab.scroll = target_row;
-                    } else {
-                        self.auto_follow = false;
-                        self.scroll = target_row;
-                    }
+                if let Ok(eid) = item.id.parse::<u64>() {
+                    self.jump_to_message(eid);
                 }
             }
             PickerKind::Theme => {

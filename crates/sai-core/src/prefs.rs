@@ -90,6 +90,9 @@ pub struct AgentPrefs {
     pub paint_bg: bool,
     #[serde(default = "default_true")]
     pub show_sidebar: bool,
+    /// 【终端】【消息速览】独立控制正文右侧的轮次刻度
+    #[serde(default)]
+    pub show_message_overview: bool,
     #[serde(default)]
     pub queued_mode: QueuedMode,
     /// 界面语言与工具标签统一开关（序列化为 `"lang": "zh" | "en"`，兼容读取旧 `"tool_labels"` / `"language"`）
@@ -133,6 +136,7 @@ impl Default for AgentPrefs {
             theme: default_theme_id(),
             paint_bg: true,
             show_sidebar: true,
+            show_message_overview: false,
             queued_mode: QueuedMode::default(),
             tool_labels: ToolLabelStyle::default(),
             thought_compact: false,
