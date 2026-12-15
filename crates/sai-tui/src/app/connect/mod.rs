@@ -6,6 +6,7 @@ pub mod catalog_overlay;
 mod input;
 mod input_form;
 mod mouse;
+mod refresh;
 mod types;
 
 use std::collections::HashSet;
@@ -235,7 +236,7 @@ impl App {
             form.focus = FormSlot::ApiKey;
             self.connect_modal = Some(ConnectModalState {
                 step: ConnectStep::EditForm(Box::new(form)),
-                next_request_id: 1,
+                next_request_id: rand::random(),
                 local_services: Vec::new(),
                 catalog_cache: None,
             });
@@ -251,7 +252,7 @@ impl App {
         let step = self.build_choose_preset_step(&[], can_probe_local);
         self.connect_modal = Some(ConnectModalState {
             step,
-            next_request_id: 2,
+            next_request_id: rand::random(),
             local_services: Vec::new(),
             catalog_cache: None,
         });
@@ -312,6 +313,10 @@ impl App {
             }
             ConnectEvent::Fetched { request_id, result } => {
                 let Some(modal) = &mut self.connect_modal else { return };
+                if matches!(modal.step, ConnectStep::SelectModels { .. }) {
+                    modal.apply_refresh(request_id, result.ok(), &mut self.model_directory, models_path.as_deref());
+                    return;
+                }
                 let ConnectStep::Fetching {
                     request_id: cur_id,
                     mut form,
@@ -324,29 +329,9 @@ impl App {
                     return;
                 }
                 match result {
-                    Ok(mut found) => {
+                    Ok(found) => {
                         self.model_directory.remember_connected(&found, &form.api_key);
-                        let total = found.models.len();
-                        if form.is_existing {
-                            apply_existing_model_selection(
-                                models_path.as_deref(),
-                                &found.provider_id,
-                                &mut found.models,
-                            );
-                        }
-                        modal.step = ConnectStep::SelectModels {
-                            origin_form: Some(form.clone()),
-                            provider_id: found.provider_id,
-                            base_url: found.base_url,
-                            api: found.api,
-                            api_key: form.api_key,
-                            models: found.models,
-                            default_model_id: None,
-                            selected_row: 0,
-                            filter: String::new(),
-                            filtering: false,
-                            probe_kind: ProbeSuccessKind::Listed { total },
-                        };
+                        modal.show_models(form, found, None, models_path.as_deref());
                     }
                     Err(failure) => {
                         form.probe_failed = true;

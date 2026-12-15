@@ -234,7 +234,10 @@ impl App {
         form.error = None;
         form.warning = None;
 
-        // 2. 切换为探测进度态并派发对应异步探测任务
+        // 2. 【模型接入】【恢复缓存】仅列表请求可复用缓存，手动指定模型仍走单独验证
+        let cache_dir = self.model_cache_dir();
+        let models_path = self.connect_models_path();
+        let cached = (!use_single_probe).then(|| self.model_directory.cached_provider(&form, cache_dir.as_deref())).flatten();
         let Some(modal) = &mut self.connect_modal else {
             return;
         };
@@ -245,12 +248,16 @@ impl App {
         } else {
             t(lang, "正在获取模型…", "Loading models…")
         };
-        modal.step = ConnectStep::Fetching {
-            request_id: req_id,
-            form: Box::new(form),
-            started_at: Instant::now(),
-            status_text: status_text.into(),
-        };
+        if let Some(found) = cached {
+            modal.show_models(Box::new(form), found, Some(req_id), models_path.as_deref());
+        } else {
+            modal.step = ConnectStep::Fetching {
+                request_id: req_id,
+                form: Box::new(form),
+                started_at: Instant::now(),
+                status_text: status_text.into(),
+            };
+        }
 
         if use_single_probe {
             tokio::spawn(async move {
@@ -261,7 +268,6 @@ impl App {
                 });
             });
         } else {
-            let cache_dir = self.model_cache_dir();
             tokio::spawn(async move {
                 let result = fetch_provider_models_detailed(&prov, &norm_url, &key, proto).await;
                 if let (Some(dir), Ok(found)) = (cache_dir, &result) {

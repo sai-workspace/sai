@@ -305,7 +305,9 @@ fn magpie_sources_distinguish_identical_names() {
     let picker = app.picker.as_mut().unwrap();
     let (wide, _) = render(picker, 90, 20);
     assert_eq!(wide.matches("magpie").count(), 1, "{wide}");
-    assert_eq!(wide.matches("any").count(), 1, "{wide}");
+    for label in ["any/GPT-6.1 Sol", "any/gpt-6-astra", "any/Beta", "any/Gamma"] {
+        assert!(wide.contains(label), "{wide}");
+    }
     for source in ["any", "ai-chatflowsai-com"] {
         assert!(wide.lines().any(|l| l.contains(source) && l.contains("GPT-6.1 Sol")), "{wide}");
     }

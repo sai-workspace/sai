@@ -72,7 +72,7 @@ pub(super) fn panel(
     hover: &HoverTarget,
     hints: &[(&str, Option<OverlayFooterAction>)],
 ) -> (Rect, ConnectModalHits) {
-    let w = full.width.min(68);
+    let w = full.width.min(80);
     let h = full.height.min(rows as u16 + 2);
     let popup = Rect::new(
         full.x + (full.width - w) / 2,

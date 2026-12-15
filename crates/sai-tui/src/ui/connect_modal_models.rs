@@ -36,10 +36,11 @@ pub(super) fn draw_select_models(
     };
     let filtered = modal.filtered_model_indices();
     let checked = models.iter().filter(|m| m.selected).count();
-    let label = if matches!(probe_kind, ProbeSuccessKind::SavedAnyway) {
-        t(lang, "未验证", "Untested")
-    } else {
-        t(lang, "确认模型", "Models")
+    let label = match probe_kind {
+        ProbeSuccessKind::SavedAnyway => t(lang, "未验证", "Untested"),
+        ProbeSuccessKind::Cached { request_id: Some(_), .. } => t(lang, "模型 · 刷新中", "Models · Refreshing"),
+        ProbeSuccessKind::Cached { .. } => t(lang, "刷新失败 · 使用缓存", "Refresh failed · Cached"),
+        _ => t(lang, "确认模型", "Models"),
     };
     let title = format!("{label} {checked}/{} · {provider_id}", models.len());
     let hints: &[(&str, Option<OverlayFooterAction>)] = if *filtering {
@@ -117,7 +118,8 @@ fn model_line(
         0
     };
     let name_width = room.saturating_sub(meta_width + tag.width());
-    let name = linebreak::clip(&model.id, name_width as u16);
+    let (group, leaf) = model.id.rsplit_once('/').unwrap_or(("", &model.id));
+    let name = super::overlay::model_label(group, leaf, name_width);
     let pad = " ".repeat(name_width.saturating_sub(name.width()) + 1);
     let badge = linebreak::clip(
         &model.metadata_badge_for_lang(is_en(lang)),

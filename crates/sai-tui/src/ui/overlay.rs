@@ -262,7 +262,7 @@ pub fn draw_picker(
     }
 
     let max_w = area.width.max(1);
-    let width_limit = if picker.kind == PickerKind::Model { 64 } else { 82 };
+    let width_limit = if picker.kind == PickerKind::Model { 80 } else { 82 };
     let w = area.width.saturating_sub(6).clamp(36.min(max_w), width_limit.min(max_w));
     let filtered = picker.filtered();
     let body_rows = filtered.len().clamp(3, 14) as u16;
@@ -282,10 +282,11 @@ pub fn draw_picker(
 
     let p = theme::palette();
     frame.render_widget(Clear, popup);
-    let title_line = Line::from(vec![Span::styled(
-        format!(" {} ", picker.title),
-        theme::accent_bold(),
-    )]);
+    let mut title_line = Line::from(Span::styled(format!(" {} ", picker.title), theme::accent_bold()));
+    let updating = t(lang, "· 刷新中 ", "· Refreshing ");
+    if picker.refreshing_models && !picker.items.is_empty() && title_line.width() + updating.width() + 12 < usize::from(w) {
+        title_line.push_span(Span::styled(updating, theme::dim()));
+    }
     let bottom_y = popup.bottom().saturating_sub(1);
     let (hint_line, footer_actions) = if picker.kind == PickerKind::Help {
         build_right_hint_line(
@@ -422,12 +423,6 @@ pub fn draw_picker(
     } else {
         0
     };
-    let source_width = if picker.kind == PickerKind::Model {
-        filtered.iter().map(|(_, item)| item.meta.width()).max().unwrap_or(0)
-            .min(max_w.saturating_sub(provider_width + 7) / 2)
-    } else {
-        0
-    };
     let mut lines = Vec::new();
     if filtered.is_empty() {
         let empty = if picker.kind == PickerKind::Model && picker.items.is_empty() {
@@ -461,11 +456,7 @@ pub fn draw_picker(
             if picker.kind == PickerKind::Model && item.id.contains('/') {
                 // 2. 【模型选择】【分组首行】滚动或筛选后在首个可见行重显服务商，保持鼠标索引与模型一一对应
                 let show_provider = row_offset == 0 || item.detail != filtered[i - 1].1.detail;
-                let show_source = show_provider || item.meta != filtered[i - 1].1.meta;
-                lines.push(model_row(
-                    item, (show_provider, show_source), (provider_width, source_width),
-                    mark, is_sel, max_w,
-                ));
+                lines.push(model_row(item, show_provider, provider_width, mark, is_sel, max_w));
                 continue;
             }
             let swatches = if picker.kind == PickerKind::Theme {
@@ -553,28 +544,36 @@ pub fn draw_picker(
     (hits, cursor_pos)
 }
 
+/// 【模型选择】【组合名称】将渠道 group 和模型 name 组合成不超过 width 列的名称，空间不足时优先保留模型名。
+pub(super) fn model_label(group: &str, name: &str, width: usize) -> String {
+    if group.is_empty() || width < 6 {
+        return linebreak::clip(name, width as u16);
+    }
+    let name = name.strip_prefix(group).and_then(|s| s.strip_prefix('/')).unwrap_or(name);
+    let available = width - 1;
+    let budget = available.saturating_sub(name.width()).max(available / 3);
+    let group = linebreak::clip(group, budget as u16);
+    let name = linebreak::clip(name, (available - group.width()) as u16);
+    format!("{group}/{name}")
+}
+
 /// 【模型选择】【绘制行】根据候选、分组首行标识、列宽、标记、焦点和总宽度生成单行文本。
 fn model_row(
     item: &PickerItem,
-    (show_provider, show_source): (bool, bool),
-    (provider_width, source_width): (usize, usize),
+    show_provider: bool,
+    provider_width: usize,
     mark: &'static str,
     focused: bool,
     width: usize,
 ) -> Line<'static> {
     let mut left = String::from(" ");
-    for (visible, value, columns) in [
-        (show_provider, &item.detail, provider_width),
-        (show_source, &item.meta, source_width),
-    ] {
-        if columns > 0 {
-            let text = if visible { linebreak::clip(value, columns as u16) } else { String::new() };
-            left.push_str(&text);
-            left.push_str(&" ".repeat(columns.saturating_sub(text.width()) + 2));
-        }
+    if provider_width > 0 {
+        let text = if show_provider { linebreak::clip(&item.detail, provider_width as u16) } else { String::new() };
+        left.push_str(&text);
+        left.push_str(&" ".repeat(provider_width.saturating_sub(text.width()) + 2));
     }
     let room = width.saturating_sub(left.width() + mark.width());
-    let label = linebreak::clip(&item.label, room as u16);
+    let label = model_label(&item.meta, &item.label, room);
     if focused {
         let trail = " ".repeat(room.saturating_sub(label.width()));
         return Line::styled(format!("{left}{mark}{label}{trail}"), theme::picked_bar());

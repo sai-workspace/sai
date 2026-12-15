@@ -265,6 +265,12 @@ impl EditFormState {
 /// 模型确认页的连接校验来源，用于区分已验证与跳过探测的结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProbeSuccessKind {
+    /// 以缓存打开的列表，记录本次请求及用户调整的参数，失败后继续使用缓存
+    Cached {
+        request_id: Option<u64>,
+        context_edits: std::collections::HashSet<String>,
+        thinking_edits: std::collections::HashSet<String>,
+    },
     /// 通过 `/models` 成功拉取模型列表
     Listed { total: usize },
     /// 通过单模型探测请求连通成功（附往返耗时）

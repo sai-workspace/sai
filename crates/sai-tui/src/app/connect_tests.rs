@@ -38,6 +38,58 @@ fn render_to_text(app: &mut App, width: u16, height: u16) -> String {
     out
 }
 
+/// 【模型接入】【缓存刷新】无参数，验证缓存首帧、过期请求、编辑保留和失败回退，无返回值。
+#[tokio::test]
+async fn cached_connect_keeps_edits_and_ignores_late_results() {
+    let root = std::env::temp_dir().join(format!("sai-cached-{:x}", rand::random::<u64>()));
+    let mut app = App::new(None, "/tmp".into(), None, false, false);
+    app.primary_host.builtin_launch.models_path = Some(root.join("models.json"));
+    let (tx, _rx) = mpsc::unbounded_channel();
+    app.configure_connect_channel(tx);
+    let url = "http://127.0.0.1:1/v1";
+    app.open_connect_modal(url);
+    let Some(ConnectStep::EditForm(form)) = app.connect_modal.as_ref().map(|m| &m.step) else {panic!()};
+    let model = |id: &str| DiscoveredModel { id: id.into(), name: id.into(), context_window: 128_000, ..Default::default() };
+    let mut found = DiscoveredProviderResult {
+        provider_id: form.provider_id.clone(), base_url: url.into(), api: form.protocol.resolve(url, &form.provider_id),
+        models: vec![model("alpha/old"), model("alpha/stay")], catalog_enriched_count: 0,
+    };
+    let key = super::model_cache::connected_key(&found, "test");
+    super::model_cache::write(&app.model_cache_dir().unwrap(), &key, &found.models).unwrap();
+    let open = |app: &mut App| {
+        app.open_connect_modal(&format!("{url} test"));
+        let Some(ConnectStep::SelectModels { probe_kind: ProbeSuccessKind::Cached {request_id: Some(id), ..}, .. }) = app.connect_modal.as_ref().map(|m| &m.step) else {panic!("应立即展示缓存")};
+        *id
+    };
+    // 1. 同一连接重新打开后，前一次请求的失败不应中断本次刷新
+    let stale = open(&mut app);
+    let current = open(&mut app);
+    let failure = |request_id| ConnectEvent::Fetched { request_id, result: Err(ProbeFailure {stage: ProbeFailureStage::Network, message:"timeout".into(), need_model:false}) };
+    app.handle_connect_event(failure(stale));
+    let screen = render_to_text(&mut app, 100, 22);
+    assert!(screen.contains("刷新中") && screen.contains("alpha/stay"), "{screen}");
+    // 2. 后台结果移除失效模型、补充新模型，保留正在操作的那一项
+    for code in [KeyCode::Down, KeyCode::Char('d'), KeyCode::Char('c'), KeyCode::Char('t'), KeyCode::Char('/'), KeyCode::Char('s')] {
+        app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+    }
+    found.models = vec![model("beta/new"), model("alpha/stay")];
+    app.handle_connect_event(ConnectEvent::Fetched {request_id: current, result: Ok(found)});
+    let modal = app.connect_modal.as_ref().unwrap();
+    let ConnectStep::SelectModels {models, filter, filtering, selected_row, default_model_id, ..} = &modal.step else {panic!()};
+    assert_eq!(filter, "s");
+    assert!(*filtering);
+    assert_eq!(models[0].id, "beta/new");
+    let stay = &models[modal.filtered_model_indices()[*selected_row]];
+    assert_eq!(stay.id, "alpha/stay");
+    assert!(stay.selected && stay.reasoning && stay.context_window == 200_000);
+    assert_eq!(default_model_id.as_deref(), Some("alpha/stay"));
+    let retry = open(&mut app);
+    app.handle_connect_event(failure(retry));
+    let screen = render_to_text(&mut app, 100, 22);
+    assert!(screen.contains("使用缓存") && screen.contains("beta/new"), "{screen}");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn acp_slash_command_opens_backend_picker_and_epoch_filters_stale_events() {
     let mut app = App::new(None, "/tmp/sai".into(), None, true, false);
@@ -434,7 +486,7 @@ fn connect_navigation_uses_visible_rows_and_skips_headers() {
     let visible = render_to_text(&mut app, 110, 32);
     assert!(visible.contains("Tab 浏览") && visible.contains("Shift+↑↓ 分组"));
     assert!(!visible.contains("1/3") && !visible.contains("https://"));
-    assert_eq!(app.last_hits.overlay.connect_modal.popup.width, 68);
+    assert_eq!(app.last_hits.overlay.connect_modal.popup.width, 80);
     for (code, modifiers, expected) in [
         (KeyCode::Tab, KeyModifiers::NONE, 2),
         (KeyCode::BackTab, KeyModifiers::NONE, 1),

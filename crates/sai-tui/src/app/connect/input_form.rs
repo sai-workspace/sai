@@ -205,6 +205,7 @@ impl App {
             api_key,
             models,
             default_model_id,
+            probe_kind,
             selected_row,
             filter,
             filtering,
@@ -333,6 +334,9 @@ impl App {
                     && let Some(m) = models.get_mut(idx)
                 {
                     m.context_window = next_context_preset(m.context_window);
+                    if let super::ProbeSuccessKind::Cached { context_edits, .. } = probe_kind {
+                        context_edits.insert(m.id.clone());
+                    }
                 }
             }
             KeyCode::Char('t' | 'T') => {
@@ -340,6 +344,9 @@ impl App {
                     && let Some(m) = models.get_mut(idx)
                 {
                     cycle_model_thinking_preset(m);
+                    if let super::ProbeSuccessKind::Cached { thinking_edits, .. } = probe_kind {
+                        thinking_edits.insert(m.id.clone());
+                    }
                 }
             }
             KeyCode::Enter => {
