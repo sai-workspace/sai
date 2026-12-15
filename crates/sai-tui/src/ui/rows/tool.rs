@@ -109,6 +109,27 @@ pub(super) fn build_tool(
         return;
     }
 
+    // 0.7 Web 搜索与文件搜索（grep / find / ls）走专用搜索卡片渲染，统一标题计数、链接与折叠
+    if explicit_images.is_empty() && diffs.is_empty() && super::search::is_search_tool(name, kind) {
+        super::search::build_search_card(
+            entry_id,
+            transcript,
+            name,
+            title,
+            kind,
+            status,
+            raw_input,
+            output,
+            expanded,
+            width,
+            busy,
+            elapsed_ms,
+            tool_labels,
+            out,
+        );
+        return;
+    }
+
     let (icon, icon_style) = match status {
         "completed" => ("✓", theme::good()),
         "failed" | "error" | "cancelled" => ("✕", theme::error()),

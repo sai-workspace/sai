@@ -341,7 +341,7 @@ mod tests {
         );
         assert!(linux_cmd.iter().any(|p| p.text == "rg" && p.style == theme::code_function()));
         assert!(linux_cmd.iter().any(|p| p.text == "--line-number" && p.style == theme::code_parameter()));
-        assert!(linux_cmd.iter().any(|p| p.text == "main.rs" && p.style == theme::md_link()));
+        assert!(linux_cmd.iter().any(|p| p.text == "main.rs" && p.style == theme::md_url()));
         assert!(linux_cmd.iter().any(|p| p.text == "2>&1" && p.style == theme::code_operator()));
 
         let win_cmd = highlight_shell_line(
@@ -350,6 +350,6 @@ mod tests {
         );
         assert!(win_cmd.iter().any(|p| p.text == "Get-Content" && p.style == theme::code_function()));
         assert!(win_cmd.iter().any(|p| p.text == "D:" && p.style == theme::md_url()));
-        assert!(win_cmd.iter().any(|p| p.text == "Foo.kt" && p.style == theme::md_link()));
+        assert!(win_cmd.iter().any(|p| p.text == "Foo.kt" && p.style == theme::md_url()));
     }
 }

@@ -24,6 +24,12 @@ mod question;
 mod question_tests;
 mod read_group;
 mod read_preview;
+mod search;
+mod search_parse;
+mod search_render;
+mod search_request;
+#[cfg(test)]
+mod search_tests;
 mod subagent;
 mod thought;
 mod tool;
@@ -165,7 +171,7 @@ pub fn build_body(
             }
         }
 
-        // 连续 2 条及以上纯文本读取归并为紧凑「探索 aa bb cc」；展开后原地展示逐条「读取 ...」
+        // 连续 2 条及以上纯文本读取/文件搜索归并为紧凑「探索 aa bb cc」；展开后原地展示逐条明细
         if read_group::is_groupable_read_entry(&entries[idx], subagents) {
             let mut end = idx + 1;
             while end < entries.len()
