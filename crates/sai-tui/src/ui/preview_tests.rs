@@ -69,7 +69,8 @@ fn mixed_blocks_keep_focus_and_restore_kitty_images() {
     println!("{screen}");
     assert_eq!(app.last_hits.previews.len(), 5, "{screen}");
     assert_eq!(app.last_hits.image_placements.len(), 2);
-    assert!(screen.contains("P S C") && !screen.contains("**重点**"));
+    assert!(screen.contains("Markdown · 全文  P S C") && !screen.contains("**重点**"));
+    assert!(!screen.contains("F7") && !screen.contains("F6") && !screen.contains("F5"));
     assert!(
         app.last_hits
             .previews
@@ -80,7 +81,7 @@ fn mixed_blocks_keep_focus_and_restore_kitty_images() {
     press(&mut app, &mut term, 6, true);
     let source = press(&mut app, &mut term, 6, false);
     assert!(
-        source.contains("**重点**") && source.contains("Shift+F6"),
+        source.contains("**重点**") && !source.contains("F6"),
         "{source}"
     );
     assert!(!press(&mut app, &mut term, 6, false).contains("**重点**"));
@@ -176,9 +177,9 @@ fn streaming_empty_and_invalid_blocks_keep_source_readable() {
     }
 }
 
-/// 【终端】【代码预览】无参数，核对左侧按钮位置、首行、源文本和切换状态，无返回值。
+/// 【终端】【代码预览】无参数，核对标签右侧按钮位置、首行、源文本和切换状态，无返回值。
 #[test]
-fn ordinary_code_has_left_controls_and_preserves_body() {
+fn ordinary_code_places_controls_after_label_and_preserves_body() {
     for (message, label) in [
         ("```rust\nlet a = 1;\n```", "rust"),
         ("```\nlet a = 1;\n```", "Code"),
@@ -191,7 +192,7 @@ fn ordinary_code_has_left_controls_and_preserves_body() {
             assert!(
                 screen
                     .lines()
-                    .any(|line| line.trim_start().starts_with(&format!("P S C  {label}"))),
+                    .any(|line| line.trim() == format!("{label}  P S C")),
                 "{screen}"
             );
             assert!(screen.contains("let a = 1;"), "{screen}");

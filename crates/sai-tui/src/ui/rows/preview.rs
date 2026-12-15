@@ -1,4 +1,4 @@
-//! 【终端】【预览操作栏】左侧固定预览、源码、复制入口，剩余空间展示格式与快捷键。
+//! 【终端】【预览操作栏】在格式标签右侧紧邻显示预览、源码和复制入口。
 
 use super::{InlineAction, InlineButton, RenderRow, RowAction, RowCopyMeta};
 use crate::i18n::{UiLang, t};
@@ -57,7 +57,7 @@ pub(super) fn header(
     } else {
         theme::accent_bold().bg(palette.row_focus_bg)
     };
-    // 1. 每个字母连同前置空格共占两列，预览失败时保留位置但禁用切换
+    // 1. 先为三个操作留足空间，长语言标签按剩余列宽裁剪
     let source = card.showing_source;
     let actions = [
         (
@@ -78,6 +78,30 @@ pub(super) fn header(
         ),
         (" C", false, InlineAction::CopySource { block }),
     ];
+    let actions_width: usize = actions.iter().map(|(label, _, _)| label.width()).sum();
+    let room = width.saturating_sub(col + actions_width + 2);
+    if room > 0 {
+        let name = match &card.kind {
+            Kind::Document => t(lang, "Markdown · 全文", "Markdown · Message"),
+            Kind::Code(language) if language.is_empty() => t(lang, "代码", "Code"),
+            Kind::Code(language) => language.as_str(),
+            Kind::Markdown => "Markdown",
+            Kind::Math => "LaTeX",
+            Kind::Mermaid => "Mermaid",
+            Kind::Svg => "SVG",
+        };
+        let title = if focused {
+            theme::accent_bold().add_modifier(Modifier::UNDERLINED)
+        } else {
+            theme::text()
+        };
+        let label = crate::linebreak::clip(name, room as u16);
+        col += 2 + label.width();
+        spans.push(Span::styled(" ", muted));
+        spans.push(Span::styled(label, title.bg(bg)));
+        spans.push(Span::styled(" ", muted));
+    }
+    // 2. 从标签结束列开始登记热区，预览失败时保留位置但禁用切换
     for (label, current, action) in actions {
         let end = col + label.width();
         if end > width {
@@ -101,47 +125,11 @@ pub(super) fn header(
         }
         col = end;
     }
-    // 2. 格式和快捷键紧随操作区，窄屏先省略快捷键，再裁剪格式名称
-    let room = width.saturating_sub(col + 2);
-    if room > 0 {
-        let name = match &card.kind {
-            Kind::Document => t(lang, "Markdown · 全文", "Markdown · Message"),
-            Kind::Code(language) if language.is_empty() => t(lang, "代码", "Code"),
-            Kind::Code(language) => language.as_str(),
-            Kind::Markdown => "Markdown",
-            Kind::Math => "LaTeX",
-            Kind::Mermaid => "Mermaid",
-            Kind::Svg => "SVG",
-        };
-        let cycle = t(lang, "F6 · Shift+F6 下一块", "F6 · Shift+F6 Next");
-        let tag = if card.failed {
-            t(lang, "预览失败", "Unavailable")
-        } else if card.kind == Kind::Document {
-            "F7"
-        } else if focused && room >= name.width() + cycle.width() + 3 {
-            cycle
-        } else {
-            "F6"
-        };
-        let title = if focused {
-            theme::accent_bold().add_modifier(Modifier::UNDERLINED)
-        } else {
-            theme::text()
-        };
-        spans.push(Span::styled("  ", muted));
-        let label = crate::linebreak::clip(name, room as u16);
-        col += 2 + label.width();
-        spans.push(Span::styled(label, title.bg(bg)));
-        if col + tag.width() + 3 <= width {
-            spans.push(Span::styled(
-                format!(" · {tag}"),
-                if card.failed {
-                    theme::warn().bg(bg)
-                } else {
-                    muted
-                },
-            ));
-            col += 3 + tag.width();
+    if card.failed {
+        let tag = t(lang, " · 预览失败", " · Unavailable");
+        if col + tag.width() <= width {
+            spans.push(Span::styled(tag, theme::warn().bg(bg)));
+            col += tag.width();
         }
     }
     if col < width {

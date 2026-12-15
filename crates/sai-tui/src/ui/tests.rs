@@ -78,8 +78,8 @@ fn demo_screen_renders_cleanly_at_wide_and_narrow_sizes() {
                             .last_hits
                             .screen_snapshot
                             .slice_row_text(**y, bz.x, bz.right())
-                            .trim_start()
-                            .starts_with("P S C  kotlin")
+                            .trim()
+                            == "kotlin  P S C"
                 })
                 .map(|(y, _)| *y)
                 .expect("find kotlin code header row");
