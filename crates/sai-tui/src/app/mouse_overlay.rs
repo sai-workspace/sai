@@ -580,6 +580,11 @@ impl App {
             return false;
         };
 
+        use crate::ui::rows::InlineAction;
+        if let InlineAction::CopySource { block } = btn.action {
+            self.copy_preview_source(entry_id, block);
+            return true;
+        }
         // 1. 固定视口起点，避免展开或收起时将当前阅读位置推离屏幕
         if self.auto_follow {
             self.scroll = self
@@ -593,6 +598,8 @@ impl App {
 
         // 2. 按按钮语义执行对应操作
         match btn.action {
+            InlineAction::Preview { block, source } => self.md_cache.set_source(entry_id, block, source),
+            InlineAction::CopySource { .. } => unreachable!(),
             crate::ui::rows::InlineAction::RevealStep { section, step } => {
                 self.transcript.reveal_fold_by(entry_id, section, step, false);
             }

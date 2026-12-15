@@ -56,6 +56,7 @@ mod picker;
 mod picker_info;
 mod prefs;
 mod prefs_commands;
+mod preview;
 pub mod prompt_config_modal;
 mod prompt_config_state;
 #[cfg(test)]

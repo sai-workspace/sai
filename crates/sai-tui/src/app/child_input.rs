@@ -201,7 +201,7 @@ impl App {
     }
 
     /// 【子会话】【复用正文交互】在当前标签上下文执行同步操作 action，返回原交互结果
-    fn with_child_body<T>(&mut self, action: impl FnOnce(&mut Self) -> T) -> T {
+    pub(super) fn with_child_body<T>(&mut self, action: impl FnOnce(&mut Self) -> T) -> T {
         // 1. 只切换正文、视口和待办栏，不切换客户端与会话所有权
         self.swap_child_body();
         let result = action(self);

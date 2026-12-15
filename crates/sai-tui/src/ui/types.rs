@@ -82,6 +82,8 @@ pub enum HoverTarget {
 /// 单帧渲染产出的全部鼠标命中热区、硬件光标定位与屏幕纯文本快照。
 #[derive(Default, Debug, Clone)]
 pub struct FrameHits {
+    /// 当前视口内的可切换内容，包括标题已滚出屏幕的长块
+    pub previews: Vec<super::rows::preview::Target>,
     /// 主对话栏区域（不含右侧边栏及其分隔竖线）
     pub main_area: Rect,
     pub(crate) personal_hub: crate::personal::hits::PersonalHubHits,

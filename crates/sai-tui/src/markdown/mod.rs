@@ -10,6 +10,7 @@ pub mod dollars;
 pub mod inline;
 pub mod mermaid;
 pub mod path_style;
+pub mod preview;
 pub mod rich_block;
 pub mod shell_highlight;
 pub mod table;
@@ -80,6 +81,11 @@ pub fn render(text: &str, width: u16) -> Vec<MdLine> {
 /// 返回:
 /// - 包含所有文本行与 `MdImageBlock` 的 `MdRenderResult`
 pub fn render_rich(text: &str, width: u16) -> MdRenderResult {
+    render_document(text, width, None)
+}
+
+/// 【终端】【正文排版】按 width 解析 text，可选的 modes 仅用于交互正文，返回文本行、切换栏和图像位置。
+fn render_document(text: &str, width: u16, modes: Option<&std::collections::HashSet<usize>>) -> MdRenderResult {
     let expanded = crate::sanitize::sanitize_multiline(text, 4);
     let math_ready = dollars::dollars(&expanded);
     let prepared = cjk_emphasis::prepare(&math_ready);
@@ -91,6 +97,9 @@ pub fn render_rich(text: &str, width: u16) -> MdRenderResult {
         | Options::ENABLE_FOOTNOTES;
 
     let mut r = Renderer {
+        modes,
+        document_markup: false,
+        cards: Vec::new(),
         width: width.max(12),
         out: Vec::new(),
         images: Vec::new(),
@@ -126,7 +135,10 @@ struct TableState {
 
 const BULLETS: [&str; 3] = ["•", "◦", "▪"];
 
-struct Renderer {
+struct Renderer<'a> {
+    document_markup: bool,
+    modes: Option<&'a std::collections::HashSet<usize>>,
+    cards: Vec<preview::Card>,
     width: u16,
     out: Vec<MdLine>,
     images: Vec<MdImageBlock>,
@@ -142,8 +154,13 @@ struct Renderer {
     cjk_sentinel: Option<char>,
 }
 
-impl Renderer {
+impl Renderer<'_> {
     fn event(&mut self, event: Event, raw: &str) {
+        // 【终端】【整条源码】仅为包含格式语法的正文增加切换栏，独立媒体使用自己的操作栏
+        self.document_markup |= matches!(&event,
+            Event::Start(Tag::Heading { .. } | Tag::BlockQuote(_) | Tag::List(_) | Tag::Table(_)
+                | Tag::Emphasis | Tag::Strong | Tag::Strikethrough | Tag::Link { .. } | Tag::Image { .. })
+            | Event::InlineMath(_) | Event::Rule | Event::Code(_));
         // 0. 正在缓冲裸 `<svg>...</svg>` 片段时，将后续 Html / InlineHtml / Text / 换行归并至闭合标签
         if self.html_svg_buf.is_active() {
             match &event {
@@ -462,6 +479,10 @@ impl Renderer {
         let Some((lang, body)) = self.code.take() else {
             return;
         };
+        if is_closed && self.modes.is_some() && let Some(kind) = preview::Kind::parse(&lang) {
+            self.preview_block(kind, &lang, &body);
+            return;
+        }
         let room = self.room();
         let containers = &mut self.containers;
         let out = &mut self.out;
@@ -510,6 +531,14 @@ impl Renderer {
     }
 
     fn emit_rich_media(&mut self, kind: MediaKind, source: &str, show_header: bool) -> bool {
+        if self.modes.is_some() {
+            let (format, lang) = match kind {
+                MediaKind::Svg => (preview::Kind::Svg, "svg"),
+                _ => (preview::Kind::Math, "latex"),
+            };
+            self.preview_block(format, lang, source);
+            return true;
+        }
         let room = self.room();
         let containers = &mut self.containers;
         let out = &mut self.out;
@@ -574,12 +603,15 @@ impl Renderer {
             let _ = self.emit_rich_media(MediaKind::Svg, &raw, true);
         }
         self.flush();
-        while self.out.last().is_some_and(MdLine::is_blank) {
+        let keep = self.cards.last().map_or(0, |card| card.end);
+        while self.out.len() > keep && self.out.last().is_some_and(MdLine::is_blank) {
             self.out.pop();
         }
         MdRenderResult {
+            document_markup: self.document_markup,
             lines: self.out,
             images: self.images,
+            cards: self.cards,
         }
     }
 }

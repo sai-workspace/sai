@@ -18,6 +18,7 @@ mod fold;
 mod goal_turn;
 mod jev;
 mod plan;
+pub(crate) mod preview;
 mod question;
 #[cfg(test)]
 mod question_tests;
@@ -76,6 +77,7 @@ pub struct BodyImageBlock {
 }
 
 pub struct BuiltBody {
+    pub previews: Vec<preview::Target>,
     pub rows: Vec<RenderRow>,
     pub entry_starts: HashMap<u64, usize>,
     pub inline_images: Vec<BodyImageBlock>,
@@ -94,6 +96,7 @@ pub fn build_body(
 ) -> BuiltBody {
     let width = width.max(16);
     let mut rows = Vec::new();
+    let mut previews = Vec::new();
     let mut entry_starts = HashMap::new();
     let mut inline_images = Vec::new();
     let mut sticky_folds = Vec::new();
@@ -347,6 +350,7 @@ pub fn build_body(
                     cache,
                     &mut rows,
                     &mut inline_images,
+                    &mut previews,
                 )
             }
             EntryKind::Plan { items, expanded } => {
@@ -449,6 +453,7 @@ pub fn build_body(
     }
 
     BuiltBody {
+        previews,
         rows,
         entry_starts,
         inline_images,
@@ -590,6 +595,7 @@ fn build_user(
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_assistant(
     entry: &Entry,
     done_line: Option<&str>,
@@ -598,10 +604,19 @@ fn build_assistant(
     cache: &mut MdCache,
     out: &mut Vec<RenderRow>,
     inline_images: &mut Vec<BodyImageBlock>,
+    previews: &mut Vec<preview::Target>,
 ) {
     let base_row = out.len();
+    let focus = cache.preview_focus();
     let md = cache.render(entry.id, &entry.text, width);
-    for line in &md.lines {
+    let mut cards = md.cards.iter().peekable();
+    for (index, line) in md.lines.iter().enumerate() {
+        if let Some(card) = cards.next_if(|card| card.row == index) {
+            let focused = focus == Some((entry.id, card.id));
+            out.push(preview::header(entry.id, card, &line.lead, width, tool_labels, focused));
+            previews.push(preview::Target::new(entry.id, base_row, card));
+            continue;
+        }
         let lead_w: u16 = line
             .lead
             .iter()

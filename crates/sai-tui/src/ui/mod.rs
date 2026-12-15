@@ -44,6 +44,8 @@ pub mod prompt_viewer;
 mod prompt_viewer_doc;
 mod pulse_line;
 #[cfg(test)]
+mod preview_tests;
+#[cfg(test)]
 mod render_audit_tests;
 pub mod rows;
 pub mod selection;
@@ -271,6 +273,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
 
     // 1. 构建正文时间线，并根据当前滚动位置决定是否在主视图顶部黏住上条用户消息
     let elapsed_ms = motion::elapsed_ms(view.started_at.elapsed());
+    cache.set_scope(transcript.session_id.as_deref(), child.and_then(|tab| tab.worker_id.as_deref()));
     let built = build_body(
         transcript,
         if child.is_some() { &[] } else { view.subagents },
@@ -666,6 +669,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     );
 
     FrameHits {
+        previews: built.previews.into_iter().filter(|item| item.start < scroll + visible_rows && item.end > scroll).collect(),
         personal_hub: Default::default(),
         child_tab_hits,
         main_area,

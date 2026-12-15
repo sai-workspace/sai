@@ -47,8 +47,10 @@ pub struct MdImageBlock {
 /// Markdown 富媒体完整渲染结果（文本行 + 关联图像块列表）。
 #[derive(Debug, Clone, Default)]
 pub struct MdRenderResult {
+    pub document_markup: bool,
     pub lines: Vec<MdLine>,
     pub images: Vec<MdImageBlock>,
+    pub cards: Vec<super::preview::Card>,
 }
 
 /// 判断代码块语言是否为数学公式块（`math` / `latex` / `tex`）。

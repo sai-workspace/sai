@@ -169,6 +169,10 @@ impl App {
             self.open_input_history();
             return;
         }
+        if self.handle_preview_shortcut(key) {
+            self.windows_paste.reset();
+            return;
+        }
         if self.child_tabs.active.is_some() {
             if self.child_waiting() {
                 self.with_child_permission(|app| app.handle_permission_key(key));

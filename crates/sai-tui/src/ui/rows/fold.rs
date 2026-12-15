@@ -9,6 +9,9 @@ use crate::{theme, transcript::FoldSection};
 /// 正文行内操作按钮的语义动作。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InlineAction {
+    /// 【终端】【预览】切换指定块的显示模式，或复制该块源码
+    Preview { block: usize, source: bool },
+    CopySource { block: usize },
     /// 增量展开指定步长（仅在剩余行数大于步长时展示）
     RevealStep { section: FoldSection, step: usize },
     /// 一次性展开该分区全部剩余行
