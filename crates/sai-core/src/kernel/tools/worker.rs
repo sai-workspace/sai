@@ -21,7 +21,7 @@ impl KernelTool for WorkerTool {
     }
 
     fn description(&self) -> &'static str {
-        "Orchestrate parallel or heterogeneous agent workers (builtin kernel, codex, claude, agy) and switch between live sessions and workers directly through the host WorkerRuntime without spawning shell CLI commands. Supports actions: backends, spawn, send, wait, status, list, sessions, attach, detach, merge, cancel, close. Use role presets (researcher, coder, reviewer, qa), optional Git worktree isolation (worktree: true), wait: false for non-blocking delegation, and sessions/attach/detach to adopt or release live interactive sessions."
+        "Orchestrate parallel or heterogeneous agent workers (builtin kernel, codex, claude, agy) and switch between live sessions and workers directly through the host WorkerRuntime without spawning shell CLI commands. Supports actions: backends, spawn, send, wait, status, list, sessions, attach, detach, merge, cancel, close. Workers inherit the calling session permissions. Use role presets (researcher, coder, reviewer, qa), optional Git worktree isolation (worktree: true), wait: false for non-blocking delegation, and sessions/attach/detach to adopt or release live interactive sessions."
     }
 
     fn parameters(&self) -> Value {
@@ -77,19 +77,6 @@ impl KernelTool for WorkerTool {
                 "effort": {
                     "type": "string",
                     "description": "Optional thinking effort override for spawn (low, medium, high, xhigh)"
-                },
-                "mode": {
-                    "type": "string",
-                    "description": "Optional execution mode override for spawn (default, accept-edits, yolo, plan)"
-                },
-                "permission": {
-                    "type": "string",
-                    "enum": ["ask", "readonly", "auto", "deny"],
-                    "description": "Permission for spawn. Omit to inherit the Bot policy. Use ask or readonly only to narrow access."
-                },
-                "readonly": {
-                    "type": "boolean",
-                    "description": "Shorthand for permission=readonly (safe in PLAN mode)"
                 },
                 "scope": {
                     "type": "string",
@@ -233,61 +220,23 @@ impl KernelTool for WorkerTool {
     }
 }
 
-/// 按具体动作与权限参数动态计算 `worker` 工具风险等级：
-/// - `backends`/`list`/`status`/`wait` 为只读（免审批、`PLAN` 模式放行）
-/// - `spawn` 指定只读角色/策略时为只读（允许 `PLAN` 模式派发调研/审查 Worker）
-/// - `merge` 修改源仓库为 `Write`（`PLAN` 拦截、`Default` 审批）
-/// - `spawn` 显式申请 `permission="auto"` 或可变角色为 `Execute`（`PLAN` 拦截，防静默提权）
+/// 【子代理】【只读派发】根据角色参数 args 返回是否强制只读，禁止通过自报权限降低风险等级
+fn readonly_role(args: &Value) -> bool {
+    matches!(
+        opt_str(args, "role").map(|s| s.to_ascii_lowercase()).as_deref(),
+        Some("researcher" | "reviewer" | "qa")
+    )
+}
+
+/// 【子代理】【动作分级】根据工具参数 args 返回派发风险，创建工作树始终需要写权限
 fn classify_worker_action_risk(args: &Value) -> ToolRisk {
-    let action = args["action"]
-        .as_str()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
+    let action = args["action"].as_str().unwrap_or("").trim().to_ascii_lowercase();
     match action.as_str() {
-        "backends" | "list" | "status" | "wait" | "sessions" => ToolRisk::Read,
         "merge" => ToolRisk::Write,
-        "cancel" | "close" | "detach" => ToolRisk::Interactive,
-        "attach" => {
-            let perm = args["permission"]
-                .as_str()
-                .map(|s| s.trim().to_ascii_lowercase());
-            if perm.as_deref() == Some("auto") {
-                ToolRisk::Execute
-            } else {
-                ToolRisk::Interactive
-            }
-        }
-        "send" => ToolRisk::Interactive,
-        "spawn" => {
-            let readonly_flag = args["readonly"].as_bool().unwrap_or(false);
-            let perm = args["permission"]
-                .as_str()
-                .map(|s| s.trim().to_ascii_lowercase());
-            let role = args["role"]
-                .as_str()
-                .map(|s| s.trim().to_ascii_lowercase());
-            let is_readonly_role = matches!(
-                role.as_deref(),
-                Some("researcher" | "reviewer" | "qa")
-            );
-            if readonly_flag || perm.as_deref() == Some("readonly") {
-                return ToolRisk::Read;
-            }
-            if perm.is_none() && is_readonly_role && !args["worktree"].as_bool().unwrap_or(false) {
-                return ToolRisk::Read;
-            }
-            if perm.as_deref() == Some("auto") {
-                return ToolRisk::Execute;
-            }
-            // 默认策略（ask）或可写角色：PLAN 模式下通过 Execute 拦截，Default 下由 Worker 自身权限策略把关
-            if args["worktree"].as_bool().unwrap_or(false)
-                || matches!(role.as_deref(), Some("coder"))
-            {
-                return ToolRisk::Execute;
-            }
-            ToolRisk::Execute
-        }
+        "attach" if args["permission"].as_str().is_some_and(|p| p.trim().eq_ignore_ascii_case("auto")) => ToolRisk::Execute,
+        "attach" | "send" | "cancel" | "close" | "detach" => ToolRisk::Interactive,
+        "spawn" if readonly_role(args) && args["worktree"] != true => ToolRisk::Read,
+        "spawn" => ToolRisk::Execute,
         _ => ToolRisk::Read,
     }
 }
@@ -312,7 +261,6 @@ fn build_worker_request(args: &Value, ctx: &ToolContext) -> Result<WorkerRpcRequ
             let session_id = opt_str(args, "session_id")
                 .or_else(|| opt_str(args, "target"))
                 .ok_or_else(|| "缺少必填参数 `session_id`".to_string())?;
-            let permission = parse_worker_permission(opt_str(args, "permission").as_deref())?;
             Ok(WorkerRpcRequest::Attach {
                 session_id,
                 parent_session_id: Some(ctx.session_id.clone()),
@@ -320,8 +268,8 @@ fn build_worker_request(args: &Value, ctx: &ToolContext) -> Result<WorkerRpcRequ
                 role: opt_str(args, "role"),
                 group: opt_str(args, "group"),
                 prompt: opt_str(args, "prompt"),
-                permission,
-                readonly: args["readonly"].as_bool().unwrap_or(false),
+                permission: Some(WorkerPermissionPolicy::Ask),
+                readonly: false,
                 scope: opt_str(args, "scope"),
                 timeout_secs: args["timeout_secs"].as_u64(),
                 oneshot: args["oneshot"].as_bool().unwrap_or(false),
@@ -388,19 +336,18 @@ fn build_worker_request(args: &Value, ctx: &ToolContext) -> Result<WorkerRpcRequ
         "spawn" => {
             let cwd = opt_str(args, "cwd")
                 .unwrap_or_else(|| ctx.cwd.to_string_lossy().into_owned());
-            let permission = parse_worker_permission(opt_str(args, "permission").as_deref())?;
             Ok(WorkerRpcRequest::Spawn {
                 cwd,
                 acp: opt_str(args, "acp"),
                 model: opt_str(args, "model"),
                 effort: opt_str(args, "effort"),
-                mode: opt_str(args, "mode"),
+                mode: None,
                 name: opt_str(args, "name"),
                 role: opt_str(args, "role"),
                 group: opt_str(args, "group"),
                 prompt: opt_str(args, "prompt"),
-                permission,
-                readonly: args["readonly"].as_bool().unwrap_or(false),
+                permission: None,
+                readonly: readonly_role(args),
                 scope: opt_str(args, "scope"),
                 timeout_secs: args["timeout_secs"].as_u64(),
                 worktree: args["worktree"].as_bool().unwrap_or(false),
@@ -413,19 +360,6 @@ fn build_worker_request(args: &Value, ctx: &ToolContext) -> Result<WorkerRpcRequ
         other => Err(format!(
             "不支持的 worker action `{other}`（可选: backends / spawn / send / wait / status / list / sessions / attach / detach / merge / cancel / close）"
         )),
-    }
-}
-
-fn parse_worker_permission(raw: Option<&str>) -> Result<Option<WorkerPermissionPolicy>, String> {
-    match raw {
-        Some("ask") => Ok(Some(WorkerPermissionPolicy::Ask)),
-        Some("readonly") => Ok(Some(WorkerPermissionPolicy::Readonly)),
-        Some("auto") => Ok(Some(WorkerPermissionPolicy::Auto)),
-        Some("deny") => Ok(Some(WorkerPermissionPolicy::Deny)),
-        Some(other) => Err(format!(
-            "无效的 permission 值 `{other}`（可选: ask / readonly / auto / deny）"
-        )),
-        None => Ok(None),
     }
 }
 

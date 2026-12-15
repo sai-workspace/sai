@@ -15,6 +15,7 @@ use crate::worker::{
     ENV_CALLER_SESSION, ENV_WORKER_DEPTH, WorkerPermissionPolicy, WorkerRpcResponse,
 };
 use std::path::{Path, PathBuf};
+use crate::worker::bridge::SessionPermissions;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
@@ -80,7 +81,10 @@ impl WorkerActorState {
             .or_else(|| role_preset.as_ref().and_then(|r| r.timeout_secs));
         let eff_oneshot = args.oneshot || role_preset.as_ref().is_some_and(|r| r.oneshot);
         let eff_worktree = args.worktree || role_preset.as_ref().is_some_and(|r| r.worktree);
-        let requested = args.permission.or_else(|| role_preset.as_ref().and_then(|r| r.permission));
+        let role_policy = role_preset.as_ref().and_then(|r| r.permission);
+        let requested = args.permission.or_else(|| role_policy.filter(|policy| {
+            args.guard.is_none() || matches!(policy, WorkerPermissionPolicy::Readonly | WorkerPermissionPolicy::Deny)
+        }));
         let mut eff_permission = if args.readonly {
             WorkerPermissionPolicy::Readonly
         } else {
@@ -110,6 +114,26 @@ impl WorkerActorState {
             .unwrap_or_else(|| worker_id.clone());
 
         let spec = resolve_acp_spec(eff_acp.as_deref(), &self.default_acp_cmd);
+        // 1. 【子代理】【继承权限】角色只能收紧主会话授权，模型参数不能开启自动批准
+        if let Some(parent) = &args.permissions {
+            use crate::kernel::agent::hooks::ExecutionMode;
+            use WorkerPermissionPolicy::*;
+            let readonly = args.readonly || parent.mode == ExecutionMode::Plan
+                || matches!(role_policy, Some(Readonly | Deny))
+                || role_preset.as_ref().and_then(|r| r.mode.as_deref()).and_then(ExecutionMode::parse) == Some(ExecutionMode::Plan);
+            if readonly && eff_worktree {
+                let _ = reply.send(WorkerRpcResponse::Err { message: "只读子代理不能新建工作树".into() });
+                return;
+            }
+            eff_mode = Some(if readonly { "plan" } else { parent.mode.as_str() }.into());
+            eff_permission = if role_policy == Some(Deny) || (readonly && !spec.is_builtin) {
+                Deny
+            } else if readonly {
+                Readonly
+            } else {
+                Ask
+            };
+        }
         if let Some(parent) = args.guard.as_ref() {
             let alive = self
                 .workers
@@ -193,6 +217,10 @@ impl WorkerActorState {
         // 4. 组装子后端启动配置与异步事件转发通道
         let mut child_launch = self.base_launch.clone();
         child_launch.ephemeral = true;
+        child_launch.worker_allowed_kinds = args.permissions
+            .filter(|_| spec.is_builtin && eff_mode.as_deref() != Some("plan"))
+            .map(|parent| parent.allowed_kinds)
+            .unwrap_or_default();
         child_launch.worker_bridge = Some(Arc::clone(&self.self_bridge));
         child_launch.worker_depth = next_depth;
         if let Some(parent) = args.guard.take() {
@@ -393,6 +421,7 @@ impl WorkerActorState {
 
 /// `handle_spawn` 的聚合入参结构体，避免超长函数参数列表。
 pub(super) struct SpawnArgs {
+    pub(super) permissions: Option<SessionPermissions>,
     pub(super) guard: Option<Arc<crate::kernel::personal::BotExecutionGuard>>,
     pub(super) cwd: String,
     pub(super) acp: Option<String>,

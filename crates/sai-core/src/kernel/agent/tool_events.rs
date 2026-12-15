@@ -331,6 +331,18 @@ pub(super) async fn run_approved_tool(
             }
         }
     }
+    if name == "worker" && bot_guard.is_none() && let Some(bridge) = ctx.worker_bridge.take() {
+        // 1. 【子代理】【读取授权】从派发会话读取当前权限，避免共享宿主沿用其他标签的启动模式
+        use crate::worker::bridge::{SessionPermissions, SessionWorkers};
+        let parent = session.lock().await;
+        ctx.worker_bridge = Some(Arc::new(SessionWorkers {
+            bridge,
+            permissions: SessionPermissions {
+                mode: parent.mode,
+                allowed_kinds: parent.always_allowed_kinds.clone(),
+            },
+        }));
+    }
     let update_profile = name == "bot_self" && tool.effective_risk(&args).is_mutating();
     let mut out = if bot_guard.is_some() {
         super::bot_execution::execute(tool.as_ref(), call_id, args, ctx, isolated_shell).await

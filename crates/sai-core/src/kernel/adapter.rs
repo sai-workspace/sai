@@ -71,6 +71,7 @@ pub async fn run_builtin_kernel_with_clients(
         .map(ToOwned::to_owned);
     let default_bot_id = launch.default_bot_id.clone();
     let worker_guard = launch.worker_guard.clone();
+    let allowed_kinds = launch.worker_allowed_kinds.clone();
     let personal_scheduler = super::adapter_runtime::personal_scheduler(&launch);
     let runtime = super::adapter_runtime::build_loop_runtime(
         launch,
@@ -197,6 +198,7 @@ pub async fn run_builtin_kernel_with_clients(
                     super::tools::history::SessionHistoryHandle::new(Arc::clone(&sess));
                 {
                     let mut g = sess.lock().await;
+                    g.always_allowed_kinds.clone_from(&allowed_kinds);
                     g.goal_runtime = Some(goal_rt);
                     g.history_handle = Some(hist_handle);
                     if let Some(guard) = &worker_guard {

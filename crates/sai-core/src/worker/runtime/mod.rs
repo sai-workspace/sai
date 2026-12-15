@@ -12,6 +12,7 @@ mod state;
 mod tests;
 
 use std::path::PathBuf;
+use crate::worker::bridge::SessionPermissions;
 use std::sync::{Arc, RwLock};
 
 use anyhow::Result;
@@ -111,6 +112,7 @@ impl Default for WorkerRuntimeConfig {
 pub(super) enum RuntimeCmd {
     Rpc {
         request: Box<WorkerRpcRequest>,
+        permissions: Option<SessionPermissions>,
         guard: Option<Arc<crate::kernel::personal::BotExecutionGuard>>,
         reply: oneshot::Sender<WorkerRpcResponse>,
     },
@@ -189,17 +191,18 @@ impl WorkerRuntimeHandle {
     /// 返回:
     /// - 结构化 `WorkerRpcResponse`
     pub async fn dispatch_rpc(&self, request: WorkerRpcRequest) -> WorkerRpcResponse {
-        self.dispatch_guarded(request, None).await
+        self.dispatch_guarded(request, None, None).await
     }
 
     /// 【子代理】【受限派发】接收请求和可选父级权限，通过内部信箱返回操作结果。
-    async fn dispatch_guarded(&self, request: WorkerRpcRequest, guard: Option<Arc<crate::kernel::personal::BotExecutionGuard>>) -> WorkerRpcResponse {
+    async fn dispatch_guarded(&self, request: WorkerRpcRequest, guard: Option<Arc<crate::kernel::personal::BotExecutionGuard>>, permissions: Option<SessionPermissions>) -> WorkerRpcResponse {
         let (tx, rx) = oneshot::channel();
         if self
             .cmd_tx
             .send(RuntimeCmd::Rpc {
                 request: Box::new(request),
                 guard,
+                permissions,
                 reply: tx,
             })
             .is_err()
@@ -229,6 +232,7 @@ impl WorkerRuntimeHandle {
             .send(RuntimeCmd::Rpc {
                 request: Box::new(request),
                 guard: None,
+                permissions: None,
                 reply: tx,
             })
             .is_err()
@@ -290,9 +294,14 @@ impl WorkerRuntimeHandle {
 }
 
 impl WorkerHostBridge for WorkerRuntimeHandle {
+    /// 【子代理】【绑定权限】接收派发请求和父会话权限，返回运行时处理结果
+    fn spawn_for_session(&self, request: WorkerRpcRequest, permissions: SessionPermissions) -> WorkerBridgeFuture<'_, WorkerRpcResponse> {
+        Box::pin(self.dispatch_guarded(request, None, Some(permissions)))
+    }
+
     /// 【子代理】【继承授权】接收派发请求和权限上限，返回附带权限的运行时结果。
     fn spawn_for_bot<'a>(&'a self, request: WorkerRpcRequest, guard: Arc<crate::kernel::personal::BotExecutionGuard>) -> WorkerBridgeFuture<'a, WorkerRpcResponse> {
-        Box::pin(self.dispatch_guarded(request, Some(guard)))
+        Box::pin(self.dispatch_guarded(request, Some(guard), None))
     }
 
     fn dispatch<'a>(&'a self, request: WorkerRpcRequest) -> WorkerBridgeFuture<'a, WorkerRpcResponse> {

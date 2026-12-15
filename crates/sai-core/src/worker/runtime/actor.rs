@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use crate::worker::bridge::SessionPermissions;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -107,8 +108,8 @@ pub(super) async fn run_worker_actor(
         tokio::select! {
             cmd = cmd_rx.recv() => {
                 match cmd {
-                    Some(RuntimeCmd::Rpc { request, guard, reply }) => {
-                        state.handle_rpc(*request, guard, reply);
+                    Some(RuntimeCmd::Rpc { request, guard, permissions, reply }) => {
+                        state.handle_rpc(*request, guard, permissions, reply);
                     }
                     Some(RuntimeCmd::SetOption { worker, session, key, value, reply }) => {
                         let ok = state.workers.get(&worker).is_some_and(|w| {
@@ -218,7 +219,7 @@ impl WorkerActorState {
     }
 
     /// 分发标准化 `WorkerRpcRequest`。
-    fn handle_rpc(&mut self, request: WorkerRpcRequest, guard: Option<Arc<crate::kernel::personal::BotExecutionGuard>>, reply: oneshot::Sender<WorkerRpcResponse>) {
+    fn handle_rpc(&mut self, request: WorkerRpcRequest, guard: Option<Arc<crate::kernel::personal::BotExecutionGuard>>, permissions: Option<SessionPermissions>, reply: oneshot::Sender<WorkerRpcResponse>) {
         match request {
             WorkerRpcRequest::Spawn {
                 cwd,
@@ -243,6 +244,7 @@ impl WorkerActorState {
                 self.handle_spawn(
                     super::spawn::SpawnArgs {
                         guard,
+                        permissions,
                         cwd,
                         acp,
                         model,

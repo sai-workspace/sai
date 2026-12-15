@@ -343,7 +343,7 @@ async fn enforces_depth_limit_and_native_tool_risk_classification() {
     );
     assert_eq!(
         tool.effective_risk(&json!({"action": "spawn", "readonly": true, "prompt": "查代码"})),
-        ToolRisk::Read
+        ToolRisk::Execute
     );
     assert_eq!(
         tool.effective_risk(&json!({"action": "spawn", "role": "coder", "prompt": "改代码"})),
@@ -353,6 +353,10 @@ async fn enforces_depth_limit_and_native_tool_risk_classification() {
         tool.effective_risk(&json!({"action": "merge", "target": "w-1"})),
         ToolRisk::Write
     );
+
+    for key in ["permission", "mode", "readonly"] {
+        assert!(tool.parameters()["properties"].get(key).is_none());
+    }
 
     // 2. 验证通过原生 WorkerTool 触发超深度派发会被运行时拦截
     let tmp = temp_test_dir("depth");
@@ -383,6 +387,38 @@ async fn enforces_depth_limit_and_native_tool_risk_classification() {
         im_runtime: None,
         worker_depth: 1,
     };
+
+    // 3. 【子代理】【继承回归】用同一宿主派发不同权限的任务，旧参数不能改变会话权限
+    use crate::kernel::agent::hooks::ExecutionMode;
+    use crate::worker::bridge::{SessionPermissions, SessionWorkers};
+    let (tx, mut launches) = mpsc::unbounded_channel();
+    let runtime = WorkerRuntimeHandle::spawn(WorkerRuntimeConfig {
+        runs_root: Some(tmp.join("permissions")),
+        backend_factory: Some(Arc::new(move |spec, cwd, env, launch, events| {
+            tx.send((launch.default_mode, launch.worker_allowed_kinds.clone())).unwrap();
+            fake_backend_factory(false)(spec, cwd, env, launch, events)
+        })),
+        ..Default::default()
+    });
+    for mode in [ExecutionMode::Default, ExecutionMode::Yolo, ExecutionMode::AcceptEdits, ExecutionMode::Plan] {
+        let mut child = ctx.clone();
+        child.worker_depth = 0;
+        child.worker_bridge = Some(Arc::new(SessionWorkers {
+            bridge: Arc::new(runtime.clone()),
+            permissions: SessionPermissions {
+                mode,
+                allowed_kinds: ["execute".to_owned()].into(),
+            },
+        }));
+        let args = json!({"action":"spawn", "mode":"yolo", "permission":"auto", "readonly":true});
+        let result = tool.execute("spawn", args, child).await;
+        assert!(!result.is_error, "{}", result.display_output);
+        let (actual, allowed) = launches.try_recv().unwrap();
+        assert_eq!(actual, Some(mode));
+        assert_eq!(allowed.contains("execute"), mode != ExecutionMode::Plan);
+        assert!(runtime.snapshots().iter().all(|w| w.summary.permission != WorkerPermissionPolicy::Auto));
+    }
+    runtime.shutdown_all();
 
     let out = tool
         .execute(
