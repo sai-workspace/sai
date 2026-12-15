@@ -77,8 +77,21 @@ fn model_items(option: &ConfigOption, directory: Option<&ModelDirectory>) -> Vec
             }
         }
     }
+    // 1. 【模型选择】【解析渠道】配置和发现结果共用完整标识，保留中间的渠道路径
+    for item in &mut items {
+        if let Some((_, model)) = item.id.split_once('/')
+            && let Some((source, leaf)) = model.rsplit_once('/')
+            && !source.is_empty() && !leaf.is_empty()
+        {
+            item.meta = source.to_owned();
+            if item.label == model || item.label == item.id {
+                item.label = leaf.to_owned();
+            }
+        }
+    }
+    // 2. 【模型选择】【排列分组】同一渠道保留原有顺序，外部后端的无前缀选项保持原位
     if items.iter().all(|i| i.id.contains('/')) {
-        items.sort_by(|a, b| a.detail.cmp(&b.detail));
+        items.sort_by(|a, b| (&a.detail, &a.meta).cmp(&(&b.detail, &b.meta)));
     }
     items
 }

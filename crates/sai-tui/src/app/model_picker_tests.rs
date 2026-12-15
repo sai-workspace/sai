@@ -285,3 +285,33 @@ async fn cold_start_does_not_show_previous_account_or_false_search_miss() {
     );
     fs::remove_dir_all(root).unwrap();
 }
+
+/// 【模型选择】【渠道回归】无参数，核对同名模型在分组、过滤和滚动后的显示及选中标识，无返回值
+#[test]
+fn magpie_sources_distinguish_identical_names() {
+    let (mut app, _) = setup(
+        Path::new("unused"),
+        &[
+            ("magpie/any/gpt-6.1-sol", "GPT-6.1 Sol"),
+            ("magpie/ai-chatflowsai-com/gpt-6.1-sol", "GPT-6.1 Sol"),
+            ("magpie/any/gpt-6-astra", "any/gpt-6-astra"),
+            ("magpie/any/b", "Beta"),
+            ("magpie/any/c", "Gamma"),
+        ],
+    );
+    app.primary_host.is_builtin = false;
+    app.open_config_picker("model", "Select Model", PickerKind::Model);
+    let picker = app.picker.as_mut().unwrap();
+    let (wide, _) = render(picker, 90, 20);
+    assert_eq!(wide.matches("magpie").count(), 1, "{wide}");
+    assert_eq!(wide.matches("any").count(), 1, "{wide}");
+    for source in ["any", "ai-chatflowsai-com"] {
+        assert!(wide.lines().any(|l| l.contains(source) && l.contains("GPT-6.1 Sol")), "{wide}");
+    }
+    picker.selected = 4;
+    let (small, _) = render(picker, 34, 10);
+    assert!(small.contains("magpie") && small.contains("any"), "{small}");
+    picker.query = "any/gpt-6.1".into();
+    picker.selected = 0;
+    assert_eq!(picker.selected_item().unwrap().id, "magpie/any/gpt-6.1-sol");
+}
