@@ -313,14 +313,12 @@ impl App {
         let lang = self.tool_labels;
         let en = is_en(lang);
         let models_path = self.connect_models_path();
-        let configured_now = self.connect_configured_providers();
-        let active_prov = self.active_model_provider_id();
-
-        let Some(modal) = &mut self.connect_modal else {
-            return;
-        };
         match ev {
+            ConnectEvent::ModelsRefreshed { key, models } => self.apply_model_refresh(key, models),
             ConnectEvent::LocalDetected { services } => {
+                let configured_now = self.connect_configured_providers();
+                let active_prov = self.active_model_provider_id();
+                let Some(modal) = &mut self.connect_modal else { return };
                 modal.local_services = services;
                 if let ConnectStep::ChoosePreset {
                     rows,
@@ -350,12 +348,14 @@ impl App {
                 }
             }
             ConnectEvent::CatalogLoaded { entries } => {
+                let Some(modal) = &mut self.connect_modal else { return };
                 modal.catalog_cache = Some(entries.clone());
                 if let ConnectStep::CatalogOverlay(overlay) = &mut modal.step {
                     overlay.set_entries(entries);
                 }
             }
             ConnectEvent::Fetched { request_id, result } => {
+                let Some(modal) = &mut self.connect_modal else { return };
                 let ConnectStep::Fetching {
                     request_id: cur_id,
                     mut form,
@@ -369,6 +369,7 @@ impl App {
                 }
                 match result {
                     Ok(mut found) => {
+                        self.model_directory.remember_connected(&found, &form.api_key);
                         let total = found.models.len();
                         if form.is_existing {
                             apply_existing_model_selection(
@@ -421,6 +422,7 @@ impl App {
                 }
             }
             ConnectEvent::SingleProbed { request_id, result } => {
+                let Some(modal) = &mut self.connect_modal else { return };
                 let ConnectStep::Fetching {
                     request_id: cur_id,
                     mut form,
@@ -471,6 +473,7 @@ impl App {
                 model,
                 saved_anyway,
             } => {
+                let Some(modal) = &mut self.connect_modal else { return };
                 let ConnectStep::Fetching {
                     request_id: cur_id,
                     form,

@@ -107,6 +107,7 @@ pub struct PickerState {
     pub selected: usize,
     pub scope: ResumeScope,
     pub current_cwd: String,
+    pub refreshing_models: bool,
 }
 
 impl PickerState {
@@ -124,6 +125,7 @@ impl PickerState {
             selected,
             scope: ResumeScope::All,
             current_cwd: String::new(),
+            refreshing_models: false,
         }
     }
 
@@ -223,11 +225,13 @@ pub fn draw_picker(
     }
 
     let max_w = area.width.max(1);
-    let w = area.width.saturating_sub(6).clamp(36.min(max_w), 82.min(max_w));
+    let width_limit = if picker.kind == PickerKind::Model { 64 } else { 82 };
+    let w = area.width.saturating_sub(6).clamp(36.min(max_w), width_limit.min(max_w));
     let filtered = picker.filtered();
     let body_rows = filtered.len().clamp(3, 14) as u16;
     let max_h = area.height.max(1);
-    let h = (body_rows + 5)
+    let chrome = if picker.kind == PickerKind::Model { 4 } else { 5 };
+    let h = (body_rows + chrome)
         .min(area.height.saturating_sub(4).max(1))
         .max(7.min(max_h))
         .min(max_h);
@@ -253,6 +257,18 @@ pub fn draw_picker(
             &[
                 (t(lang, "↑↓/滚轮 浏览 · ", "↑↓/Wheel Scroll · "), None),
                 (t(lang, "Esc/点外部 关闭", "Esc/Outside Close"), Some(OverlayFooterAction::Close)),
+            ],
+            hover,
+        )
+    } else if picker.kind == PickerKind::Model {
+        build_right_hint_line(
+            popup,
+            bottom_y,
+            &[
+                (t(lang, "↑↓ 选择 · ", "↑↓ Select · "), None),
+                (t(lang, "Enter 确认", "Enter Confirm"), Some(OverlayFooterAction::Confirm)),
+                (" · ", None),
+                (t(lang, "Esc 关闭", "Esc Close"), Some(OverlayFooterAction::Close)),
             ],
             hover,
         )
@@ -356,9 +372,27 @@ pub fn draw_picker(
     let start = if sel >= visible { sel + 1 - visible } else { 0 };
     let max_w = usize::from(list_area.width);
 
+    // 1. 【模型选择】【分组列宽】服务商列最多占终端可用宽度的三分之一
+    let provider_width = if picker.kind == PickerKind::Model {
+        filtered
+            .iter()
+            .filter(|(_, item)| item.id.contains('/'))
+            .map(|(_, item)| item.detail.width())
+            .max()
+            .unwrap_or(0)
+            .min(max_w / 3)
+    } else {
+        0
+    };
     let mut lines = Vec::new();
     if filtered.is_empty() {
-        let empty = if picker.kind == PickerKind::InputHistory && picker.items.is_empty() {
+        let empty = if picker.kind == PickerKind::Model && picker.items.is_empty() {
+            if picker.refreshing_models {
+                t(lang, "  正在获取模型…", "  Loading models…")
+            } else {
+                t(lang, "  暂无可用模型，请检查 /connect", "  No models available. Check /connect")
+            }
+        } else if picker.kind == PickerKind::InputHistory && picker.items.is_empty() {
             t(lang, "  当前会话暂无输入历史", "  No input history in this session")
         } else {
             t(lang, "  无匹配项", "  No matches")
@@ -380,6 +414,12 @@ pub fn draw_picker(
             } else {
                 "  "
             };
+            if picker.kind == PickerKind::Model && item.id.contains('/') {
+                // 2. 【模型选择】【分组首行】滚动或筛选后在首个可见行重显服务商，保持鼠标索引与模型一一对应
+                let show_provider = row_offset == 0 || item.detail != filtered[i - 1].1.detail;
+                lines.push(model_row(item, show_provider, provider_width, mark, is_sel, max_w));
+                continue;
+            }
             let swatches = if picker.kind == PickerKind::Theme {
                 theme::swatches_for_id(&item.id)
             } else {
@@ -463,4 +503,34 @@ pub fn draw_picker(
     }
     frame.render_widget(Paragraph::new(lines), list_area);
     (hits, cursor_pos)
+}
+
+/// 【模型选择】【绘制行】根据候选、分组首行标识、列宽、标记、焦点和总宽度生成单行文本。
+fn model_row(
+    item: &PickerItem,
+    show_provider: bool,
+    provider_width: usize,
+    mark: &'static str,
+    focused: bool,
+    width: usize,
+) -> Line<'static> {
+    let provider = if show_provider {
+        linebreak::clip(&item.detail, provider_width as u16)
+    } else {
+        String::new()
+    };
+    let gap = if provider_width > 0 { 2 } else { 0 };
+    let pad = provider_width.saturating_sub(provider.width()) + gap;
+    let room = width.saturating_sub(provider_width + gap + 3);
+    let label = linebreak::clip(&item.label, room as u16);
+    let left = format!(" {provider}{}", " ".repeat(pad));
+    if focused {
+        let trail = " ".repeat(room.saturating_sub(label.width()));
+        return Line::styled(format!("{left}{mark}{label}{trail}"), theme::picked_bar());
+    }
+    Line::from(vec![
+        Span::styled(left, theme::dim()),
+        Span::styled(mark, if item.active { theme::good() } else { theme::faint() }),
+        Span::styled(label, if item.active { theme::accent_bold() } else { theme::text() }),
+    ])
 }

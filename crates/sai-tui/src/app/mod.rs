@@ -42,7 +42,11 @@ mod knowledge_manager_tests;
 mod local_commands;
 pub mod memory_manager_ops;
 mod mode_commands;
+mod model_cache;
 pub mod model_config;
+mod model_picker;
+#[cfg(test)]
+mod model_picker_tests;
 mod mouse;
 mod mouse_media;
 mod mouse_overlay;
@@ -253,6 +257,7 @@ pub struct App {
     pub dragging: bool,
     pub dragging_scrollbar: bool,
     pub picker: Option<PickerState>,
+    model_directory: model_picker::ModelDirectory,
     pub model_config_modal: Option<ModelConfigModalState>,
     pub acp_config_modal: Option<AcpConfigModalState>,
     pub prompt_config_modal: Option<PromptConfigModalState>,
@@ -389,6 +394,7 @@ impl App {
             dragging: false,
             dragging_scrollbar: false,
             picker: None,
+            model_directory: Default::default(),
             model_config_modal: None,
             acp_config_modal: None,
             prompt_config_modal: None,

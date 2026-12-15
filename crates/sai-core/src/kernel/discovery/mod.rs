@@ -7,6 +7,7 @@ pub mod match_score;
 pub mod onboard;
 pub mod onboard_probe;
 pub mod response;
+pub mod targets;
 #[cfg(test)]
 mod tests;
 
@@ -89,7 +90,7 @@ impl ProtocolChoice {
 }
 
 /// 单条自动拉取并补全元信息后的模型候选。
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct DiscoveredModel {
     pub id: String,
     pub name: String,
@@ -258,6 +259,33 @@ pub async fn fetch_provider_models_detailed(
     api_key: &str,
     protocol: ProtocolChoice,
 ) -> std::result::Result<DiscoveredProviderResult, ProbeFailure> {
+    fetch_model_list(
+        provider_id, base_url, &resolve_key_for_probe(api_key), protocol, &Default::default(), true,
+    ).await
+}
+
+/// 【模型选择】【刷新列表】根据供应商标识、地址、凭据、协议和自定义请求头返回模型，省略公共目录查询。
+pub async fn refresh_provider_models(
+    provider_id: &str,
+    base_url: &str,
+    api_key: &str,
+    api: WireApi,
+    headers: &std::collections::HashMap<String, String>,
+) -> std::result::Result<DiscoveredProviderResult, ProbeFailure> {
+    fetch_model_list(
+        provider_id, base_url, api_key, ProtocolChoice::from_wire_api(api), headers, false,
+    ).await
+}
+
+/// 【供应商接入】【请求列表】使用连接参数和请求头发现模型，按 enrich 决定是否补全公共目录，返回候选或失败阶段。
+async fn fetch_model_list(
+    provider_id: &str,
+    base_url: &str,
+    api_key: &str,
+    protocol: ProtocolChoice,
+    headers: &std::collections::HashMap<String, String>,
+    enrich: bool,
+) -> std::result::Result<DiscoveredProviderResult, ProbeFailure> {
     let norm_url = normalize_base_url(base_url);
     if !norm_url.starts_with("http://") && !norm_url.starts_with("https://") {
         return Err(ProbeFailure {
@@ -272,9 +300,29 @@ pub async fn fetch_provider_models_detailed(
         provider_id.trim().to_string()
     };
     let resolved_api = protocol.resolve(&norm_url, &eff_provider_id);
-    let probe_key = resolve_key_for_probe(api_key);
+    let probe_key = api_key;
+    let mut custom_headers = reqwest::header::HeaderMap::new();
+    for (name, value) in headers {
+        let (Ok(name), Ok(value)) = (
+            reqwest::header::HeaderName::from_bytes(name.as_bytes()),
+            reqwest::header::HeaderValue::from_str(value),
+        ) else {
+            return Err(ProbeFailure {
+                stage: ProbeFailureStage::Config,
+                message: "Invalid provider header".into(),
+                need_model: false,
+            });
+        };
+        custom_headers.insert(name, value);
+    }
 
-    let http = reqwest::Client::builder()
+    let client = reqwest::Client::builder();
+    let client = if enrich {
+        client
+    } else {
+        client.redirect(reqwest::redirect::Policy::none())
+    };
+    let http = client
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(18))
         .build()
@@ -296,19 +344,19 @@ pub async fn fetch_provider_models_detailed(
             match resolved_api {
                 WireApi::AnthropicMessages => {
                     req = req
-                        .header("x-api-key", &probe_key)
+                        .header("x-api-key", probe_key)
                         .header("anthropic-version", "2023-06-01")
-                        .bearer_auth(&probe_key);
+                        .bearer_auth(probe_key);
                 }
                 WireApi::GoogleGenerativeAi => {
-                    req = req.header("x-goog-api-key", &probe_key);
+                    req = req.header("x-goog-api-key", probe_key);
                 }
                 WireApi::OpenAiCompletions | WireApi::OpenAiResponses => {
-                    req = req.bearer_auth(&probe_key);
+                    req = req.bearer_auth(probe_key);
                 }
             }
         }
-        match req.send().await {
+        match req.headers(custom_headers.clone()).send().await {
             Ok(resp) => {
                 let status = resp.status();
                 let body = resp.text().await.unwrap_or_default();
@@ -375,7 +423,11 @@ pub async fn fetch_provider_models_detailed(
     };
 
     // 2. 并发从 models.dev / OpenRouter / LiteLLM 公开目录补全缺失上下文、最大输出、思考变体与单价
-    let enriched_count = enrich_from_public_catalogs(&http, &raw.ids, &mut raw.metadata).await;
+    let enriched_count = if enrich {
+        enrich_from_public_catalogs(&http, &raw.ids, &mut raw.metadata).await
+    } else {
+        0
+    };
 
     // 3. 叠加离线启发式推断并组装排序后的模型预览列表
     let mut chat_count = 0usize;

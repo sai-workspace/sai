@@ -126,6 +126,11 @@ pub fn rendered_media_dir() -> PathBuf {
         .unwrap_or_else(|| std::env::temp_dir().join(APP_DIR_NAME).join("rendered"))
 }
 
+/// 【模型选择】【定位缓存】无参数，返回当前用户的供应商模型缓存目录。
+pub fn provider_model_cache_dir() -> Option<PathBuf> {
+    cache_dir().map(|dir| dir.join("provider-models"))
+}
+
 /// 返回内置内核供应商与模型配置文件路径（`models.json`）。
 ///
 /// 返回:

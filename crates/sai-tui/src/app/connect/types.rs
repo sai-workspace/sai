@@ -17,6 +17,11 @@ use super::catalog_overlay::CatalogOverlayState;
 /// `/connect` 后台异步探测任务回传给主事件循环的消息。
 #[derive(Debug)]
 pub enum ConnectEvent {
+    /// 【模型选择】【刷新结果】仅携带连接摘要和模型，不传递认证信息
+    ModelsRefreshed {
+        key: String,
+        models: Option<Vec<DiscoveredModel>>,
+    },
     /// 本机推理服务（Ollama / LM Studio / vLLM / llama.cpp）探测完成
     LocalDetected {
         services: Vec<DetectedLocalService>,

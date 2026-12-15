@@ -701,7 +701,7 @@ fn merge_winc_bridge(
     Some(full)
 }
 
-fn expand_env_scalar(raw: &str) -> String {
+pub(super) fn expand_env_scalar(raw: &str) -> String {
     if let Some(var) = raw.trim().strip_prefix('$')
         && let Ok(val) = std::env::var(var)
     {
@@ -710,7 +710,7 @@ fn expand_env_scalar(raw: &str) -> String {
     raw.to_string()
 }
 
-fn default_env_for_provider(provider: &str) -> Option<String> {
+pub(super) fn default_env_for_provider(provider: &str) -> Option<String> {
     match provider.to_ascii_lowercase().as_str() {
         "anthropic" => Some("ANTHROPIC_API_KEY".into()),
         "openai" => Some("OPENAI_API_KEY".into()),

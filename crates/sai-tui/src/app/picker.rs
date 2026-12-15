@@ -230,7 +230,9 @@ impl App {
         match kind {
             PickerKind::Quit => self.confirm_quit(&item.id),
             PickerKind::Model => {
-                self.set_config_option("model", &item.id);
+                if !self.choose_model(&item.id) {
+                    return;
+                }
                 let has_local_followup_opts = self.config_options.iter().any(|c| {
                     c.id == "thought_level"
                         || c.category == "thought_level"
@@ -427,6 +429,9 @@ impl App {
             self.toast(msg, true);
             return;
         };
+        if kind == PickerKind::Model {
+            return self.open_model_picker(title, opt.clone());
+        }
         let items: Vec<PickerItem> = opt
             .options
             .iter()
@@ -444,17 +449,6 @@ impl App {
                 )
             })
             .collect();
-        if items.is_empty() && kind == PickerKind::Model {
-            self.toast(
-                t(
-                    lang,
-                    "暂无已配置凭据的模型，请先运行 /connect 接入供应商",
-                    "No configured models available; run /connect to add a provider first",
-                ),
-                true,
-            );
-            return;
-        }
         let selected = items.iter().position(|i| i.active).unwrap_or(0);
         self.picker = Some(PickerState::new(kind, title, items, selected));
     }

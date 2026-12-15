@@ -145,6 +145,43 @@ pub fn list_configured_providers(path: Option<&Path>) -> Vec<ConfiguredProviderS
     rows
 }
 
+impl DiscoveredModel {
+    /// 【供应商接入】【转换模型】根据供应商地址、协议和原上下文上限生成可保存的模型条目。
+    pub fn to_file_entry(
+        &self,
+        base_url: &str,
+        api: WireApi,
+        preserved_limit: Option<u64>,
+    ) -> ModelFileEntry {
+        let input = if self.supports_images {
+            vec!["text".into(), "image".into()]
+        } else {
+            vec!["text".into()]
+        };
+        let norm_provider_base = base_url.trim_end_matches('/');
+        let per_model_base = self
+            .base_url
+            .as_deref()
+            .map(|u| u.trim().trim_end_matches('/'))
+            .filter(|u| !u.is_empty() && *u != norm_provider_base)
+            .map(String::from);
+        ModelFileEntry {
+            id: self.id.clone(),
+            name: (self.name != self.id).then(|| self.name.clone()),
+            api: self.api.filter(|&a| a != api),
+            base_url: per_model_base,
+            reasoning: self.reasoning,
+            thinking_levels: self.thinking_levels.clone(),
+            input,
+            context_window: Some(self.context_window),
+            context_limit: preserved_limit,
+            max_tokens: Some(self.max_tokens),
+            cost: self.cost,
+            cache_retention: None,
+        }
+    }
+}
+
 /// 【供应商接入】【保存接入结果】将用户勾选的模型及自动补全元数据增量写入 `models.json`。
 ///
 /// 参数:
@@ -196,18 +233,6 @@ pub fn upsert_provider_models(
     let model_entries: Vec<ModelFileEntry> = selected_models
         .iter()
         .map(|m| {
-            let input = if m.supports_images {
-                vec!["text".into(), "image".into()]
-            } else {
-                vec!["text".into()]
-            };
-            let norm_provider_base = base_url.trim_end_matches('/');
-            let per_model_base = m
-                .base_url
-                .as_deref()
-                .map(|u| u.trim().trim_end_matches('/'))
-                .filter(|u| !u.is_empty() && *u != norm_provider_base)
-                .map(String::from);
             let full_key = format!("{provider_id}/{}", m.id);
             let preserved_limit = existing_limits
                 .get(&m.id.to_ascii_lowercase())
@@ -219,20 +244,7 @@ pub fn upsert_provider_models(
                         .map(|(_, &v)| v)
                 })
                 .filter(|&v| v > 0);
-            ModelFileEntry {
-                id: m.id.clone(),
-                name: (m.name != m.id).then(|| m.name.clone()),
-                api: m.api.filter(|&a| a != api),
-                base_url: per_model_base,
-                reasoning: m.reasoning,
-                thinking_levels: m.thinking_levels.clone(),
-                input,
-                context_window: Some(m.context_window),
-                context_limit: preserved_limit,
-                max_tokens: Some(m.max_tokens),
-                cost: m.cost,
-                cache_retention: None,
-            }
+            m.to_file_entry(base_url, api, preserved_limit)
         })
         .collect();
 

@@ -17,7 +17,7 @@ use super::catalog_overlay::CatalogOverlayState;
 use super::{
     ConnectEvent, ConnectModalState, ConnectPreset, ConnectStep, EditFormState, FormSlot,
 };
-use crate::app::App;
+use crate::app::{App, model_cache};
 
 impl App {
     /// 【供应商接入】【打开全目录浮层】切入「更多供应商…」搜索页并按需异步拉取 `models.dev` 全目录。
@@ -268,8 +268,13 @@ impl App {
                 });
             });
         } else {
+            let cache_dir = self.model_cache_dir();
             tokio::spawn(async move {
                 let result = fetch_provider_models_detailed(&prov, &norm_url, &key, proto).await;
+                if let (Some(dir), Ok(found)) = (cache_dir, &result) {
+                    let name = model_cache::connected_key(found, &key);
+                    let _ = model_cache::write(&dir, &name, &found.models);
+                }
                 let _ = tx.send(ConnectEvent::Fetched {
                     request_id: req_id,
                     result,
