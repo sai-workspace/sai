@@ -14,9 +14,9 @@ impl KernelTool for ManageTaskTool {
     }
 
     fn description(&self) -> &'static str {
-        "Inspect, wait for, or stop background commands launched by `bash` in the current session. \
+        "Inspect, wait for, or stop background searches, web fetches and shell commands in the current session. \
          Actions: 'list' (list all tasks), 'status' (show task status, log path, and recent tail output), \
-         'wait' (wait up to wait_seconds for completion), 'stop' (terminate task process tree; pass task_id='all' to stop all running tasks). \
+         'wait' (wait up to wait_seconds for completion), 'stop' (cancel a search or terminate a command process tree; pass task_id='all' to stop all running tasks). \
          Prefer waiting for automatic completion notifications instead of polling in a tight loop."
     }
 

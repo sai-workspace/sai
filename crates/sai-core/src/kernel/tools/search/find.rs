@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use ignore::{DirEntry, Error, ParallelVisitor, ParallelVisitorBuilder, WalkState};
 use serde_json::{Value, json};
 
-use super::{build_walker, format_display_path, glob_match};
+use super::{build_walker, cancel::ScanCancel, format_display_path, glob_match};
 use crate::kernel::tools::truncate::{DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, truncate_head};
 use crate::kernel::tools::{BoxFuture, KernelTool, ToolContext, ToolOutput, ToolRisk, resolve_tool_path};
 
@@ -77,7 +77,8 @@ impl KernelTool for FindTool {
             let limit = args["limit"].as_u64().unwrap_or(200).clamp(1, 2000) as usize;
             let pat = pattern.to_string();
 
-            let res = tokio::task::spawn_blocking(move || run_find(&root, &pat, limit)).await;
+            let (cancel, _lifetime) = ScanCancel::new(ctx.cancel);
+            let res = tokio::task::spawn_blocking(move || run_find(&root, &pat, limit, cancel)).await;
             match res {
                 Ok(Ok(text)) => ToolOutput::ok_text(text),
                 Ok(Err(err)) => ToolOutput::err_text(err),
@@ -93,10 +94,12 @@ impl KernelTool for FindTool {
 /// - `root`: 搜索根目录
 /// - `pattern`: 通配符或子串模式
 /// - `limit`: 返回的最大路径条数
+/// - `cancel`: 工具和遍历线程共享的取消信号
 ///
 /// 返回:
 /// - 成功返回换行分隔的相对路径列表，目录不存在时返回错误
-fn run_find(root: &Path, pattern: &str, limit: usize) -> Result<String, String> {
+fn run_find(root: &Path, pattern: &str, limit: usize, cancel: ScanCancel) -> Result<String, String> {
+    cancel.check()?;
     if !root.is_dir() {
         return Err(format!("目录不存在: {}", root.display()));
     }
@@ -104,6 +107,7 @@ fn run_find(root: &Path, pattern: &str, limit: usize) -> Result<String, String> 
     // 1. 构建并行遍历器与无锁计数上限控制
     let walker = build_walker(root, None)?.build_parallel();
     let shared = Arc::new(FindShared {
+        cancel,
         root: root.to_path_buf(),
         pattern: pattern.to_string(),
         lower_pat: pattern.to_ascii_lowercase(),
@@ -119,6 +123,7 @@ fn run_find(root: &Path, pattern: &str, limit: usize) -> Result<String, String> 
         shared: Arc::clone(&shared),
     };
     walker.visit(&mut builder);
+    shared.cancel.check()?;
 
     // 3. 确定性排序、截断并执行输出头截断
     let mut matched = shared
@@ -137,6 +142,7 @@ fn run_find(root: &Path, pattern: &str, limit: usize) -> Result<String, String> 
 
 /// 并行文件查找的跨线程共享状态。
 struct FindShared {
+    cancel: ScanCancel,
     root: PathBuf,
     pattern: String,
     lower_pat: String,
@@ -169,7 +175,7 @@ struct FindVisitor {
 
 impl ParallelVisitor for FindVisitor {
     fn visit(&mut self, entry: Result<DirEntry, Error>) -> WalkState {
-        if self.shared.reached_limit.load(Ordering::Relaxed) {
+        if self.shared.cancel.stopped() || self.shared.reached_limit.load(Ordering::Relaxed) {
             return WalkState::Quit;
         }
         let Ok(dent) = entry else {

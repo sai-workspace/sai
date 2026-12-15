@@ -25,13 +25,20 @@ const MAX_STREAMED_PREFETCH_READS: usize = 8;
 /// 单个正在后台运行的只读预执行任务（析构时自动 `abort` 未认领句柄）。
 pub(super) struct PrefetchedRead {
     handle: Option<JoinHandle<ToolOutput>>,
+    lifetime: Option<watch::Sender<bool>>,
 }
 
 impl PrefetchedRead {
+    /// 【后台托管】【预读识别】返回当前预执行是否为支持独立移交的检索。
+    pub(super) fn is_search(&self) -> bool {
+        self.lifetime.is_some()
+    }
+
     /// 等待预执行任务完成并返回结果（认领后解除析构自动中止）。
     pub(super) async fn await_output(mut self) -> Option<ToolOutput> {
-        let handle = self.handle.take()?;
-        handle.await.ok()
+        let result = self.handle.as_mut()?.await.ok();
+        self.handle.take();
+        result
     }
 }
 
@@ -109,6 +116,13 @@ impl StreamedReadPrefetcher {
         let sid = session_id.to_string();
         let cwd_s = cwd.to_string();
         let cid = call_id.clone();
+        // 【后台托管】【预读检索】预读句柄拥有独立取消通道，认领后由前台或后台等待者负责中止
+        let (lifetime, cancel) = if crate::kernel::tools::background::BackgroundTaskManager::supports_search(tool.name(), &cid) {
+            let (tx, rx) = watch::channel(false);
+            (Some(tx), rx)
+        } else {
+            (None, cancel)
+        };
         let handle = tokio::spawn(async move {
             let ctx = build_tool_context(
                 &rt,
@@ -127,6 +141,7 @@ impl StreamedReadPrefetcher {
             call_id,
             PrefetchedRead {
                 handle: Some(handle),
+                lifetime,
             },
         );
     }

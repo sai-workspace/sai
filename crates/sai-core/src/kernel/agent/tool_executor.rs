@@ -393,7 +393,18 @@ async fn execute_parallel_segment(
                     return (idx, call_id, wire_name, exec_name, cancelled);
                 }
                 let _read_guard = gate_c.clone().read_owned().await;
-                if let Some(out) = pre.await_output().await {
+                let output = if pre.is_search() {
+                    // 【后台托管】【预读认领】只等待已有任务，异常或取消时不重新执行检索
+                    Some(rt.background_tasks.wait_search(
+                        &sid, &call_id, tool.as_ref(), args.clone(), cwd_s.clone().into(),
+                        cancel_c.clone(), steer_c.clone(), Box::pin(async move {
+                            pre.await_output().await.unwrap_or_else(|| ToolOutput::err_text("检索预执行中止"))
+                        }),
+                    ).await)
+                } else {
+                    pre.await_output().await
+                };
+                if let Some(out) = output {
                     if exec_name != HISTORY_SEARCH_TOOL_NAME
                         && exec_name != HISTORY_READ_TOOL_NAME
                         && let Some(ref hh) = hh_c

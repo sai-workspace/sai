@@ -540,14 +540,14 @@ pub async fn run_builtin_kernel_with_clients(
                     });
                 }
             }
-            AcpCommand::SetConfigOption {
-                session_id,
-                config_id,
-                value,
-            } => {
+            AcpCommand::SetConfigOption { session_id, config_id, value } => {
                 let Some(sess) = sessions.get(&session_id) else {
                     continue;
                 };
+                if config_id == "__background_tool__" {
+                    runtime.background_tasks.request_handoff(&session_id, &value);
+                    continue;
+                }
                 let mut guard = sess.lock().await;
                 let mut updated = false;
                 if config_id == "__bind_bot__" {

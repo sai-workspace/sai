@@ -1,6 +1,11 @@
-//! 【内置内核】【后台任务托管与管理工具】托管显式后台或超时自动转后台的 Shell 子进程，
+//! 【内置内核】【后台任务托管与管理工具】托管搜索任务和 Shell 子进程，
 //! 保留流式落盘日志、支持 `list`/`status`/`wait`/`stop` 管理、完成时闭合前端 `BackgroundTracker`
 //! 并主动唤醒空闲会话，且在会话关闭或内核退出时强杀整棵进程树杜绝孤儿进程。
+
+mod handoff;
+#[cfg(test)]
+mod handoff_tests;
+mod lifecycle;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -11,7 +16,8 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
-use crate::acp::{AcpEvent, SessionUpdate};
+use crate::acp::AcpEvent;
+use lifecycle::TaskSpec;
 
 #[cfg(test)]
 pub use super::manage_task::ManageTaskTool;
@@ -152,6 +158,7 @@ struct ManagedTaskEntry {
 
 #[derive(Default)]
 struct ManagerInner {
+    foreground: HashMap<(String, String), watch::Sender<bool>>,
     next_seq: u64,
     tasks: HashMap<String, ManagedTaskEntry>,
     order: Vec<String>,
@@ -160,6 +167,7 @@ struct ManagerInner {
 /// 内核级后台任务托管器（按 `session_id` 隔离视图，内核关闭时统一强杀全部托管进程树）。
 #[derive(Clone)]
 pub struct BackgroundTaskManager {
+    pub(crate) manual_shell: bool,
     inner: Arc<Mutex<ManagerInner>>,
     event_tx: mpsc::UnboundedSender<AcpEvent>,
     completion_tx: mpsc::UnboundedSender<BackgroundTaskCompleted>,
@@ -172,6 +180,7 @@ impl BackgroundTaskManager {
         completion_tx: mpsc::UnboundedSender<BackgroundTaskCompleted>,
     ) -> Self {
         Self {
+            manual_shell: false,
             inner: Arc::new(Mutex::new(ManagerInner::default())),
             event_tx,
             completion_tx,
@@ -186,72 +195,41 @@ impl BackgroundTaskManager {
 
     /// 【后台托管】【接管运行中子进程】将前台 `bash` 子进程转入后台异步监管并立即返回 `task_id`。
     pub fn adopt_running(&self, req: AdoptRunningCommand) -> AdoptedTaskInfo {
-        let log_path = req
-            .capture
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .promote_to_log_file();
-        let (stop_tx, mut stop_rx) = watch::channel(false);
-        let (done_tx, done_rx) = watch::channel(false);
-        let silent_stop = Arc::new(AtomicBool::new(false));
+        let args = serde_json::json!({"command": req.command});
+        self.adopt_shell(req, args)
+    }
 
-        let task_id = {
-            let mut inner = self
-                .inner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            inner.next_seq = inner.next_seq.saturating_add(1);
-            let tid = format!("bg-{}", inner.next_seq);
-            inner.order.push(tid.clone());
-            inner.tasks.insert(
-                tid.clone(),
-                ManagedTaskEntry {
-                    task_id: tid.clone(),
-                    session_id: req.session_id.clone(),
-                    command: req.command.clone(),
-                    title: req.title.clone(),
-                    cwd: req.cwd.clone(),
-                    is_daemon: req.is_daemon,
-                    started_at: req.started_at,
-                    finished_at: None,
-                    pid: req.pid,
-                    log_path: log_path.clone(),
-                    status: BackgroundTaskStatus::Running,
-                    capture: Arc::clone(&req.capture),
-                    stop_tx: Some(stop_tx),
-                    done_rx,
-                    silent_stop: Arc::clone(&silent_stop),
-                },
-            );
-            prune_finished_history(&mut inner);
-            tid
-        };
-
-        let inner_arc = Arc::clone(&self.inner);
-        let event_tx = self.event_tx.clone();
-        let completion_tx = self.completion_tx.clone();
-        let tid_bg = task_id.clone();
-        let sid = req.session_id;
-        let call_id = req.call_id;
-        let command = req.command;
-        let title = req.title;
-        let is_daemon = req.is_daemon;
+    /// 【后台托管】【命令移交】接收在途命令和原始参数，返回已发布运行状态的任务句柄。
+    pub(super) fn adopt_shell(&self, req: AdoptRunningCommand, args: serde_json::Value) -> AdoptedTaskInfo {
         let started_at = req.started_at;
+        let (task, mut stop_rx) = self.register(TaskSpec {
+            session_id: req.session_id,
+            call_id: req.call_id,
+            name: "bash",
+            kind: "execute",
+            command: req.command,
+            title: req.title,
+            cwd: req.cwd,
+            is_daemon: req.is_daemon,
+            started_at,
+            pid: req.pid,
+            capture: req.capture,
+        }, args);
+        let info = task.info.clone();
         let mut child = req.child;
         let pid = req.pid;
         let out_task = req.out_task;
         let err_task = req.err_task;
-        let capture = req.capture;
         let pending_delta = req.pending_delta;
         let on_output_delta = req.on_output_delta;
         let remaining_timeout = req.remaining_timeout;
         let total_timeout_secs = req.total_timeout_secs;
-        let log_path_bg = log_path.clone();
+        let deadline = remaining_timeout.map(|duration| tokio::time::Instant::now() + duration);
 
         tokio::spawn(async move {
             let timeout_fut = async {
-                match remaining_timeout {
-                    Some(dur) => tokio::time::sleep(dur).await,
+                match deadline {
+                    Some(at) => tokio::time::sleep_until(at).await,
                     None => std::future::pending::<()>().await,
                 }
             };
@@ -298,70 +276,9 @@ impl BackgroundTaskManager {
                 (on_output_delta)(chunk);
             }
 
-            let tail_output = capture
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .render_tail_output(decode_shell_output, DEFAULT_MAX_LINES, DEFAULT_MAX_BYTES);
-            let elapsed = started_at.elapsed();
-
-            {
-                let mut inner = inner_arc
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if let Some(entry) = inner.tasks.get_mut(&tid_bg) {
-                    entry.status = final_status.clone();
-                    entry.finished_at = Some(Instant::now());
-                    entry.stop_tx = None;
-                }
-                prune_finished_history(&mut inner);
-            }
-            let _ = done_tx.send(true);
-
-            // 1. 立即向前端推送终态 ToolCallUpdate，使 BackgroundTracker 消除徽标并弹出完成通知
-            let ui_summary = format_ui_terminal_summary(
-                &tid_bg,
-                &final_status,
-                elapsed,
-                log_path_bg.as_deref(),
-                &tail_output,
-            );
-            let _ = event_tx.send(AcpEvent::Update {
-                session_id: sid.clone(),
-                update: SessionUpdate::ToolCallUpdate {
-                    call_id,
-                    name: Some("bash".into()),
-                    title: Some(title.clone()),
-                    kind: Some("execute".into()),
-                    status: Some(final_status.acp_status().into()),
-                    raw_input: None,
-                    output: Some(ui_summary),
-                    diffs: Vec::new(),
-                    images: Vec::new(),
-                },
-            });
-
-            // 2. 非显式停止且（普通后台任务 或 守护进程意外失败）时唤醒内核主循环通知模型
-            let is_silent = silent_stop.load(Ordering::SeqCst);
-            let should_notify = !is_silent && (!is_daemon || final_status.is_failure());
-            if should_notify {
-                let _ = completion_tx.send(BackgroundTaskCompleted {
-                    session_id: sid,
-                    task_id: tid_bg,
-                    command,
-                    is_daemon,
-                    status: final_status,
-                    elapsed,
-                    log_path: log_path_bg,
-                    tail_output,
-                });
-            }
+            task.finish(final_status);
         });
-
-        AdoptedTaskInfo {
-            task_id,
-            pid,
-            log_path,
-        }
+        info
     }
 
     /// 列出指定会话的全部后台任务摘要（按创建时间倒序展示，运行中优先）。

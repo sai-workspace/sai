@@ -212,6 +212,10 @@ impl BashTool {
             let mut cancelled = false;
             let mut steer_yielded = false;
             let mut move_to_bg = false;
+            let mut manual = ctx.background_tasks.as_ref()
+                .filter(|mgr| mgr.manual_shell && !explicit_bg)
+                .map(|mgr| mgr.foreground_call(&ctx.session_id, &call_id_owned));
+            let mut requested = false;
 
             let hard_timeout_fut = async {
                 match timeout_secs {
@@ -262,7 +266,19 @@ impl BashTool {
                     None
                 }
                 res = child.wait() => res.ok(),
+                () = async {
+                    if let Some(call) = manual.as_mut() {
+                        call.requested().await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {
+                    requested = true;
+                    move_to_bg = true;
+                    None
+                }
             };
+            drop(manual);
 
             // 4. 移交后台托管分支：不终止子进程，保留前台工具为 in_progress 并立即返回 task_id 与日志路径
             if move_to_bg
@@ -278,7 +294,7 @@ impl BashTool {
                     Duration::from_secs_f64(total).saturating_sub(elapsed).max(Duration::from_secs(1))
                 });
                 let title = BashTool.title_for_args(&args);
-                let adopted = mgr.adopt_running(AdoptRunningCommand {
+                let adopted = mgr.adopt_shell(AdoptRunningCommand {
                     session_id: ctx.session_id.clone(),
                     call_id: call_id_owned,
                     command: command_str.to_string(),
@@ -295,7 +311,7 @@ impl BashTool {
                     on_output_delta: Arc::clone(&ctx.on_output_delta),
                     remaining_timeout,
                     total_timeout_secs: total_bg_timeout,
-                });
+                }, args.clone());
 
                 let preview = capture
                     .lock()
@@ -309,7 +325,7 @@ impl BashTool {
                         adopted.task_id,
                         adopted.task_id
                     )
-                } else if explicit_bg {
+                } else if explicit_bg || requested {
                     format!(
                         "Command is running in the background (task_id: `{}`).",
                         adopted.task_id

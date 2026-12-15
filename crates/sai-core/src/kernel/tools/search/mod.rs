@@ -1,6 +1,7 @@
 //! 【代码检索】【模块入口】统一导出内置 `grep`、`find`、`ls` 工具，
 //! 并封装基于 ripgrep `ignore` 库的目录遍历器与 `.gitignore`/`.ignore`/`.rgignore` 过滤规则。
 
+mod cancel;
 mod find;
 mod grep;
 mod ls;

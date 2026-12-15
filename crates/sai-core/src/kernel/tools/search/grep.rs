@@ -12,7 +12,7 @@ use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkMatch}
 use ignore::{DirEntry, Error, ParallelVisitor, ParallelVisitorBuilder, WalkState};
 use serde_json::{Value, json};
 
-use super::{build_glob_override, build_walker, format_display_path};
+use super::{build_glob_override, build_walker, cancel::ScanCancel, format_display_path};
 use crate::kernel::tools::truncate::{DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, truncate_head};
 use crate::kernel::tools::{BoxFuture, KernelTool, ToolContext, ToolOutput, ToolRisk, resolve_tool_path};
 
@@ -111,6 +111,7 @@ impl KernelTool for GrepTool {
             let pattern_owned = pattern.to_string();
             let cwd = ctx.cwd.clone();
 
+            let (cancel, _lifetime) = ScanCancel::new(ctx.cancel);
             let res = tokio::task::spawn_blocking(move || {
                 run_grep(
                     &cwd,
@@ -120,6 +121,7 @@ impl KernelTool for GrepTool {
                     ignore_case,
                     literal,
                     limit,
+                    cancel,
                 )
             })
             .await;
@@ -203,9 +205,11 @@ fn build_searcher() -> Searcher {
 /// - `ignore_case`: 是否忽略大小写
 /// - `literal`: 是否按固定字符串匹配
 /// - `limit`: 返回的最大命中行数
+/// - `cancel`: 工具和遍历线程共享的取消信号
 ///
 /// 返回:
 /// - 成功返回格式化的命中行文本；路径不存在、正则非法或单文件读取失败时返回错误
+#[allow(clippy::too_many_arguments)]
 fn run_grep(
     cwd: &Path,
     target: &Path,
@@ -214,7 +218,9 @@ fn run_grep(
     ignore_case: bool,
     literal: bool,
     limit: usize,
+    cancel: ScanCancel,
 ) -> Result<String, String> {
+    cancel.check()?;
     if !target.exists() {
         return Err(format!("路径不存在: {}", target.display()));
     }
@@ -244,9 +250,10 @@ fn run_grep(
             local_hits: &mut local_hits,
             detected_binary: false,
         };
-        if let Err(err) = searcher.search_path(&*matcher, target, &mut sink) {
+        if let Err(err) = cancel.open(target).and_then(|file| searcher.search_reader(&*matcher, file, &mut sink)) {
             return Err(format!("grep 扫描文件 `{display}` 失败: {err}"));
         }
+        cancel.check()?;
         let binary_single = sink.detected_binary;
         return Ok(format_grep_output(
             local_hits,
@@ -260,6 +267,7 @@ fn run_grep(
     // 3. 目录模式使用 ignore::WalkParallel 多线程扫描，每线程独立复用 Searcher
     let walker = build_walker(target, glob_filter)?.build_parallel();
     let shared = Arc::new(GrepShared {
+        cancel,
         cwd: cwd.to_path_buf(),
         matcher,
         limit,
@@ -272,6 +280,7 @@ fn run_grep(
         shared: Arc::clone(&shared),
     };
     walker.visit(&mut builder);
+    shared.cancel.check()?;
 
     let hits = shared
         .all_hits
@@ -402,6 +411,7 @@ impl Sink for MatchCollectorSink<'_> {
 
 /// 并行全文搜索的跨线程共享上下文。
 struct GrepShared {
+    cancel: ScanCancel,
     cwd: PathBuf,
     matcher: Arc<RegexMatcher>,
     limit: usize,
@@ -437,7 +447,7 @@ struct GrepVisitor {
 
 impl ParallelVisitor for GrepVisitor {
     fn visit(&mut self, entry: Result<DirEntry, Error>) -> WalkState {
-        if self.shared.hit_limit.load(Ordering::Relaxed) {
+        if self.shared.cancel.stopped() || self.shared.hit_limit.load(Ordering::Relaxed) {
             return WalkState::Quit;
         }
         let Ok(dent) = entry else {
@@ -458,9 +468,9 @@ impl ParallelVisitor for GrepVisitor {
             detected_binary: false,
         };
 
-        if let Err(err) = self
-            .searcher
-            .search_path(&*self.shared.matcher, path, &mut sink)
+        if let Err(err) = self.shared.cancel.open(path).and_then(|file| {
+            self.searcher.search_reader(&*self.shared.matcher, file, &mut sink)
+        })
             && self.local_errors.len() < 32
         {
             self.local_errors.push(format!("{display} ({err})"));

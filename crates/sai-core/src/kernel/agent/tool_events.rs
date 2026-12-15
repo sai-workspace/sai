@@ -346,7 +346,27 @@ pub(super) async fn run_approved_tool(
     let update_profile = name == "bot_self" && tool.effective_risk(&args).is_mutating();
     let mut out = if bot_guard.is_some() {
         super::bot_execution::execute(tool.as_ref(), call_id, args, ctx, isolated_shell).await
+    } else if crate::kernel::tools::background::BackgroundTaskManager::supports_search(name, call_id) {
+        // 【后台托管】【独立取消】外层等待负责前台取消，移交后检索只跟随后台任务的生命周期
+        let (lifetime, independent) = watch::channel(false);
+        let cancel = std::mem::replace(&mut ctx.cancel, independent);
+        let steer = ctx.user_steer.take().expect("工具执行已绑定插话监听");
+        let search_tool = Arc::clone(&tool);
+        let id = call_id.to_owned();
+        let input = args.clone();
+        runtime.background_tasks.wait_search(
+            session_id, call_id, tool.as_ref(), args, ctx.cwd.clone(), cancel, steer,
+            Box::pin(async move {
+                let _lifetime = lifetime;
+                search_tool.execute(&id, input, ctx).await
+            }),
+        ).await
     } else {
+        if name == "bash" && !call_id.contains("__cm_")
+            && let Some(manager) = ctx.background_tasks.as_mut()
+        {
+            manager.manual_shell = true;
+        }
         tool.execute(call_id, args, ctx).await
     };
     if let Some(ref bg) = bot_guard {
@@ -467,9 +487,11 @@ pub(super) fn emit_tool_finish(
     call_id: &str,
     out: &ToolOutput,
 ) {
-    let status = if out.keep_open {
-        "in_progress"
-    } else if out.is_error {
+    // 【后台托管】【事件顺序】托管器已在接管时发布运行状态，此处重复发布会覆盖快速完成的终态
+    if out.keep_open {
+        return;
+    }
+    let status = if out.is_error {
         "failed"
     } else {
         "completed"
