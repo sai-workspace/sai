@@ -11,9 +11,10 @@ use super::{
 /// 0 表示整条消息，独立内容块按文档顺序从 1 开始。
 pub const DOCUMENT: usize = 0;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Kind {
     Document,
+    Code(String),
     Markdown,
     Svg,
     Mermaid,
@@ -22,20 +23,20 @@ pub enum Kind {
 
 impl Kind {
     /// 【终端】【格式识别】解析围栏语言 lang，返回支持切换的格式。
-    pub(super) fn parse(lang: &str) -> Option<Self> {
+    pub(super) fn parse(lang: &str) -> Self {
         if rich_block::is_math_lang(lang) {
-            Some(Self::Math)
+            Self::Math
         } else if rich_block::is_svg_lang(lang) {
-            Some(Self::Svg)
+            Self::Svg
         } else if mermaid::is_mermaid_lang(lang) {
-            Some(Self::Mermaid)
+            Self::Mermaid
         } else if matches!(
             lang.to_ascii_lowercase().as_str(),
             "markdown" | "md" | "mdown"
         ) {
-            Some(Self::Markdown)
+            Self::Markdown
         } else {
-            None
+            Self::Code(lang.to_owned())
         }
     }
 }
@@ -110,8 +111,25 @@ impl Renderer<'_> {
         // 1. 复用已有代码标题行，避免切换时重复绘制语言标签和列表编号
         let containers = &mut self.containers;
         let markdown = kind == Kind::Markdown && !source && room >= 12;
-        let rendered = if markdown {
-            // 2. Markdown 示例只递归展开一层，嵌套代码保持字面边界
+        let rendered = if matches!(kind, Kind::Code(_)) {
+            // 2. 普通代码预览沿用语言高亮，源码模式与无语言块使用纯文本并预留标题行
+            let syntax = if source || lang.is_empty() {
+                "text"
+            } else {
+                lang
+            };
+            code_card::render_code_block(
+                syntax,
+                body,
+                false,
+                room,
+                |first| build_lead(containers, first),
+                &mut self.out,
+                &mut self.images,
+            );
+            true
+        } else if markdown {
+            // 3. Markdown 示例只递归展开一层，嵌套代码保持字面边界
             self.out.push(MdLine::plain(
                 build_lead(containers, true),
                 Folded::default(),

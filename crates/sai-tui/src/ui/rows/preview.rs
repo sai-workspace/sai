@@ -1,4 +1,4 @@
-//! 【终端】【预览操作栏】宽屏显示格式、快捷键与复制入口，窄屏优先保留模式切换。
+//! 【终端】【预览操作栏】左侧固定预览、源码、复制入口，剩余空间展示格式与快捷键。
 
 use super::{InlineAction, InlineButton, RenderRow, RowAction, RowCopyMeta};
 use crate::i18n::{UiLang, t};
@@ -46,25 +46,9 @@ pub(super) fn header(
 ) -> RenderRow {
     let mut spans = lead.to_vec();
     let mut buttons = Vec::new();
-    let start: usize = lead.iter().map(|s| s.content.width()).sum();
-    let room = usize::from(width).saturating_sub(start);
-    let (name, short) = match card.kind {
-        Kind::Document => (t(lang, "Markdown · 全文", "Markdown · Message"), "MD"),
-        Kind::Markdown => ("Markdown", "MD"),
-        Kind::Math => ("LaTeX", "TeX"),
-        Kind::Mermaid => ("Mermaid", "MMD"),
-        Kind::Svg => ("SVG", "SVG"),
-    };
+    let mut col: usize = lead.iter().map(|s| s.content.width()).sum();
+    let width = usize::from(width);
     let block = card.id;
-    let shortcut = if card.kind == Kind::Document {
-        "F7"
-    } else {
-        "F6"
-    };
-    let preview = t(lang, " 预览 ", " Preview ");
-    let source = t(lang, " 源码 ", " Source ");
-    let copy = t(lang, " 复制源码 ", " Copy source ");
-    let failed = t(lang, "预览失败", "Unavailable");
     let palette = theme::palette();
     let bg = palette.md_code_bg;
     let muted = theme::dim().bg(bg);
@@ -73,69 +57,82 @@ pub(super) fn header(
     } else {
         theme::accent_bold().bg(palette.row_focus_bg)
     };
-    // 1. 从右侧预留按钮，宽度不足时只展示切换目标，禁用失败的预览入口
-    let mut actions = Vec::new();
-    let pair = preview.width() + source.width();
-    if card.failed {
-        actions.push((source, active, None));
-    } else if room >= pair + short.width() + 3 {
-        for (label, show) in [(preview, false), (source, true)] {
-            let current = show == card.showing_source;
-            actions.push((
-                label,
-                if current { active } else { muted },
-                (!current).then_some(InlineAction::Preview {
-                    block,
-                    source: show,
-                }),
-            ));
-        }
-    } else {
-        let label = if card.showing_source { preview } else { source };
-        actions.push((
-            label,
-            active,
-            Some(InlineAction::Preview {
+    // 1. 每个字母连同前置空格共占两列，预览失败时保留位置但禁用切换
+    let source = card.showing_source;
+    let actions = [
+        (
+            " P",
+            !source,
+            InlineAction::Preview {
                 block,
-                source: !card.showing_source,
-            }),
-        ));
+                source: false,
+            },
+        ),
+        (
+            " S",
+            source,
+            InlineAction::Preview {
+                block,
+                source: true,
+            },
+        ),
+        (" C", false, InlineAction::CopySource { block }),
+    ];
+    for (label, current, action) in actions {
+        let end = col + label.width();
+        if end > width {
+            break;
+        }
+        let disabled = card.failed && matches!(action, InlineAction::Preview { .. });
+        let style = if current {
+            active
+        } else if disabled {
+            theme::faint().bg(bg)
+        } else {
+            muted
+        };
+        spans.push(Span::styled(label, style));
+        if !current && !disabled {
+            buttons.push(InlineButton {
+                col_start: col as u16,
+                col_end: end as u16,
+                action,
+            });
+        }
+        col = end;
     }
-    let mut reserved: usize = actions.iter().map(|(label, _, _)| label.width()).sum();
-    if room >= reserved + copy.width() + name.width() + 6 {
-        actions.push((copy, muted, Some(InlineAction::CopySource { block })));
-        reserved += copy.width();
-    }
-    let pad = usize::from(room >= 24);
-    let left = room.saturating_sub(reserved + 2 * pad);
-    let name = if name.width() + 2 <= left {
-        name
-    } else {
-        short
-    };
-    let cycle = t(lang, "F6 · Shift+F6 下一块", "F6 · Shift+F6 Next");
-    let tag = if card.failed {
-        failed
-    } else if focused && card.kind != Kind::Document && left >= name.width() + cycle.width() + 5 {
-        cycle
-    } else {
-        shortcut
-    };
-    let with_tag = left >= name.width() + tag.width() + 5;
-    // 2. 只在格式栏使用弱底色，复制区域不包含标签、按键说明或补齐空格
-    let mut col = start;
-    if left > 0 {
-        spans.push(Span::raw(" ".repeat(pad)));
-        col += pad;
-        let label = crate::linebreak::clip(name, left.saturating_sub(1) as u16);
-        col += label.width();
+    // 2. 格式和快捷键紧随操作区，窄屏先省略快捷键，再裁剪格式名称
+    let room = width.saturating_sub(col + 2);
+    if room > 0 {
+        let name = match &card.kind {
+            Kind::Document => t(lang, "Markdown · 全文", "Markdown · Message"),
+            Kind::Code(language) if language.is_empty() => t(lang, "代码", "Code"),
+            Kind::Code(language) => language.as_str(),
+            Kind::Markdown => "Markdown",
+            Kind::Math => "LaTeX",
+            Kind::Mermaid => "Mermaid",
+            Kind::Svg => "SVG",
+        };
+        let cycle = t(lang, "F6 · Shift+F6 下一块", "F6 · Shift+F6 Next");
+        let tag = if card.failed {
+            t(lang, "预览失败", "Unavailable")
+        } else if card.kind == Kind::Document {
+            "F7"
+        } else if focused && room >= name.width() + cycle.width() + 3 {
+            cycle
+        } else {
+            "F6"
+        };
         let title = if focused {
             theme::accent_bold().add_modifier(Modifier::UNDERLINED)
         } else {
             theme::text()
         };
+        spans.push(Span::styled("  ", muted));
+        let label = crate::linebreak::clip(name, room as u16);
+        col += 2 + label.width();
         spans.push(Span::styled(label, title.bg(bg)));
-        if with_tag {
+        if col + tag.width() + 3 <= width {
             spans.push(Span::styled(
                 format!(" · {tag}"),
                 if card.failed {
@@ -146,24 +143,9 @@ pub(super) fn header(
             ));
             col += 3 + tag.width();
         }
-        let gap = (start + room).saturating_sub(pad + reserved + col);
-        spans.push(Span::styled(" ".repeat(gap), muted));
-        col += gap;
     }
-    for (label, style, action) in actions {
-        let end = col + label.width();
-        if end > usize::from(width) {
-            break;
-        }
-        spans.push(Span::styled(label, style));
-        if let Some(action) = action {
-            buttons.push(InlineButton {
-                col_start: col as u16,
-                col_end: end as u16,
-                action,
-            });
-        }
-        col = end;
+    if col < width {
+        spans.push(Span::styled(" ".repeat(width - col), muted));
     }
     RenderRow {
         entry_id: entry,

@@ -69,7 +69,7 @@ fn mixed_blocks_keep_focus_and_restore_kitty_images() {
     println!("{screen}");
     assert_eq!(app.last_hits.previews.len(), 5, "{screen}");
     assert_eq!(app.last_hits.image_placements.len(), 2);
-    assert!(screen.contains("复制源码") && !screen.contains("**重点**"));
+    assert!(screen.contains("P S C") && !screen.contains("**重点**"));
     assert!(
         app.last_hits
             .previews
@@ -153,7 +153,7 @@ fn streaming_empty_and_invalid_blocks_keep_source_readable() {
         "普通短消息",
         "```svg\n<svg",
         "```mermaid\nflowchart LR\n",
-        "```rust\nlet a = 1;\n```",
+        "```rust\nlet a = 1;\n",
     ] {
         assert!(render(text).cards.is_empty(), "{text}");
     }
@@ -173,6 +173,48 @@ fn streaming_empty_and_invalid_blocks_keep_source_readable() {
         let result = render(&format!("```{lang}\nx^2\n```"));
         assert_eq!(result.cards[0].kind, kind);
         assert!(!result.cards[0].failed);
+    }
+}
+
+/// 【终端】【代码预览】无参数，核对左侧按钮位置、首行、源文本和切换状态，无返回值。
+#[test]
+fn ordinary_code_has_left_controls_and_preserves_body() {
+    for (message, label) in [
+        ("```rust\nlet a = 1;\n```", "rust"),
+        ("```\nlet a = 1;\n```", "Code"),
+        ("    let a = 1;\n", "Code"),
+    ] {
+        let (mut app, mut term) = setup(message, 36);
+        app.tool_labels = UiLang::Semantic;
+        for source in [false, true, false] {
+            let screen = frame(&mut app, &mut term);
+            assert!(
+                screen
+                    .lines()
+                    .any(|line| line.trim_start().starts_with(&format!("P S C  {label}"))),
+                "{screen}"
+            );
+            assert!(screen.contains("let a = 1;"), "{screen}");
+            let target = &app.last_hits.previews[0];
+            assert_eq!(target.source.as_ref(), "let a = 1;\n");
+            assert!(!target.failed && target.showing_source == source);
+            let (y, copy) = app
+                .last_hits
+                .inline_buttons
+                .iter()
+                .find_map(|(&y, (_, buttons))| {
+                    buttons
+                        .iter()
+                        .find(|b| b.action == InlineAction::CopySource { block: 1 })
+                        .map(|b| (y, b))
+                })
+                .unwrap();
+            assert_eq!(
+                term.backend().buffer()[(app.last_hits.body.x + copy.col_end - 1, y)].symbol(),
+                "C"
+            );
+            press(&mut app, &mut term, 6, false);
+        }
     }
 }
 

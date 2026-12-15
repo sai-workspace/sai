@@ -479,8 +479,8 @@ impl Renderer<'_> {
         let Some((lang, body)) = self.code.take() else {
             return;
         };
-        if is_closed && self.modes.is_some() && let Some(kind) = preview::Kind::parse(&lang) {
-            self.preview_block(kind, &lang, &body);
+        if is_closed && self.modes.is_some() {
+            self.preview_block(preview::Kind::parse(&lang), &lang, &body);
             return;
         }
         let room = self.room();
