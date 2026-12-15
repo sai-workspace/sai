@@ -172,6 +172,43 @@ fn ready_and_finish_worker(
     );
 }
 
+/// 【子任务】【忙碌回报】父回合还在执行时，前后台会话均应立即收到一次内部回报。
+#[test]
+fn worker_reply_reaches_busy_parent_before_turn_end() {
+    for parked in [false, true] {
+        let (tx, mut parent) = mpsc::unbounded_channel();
+        let mut app = App::new(Some(BackendHandle::dummy_for_test(tx)), "/repo".into(), None, true, false);
+        app.primary_host.is_builtin = true;
+        app.connecting = false;
+        app.busy = true;
+        app.transcript.session_id = Some("parent".into());
+        let root = std::env::temp_dir().join(format!("sai-reply-{}", rand::random::<u64>()));
+        app.workers.runs_root = root.clone();
+        if parked {
+            app.park_foreground_session(true);
+            app.transcript.session_id = Some("other".into());
+        }
+        let group = parked.then_some("review");
+        let (_, _, bid, mut rx) = inject_worker(&mut app, "child", "parent", group,
+            WorkerPermissionPolicy::Readonly, None, None, Some("检查结果"));
+        let (_, _, peer, mut peer_rx) = inject_worker(&mut app, "peer", "parent", group,
+            WorkerPermissionPolicy::Readonly, None, None, Some("独立检查"));
+        ready_and_finish_worker(&mut app, bid, &mut rx, "child-session", "第一条回报");
+        let cmd = parent.try_recv().expect("父会话仍在运行，子任务回报应在回合结束前发往内核");
+        assert!(matches!(cmd, AcpCommand::Prompt { prompt_id: 0, session_id, text, .. }
+            if session_id == "parent" && text.contains("第一条回报")));
+        assert!(app.queued_messages.is_empty() && parent.try_recv().is_err());
+        if parked {
+            assert!(app.parallel_sessions["parent"].queued_messages.is_empty());
+        }
+        ready_and_finish_worker(&mut app, peer, &mut peer_rx, "peer-session", "第二条回报");
+        assert!(matches!(parent.try_recv(), Ok(AcpCommand::Prompt { prompt_id: 0, session_id, text, .. })
+            if session_id == "parent" && text.contains("第二条回报") && !text.contains("第一条回报")));
+        assert!(parent.try_recv().is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
 #[test]
 fn grouped_fan_in_coalesces_callbacks_into_single_boss_wake() {
     let (primary_tx, mut primary_rx) = mpsc::unbounded_channel::<AcpCommand>();

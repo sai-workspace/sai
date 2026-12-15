@@ -191,6 +191,26 @@ impl App {
         }
     }
 
+    /// 【子任务】【定位父会话】根据父会话键返回正在运行的内置后端和实际会话编号。
+    pub(super) fn busy_parent_target(&self, key: &str) -> Option<(&crate::backend::BackendHandle, &str)> {
+        let (backend, sid, ready) = if self.active_slot_key().as_deref() == Some(key)
+            || self.transcript.session_id.as_deref() == Some(key)
+        {
+            (self.active_backend_id, self.transcript.session_id.as_deref()?,
+             self.is_generating() && !self.connecting && self.active_worker.as_ref().is_none_or(|w| !w.closed))
+        } else {
+            let slot = self.parallel_sessions.get(key)?;
+            (slot.backend_id, slot.session_id.as_str(), slot.is_generating() && !slot.connecting
+                && slot.worker.as_ref().is_none_or(|w| !w.closed))
+        };
+        if !ready || sid.is_empty() {
+            return None;
+        }
+        let client = self.client_for_backend(backend)?;
+        let builtin = if backend == 0 { self.primary_host.is_builtin } else { client.is_builtin() };
+        builtin.then_some((client, sid))
+    }
+
     /// 将 Worker 完成回执投递到创建者会话（支持创建者在前台、后台并行池或本身也是父 Worker）。
     ///
     /// 参数:
@@ -200,6 +220,16 @@ impl App {
     /// 返回:
     /// - 成功投递或入队返回 `true`
     pub(super) fn deliver_reply_to_parent(&mut self, parent_key: &str, message: String) -> bool {
+        // 【子任务】【回合内回报】内部编号不会触发真人插话信号，也无需等待独立的回合结束事件
+        if let Some((client, session_id)) = self.busy_parent_target(parent_key) {
+            client.send(crate::acp::AcpCommand::Prompt {
+                prompt_id: 0,
+                session_id: session_id.to_owned(),
+                text: message,
+                images: Vec::new(),
+            });
+            return true;
+        }
         // 1. 创建者当前位于前台
         if self.active_slot_key().as_deref() == Some(parent_key)
             || self.transcript.session_id.as_deref() == Some(parent_key)

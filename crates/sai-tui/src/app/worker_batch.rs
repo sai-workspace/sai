@@ -240,6 +240,17 @@ impl App {
             group: group.clone(),
         };
 
+        // 【子任务】【回合内回报】忙碌父会话直接接收已完成的条目，不等待其他子任务或去抖计时
+        if self.busy_parent_target(parent_key).is_some() {
+            let batch = self.workers.pending_batches.entry(key.clone()).or_insert_with(|| {
+                PendingCallbackBatch { entries: Vec::new(), flush_at: Instant::now() }
+            });
+            batch.entries.retain(|e| e.worker_id != entry.worker_id || e.turn != entry.turn);
+            batch.entries.push(entry);
+            self.flush_callback_batch(&key);
+            return;
+        }
+
         // 2. 分组模式：蓄积到同组批次，待组内全部未完成 Worker 结束后一次性合并投递
         if let Some(g) = group.as_deref() {
             let batch = self
