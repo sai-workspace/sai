@@ -18,12 +18,26 @@ pub(crate) struct Target {
     pub source: Arc<str>,
     pub showing_source: bool,
     pub failed: bool,
+    pub visible: std::ops::Range<u16>,
+    kind: Kind,
+    lead_len: usize,
+    focused: bool,
 }
 
 impl Target {
-    /// 【终端】【定位预览】用 entry 和正文起始行 base 将 card 的局部行号转换为时间线行号。
-    pub(super) fn new(entry: u64, base: usize, card: &Card) -> Self {
+    /// 【终端】【定位预览】根据消息 entry、起始行 base、卡片 card、前缀长度 lead_len 和焦点 focused 返回预览目标。
+    pub(super) fn new(
+        entry: u64,
+        base: usize,
+        card: &Card,
+        lead_len: usize,
+        focused: bool,
+    ) -> Self {
         Self {
+            visible: 0..0,
+            kind: card.kind.clone(),
+            lead_len,
+            focused,
             entry,
             block: card.id,
             start: base + card.row,
@@ -35,20 +49,62 @@ impl Target {
     }
 }
 
-/// 【终端】【格式栏】按 width、语言 lang 和正文前缀 lead 排版 entry 中的 card，返回带精确列范围的装饰行。
+/// 【终端】【悬停预览】按 scroll 和 area 映射 built 的可见行，依据 view 和 enabled 只重绘鼠标所在块的标题，宽度为 width。
+pub(in crate::ui) fn place_headers(
+    built: &mut super::BuiltBody,
+    scroll: usize,
+    area: ratatui::layout::Rect,
+    width: u16,
+    view: &crate::ui::ViewState<'_>,
+    enabled: bool,
+) {
+    use crate::ui::HoverTarget;
+    let y = match view.hover {
+        HoverTarget::PreviewRow(row)
+        | HoverTarget::BodyLink { row, .. }
+        | HoverTarget::InlineButton { row, .. }
+            if enabled =>
+        {
+            Some(*row)
+        }
+        _ => None,
+    };
+    // 1. 全文操作只在标题行显示，独立块覆盖标题和正文，避免同时出现两组按钮
+    for target in &mut built.previews {
+        let screen =
+            |row: usize| area.y + row.saturating_sub(scroll).min(usize::from(area.height)) as u16;
+        let end = if target.kind == Kind::Document && !target.showing_source {
+            target.start + 1
+        } else {
+            target.end
+        };
+        target.visible = screen(target.start)..screen(end);
+        if target.start >= scroll && y.is_some_and(|y| target.visible.contains(&y)) {
+            let row = &mut built.rows[target.start];
+            *row = header(
+                target,
+                &row.spans[..target.lead_len],
+                width,
+                view.tool_labels,
+                true,
+            );
+        }
+    }
+}
+
+/// 【终端】【格式栏】按 width、语言 lang 和正文前缀 lead 排版 card，返回装饰行，仅 hovered 时登记按钮。
 pub(super) fn header(
-    entry: u64,
-    card: &Card,
+    card: &Target,
     lead: &[Span<'static>],
     width: u16,
     lang: UiLang,
-    focused: bool,
+    hovered: bool,
 ) -> RenderRow {
     let mut spans = lead.to_vec();
     let mut buttons = Vec::new();
     let mut col: usize = lead.iter().map(|s| s.content.width()).sum();
     let width = usize::from(width);
-    let block = card.id;
+    let block = card.block;
     let palette = theme::palette();
     let bg = palette.md_code_bg;
     let muted = theme::dim().bg(bg);
@@ -59,9 +115,16 @@ pub(super) fn header(
     };
     // 1. 先为三个操作留足空间，长语言标签按剩余列宽裁剪
     let source = card.showing_source;
+    let available = width.saturating_sub(col);
+    let preview = t(lang, " 预览", " Preview");
+    let raw = t(lang, " 源码", " Source");
+    let mut copy = t(lang, " 复制源码", " Copy source");
+    if preview.width() + raw.width() + copy.width() + 6 > available {
+        copy = t(lang, " 复制", " Copy");
+    }
     let actions = [
         (
-            " P",
+            preview,
             !source,
             InlineAction::Preview {
                 block,
@@ -69,16 +132,19 @@ pub(super) fn header(
             },
         ),
         (
-            " S",
+            raw,
             source,
             InlineAction::Preview {
                 block,
                 source: true,
             },
         ),
-        (" C", false, InlineAction::CopySource { block }),
+        (copy, false, InlineAction::CopySource { block }),
     ];
-    let actions_width: usize = actions.iter().map(|(label, _, _)| label.width()).sum();
+    let actions = actions.into_iter().filter(|(_, current, _)| {
+        hovered && (available >= preview.width() + raw.width() + copy.width() || !current)
+    });
+    let actions_width: usize = actions.clone().map(|(label, _, _)| label.width()).sum();
     let room = width.saturating_sub(col + actions_width + 2);
     if room > 0 {
         let name = match &card.kind {
@@ -90,7 +156,7 @@ pub(super) fn header(
             Kind::Mermaid => "Mermaid",
             Kind::Svg => "SVG",
         };
-        let title = if focused {
+        let title = if card.focused {
             theme::accent_bold().add_modifier(Modifier::UNDERLINED)
         } else {
             theme::text()
@@ -136,7 +202,7 @@ pub(super) fn header(
         spans.push(Span::styled(" ".repeat(width - col), muted));
     }
     RenderRow {
-        entry_id: entry,
+        entry_id: card.entry,
         spans,
         links: Vec::new(),
         buttons,

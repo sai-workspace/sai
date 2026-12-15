@@ -43,6 +43,7 @@ pub enum HoverTarget {
     SidebarBackground(u64),
     SidebarSubagent(u64),
     SidebarTodo,
+    PreviewRow(u16),
     InlineButton {
         row: u16,
         col_start: u16,

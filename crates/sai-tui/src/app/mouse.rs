@@ -72,8 +72,12 @@ impl App {
             MouseEventKind::Down(MouseButton::Left) => {
                 let col = mouse.column;
                 let row = mouse.row;
-                self.hover = HoverTarget::None;
-                // 1. 点击「↓ 回到底部」按钮：立即回到最底部并恢复自动跟随
+                // 1. 【终端】【预览操作】按下后保持按钮可见，避免下一帧丢失松开时的点击目标
+                self.hover = match self.resolve_hover_target(col, row) {
+                    target @ HoverTarget::InlineButton { .. } => target,
+                    _ => HoverTarget::None,
+                };
+                // 2. 点击「↓ 回到底部」按钮：立即回到最底部并恢复自动跟随
                 if rect_contains(self.last_hits.bottom_button, col, row) {
                     self.selection = None;
                     self.dragging = false;
@@ -295,6 +299,11 @@ impl App {
                     col_end: self.last_hits.body.x.saturating_add(*b),
                 };
             }
+        }
+        if rect_contains(self.last_hits.body_text, col, row)
+            && self.last_hits.previews.iter().any(|p| p.visible.contains(&row))
+        {
+            return HoverTarget::PreviewRow(row);
         }
         HoverTarget::None
     }

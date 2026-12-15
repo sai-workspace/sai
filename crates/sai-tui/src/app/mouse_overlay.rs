@@ -598,7 +598,10 @@ impl App {
 
         // 2. 按按钮语义执行对应操作
         match btn.action {
-            InlineAction::Preview { block, source } => self.md_cache.set_source(entry_id, block, source),
+            InlineAction::Preview { block, source } => {
+                self.md_cache.set_source(entry_id, block, source);
+                self.hover = crate::ui::HoverTarget::PreviewRow(row);
+            }
             InlineAction::CopySource { .. } => unreachable!(),
             crate::ui::rows::InlineAction::RevealStep { section, step } => {
                 self.transcript.reveal_fold_by(entry_id, section, step, false);

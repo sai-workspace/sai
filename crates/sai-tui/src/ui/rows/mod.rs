@@ -619,8 +619,9 @@ fn build_assistant(
     for (index, line) in md.lines.iter().enumerate() {
         if let Some(card) = cards.next_if(|card| card.row == index) {
             let focused = focus == Some((entry.id, card.id));
-            out.push(preview::header(entry.id, card, &line.lead, width, tool_labels, focused));
-            previews.push(preview::Target::new(entry.id, base_row, card));
+            let target = preview::Target::new(entry.id, base_row, card, line.lead.len(), focused);
+            out.push(preview::header(&target, &line.lead, width, tool_labels, false));
+            previews.push(target);
             continue;
         }
         let lead_w: u16 = line

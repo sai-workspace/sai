@@ -60,6 +60,17 @@ fn press(app: &mut App, term: &mut Terminal<TestBackend>, f: u8, shift: bool) ->
     frame(app, term)
 }
 
+/// 【终端】【预览悬停】将 app 的指针移至正文屏幕行 row，返回 term 重绘后的文本。
+fn hover(app: &mut App, term: &mut Terminal<TestBackend>, row: u16) -> String {
+    app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Moved,
+        column: app.last_hits.body_text.x + 2,
+        row,
+        modifiers: KeyModifiers::NONE,
+    });
+    frame(app, term)
+}
+
 /// 【终端】【切换模式】选块、全文和局部模式互不干扰，源码模式移除对应图像。
 #[test]
 fn mixed_blocks_keep_focus_and_restore_kitty_images() {
@@ -69,7 +80,13 @@ fn mixed_blocks_keep_focus_and_restore_kitty_images() {
     println!("{screen}");
     assert_eq!(app.last_hits.previews.len(), 5, "{screen}");
     assert_eq!(app.last_hits.image_placements.len(), 2);
-    assert!(screen.contains("Markdown · 全文  P S C") && !screen.contains("**重点**"));
+    assert!(screen.contains("Markdown · 全文") && !screen.contains("**重点**"));
+    assert!(!screen.contains("复制源码") && app.last_hits.inline_buttons.is_empty());
+    let row = app.last_hits.previews[2].visible.start + 1;
+    let over = hover(&mut app, &mut term, row);
+    assert!(over.contains("Mermaid  预览 源码 复制源码"), "{over}");
+    assert_eq!(over.matches("复制源码").count(), 1);
+    assert!(!hover(&mut app, &mut term, 0).contains("复制源码"));
     assert!(!screen.contains("F7") && !screen.contains("F6") && !screen.contains("F5"));
     assert!(
         app.last_hits
@@ -112,8 +129,10 @@ fn narrow_nested_buttons_switch_without_copying_controls() {
     for lang in [UiLang::Zh, UiLang::Semantic] {
         let (mut app, mut term) = setup("> ```markdown\n> **说明**\n> ```", 32);
         app.tool_labels = lang;
+        frame(&mut app, &mut term);
         for source in [true, false] {
-            let screen = frame(&mut app, &mut term);
+            let row = app.last_hits.previews[1].visible.start;
+            let screen = hover(&mut app, &mut term, row);
             println!("{screen}");
             let (x, y) = app
                 .last_hits
@@ -127,6 +146,12 @@ fn narrow_nested_buttons_switch_without_copying_controls() {
                 })
                 .expect("窄屏应保留切换按钮");
             assert!(x < app.last_hits.body_text.right());
+            app.handle_mouse(MouseEvent {
+                kind: MouseEventKind::Moved,
+                column: x,
+                row: y,
+                modifiers: KeyModifiers::NONE,
+            });
             for kind in [
                 MouseEventKind::Down(MouseButton::Left),
                 MouseEventKind::Up(MouseButton::Left),
@@ -137,6 +162,7 @@ fn narrow_nested_buttons_switch_without_copying_controls() {
                     row: y,
                     modifiers: KeyModifiers::NONE,
                 });
+                frame(&mut app, &mut term);
             }
             let after = frame(&mut app, &mut term);
             let block = &app.last_hits.previews[1];
@@ -185,14 +211,18 @@ fn ordinary_code_places_controls_after_label_and_preserves_body() {
         ("```\nlet a = 1;\n```", "Code"),
         ("    let a = 1;\n", "Code"),
     ] {
-        let (mut app, mut term) = setup(message, 36);
+        let (mut app, mut term) = setup(message, 62);
         app.tool_labels = UiLang::Semantic;
         for source in [false, true, false] {
-            let screen = frame(&mut app, &mut term);
+            let idle = frame(&mut app, &mut term);
+            assert!(idle.lines().any(|line| line.trim() == label), "{idle}");
+            assert!(app.last_hits.inline_buttons.is_empty());
+            let row = app.last_hits.previews[0].visible.start + 1;
+            let screen = hover(&mut app, &mut term, row);
             assert!(
                 screen
                     .lines()
-                    .any(|line| line.trim() == format!("{label}  P S C")),
+                    .any(|line| line.trim() == format!("{label}  Preview Source Copy source")),
                 "{screen}"
             );
             assert!(screen.contains("let a = 1;"), "{screen}");
@@ -211,7 +241,7 @@ fn ordinary_code_places_controls_after_label_and_preserves_body() {
                 })
                 .unwrap();
             assert_eq!(
-                term.backend().buffer()[(app.last_hits.body.x + copy.col_end - 1, y)].symbol(),
+                term.backend().buffer()[(app.last_hits.body.x + copy.col_start + 1, y)].symbol(),
                 "C"
             );
             press(&mut app, &mut term, 6, false);

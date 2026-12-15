@@ -269,7 +269,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     // 1. 构建正文时间线，并根据当前滚动位置决定是否在主视图顶部黏住上条用户消息
     let elapsed_ms = motion::elapsed_ms(view.started_at.elapsed());
     cache.set_scope(transcript.session_id.as_deref(), child.and_then(|tab| tab.worker_id.as_deref()));
-    let built = build_body(
+    let mut built = build_body(
         transcript,
         if child.is_some() { &[] } else { view.subagents },
         text_room,
@@ -348,6 +348,9 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
         view.scroll.min(max_scroll)
     };
 
+    let mask = zorder::OverlayMask::from_view(view);
+    rows::preview::place_headers(&mut built, scroll, body_area, text_room, view, mask.allow_selection_highlight);
+
     // 1.0 解析当前处于视口上方的最内层超长展开块，并在消费 `built.rows` 前提取原标题行片段
     let sticky_fold_span = if body_area.height >= sticky_fold::MIN_BODY_ROWS_FOR_STICKY_FOLD
         && max_scroll > 0
@@ -419,7 +422,6 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
         render_lines.push(Line::from(row.spans));
     }
     // 1.1 统一 Z-Order 掩码与补全菜单矩形预判：被补全菜单遮挡的图片保留半块回退，避免出现空白空洞
-    let mask = zorder::OverlayMask::from_view(view);
     let predicted_comp_rect = zorder::predict_completion_rect(box_area, view);
     let overview = message_overview::layout(view, main_area, body_area, scroll, &built.entry_starts, mask);
     let mut image_placements = zorder::collect_body_image_placements(

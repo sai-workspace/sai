@@ -79,7 +79,7 @@ fn demo_screen_renders_cleanly_at_wide_and_narrow_sizes() {
                             .screen_snapshot
                             .slice_row_text(**y, bz.x, bz.right())
                             .trim()
-                            == "kotlin  P S C"
+                            == "kotlin"
                 })
                 .map(|(y, _)| *y)
                 .expect("find kotlin code header row");
@@ -90,7 +90,7 @@ fn demo_screen_renders_cleanly_at_wide_and_narrow_sizes() {
             };
             let copied_code = app.last_hits.extract_selection(code_sel);
             assert!(
-                !copied_code.contains("P S C") && !copied_code.starts_with("kotlin"),
+                !copied_code.contains("复制源码") && !copied_code.starts_with("kotlin"),
                 "code copy must skip decorative language header:\n{copied_code}"
             );
             assert!(
