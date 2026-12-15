@@ -71,6 +71,7 @@ impl WorkerActorState {
         }
         self.next_prompt_id = self.next_prompt_id.wrapping_add(1).max(1);
         let prompt_id = self.next_prompt_id;
+        w.active_prompt_id = Some(prompt_id);
         w.busy = true;
         w.status = "running".into();
         w.last_error = None;
@@ -219,6 +220,8 @@ impl WorkerActorState {
             }
             w.busy = false;
             w.connecting = false;
+            w.pending_prompt = None;
+            w.active_prompt_id = None;
             w.pending_permission = None;
             w.status = "cancelled".into();
             w.exit_reason = Some("cancelled".into());

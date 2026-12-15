@@ -186,6 +186,45 @@ async fn worker_reply_routes_only_unclaimed_results_to_parent() {
     let _ = std::fs::remove_dir_all(tmp);
 }
 
+/// 【子代理】【并行配额】无参数，验证竞争派发、拒绝追加、取消释放、配置更新和暂停派发，无返回值。
+#[tokio::test]
+async fn parallel_limit_serializes_dispatch_and_releases_slots() {
+    let tmp = temp_test_dir("parallel");
+    let path = tmp.join("models.json");
+    let configure = |limit: usize| {
+        std::fs::write(tmp.join("agent.json"), json!({"subagent":{"maxParallel":limit}}).to_string()).unwrap();
+    };
+    configure(1);
+    let handle = WorkerRuntimeHandle::spawn(WorkerRuntimeConfig {
+        launch: crate::kernel::BuiltinLaunchConfig { models_path: Some(path), ..Default::default() },
+        runs_root: Some(tmp.join("runs")),
+        backend_factory: Some(fake_backend_factory(true)),
+        ..Default::default()
+    });
+    let spawn = || serde_json::from_value::<WorkerRpcRequest>(json!({
+        "op":"spawn", "cwd":tmp, "acp":"builtin", "prompt":"检查任务", "wait":false
+    })).unwrap();
+    let rejected = |response: &WorkerRpcResponse| matches!(response, WorkerRpcResponse::Err {message} if message.starts_with("SUBAGENT_PARALLEL_LIMIT"));
+    // 1. 两次派发同一时刻到达，等待审批的任务继续占用名额
+    let (a, b) = tokio::join!(handle.dispatch_rpc(spawn()), handle.dispatch_rpc(spawn()));
+    assert_ne!(rejected(&a), rejected(&b), "{a:?} {b:?}");
+    let WorkerRpcResponse::Ok { worker: Some(worker), .. } = (if rejected(&a) {b} else {a}) else {panic!()};
+    let send = WorkerRpcRequest::Send {target:worker.worker_id.clone(), prompt:"追加".into(), timeout_secs:None, wait:false};
+    assert!(rejected(&handle.dispatch_rpc(send).await));
+    assert_eq!(handle.snapshots().len(), 1);
+    // 2. 已取消但未关闭的会话不再占用并行名额，降低上限不会阻止管理请求
+    let cancel = WorkerRpcRequest::Cancel {target:worker.worker_id.clone()};
+    assert!(matches!(handle.dispatch_rpc(cancel).await, WorkerRpcResponse::Ok {..}));
+    assert!(matches!(handle.dispatch_rpc(spawn()).await, WorkerRpcResponse::Ok {..}));
+    configure(2);
+    assert!(matches!(handle.dispatch_rpc(spawn()).await, WorkerRpcResponse::Ok {..}));
+    configure(0);
+    assert!(matches!(handle.dispatch_rpc(WorkerRpcRequest::Close {target:None, all:true}).await, WorkerRpcResponse::Ok {..}));
+    assert!(rejected(&handle.dispatch_rpc(spawn()).await));
+    handle.shutdown_all();
+    let _ = std::fs::remove_dir_all(tmp);
+}
+
 #[tokio::test]
 async fn spawns_heterogeneous_workers_and_waits_group_fan_in() {
     let tmp = temp_test_dir("group");

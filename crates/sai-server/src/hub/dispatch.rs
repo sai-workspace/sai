@@ -66,40 +66,31 @@ impl SessionHub {
                     .map(|(i, img)| format!("图片#{} ({})", i + 1, img.mime_type))
                     .collect();
                 let core_images = convert_client_images(images);
-                if let Some(session) = guard.sessions.get_mut(session_id) {
-                    session.record_user_prompt(text.clone(), labels);
-                }
+                // 1. 【子代理】【消息投递】先确认目标可接收指令，失败时保留会话原有运行状态
                 if is_desktop && let Some(sink) = host_sink {
                     sink.send(HostBridgeCommand::Prompt {
                         session_id: session_id.to_owned(),
                         backend: backend_id,
-                        text,
+                        text: text.clone(),
                         images: core_images,
                         steer,
                     })
                     .map_err(|_| anyhow::anyhow!("外部宿主已断开"))?;
-                    return Ok(());
-                }
-                let prompt_id = self.next_prompt_id.fetch_add(1, Ordering::Relaxed);
-                if let Some(detached) = guard.detached_backends.get(session_id) {
-                    detached.send(AcpCommand::Prompt {
-                        prompt_id,
+                } else {
+                    let handle = guard.detached_backends.get(session_id)
+                        .or_else(|| guard.backends.get(&backend_id).map(|slot| &slot.handle))
+                        .ok_or_else(|| anyhow::anyhow!("托管后端 {backend_id} 未运行"))?;
+                    handle.send(AcpCommand::Prompt {
+                        prompt_id: self.next_prompt_id.fetch_add(1, Ordering::Relaxed),
                         session_id: session_id.to_owned(),
-                        text,
+                        text: text.clone(),
                         images: core_images,
                     });
-                    return Ok(());
                 }
-                let slot = guard
-                    .backends
-                    .get(&backend_id)
-                    .ok_or_else(|| anyhow::anyhow!("托管后端 {backend_id} 未运行"))?;
-                slot.handle.send(AcpCommand::Prompt {
-                    prompt_id,
-                    session_id: session_id.to_owned(),
-                    text,
-                    images: core_images,
-                });
+                // 2. 【子代理】【会话状态】释放会话锁前写入消息，确保先于后端事件展示
+                if let Some(session) = guard.sessions.get_mut(session_id) {
+                    session.record_user_prompt(text, labels);
+                }
                 Ok(())
             }
             ClientSessionCommand::Cancel => {

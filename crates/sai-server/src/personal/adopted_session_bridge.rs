@@ -48,6 +48,8 @@ pub(super) struct AdoptedSession {
     pub(super) pending_protocol: Option<String>,
     /// 由父 Bot 主动下发的提示词指纹队列，用于过滤 `ServerSessionEvent::UserMessage` 回显
     pub(super) bot_sent_prompts: VecDeque<String>,
+    /// 从接受派发到回合结束都计入并行数，包括宿主尚未上报运行状态的间隙
+    pub(super) dispatched: bool,
     /// 本轮最近一次匹配消化的 Bot 指令指纹（防止外部 ACP 二次回放 `UserMessageChunk` 误判为人工接管）
     pub(super) last_bot_prompt: Option<String>,
     /// 用户直接在该 Worker 会话发出的近期人工接管消息（已脱敏与裁剪）
@@ -60,6 +62,7 @@ impl AdoptedSession {
     /// 参数:
     /// - `raw`: 实际派发的原始指令文本（可含 `<worker-protocol>` 前缀）
     pub(super) fn record_bot_prompt(&mut self, raw: &str) {
+        self.dispatched = true;
         let Some(norm) = normalize_human_message(raw, &[]) else {
             return;
         };
@@ -67,16 +70,6 @@ impl AdoptedSession {
             self.bot_sent_prompts.pop_front();
         }
         self.bot_sent_prompts.push_back(norm);
-    }
-
-    /// 派发失败时回滚刚登记的 Bot 指令指纹。
-    pub(super) fn rollback_bot_prompt(&mut self, raw: &str) {
-        let Some(norm) = normalize_human_message(raw, &[]) else {
-            return;
-        };
-        if let Some(pos) = self.bot_sent_prompts.iter().rposition(|p| p == &norm) {
-            self.bot_sent_prompts.remove(pos);
-        }
     }
 
     /// 观测到一条 `ServerSessionEvent::UserMessage`：过滤 Bot 指令与回显，仅保留真实用户接管发言。
@@ -119,6 +112,8 @@ impl AdoptedSession {
 
     /// 回合收尾时重置本轮 Bot 回显记忆并取出近期用户接管消息。
     pub(super) fn finish_turn_and_take_human_messages(&mut self) -> Vec<String> {
+        self.dispatched = false;
+        self.pending_permission = None;
         self.last_bot_prompt = None;
         self.take_recent_human_messages()
     }
@@ -167,6 +162,38 @@ pub(super) struct HubSessionBridgeAdapter {
 }
 
 impl SessionRegistryBridge for HubSessionBridgeAdapter {
+    /// 【子代理】【纳管计数】返回已接受派发、运行或等待审批的纳管会话数。
+    fn running_adopted(&self) -> usize {
+        let sessions: Vec<_> = self.adopted.lock().expect("adopted 锁中毒").values()
+            .map(|a| (a.session_id.clone(), a.dispatched || a.pending_permission.is_some()))
+            .collect();
+        sessions.into_iter().filter(|(id, busy)| {
+            *busy || self.hub.inspect_live_session(id).is_some_and(|s| s.3)
+        }).count()
+    }
+
+    /// 【子代理】【纳管派发】按规范编号 target 向已纳管会话发送 prompt，返回同步投递结果。
+    fn send_adopted(&self, target: &str, prompt: &str) -> Option<WorkerRpcResponse> {
+        let mut guard = self.adopted.lock().expect("adopted 锁中毒");
+        let session = guard.get_mut(target)?;
+        let text = match &session.pending_protocol {
+            Some(proto) => format!("{proto}\n\n{prompt}"),
+            None => prompt.to_owned(),
+        };
+        // 1. 在释放锁前登记派发，后续请求和回显均可观察到同一状态
+        if let Err(err) = self.hub.dispatch_command(&session.session_id, ClientSessionCommand::Prompt {
+            text: text.clone(), images: Vec::new(), steer: true,
+        }) {
+            return Some(WorkerRpcResponse::Err { message: format!("投递至纳管会话失败: {err}") });
+        }
+        session.pending_protocol = None;
+        session.record_bot_prompt(&text);
+        Some(WorkerRpcResponse::Ok {
+            message: format!("已向纳管会话 Worker `{}` ({target}) 投递指令", session.name),
+            worker: None, workers: Vec::new(), reply: None, capabilities: None,
+        })
+    }
+
     fn list_live_sessions(&self) -> Vec<LiveSessionBrief> {
         let adopted_map: HashMap<String, String> = self
             .adopted
@@ -333,6 +360,7 @@ impl SessionRegistryBridge for HubSessionBridgeAdapter {
             pending_permission: initial_perm.map(|id| (id, serde_json::Value::Null)),
             pending_protocol: deferred_protocol,
             bot_sent_prompts: VecDeque::new(),
+            dispatched: false,
             last_bot_prompt: None,
             recent_human_messages: VecDeque::new(),
         };
@@ -424,7 +452,6 @@ impl SessionRegistryBridge for HubSessionBridgeAdapter {
                                     && let Some(a) = g.get_mut(&wid_c)
                                 {
                                     a.turns_completed += 1;
-                                    a.pending_permission = None;
                                     a.last_reply = Some(summary.clone());
                                     let msgs = a.finish_turn_and_take_human_messages();
                                     let proto = a.pending_protocol.take();
@@ -435,15 +462,20 @@ impl SessionRegistryBridge for HubSessionBridgeAdapter {
                                 } else {
                                     (None, Vec::new())
                                 };
-                            if let Some(proto) = deferred_proto {
-                                let _ = hub_ref.dispatch_command(
+                            if let Some(proto) = deferred_proto
+                                && hub_ref.dispatch_command(
                                     &sid_c,
                                     ClientSessionCommand::Prompt {
-                                        text: proto,
+                                        text: proto.clone(),
                                         images: Vec::new(),
                                         steer: false,
                                     },
-                                );
+                                ).is_err()
+                                && let Ok(mut g) = adopted_ref.lock()
+                                && let Some(a) = g.get_mut(&wid_c)
+                            {
+                                a.dispatched = false;
+                                a.pending_protocol = Some(proto);
                             }
                             let _ = ev_tx.send(WorkerRuntimeEvent::TurnFinished {
                                 worker_id: wid_c.clone(),
@@ -489,15 +521,31 @@ impl SessionRegistryBridge for HubSessionBridgeAdapter {
         // 4. 在普通会话转为 Worker 的瞬间，立即派发合并后的初始任务或独立 <worker-protocol> 规范
         let mut final_status = initial_status;
         if let Some(text) = immediate_prompt {
-            let _ = self.hub.dispatch_command(
+            if let Err(err) = self.hub.dispatch_command(
                 &target_sid,
                 ClientSessionCommand::Prompt {
-                    text,
+                    text: text.clone(),
                     images: Vec::new(),
                     steer: true,
                 },
-            );
-            final_status = "running".into();
+            ) {
+                // 【子代理】【纳管重试】只发送协议时保留纳管关系，实际任务失败则回滚纳管
+                let mut guard = self.adopted.lock().expect("adopted 锁中毒");
+                if initial_prompt_trimmed.is_some() {
+                    guard.remove(&worker_id);
+                    if should_inject_protocol && let Some(bid) = parent_bot_id {
+                        self.protocol_injected_keys.lock().expect("protocol_injected_keys 锁中毒")
+                            .remove(&(target_sid.clone(), bid));
+                    }
+                    return WorkerRpcResponse::Err { message: format!("投递至纳管会话失败: {err}") };
+                }
+                if let Some(entry) = guard.get_mut(&worker_id) {
+                    entry.dispatched = false;
+                    entry.pending_protocol = Some(text);
+                }
+            } else {
+                final_status = "running".into();
+            }
         }
 
         WorkerRpcResponse::Ok {

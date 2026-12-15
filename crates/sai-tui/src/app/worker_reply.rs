@@ -341,6 +341,16 @@ impl App {
         keys
     }
 
+    /// 【子代理】【并行计数】返回前后台正在启动、执行或等待首条消息派发的子代理数，空闲会话不占名额。
+    pub(super) fn running_workers(&self) -> usize {
+        let active = self.active_worker.as_ref().is_some_and(|w| !w.closed)
+            && (self.connecting || self.is_generating() || !self.queued_messages.is_empty());
+        usize::from(active) + self.parallel_sessions.values().filter(|slot| {
+            slot.worker.as_ref().is_some_and(|w| !w.closed)
+                && (slot.connecting || slot.is_generating() || !slot.queued_messages.is_empty())
+        }).count()
+    }
+
     pub(super) fn count_alive_workers(&self) -> usize {
         let fg = usize::from(self.active_worker.as_ref().is_some_and(|w| !w.closed));
         let bg = self

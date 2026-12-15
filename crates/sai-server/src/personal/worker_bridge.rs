@@ -380,7 +380,7 @@ impl UnifiedWorkerBridge {
             .filter(|wid| {
                 let guard = self.adopted.lock().expect("adopted 锁中毒");
                 guard.get(*wid).is_some_and(|a| {
-                    self.hub
+                    a.dispatched || self.hub
                         .inspect_live_session(&a.session_id)
                         .map(|(_, _, _, running, _)| running)
                         .unwrap_or(false)
@@ -497,50 +497,18 @@ impl WorkerHostBridge for UnifiedWorkerBridge {
                     wait,
                 } => {
                     if let Some(wid) = self.find_adopted_id(target) {
-                        let entry = {
-                            let mut guard = self.adopted.lock().expect("adopted 锁中毒");
-                            guard.get_mut(&wid).map(|a| {
-                                let pending_proto = a.pending_protocol.take();
-                                let effective_prompt = match pending_proto {
-                                    Some(proto) => format!("{proto}\n\n{prompt}"),
-                                    None => prompt.clone(),
-                                };
-                                a.record_bot_prompt(&effective_prompt);
-                                (a.clone(), effective_prompt)
-                            })
-                        };
-                        if let Some((a, effective_prompt)) = entry {
-                            if let Err(err) = self.hub.dispatch_command(
-                                &a.session_id,
-                                ClientSessionCommand::Prompt {
-                                    text: effective_prompt.clone(),
-                                    images: Vec::new(),
-                                    steer: true,
-                                },
-                            ) {
-                                if let Ok(mut guard) = self.adopted.lock()
-                                    && let Some(slot) = guard.get_mut(&wid)
-                                {
-                                    slot.rollback_bot_prompt(&effective_prompt);
-                                }
-                                return WorkerRpcResponse::Err {
-                                    message: format!("投递至纳管会话失败: {err}"),
-                                };
-                            }
+                        // 【子代理】【并行限制】纳管任务与新建任务通过同一运行时串行检查和派发
+                        let mut response = self.runtime.dispatch_rpc(WorkerRpcRequest::Send {
+                            target: wid.clone(), prompt: prompt.clone(), timeout_secs: *timeout_secs, wait: false,
+                        }).await;
+                        if let WorkerRpcResponse::Ok {worker, ..} = &mut response {
                             if *wait {
                                 return self.wait_for_adopted_targets(vec![wid], *timeout_secs).await;
                             }
-                            return WorkerRpcResponse::Ok {
-                                message: format!(
-                                    "已向纳管会话 Worker `{}` ({wid}) 投递指令",
-                                    a.name
-                                ),
-                                worker: Some(Box::new(self.adopted_to_summary(&a))),
-                                workers: Vec::new(),
-                                reply: None,
-                                capabilities: None,
-                            };
+                            *worker = self.adopted.lock().expect("adopted 锁中毒").get(&wid)
+                                .map(|a| Box::new(self.adopted_to_summary(a)));
                         }
+                        return response;
                     }
                 }
                 WorkerRpcRequest::Wait {

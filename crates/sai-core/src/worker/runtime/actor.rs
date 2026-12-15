@@ -226,6 +226,17 @@ impl WorkerActorState {
 
     /// 分发标准化 `WorkerRpcRequest`。
     fn handle_rpc(&mut self, request: WorkerRpcRequest, guard: Option<Arc<crate::kernel::personal::BotExecutionGuard>>, permissions: Option<SessionPermissions>, reply: oneshot::Sender<WorkerRpcResponse>) {
+        // 1. 【子代理】【并行限制】在同一轮事件处理中完成计数与派发，避免并发请求抢占同一名额
+        let path = self.base_launch.models_path.clone().or_else(|| {
+            if cfg!(any(test, feature = "test-support")) { None } else { crate::paths::kernel_models_path() }
+        });
+        if let Some(error) = crate::worker::parallel::rejection(&request, path.as_deref(), || {
+            self.workers.values().filter(|w| w.is_alive() && w.is_in_flight()).count()
+                + self.session_bridge.as_ref().map_or(0, |bridge| bridge.running_adopted())
+        }) {
+            let _ = reply.send(error);
+            return;
+        }
         match request {
             WorkerRpcRequest::Spawn {
                 cwd,
@@ -279,7 +290,11 @@ impl WorkerActorState {
                 timeout_secs,
                 wait,
             } => {
-                self.handle_send(&target, prompt, timeout_secs, wait, reply);
+                if let Some(result) = self.session_bridge.as_ref().and_then(|bridge| bridge.send_adopted(&target, &prompt)) {
+                    let _ = reply.send(result);
+                } else {
+                    self.handle_send(&target, prompt, timeout_secs, wait, reply);
+                }
             }
             WorkerRpcRequest::Wait {
                 targets,

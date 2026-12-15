@@ -101,6 +101,7 @@ impl WorkerActorState {
                         if let Some(prompt) = w.pending_prompt.take() {
                             self.next_prompt_id = self.next_prompt_id.wrapping_add(1).max(1);
                             let prompt_id = self.next_prompt_id;
+                            w.active_prompt_id = Some(prompt_id);
                             w.busy = true;
                             w.status = "running".into();
                             w.turn_started_at = Some(Instant::now());
@@ -187,6 +188,9 @@ impl WorkerActorState {
                     }
                 }
             }
+            // 【子代理】【回合匹配】旧回合的结束事件不能释放新任务占用的名额
+            AcpEvent::PromptFinished { prompt_id, .. } | AcpEvent::PromptRejected { prompt_id, .. }
+                if self.workers.get(worker_id).is_none_or(|w| w.active_prompt_id != Some(prompt_id)) => return,
             AcpEvent::PromptFinished {
                 stop_reason, usage, ..
             } => {
@@ -357,6 +361,7 @@ impl WorkerActorState {
             };
             w.connecting = false;
             w.busy = false;
+            w.active_prompt_id = None;
             w.pending_permission = None;
             let elapsed_ms = w
                 .turn_started_at

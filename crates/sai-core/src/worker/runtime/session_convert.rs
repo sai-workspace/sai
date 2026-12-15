@@ -25,6 +25,12 @@ pub struct DetachedWorkerTransfer {
 
 /// 宿主活跃会话池桥接抽象（挂载到 `WorkerRuntimeConfig::session_bridge`）。
 pub trait SessionRegistryBridge: Send + Sync {
+    /// 【子代理】【纳管计数】返回宿主正在执行任务的纳管会话数量。
+    fn running_adopted(&self) -> usize { 0 }
+
+    /// 【子代理】【纳管派发】在运行时许可后将 prompt 发往 target，非纳管目标返回空值。
+    fn send_adopted(&self, _target: &str, _prompt: &str) -> Option<WorkerRpcResponse> { None }
+
     /// 列出宿主当前在线且可被发现或纳管的活跃会话摘要。
     fn list_live_sessions(&self) -> Vec<LiveSessionBrief>;
 

@@ -7,7 +7,7 @@ mod storage;
 #[cfg(test)]
 mod tests;
 
-pub use schema::{ModelFileEntry, ModelsFile, ProviderFileEntry};
+pub use schema::{ModelFileEntry, ModelsFile, ProviderFileEntry, SubagentConfig};
 pub use storage::{
     ConfigUpdate, acp_config_path, agent_config_path, load_config_checked, migrate_config,
     parse_models_file_strict, read_models_file,

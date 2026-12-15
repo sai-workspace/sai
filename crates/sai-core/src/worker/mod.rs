@@ -6,6 +6,7 @@ pub mod backends;
 pub mod bridge;
 #[cfg(feature = "cli")]
 pub mod cli;
+pub mod parallel;
 pub mod policy;
 pub mod roles;
 pub mod runtime;

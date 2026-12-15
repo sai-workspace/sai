@@ -73,6 +73,11 @@ impl App {
     /// - `call`: 包含请求载荷与 `oneshot` 回复通道的调用项
     pub fn handle_worker_control_call(&mut self, call: WorkerControlCall) {
         let WorkerControlCall { request, reply } = call;
+        let path = self.connect_models_path();
+        if let Some(error) = crate::worker::parallel::rejection(&request, path.as_deref(), || self.running_workers()) {
+            let _ = reply.send(error);
+            return;
+        }
         match request {
             WorkerRpcRequest::Spawn {
                 cwd,

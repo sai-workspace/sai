@@ -15,6 +15,14 @@ use crate::kernel::tools::exposure::ToolPolicyConfig;
 use crate::kernel::tools::skill_policy::SkillPolicyConfig;
 use crate::kernel::tools::web::WebConfig;
 
+/// 【子代理】【派发配置】并行数为零时暂停派发，未设置时使用宿主默认上限。
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentConfig {
+    #[serde(default, alias = "max_parallel", skip_serializing_if = "Option::is_none")]
+    pub max_parallel: Option<usize>,
+}
+
 /// 三份配置的内存快照，兼容旧版单文件格式。
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -53,6 +61,8 @@ pub struct ModelsFile {
     /// 可选工具暴露策略与 Code Mode 配置
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tools: Option<ToolPolicyConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent: Option<SubagentConfig>,
     /// 可选技能暴露与 Jev 路由策略配置（控制内置/外部及单技能的 index/name_only/jev_route/hidden）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skills: Option<SkillPolicyConfig>,

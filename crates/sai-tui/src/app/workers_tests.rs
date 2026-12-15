@@ -134,6 +134,31 @@ fn insert_test_worker(
     (worker_id, slot_key, backend_id, rx)
 }
 
+/// 【子代理】【终端并行上限】无参数，验证启动中占用名额、拒绝时队列不变，空闲后允许投递，无返回值。
+#[test]
+fn parallel_limit_refuses_before_enqueue() {
+    let root = std::env::temp_dir().join(format!("sai-parallel-{:x}", rand::random::<u64>()));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("agent.json"), r#"{"subagent":{"maxParallel":1}}"#).unwrap();
+    let mut app = App::new(None, "/tmp".into(), None, false, false);
+    app.primary_host.builtin_launch.models_path = Some(root.join("models.json"));
+    let (id, key, _, _rx) = insert_test_worker(&mut app, "worker", "builtin", None, "parent", WorkerPermissionPolicy::Ask, false, None);
+    let send = |app: &mut App| {
+        let (reply, mut rx) = oneshot::channel();
+        let request = WorkerRpcRequest::Send {target:id.clone(), prompt:"任务".into(), timeout_secs:None, wait:false};
+        app.handle_worker_control_call(WorkerControlCall {request, reply});
+        rx.try_recv().unwrap()
+    };
+    assert!(matches!(send(&mut app), WorkerRpcResponse::Err {message} if message.contains("maxParallel=1")));
+    let slot = app.parallel_sessions.get_mut(&key).unwrap();
+    assert!(slot.queued_messages.is_empty());
+    slot.connecting = false;
+    slot.session_id = "worker-session".into();
+    assert!(matches!(send(&mut app), WorkerRpcResponse::Ok {..}));
+    assert_eq!(app.running_workers(), 1);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn resolve_acp_spec_handles_aliases_and_custom_commands() {
     let agy = resolve_acp_spec(Some("agy"), "codex-acp");

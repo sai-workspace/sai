@@ -102,6 +102,8 @@ pub(super) struct ManagedWorker {
     pub last_reply: Option<String>,
     pub last_error: Option<String>,
     pub pending_prompt: Option<String>,
+    /// 【子代理】【回合匹配】记录本次派发的编号，忽略取消后迟到的旧回合结束事件
+    pub active_prompt_id: Option<u64>,
     pub pending_model: Option<String>,
     pub pending_effort: Option<String>,
     pub pending_mode: Option<String>,
@@ -174,6 +176,7 @@ impl ManagedWorker {
             last_reply: None,
             last_error: None,
             pending_prompt,
+            active_prompt_id: None,
             pending_model,
             pending_effort,
             pending_mode,
