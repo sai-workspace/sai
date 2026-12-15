@@ -9,7 +9,7 @@ mod session_convert;
 mod spawn;
 mod state;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::path::PathBuf;
 use crate::worker::bridge::SessionPermissions;
@@ -110,6 +110,10 @@ impl Default for WorkerRuntimeConfig {
 
 /// 发往后台 Actor 的内部控制指令。
 pub(super) enum RuntimeCmd {
+    BindParent {
+        session_id: String,
+        tx: mpsc::UnboundedSender<(String, String)>,
+    },
     Rpc {
         request: Box<WorkerRpcRequest>,
         permissions: Option<SessionPermissions>,
@@ -294,6 +298,11 @@ impl WorkerRuntimeHandle {
 }
 
 impl WorkerHostBridge for WorkerRuntimeHandle {
+    /// 【子任务】【注册回报】将父会话 session_id 和回报通道 tx 交给编排循环维护。
+    fn bind_parent(&self, session_id: &str, tx: mpsc::UnboundedSender<(String, String)>) {
+        let _ = self.cmd_tx.send(RuntimeCmd::BindParent { session_id: session_id.into(), tx });
+    }
+
     /// 【子代理】【绑定权限】接收派发请求和父会话权限，返回运行时处理结果
     fn spawn_for_session(&self, request: WorkerRpcRequest, permissions: SessionPermissions) -> WorkerBridgeFuture<'_, WorkerRpcResponse> {
         Box::pin(self.dispatch_guarded(request, None, Some(permissions)))

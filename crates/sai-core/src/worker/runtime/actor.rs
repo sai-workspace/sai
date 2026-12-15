@@ -52,6 +52,7 @@ pub(super) struct WorkerActorState {
     pub next_worker_seq: u64,
     pub next_prompt_id: u64,
     pub waiters: Vec<PendingWaiter>,
+    pub parent_routes: HashMap<String, mpsc::UnboundedSender<(String, String)>>,
     /// 是否存在尚未合并推送的流式 Worker 快照变更
     pub snapshots_dirty: bool,
     /// 最近一次实际发布快照的时间戳（用于合并高频流式事件）
@@ -96,6 +97,7 @@ pub(super) async fn run_worker_actor(
         next_worker_seq: 0,
         next_prompt_id: 0,
         waiters: Vec::new(),
+        parent_routes: HashMap::new(),
         snapshots_dirty: false,
         last_snapshot_publish: Instant::now() - Duration::from_secs(1),
     };
@@ -108,6 +110,10 @@ pub(super) async fn run_worker_actor(
         tokio::select! {
             cmd = cmd_rx.recv() => {
                 match cmd {
+                    Some(RuntimeCmd::BindParent { session_id, tx }) => {
+                        state.parent_routes.retain(|_, route| !route.is_closed());
+                        state.parent_routes.insert(session_id, tx);
+                    }
                     Some(RuntimeCmd::Rpc { request, guard, permissions, reply }) => {
                         state.handle_rpc(*request, guard, permissions, reply);
                     }

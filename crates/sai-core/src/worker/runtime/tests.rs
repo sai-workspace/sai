@@ -41,7 +41,7 @@ impl InteractiveHost for NoopHost {
 }
 
 /// 构造确定性模拟后端工厂：自动完成握手与会话创建，按配置回传文本或先发起权限审批。
-fn fake_backend_factory(require_permission: bool) -> WorkerBackendFactory {
+pub(crate) fn fake_backend_factory(require_permission: bool) -> WorkerBackendFactory {
     Arc::new(move |spec, _cwd, _env, _launch, ev_tx| {
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<AcpCommand>();
         let label = spec.label.clone();
@@ -149,6 +149,41 @@ fn temp_test_dir(tag: &str) -> PathBuf {
     ));
     let _ = std::fs::create_dir_all(&dir);
     dir
+}
+
+/// 【子任务】【回报路由】验证异步回报只进入派发会话，显式等待不会再次发送相同内容。
+#[tokio::test]
+async fn worker_reply_routes_only_unclaimed_results_to_parent() {
+    use crate::worker::bridge::WorkerHostBridge;
+    let tmp = temp_test_dir("reply");
+    let handle = WorkerRuntimeHandle::spawn(WorkerRuntimeConfig {
+        runs_root: Some(tmp.join("runs")),
+        backend_factory: Some(fake_backend_factory(false)),
+        ..Default::default()
+    });
+    let (tx, mut replies) = mpsc::unbounded_channel();
+    let (other, mut unrelated) = mpsc::unbounded_channel();
+    handle.bind_parent("parent", tx);
+    handle.bind_parent("other", other);
+    let response = handle.dispatch_rpc(WorkerRpcRequest::Spawn {
+        cwd: tmp.to_string_lossy().into_owned(), acp: Some("builtin".into()),
+        model: None, effort: None, mode: None, name: Some("child".into()), role: None,
+        group: None, prompt: Some("异步检查".into()), permission: None, readonly: true,
+        scope: None, timeout_secs: Some(10), worktree: false, oneshot: false,
+        wait: false, parent_session_id: Some("parent".into()), depth: 0,
+    }).await;
+    let WorkerRpcResponse::Ok { worker: Some(child), .. } = response else { panic!("{response:?}") };
+    let (sid, text) = tokio::time::timeout(std::time::Duration::from_secs(3), replies.recv())
+        .await.unwrap().unwrap();
+    assert_eq!(sid, "parent");
+    assert!(text.contains("异步检查"));
+    let waited = handle.dispatch_rpc(WorkerRpcRequest::Send {
+        target: child.worker_id, prompt: "同步检查".into(), timeout_secs: Some(5), wait: true,
+    }).await;
+    assert!(matches!(waited, WorkerRpcResponse::Ok { reply: Some(body), .. } if body.contains("同步检查")));
+    assert!(replies.try_recv().is_err() && unrelated.try_recv().is_err());
+    handle.shutdown_all();
+    let _ = std::fs::remove_dir_all(tmp);
 }
 
 #[tokio::test]

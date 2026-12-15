@@ -523,7 +523,7 @@ impl BotActorLoopState {
         self.drain_pending_deliveries().await;
     }
 
-    /// Commit-Before-LLM：先推进交付账本为 `Committed`，再以非零 `prompt_id` 唤醒主会话生成汇总。
+    /// 【个人助手】【交付回报】先更新交付账本，再向父会话投递待处理的子任务结果。
     async fn drain_pending_deliveries(&mut self) {
         let pending = self.ledger.pending_records();
         for rec in pending {
@@ -538,7 +538,7 @@ impl BotActorLoopState {
                 &rec.recent_user_messages,
             );
             let _ = self.ledger.mark_state(&rec.id, DeliveryState::Committed);
-            self.dispatch_raw_prompt(wakeup).await;
+            self.dispatch_worker_reply(wakeup).await;
             let _ = self.ledger.mark_state(&rec.id, DeliveryState::Delivered);
         }
     }

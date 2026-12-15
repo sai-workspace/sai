@@ -228,6 +228,24 @@ impl WorkerActorState {
         self.flush_waiters();
     }
 
+    /// 【子任务】【回报父会话】按完成事件中的父会话编号发送一次结果，保留原有界面通知。
+    fn deliver_parent_reply(&self, event: &WorkerRuntimeEvent) {
+        let WorkerRuntimeEvent::TurnFinished {
+            worker_id, parent_session_id, name, status, summary, error,
+            changed_files, diff_stat, artifact_path, recent_user_messages,
+        } = event else { return };
+        let Some(route) = self.parent_routes.get(parent_session_id) else { return };
+        if status == "cancelled" {
+            return;
+        }
+        let text = crate::kernel::personal::format_worker_event_wakeup(
+            worker_id, name, if status == "idle" { "completed" } else { status },
+            error.as_deref().unwrap_or(summary), changed_files, diff_stat.as_deref(),
+            artifact_path.as_deref(), recent_user_messages,
+        );
+        let _ = route.send((parent_session_id.clone(), text));
+    }
+
     /// 将增量 `SessionUpdate` 投影到指定 Worker 的 `Transcript` 与工具统计中。
     fn apply_session_update(&mut self, worker_id: &str, update: SessionUpdate) {
         let Some(w) = self.workers.get_mut(worker_id) else {
@@ -327,6 +345,11 @@ impl WorkerActorState {
     ) {
         let runs_root = self.runs_root.clone();
         let run_id = self.run_id.clone();
+        // 【子任务】【回报去重】同步等待者直接收到结果，超时后迟到的完成事件不再向父会话投递
+        let notify_parent = self.workers.get(worker_id).is_some_and(|w| w.is_in_flight())
+            && !self.waiters.iter().any(|waiter| {
+                !waiter.reply.is_closed() && waiter.targets.iter().any(|id| id == worker_id)
+            });
 
         let (should_close_oneshot, timeline_ev, finished_ev) = {
             let Some(w) = self.workers.get_mut(worker_id) else {
@@ -439,6 +462,9 @@ impl WorkerActorState {
         };
 
         append_timeline_event(&runs_root, &timeline_ev);
+        if notify_parent {
+            self.deliver_parent_reply(&finished_ev);
+        }
         self.emit_event(finished_ev);
 
         if should_close_oneshot

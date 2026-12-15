@@ -39,6 +39,9 @@ pub struct SessionPermissions {
 /// - `WorkerRuntimeHandle`（`sai-core` 统一无头运行时，供 Winc 桌面端与无头宿主直接使用）
 /// - `sai-tui` 宿主控制通道适配器（复用于终端 TUI 现有 Worker 管理器与右侧栏状态）
 pub trait WorkerHostBridge: Send + Sync {
+    /// 【子任务】【注册回报】为内置父会话 session_id 注册内部消息通道 tx，自行处理回报的宿主无需注册。
+    fn bind_parent(&self, _session_id: &str, _tx: tokio::sync::mpsc::UnboundedSender<(String, String)>) {}
+
     /// 【子代理】【继承权限】将父会话权限 permissions 应用于派发请求 request，返回宿主响应
     fn spawn_for_session(
         &self,

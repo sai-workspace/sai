@@ -62,6 +62,7 @@ pub async fn run_builtin_kernel_with_clients(
     let default_mode = launch.default_mode.unwrap_or(ExecutionMode::Default);
     let host = Arc::new(AdapterHost::new(event_tx.clone()));
     let (bg_done_tx, mut bg_done_rx) = mpsc::unbounded_channel::<BackgroundTaskCompleted>();
+    let (reply_tx, mut reply_rx) = mpsc::unbounded_channel::<(String, String)>();
     let (goal_idle_tx, mut goal_idle_rx) = mpsc::unbounded_channel::<String>();
     let default_parent_session = launch
         .parent_session_id
@@ -95,35 +96,18 @@ pub async fn run_builtin_kernel_with_clients(
     // 2. 非阻塞分派每条协议命令与后台任务完成唤醒事件（长耗时 LLM 回合交由独立 tokio::spawn 执行）
     loop {
         let cmd = tokio::select! {
+            // 【子任务】【请求顺序】工具应答与完成回报同时就绪时，先将回报交给在途回合
+            biased;
+            Some((session_id, text)) = reply_rx.recv() => AcpCommand::Prompt {
+                prompt_id: 0, session_id, text, images: Vec::new(),
+            },
             next = cmd_rx.recv() => match next {
                 Some(c) => c,
                 None => break,
             },
-            Some(done) = bg_done_rx.recv() => {
-                if let Some(sess) = sessions.get(&done.session_id).cloned() {
-                    let entry = QueuedPromptEntry {
-                        prompt_id: 0,
-                        message: build_user_llm_message(done.format_wakeup_prompt(), Vec::new()),
-                    };
-                    let mut guard = sess.lock().await;
-                    if let Some(turn) = &guard.active_turn {
-                        turn.queues.push_steer(entry);
-                    } else {
-                        let (cancel_tx, cancel_rx) = watch::channel(false);
-                        let queues = Arc::new(TurnQueues::default());
-                        guard.active_turn = Some(ActiveTurnHandle {
-                            cancel_tx,
-                            queues: Arc::clone(&queues),
-                        });
-                        drop(guard);
-                        let rt = runtime.clone();
-                        tokio::spawn(async move {
-                            run_agent_turn(rt, sess, entry, queues, cancel_rx).await;
-                        });
-                    }
-                }
-                continue;
-            }
+            Some(done) = bg_done_rx.recv() => AcpCommand::Prompt {
+                prompt_id: 0, text: done.format_wakeup_prompt(), session_id: done.session_id, images: Vec::new(),
+            },
             Some(idle_sid) = goal_idle_rx.recv() => {
                 if let Some(sess) = sessions.get(&idle_sid).cloned() {
                     let goal_rt = { sess.lock().await.goal_runtime.clone() };
@@ -219,6 +203,9 @@ pub async fn run_builtin_kernel_with_clients(
                     }
                 }
                 let effective_mode = sess.lock().await.mode.as_str().to_owned();
+                if let Some(bridge) = &runtime.worker_bridge {
+                    bridge.bind_parent(&sid, reply_tx.clone());
+                }
                 sessions.insert(sid.clone(), sess);
                 runtime.config.with_registry(|reg| {
                     emit_session_ready_bundle(
@@ -315,6 +302,9 @@ pub async fn run_builtin_kernel_with_clients(
                             g.bot_guard = worker_guard.clone();
                         }
                         goal_rt.restore_after_resume().await;
+                        if let Some(bridge) = &runtime.worker_bridge {
+                            bridge.bind_parent(&real_sid, reply_tx.clone());
+                        }
                         sessions.insert(real_sid.clone(), sess);
                         for update in updates {
                             let _ = event_tx.send(AcpEvent::Update {
@@ -362,6 +352,9 @@ pub async fn run_builtin_kernel_with_clients(
                 images,
             } => {
                 let Some(sess) = sessions.get(&session_id).cloned() else {
+                    if prompt_id == 0 {
+                        continue;
+                    }
                     let _ = event_tx.send(AcpEvent::PromptRejected {
                         prompt_id,
                         message: format!("未找到内置会话 `{session_id}`"),
@@ -370,7 +363,7 @@ pub async fn run_builtin_kernel_with_clients(
                 };
 
                 // 拦截内核专属斜杠指令（/compact、/tree、/fork、/session）
-                if images.is_empty() && is_kernel_slash_command(&text) {
+                if prompt_id != 0 && images.is_empty() && is_kernel_slash_command(&text) {
                     let rt = runtime.clone();
                     let sid = session_id.clone();
                     let store_c = store.clone();

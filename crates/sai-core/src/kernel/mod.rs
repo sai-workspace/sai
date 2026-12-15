@@ -91,6 +91,8 @@ mod tests_unit_helpers;
 mod tests_unit_models;
 #[cfg(test)]
 mod tests_web_tools;
+#[cfg(test)]
+mod tests_worker_reply;
 
 use std::path::PathBuf;
 use std::sync::Arc;

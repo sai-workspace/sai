@@ -22,6 +22,7 @@ use crate::protocol::stream::ClientImagePayload;
 enum Input {
     User(BotInboundMessage, Vec<ClientImagePayload>),
     Background(String),
+    WorkerReply(String),
 }
 
 struct RunningTurn {
@@ -38,6 +39,18 @@ pub(super) struct BotTurns {
 }
 
 impl BotTurns {
+    /// 【个人助手】【回合收件】向 queues 投递 entry，子任务回报使用内部编号，其他后台通知保留原顺序。
+    fn enqueue(queues: &TurnQueues, mut entry: QueuedPromptEntry, worker_reply: bool, from_user: bool) {
+        if worker_reply {
+            entry.prompt_id = 0;
+        }
+        if worker_reply || from_user {
+            queues.push_steer(entry);
+        } else {
+            queues.push_follow_up(entry);
+        }
+    }
+
     /// 【个人助手】【停止回合】无参数，直接通知当前任务，无需等待会话锁，重复停止不延长收尾时间。
     pub(super) fn stop(&mut self) {
         if let Some(turn) = self.current.as_mut()
@@ -102,6 +115,11 @@ impl BotActorLoopState {
     /// 【个人助手】【后台通知】接收系统正文，续接后台结果，不中断当前审批。
     pub(super) async fn dispatch_raw_prompt(&mut self, text: String) {
         self.dispatch_input(Input::Background(text)).await;
+    }
+
+    /// 【个人助手】【子任务回报】将结果 text 交给现有权限检查，空闲时正常唤醒父会话。
+    pub(super) async fn dispatch_worker_reply(&mut self, text: String) {
+        self.dispatch_input(Input::WorkerReply(text)).await;
     }
 
     /// 【个人助手】【准备输入】接收消息、图片和忙碌状态，返回附带任务状态的模型输入。
@@ -223,8 +241,9 @@ impl BotActorLoopState {
             }
         }
         // 2. 在会话锁内选择插话或新回合，防止旧队列在检查后被移除
+        let worker_reply = matches!(&input, Input::WorkerReply(_));
         let (text, images, from_user) = match input {
-            Input::Background(text) => (text, Vec::new(), false),
+            Input::Background(text) | Input::WorkerReply(text) => (text, Vec::new(), false),
             Input::User(msg, images) => (
                 self.prepare_user(msg, &images, guard.active_turn.is_some()),
                 images,
@@ -240,12 +259,7 @@ impl BotActorLoopState {
         };
 
         if let Some(turn) = &guard.active_turn {
-            // 【个人助手】【后台通知】系统通知随下一轮处理，不能撤销用户正在确认的审批
-            if from_user {
-                turn.queues.push_steer(entry);
-            } else {
-                turn.queues.push_follow_up(entry);
-            }
+            BotTurns::enqueue(&turn.queues, entry, worker_reply, from_user);
         } else {
             let (cancel_tx, cancel_rx) = watch::channel(false);
             let queues = Arc::new(TurnQueues::default());
@@ -297,6 +311,25 @@ impl BotActorLoopState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 【个人助手】【回报时机】验证子任务回报不触发用户插话，普通后台通知仍在回合末尾处理。
+    #[test]
+    fn worker_reply_reaches_next_request_without_interrupting_approval() {
+        let queues = TurnQueues::default();
+        let signal = queues.subscribe_user_steer();
+        let entry = |prompt_id| QueuedPromptEntry {
+            prompt_id,
+            message: build_user_llm_message("检查完成".into(), Vec::new()),
+        };
+        BotTurns::enqueue(&queues, entry(1), false, false);
+        BotTurns::enqueue(&queues, entry(2), true, false);
+        assert!(!signal.has_changed().unwrap());
+        assert!(!queues.has_pending_user_steer());
+        let replies = queues.drain_steering();
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].prompt_id, 0);
+        assert_eq!(queues.drain_follow_up()[0].prompt_id, 1);
+    }
 
     /// 【个人助手】【停止超时】无参数，模拟忽略取消信号的异步操作，验证截止期限和强制结束。
     #[tokio::test]

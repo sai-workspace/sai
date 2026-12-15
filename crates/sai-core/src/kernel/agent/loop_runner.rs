@@ -34,6 +34,8 @@ use super::title_driver::maybe_spawn_auto_title;
 use super::tool_executor::{execute_tool_batch, fail_truncated_tool_calls};
 use super::{BuiltinSession, QueuedPromptEntry, TurnQueues};
 
+mod inbox;
+
 /// 【内置内核】【执行双层 Agent 回合】处理一次用户输入、多轮工具调用、运行中插话与自动压缩，
 /// 并在结束时结算全部在途 `prompt_id`。
 ///
@@ -244,14 +246,9 @@ pub async fn run_agent_turn_with_options(
             // 4.1 注入中途插话或后续消息至会话历史尾部
             if !pending_messages.is_empty() {
                 let mut guard = session.lock().await;
-                for item in pending_messages.drain(..) {
-                    has_user_images |= contains_user_images(&item.message);
-                    settled_prompt_ids.push(item.prompt_id);
-                    let entry = guard.tree.append(SessionEntryKind::Message {
-                        message: item.message,
-                    });
-                    persist_entry_best_effort(&runtime.store, guard.file_path.as_deref(), &entry);
-                }
+                has_user_images |= inbox::append_messages(
+                    &mut guard, &runtime, pending_messages.drain(..), &mut settled_prompt_ids,
+                );
             }
 
             // 4.2 在发起 LLM 调用前检查大图滞回卸载与共享前缀自动压缩阈值
@@ -277,6 +274,10 @@ pub async fn run_agent_turn_with_options(
                 bot_run_profile,
             ) = {
                 let mut guard = session.lock().await;
+                // 【内置内核】【请求前收件】在同一把会话锁内接收准备期间到达的回报并构建上下文
+                has_user_images |= inbox::append_messages(
+                    &mut guard, &runtime, queues.drain_steering(), &mut settled_prompt_ids,
+                );
                 ensure_frozen_system_prompt(&mut guard, &runtime);
                 let frozen = guard
                     .frozen_system_prompt
