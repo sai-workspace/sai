@@ -13,7 +13,7 @@ pub enum SpanKind {
     Path,
 }
 
-/// 拆分后的路径各语义片段（用于分层着色：目录柔和、分隔符淡化、文件名醒目、行号强调）。
+/// 拆分后的路径片段，目录与文件名使用相同样式。
 struct PathParts<'a> {
     dir: &'a str,
     file: &'a str,
@@ -108,7 +108,7 @@ pub fn looks_like_file_path(token: &str) -> bool {
                 .all(|s| !s.is_empty() && s.chars().all(is_segment_char)))
 }
 
-/// 将路径按「同色系柔和目录 / 清晰分隔符 / 加粗文件名 / 暖色行号」克制分层着色为 `Piece` 列表。
+/// 将路径转换为目录和文件名同色的 `Piece` 列表，保留行号与链接。
 ///
 /// 参数:
 /// - `path`: 完整文件路径字符串（可含 `:45-51` 或 `#L10` 后缀）
@@ -118,10 +118,9 @@ pub fn looks_like_file_path(token: &str) -> bool {
 /// - 分层着色后的行内 `Piece` 集合
 pub fn style_path_pieces(path: &str, link: Option<&str>) -> Vec<Piece> {
     let parts = split_path_parts(path);
-    // 1. 保持路径整体连贯：盘符/目录用柔和路径色，分隔符用清晰 dim（避免透明背景下隐身），文件名用同色系加粗
-    let dir_style = theme::md_url();
+    // 1. 盘符、目录和文件名共用路径色
+    let path_style = theme::md_url();
     let sep_style = theme::dim();
-    let file_style = theme::md_link();
     let line_style = theme::code_number();
 
     let mut out = Vec::new();
@@ -142,20 +141,20 @@ pub fn style_path_pieces(path: &str, link: Option<&str>) -> Vec<Piece> {
         for (idx, ch) in parts.dir.char_indices() {
             if ch == '/' || ch == '\\' {
                 if idx > start {
-                    push(&mut out, &parts.dir[start..idx], dir_style);
+                    push(&mut out, &parts.dir[start..idx], path_style);
                 }
                 push(&mut out, &parts.dir[idx..idx + 1], sep_style);
                 start = idx + 1;
             }
         }
         if start < parts.dir.len() {
-            push(&mut out, &parts.dir[start..], dir_style);
+            push(&mut out, &parts.dir[start..], path_style);
         }
     }
 
-    // 3. 尾部文件名主体加粗突出
+    // 3. 文件名沿用目录样式
     if !parts.file.is_empty() {
-        push(&mut out, parts.file, file_style);
+        push(&mut out, parts.file, path_style);
     }
 
     // 4. 尾部行号/列号区间（如 `:45-51`、`#L12`）：冒号清晰可见，数字采用暖色强调
@@ -447,12 +446,12 @@ mod tests {
         let win = style_path_pieces(r"D:\Code\app\main.rs:42", None);
         assert!(win.iter().any(|p| p.text == "D:" && p.style == theme::md_url()));
         assert!(win.iter().any(|p| p.text == "\\" && p.style == theme::dim()));
-        assert!(win.iter().any(|p| p.text == "main.rs" && p.style == theme::md_link()));
+        assert!(win.iter().any(|p| p.text == "main.rs" && p.style == theme::md_url()));
         assert!(win.iter().any(|p| p.text == "42" && p.style == theme::code_number()));
 
         let lin = style_path_pieces("/home/snemc/src/lib.rs:10-20", None);
         assert!(lin.iter().any(|p| p.text == "/" && p.style == theme::dim()));
-        assert!(lin.iter().any(|p| p.text == "lib.rs" && p.style == theme::md_link()));
+        assert!(lin.iter().any(|p| p.text == "lib.rs" && p.style == theme::md_url()));
         assert!(lin.iter().any(|p| p.text == "10-20" && p.style == theme::code_number()));
     }
 }

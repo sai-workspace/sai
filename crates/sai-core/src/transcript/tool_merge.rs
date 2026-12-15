@@ -117,6 +117,7 @@ impl Transcript {
         // 2. 首次出现时归一化并新建工具条目（向用户提问类工具默认展开，便于直接查看问题与回答细则）
         let id = self.alloc_id();
         self.note_turn_token();
+        self.live_rate = Default::default();
         let raw_name = name.unwrap_or_else(|| "tool".into());
         let raw_kind = kind.unwrap_or_else(|| "other".into());
         let raw_title = title.unwrap_or_else(|| raw_name.clone());

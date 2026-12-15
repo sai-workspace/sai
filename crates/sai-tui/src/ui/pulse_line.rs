@@ -13,6 +13,42 @@ use crate::theme;
 
 use super::{HoverTarget, ViewState, activity};
 
+/// 【终端】【停止提示】在 width 内将估算速度 speed 放在 esc 左侧，优先保留后台快捷键 background 和回底按钮 bottom，返回右对齐行及宽度。
+fn stop_line(
+    width: u16,
+    speed: Option<String>,
+    background: &'static str,
+    esc: &'static str,
+    bottom: Option<Span<'static>>,
+) -> (Line<'static>, u16) {
+    let mut spans = Vec::new();
+    let reserved = background.width() + esc.width() + bottom.as_ref().map_or(0, Span::width);
+    if !background.is_empty() {
+        spans.push(Span::styled(background, theme::faint()));
+    }
+    if let Some(rate) = speed
+        && rate.width() + reserved + 16 <= usize::from(width)
+    {
+        spans.push(Span::styled(rate, theme::dim()));
+        spans.push(Span::styled(" · ", theme::faint()));
+    }
+    spans.push(Span::styled(esc, theme::faint()));
+    spans.extend(bottom);
+    let line = Line::from(spans).right_aligned();
+    let used = line.width().min(usize::from(width)) as u16;
+    (line, used)
+}
+
+/// 【终端】【速度布局】验证宽屏展示速度，窄屏优先保留停止与回底入口，无参数和返回值。
+#[test]
+fn speed_fits_before_stop_without_moving_bottom_button() {
+    let build = |width| stop_line(width, Some("≈23.4 tok/s".into()), "", "Esc Stop · ", Some(Span::raw("Bottom")));
+    let (wide, used) = build(80);
+    assert_eq!(wide.to_string(), "≈23.4 tok/s · Esc Stop · Bottom");
+    assert_eq!(wide.width(), usize::from(used));
+    assert_eq!(build(32).0.to_string(), "Esc Stop · Bottom");
+}
+
 fn format_toast_line(msg: &str, is_err: bool, max_w: u16) -> Line<'static> {
     let prefix = if is_err { "✕ " } else { "✓ " };
     let style = if is_err { theme::error() } else { theme::good() };
@@ -163,12 +199,8 @@ pub(super) fn draw_pulse_line(
                 let esc = crate::i18n::t(lang, "Esc 中断 · ", "Esc Stop · ");
                 let combined_w = u16::try_from(esc.width() + btn.width()).unwrap_or(u16::MAX);
                 if combined_w <= area.width {
-                    let line = Line::from(vec![
-                        Span::styled(esc, theme::faint()),
-                        Span::styled(btn, btn_style),
-                    ])
-                    .right_aligned();
-                    (line, combined_w, hit)
+                    let (line, rw) = stop_line(area.width, view.transcript.live_token_speed(), "", esc, Some(Span::styled(btn, btn_style)));
+                    (line, rw, hit)
                 } else {
                     (Line::styled(btn, btn_style).right_aligned(), btn_w, hit)
                 }
@@ -179,13 +211,14 @@ pub(super) fn draw_pulse_line(
             let rw = u16::try_from(line.width()).unwrap_or(0).min(area.width);
             (line, rw, Rect::default())
         } else {
-            let esc = if view.show_background_shortcut && area.width >= 56 {
-                crate::i18n::t(lang, "Alt+B 转后台 · Esc 中断", "Alt+B Background · Esc Stop")
+            let background = if view.show_background_shortcut && area.width >= 56 {
+                crate::i18n::t(lang, "Alt+B 转后台 · ", "Alt+B Background · ")
             } else {
-                crate::i18n::t(lang, "Esc 中断", "Esc Stop")
+                ""
             };
-            let rw = u16::try_from(esc.width()).unwrap_or(0).min(area.width);
-            (Line::styled(esc, theme::faint()).right_aligned(), rw, Rect::default())
+            let esc = crate::i18n::t(lang, "Esc 中断", "Esc Stop");
+            let (line, rw) = stop_line(area.width, view.transcript.live_token_speed(), background, esc, None);
+            (line, rw, Rect::default())
         };
 
         let left_w = area.width.saturating_sub(right_w.saturating_add(1));

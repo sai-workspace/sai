@@ -102,7 +102,8 @@ fn model_line(
     width: u16,
     lang: UiLang,
 ) -> Line<'static> {
-    let room = usize::from(width.saturating_sub(8));
+    let (glyph, style) = super::elicitation_choices::choice_mark(focused, model.selected, true);
+    let room = usize::from(width.saturating_sub(6));
     let tag = if !default {
         ""
     } else if room < 18 {
@@ -124,11 +125,7 @@ fn model_line(
     );
     let line = Line::from(vec![
         Span::styled(if focused { " ▸ " } else { "   " }, theme::accent()),
-        if model.selected {
-            Span::styled("[x] ", theme::good())
-        } else {
-            Span::styled("[ ] ", theme::dim())
-        },
+        Span::styled(format!("{glyph} "), style),
         Span::styled(
             name,
             if model.is_non_chat {

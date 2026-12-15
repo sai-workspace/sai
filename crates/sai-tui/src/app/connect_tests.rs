@@ -217,7 +217,7 @@ fn connect_modal_full_flow_paste_tweak_save_and_render() {
     assert!(frame3_compact.contains("deepseek-r1"));
     assert!(frame3_compact.contains("200k ctx"));
     assert!(frame3_compact.contains("[默认]"));
-    assert!(frame3_compact.contains("[x]") && frame3_compact.contains("[ ]"));
+    assert!(frame3_compact.contains("▣ deepseek-r1") && frame3_compact.contains("□ text-embedding"));
     assert!(!frame3_compact.contains("连接成功") && !frame3_compact.contains("myrelay.dev"));
     let narrow = render_to_text(&mut app, 33, 8);
     assert!(narrow.contains("[默认]") && narrow.contains("deepseek-r1"), "{narrow}");

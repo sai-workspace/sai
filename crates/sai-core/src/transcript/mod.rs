@@ -11,6 +11,7 @@ use crate::acp::{PlanItem, ToolDiff, ToolImage, TurnUsage};
 mod changes;
 mod fold;
 mod format;
+mod live_rate;
 mod question;
 pub mod tool_labels;
 #[cfg(test)]
@@ -119,6 +120,7 @@ pub struct Transcript {
     pub turn_started: Option<Instant>,
     pub turn_first_token: Option<Instant>,
     turn_stream_chunks: usize,
+    live_rate: live_rate::LiveRate,
     fold_reveals: HashMap<(u64, FoldSection), FoldReveal>,
     full_file_reads: HashSet<u64>,
     expanded_read_groups: HashSet<u64>,
@@ -159,6 +161,7 @@ impl Transcript {
             turn_started: None,
             turn_first_token: None,
             turn_stream_chunks: 0,
+            live_rate: Default::default(),
             fold_reveals: HashMap::new(),
             full_file_reads: HashSet::new(),
             expanded_read_groups: HashSet::new(),
@@ -185,6 +188,7 @@ impl Transcript {
         self.turn_started = None;
         self.turn_first_token = None;
         self.turn_stream_chunks = 0;
+        self.live_rate = Default::default();
         self.fold_reveals.clear();
         self.full_file_reads.clear();
         self.expanded_read_groups.clear();
@@ -198,6 +202,7 @@ impl Transcript {
     /// 标记新回合开始，重置首字延迟与流式输出块计数。
     pub fn begin_turn(&mut self) {
         self.turn_started = Some(Instant::now());
+        self.live_rate = Default::default();
         self.turn_first_token = None;
         self.turn_stream_chunks = 0;
     }
@@ -220,7 +225,7 @@ impl Transcript {
         if chunk.is_empty() {
             return;
         }
-        self.note_turn_token();
+        self.note_text_chunk(chunk);
         if let Some(last) = self.entries.last_mut()
             && let EntryKind::Thought { elapsed, .. } = &mut last.kind
                 && elapsed.is_none() {
@@ -258,7 +263,7 @@ impl Transcript {
         if chunk.is_empty() {
             return;
         }
-        self.note_turn_token();
+        self.note_text_chunk(chunk);
         self.finish_open_thoughts();
         if let Some(last) = self.entries.last_mut()
             && let EntryKind::Assistant { done_line } = &last.kind
@@ -358,6 +363,7 @@ impl Transcript {
         self.finish_open_thoughts();
         let finished_at = Instant::now();
         let started = self.turn_started.take();
+        self.live_rate = Default::default();
         let first_token = self.turn_first_token.take();
         let stream_chunks = std::mem::take(&mut self.turn_stream_chunks);
         let elapsed = started
