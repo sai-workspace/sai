@@ -58,14 +58,7 @@ pub(super) fn extract_read_path(title: &str, raw_input: Option<&Value>) -> Optio
             "Uri",
         ] {
             if let Some(p) = inp[key].as_str() {
-                let raw = p.trim();
-                let decoded = if raw.len() >= 7 && raw[..7].eq_ignore_ascii_case("file://") {
-                    crate::paths::parse_file_uri(raw)
-                        .map(|pb| pb.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| crate::acp::decode_acp_cwd(raw))
-                } else {
-                    crate::acp::decode_acp_cwd(raw)
-                };
+                let decoded = crate::acp::tool_norm::decode_location_path(p);
                 if !decoded.is_empty() {
                     return Some(decoded);
                 }
@@ -452,4 +445,15 @@ pub(super) fn push_read_preview_rows(
     ) {
         out.push(bar);
     }
+}
+
+/// 【读取工具】【路径回归】无参数，验证第七字节位于汉字内部时能保留原路径，无返回值
+#[test]
+fn read_path_handles_multibyte_prefix() {
+    for path in [r"D:\工作\屏幕.txt", r"D:bc屏幕.txt", "测试屏幕.txt", "短"] {
+        let input = serde_json::json!({ "path": path });
+        assert_eq!(extract_read_path("", Some(&input)).as_deref(), Some(path));
+    }
+    let input = serde_json::json!({ "uri": "FiLe://localhost/tmp/%E5%B1%8F.txt" });
+    assert!(extract_read_path("", Some(&input)).unwrap().ends_with("屏.txt"));
 }

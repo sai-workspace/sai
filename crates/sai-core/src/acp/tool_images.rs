@@ -110,7 +110,7 @@ fn uri_or_path_to_local(raw: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("file://") {
+    if super::tool_norm::strip_prefix_ignore_ascii_case(trimmed, "file://").is_some() {
         return crate::paths::parse_file_uri(trimmed).map(|p| p.to_string_lossy().into_owned());
     }
     Some(decode_acp_cwd(trimmed))

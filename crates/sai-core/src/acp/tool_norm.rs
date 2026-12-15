@@ -611,14 +611,12 @@ fn has_any_path_key(inp: &Value) -> bool {
     .is_some()
 }
 
-pub(super) fn decode_location_path(raw: &str) -> String {
+/// 【工具调用】【解析路径】接收原始路径或文件 URI，返回解码后的本地路径
+pub fn decode_location_path(raw: &str) -> String {
     let trimmed = raw.trim();
-    if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("file://") {
-        return crate::paths::parse_file_uri(trimmed)
-            .map(|pb| pb.to_string_lossy().into_owned())
-            .unwrap_or_else(|| decode_acp_cwd(trimmed));
-    }
-    decode_acp_cwd(trimmed)
+    crate::paths::parse_file_uri(trimmed)
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_else(|| decode_acp_cwd(trimmed))
 }
 
 pub(super) fn file_basename(path: &str) -> &str {
