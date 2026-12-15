@@ -31,25 +31,17 @@ pub(crate) struct Hits {
     hovered: Option<usize>,
 }
 
-/// 【终端】【预留刻度】根据 view 的偏好和主栏 main 宽度返回正文列数，优先复用现有留白。
-pub(super) fn content_width(view: &ViewState<'_>, main: Rect, width: u16) -> u16 {
-    if view.show_message_overview && main.width >= 32 && main.height >= 10 {
-        width.min(main.width - 8)
-    } else {
-        width
-    }
-}
-
 /// 【终端】【刻度布局】按正文 body、滚动位置 scroll 和消息锚点 starts 生成本帧热区，遵循浮层掩码 mask。
 pub(super) fn layout(
     view: &ViewState<'_>,
+    main: Rect,
     body: Rect,
     scroll: usize,
     starts: &HashMap<u64, usize>,
     mask: OverlayMask,
 ) -> Hits {
     if !view.show_message_overview
-        || body.x < 4
+        || main.right().saturating_sub(body.right()) < 4
         || body.width < 24
         || body.height < 5
         || mask.has_blocking_modal
@@ -73,7 +65,7 @@ pub(super) fn layout(
         return Hits::default();
     }
     let height = usize::from(body.height);
-    let probe = scroll + (height / 4).min(4);
+    let probe = scroll + (height / 4).min(2);
     let active = if view.auto_follow {
         total - 1
     } else {
@@ -130,10 +122,10 @@ impl Hits {
     /// 【终端】【绘制刻度】将当前轮次和悬停轮次绘制到 frame，按 view 的语言显示摘要。
     pub(super) fn draw(&self, frame: &mut Frame, view: &ViewState<'_>) {
         for (index, tick) in self.ticks.iter().enumerate() {
-            let (label, style) = if self.hovered == Some(index) {
-                ("━━━", theme::picked())
-            } else if tick.active {
-                ("━━ ", theme::accent_bold())
+            let (label, style) = if tick.active {
+                ("━━━", theme::accent_bold())
+            } else if self.hovered == Some(index) {
+                (" ━━", theme::picked())
             } else if self.first + index + 1 == self.total && view.busy {
                 (" · ", theme::accent())
             } else {

@@ -43,6 +43,7 @@ mod prompt_config_modal;
 pub mod prompt_viewer;
 mod prompt_viewer_doc;
 mod pulse_line;
+mod display_width;
 pub(crate) mod message_overview;
 #[cfg(test)]
 mod message_overview_tests;
@@ -196,17 +197,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     let (main_area, child_tab_hits) = child_tabs::draw_tabs(frame, main_area, view.child_tabs);
     let child = view.child_tabs.current();
     let transcript = child.map_or(view.transcript, |t| t.transcript.as_ref());
-    // 主栏左右优雅留白，超宽屏限制舒适阅读行宽上限（<= 116 列）
-    let content_w = if main_area.width >= 86 {
-        (((u32::from(main_area.width) * 92) / 100) as u16).min(116)
-    } else {
-        main_area
-            .width
-            .saturating_sub(2)
-            .max(16.min(main_area.width))
-    };
-    let content_w = message_overview::content_width(view, main_area, content_w);
-    let content_x = main_area.x + (main_area.width.saturating_sub(content_w)) / 2;
+    let (content_x, content_w) = display_width::column(main_area, view.display_width, view.show_message_overview);
 
     // 底部区域：footer (1) + input/drawer + pulse (1) + gap
     let footer_h = 1u16;
@@ -430,7 +421,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     // 1.1 统一 Z-Order 掩码与补全菜单矩形预判：被补全菜单遮挡的图片保留半块回退，避免出现空白空洞
     let mask = zorder::OverlayMask::from_view(view);
     let predicted_comp_rect = zorder::predict_completion_rect(box_area, view);
-    let overview = message_overview::layout(view, body_area, scroll, &built.entry_starts, mask);
+    let overview = message_overview::layout(view, main_area, body_area, scroll, &built.entry_starts, mask);
     let mut image_placements = zorder::collect_body_image_placements(
         &built.inline_images,
         &mut render_lines,

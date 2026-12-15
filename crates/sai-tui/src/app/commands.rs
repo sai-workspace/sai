@@ -287,6 +287,10 @@ impl App {
                 );
                 true
             }
+            "width" => {
+                self.set_display_width(arg);
+                true
+            }
             "overview" => {
                 self.set_message_overview(arg);
                 true

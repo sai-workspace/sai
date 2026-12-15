@@ -81,6 +81,37 @@ impl QueuedMode {
     }
 }
 
+/// 【界面偏好】【显示宽度】桌面和终端使用相同档位，各自按可用空间换算。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DisplayWidth {
+    Narrow,
+    #[default]
+    Wide,
+    Full,
+}
+
+impl DisplayWidth {
+    /// 【界面偏好】【显示宽度】将命令参数 raw 转为档位，未知值返回空。
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "narrow" | "较窄" => Some(Self::Narrow),
+            "wide" | "稍宽" => Some(Self::Wide),
+            "full" | "铺满" => Some(Self::Full),
+            _ => None,
+        }
+    }
+
+    /// 【界面偏好】【显示宽度】返回当前档位的中文名称。
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Narrow => "较窄",
+            Self::Wide => "稍宽",
+            Self::Full => "铺满",
+        }
+    }
+}
+
 /// 持久化写入 `prefs.json` 的统一用户偏好配置（TUI 与 Winc 共享读写格式）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentPrefs {
@@ -93,6 +124,8 @@ pub struct AgentPrefs {
     /// 【终端】【消息速览】独立控制正文右侧的轮次刻度
     #[serde(default)]
     pub show_message_overview: bool,
+    #[serde(default)]
+    pub display_width: DisplayWidth,
     #[serde(default)]
     pub queued_mode: QueuedMode,
     /// 界面语言与工具标签统一开关（序列化为 `"lang": "zh" | "en"`，兼容读取旧 `"tool_labels"` / `"language"`）
@@ -137,6 +170,7 @@ impl Default for AgentPrefs {
             paint_bg: true,
             show_sidebar: true,
             show_message_overview: false,
+            display_width: DisplayWidth::default(),
             queued_mode: QueuedMode::default(),
             tool_labels: ToolLabelStyle::default(),
             thought_compact: false,

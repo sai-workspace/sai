@@ -325,6 +325,12 @@ pub fn canonical_command_name(cmd_lower: &str) -> &str {
     }
 }
 
+const WIDTH_ARGS: &[SlashArgSpec] = &[
+    SlashArgSpec::leaf("narrow", "较窄", "Narrow"),
+    SlashArgSpec::leaf("wide", "稍宽", "Wide"),
+    SlashArgSpec::leaf("full", "铺满", "Full width"),
+];
+
 const OVERVIEW_ARGS: &[SlashArgSpec] = &[
     SlashArgSpec::leaf("on", "开启右侧消息速览", "Show message overview"),
     SlashArgSpec::leaf("off", "关闭右侧消息速览", "Hide message overview"),
@@ -360,6 +366,7 @@ pub fn command_subcommands(cmd: &str) -> &'static [SlashArgSpec] {
         "todos" => TODOS_ARGS,
         "wechat" => WECHAT_ARGS,
         "overview" => OVERVIEW_ARGS,
+        "width" => WIDTH_ARGS,
         "copy" => COPY_ARGS,
         "codemode" => CODEMODE_ARGS,
         "usage" => USAGE_ARGS,
@@ -426,7 +433,7 @@ pub fn command_category_badge(cmd: &str, lang: UiLang) -> Option<&'static str> {
         "mode" | "yolo" | "plan" | "queue" | "codemode" | "tools" => t(lang, "模式", "mode"),
         "worker" | "goal" | "skills" | "memory" | "bg-tools" => t(lang, "任务", "agent"),
         "context" | "system-prompt" | "image" | "theme" | "lang" | "thought" | "todos" | "bg"
-        | "sidebar" | "overview" | "copy" => t(lang, "视图", "view"),
+        | "sidebar" | "width" | "overview" | "copy" => t(lang, "视图", "view"),
         "acp-config" | "prompt-config" | "jev" | "wechat" | "mouse" | "usage" | "status"
         | "help" | "quit" => t(lang, "系统", "system"),
         _ => return None,

@@ -39,6 +39,7 @@ impl App {
             paint_bg: stored.paint_bg,
             show_sidebar: self.show_sidebar,
             show_message_overview: stored.show_message_overview,
+            display_width: stored.display_width,
             queued_mode: self.queued_mode,
             tool_labels: stored.tool_labels,
             thought_compact: self.thought_compact,

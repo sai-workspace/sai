@@ -136,6 +136,29 @@ fn overflow_wheel_pages_independently() {
     assert_eq!(app.scroll, target);
 }
 
+/// 【终端】【显示宽度】三档宽度共用输入与正文边界，每条提问独占刻度，阅读位置保持高亮。
+#[test]
+fn display_width_preserves_active_tick_and_sidebar() {
+    let mut app = setup(6);
+    let mut term = Terminal::new(TestBackend::new(188, 36)).unwrap();
+    app.show_message_overview = true;
+    for (label, width) in [("较窄", 84), ("wide", 116), ("铺满", 147)] {
+        app.submit_text(format!("/width {label}"));
+        term.draw(|f| app.render(f)).unwrap();
+        let hits = &app.last_hits;
+        assert_eq!(hits.body.width, width);
+        assert_eq!(hits.input_area.width, width);
+        assert_eq!(hits.overview.ticks.len(), 6);
+        assert!(hits.overview.area.right() <= hits.sidebar.area.x);
+        assert_eq!(capture(&term, hits.overview.area).matches("━━━").count(), 1);
+    }
+    mouse(&mut app, 1, MouseEventKind::Up(MouseButton::Left));
+    term.draw(|f| app.render(f)).unwrap();
+    let rail = &app.last_hits.overview;
+    let tick = Rect::new(rail.area.x, rail.ticks[1].row, 3, 1);
+    assert_eq!(capture(&term, tick).trim(), "━━━");
+}
+
 /// 【终端】【布局降级】极小窗口和弹窗不显示刻度，恢复宽度后可预览错误摘要。
 #[test]
 fn hide_for_small_views_and_modal_overlays() {

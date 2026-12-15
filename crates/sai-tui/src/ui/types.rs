@@ -185,6 +185,7 @@ pub struct ViewState<'a> {
     pub auto_follow: bool,
     pub show_sidebar: bool,
     pub show_message_overview: bool,
+    pub display_width: sai_core::prefs::DisplayWidth,
     pub todo_bar_expanded: bool,
     pub dragging_scrollbar: bool,
     pub tool_labels: ToolLabelStyle,

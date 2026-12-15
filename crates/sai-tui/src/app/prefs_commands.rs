@@ -9,6 +9,32 @@ use crate::ui::rows::ToolLabelStyle;
 use super::App;
 
 impl App {
+    /// 【终端】【显示宽度】按 arg 设置对话宽度，无参数时循环切换三档。
+    pub(super) fn set_display_width(&mut self, arg: &str) {
+        use sai_core::prefs::DisplayWidth::{self, Full, Narrow, Wide};
+        let width = if arg.is_empty() {
+            match self.display_width {
+                Narrow => Wide,
+                Wide => Full,
+                Full => Narrow,
+            }
+        } else if let Some(width) = DisplayWidth::parse(arg) {
+            width
+        } else {
+            self.toast(t(self.tool_labels, "用法 /width 较窄|稍宽|铺满", "Usage /width narrow|wide|full"), true);
+            return;
+        };
+        self.display_width = width;
+        self.selection = None;
+        self.save_display_pref(|prefs| prefs.display_width = width);
+        let label = if is_en(self.tool_labels) {
+            format!("Display width · {width:?}")
+        } else {
+            format!("显示宽度 · {}", width.label())
+        };
+        self.toast(label, false);
+    }
+
     /// 处理 `/theme` 及其子命令（直接切换、热重载、导出自定义模板、查看配置目录或打开选择器）。
     ///
     /// 参数:
