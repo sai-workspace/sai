@@ -20,6 +20,7 @@ mod streamed_tools;
 pub mod title_driver;
 mod tool_events;
 mod tool_executor;
+mod write_permission;
 
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;

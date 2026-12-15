@@ -139,7 +139,7 @@ pub async fn resume_approved_action(
         tool,
         super::tool_events::ToolPermit {
             bot_guard: Some(Arc::new(guard)),
-            isolated_shell: false,
+            ..Default::default()
         },
         None,
         None,

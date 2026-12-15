@@ -1,6 +1,7 @@
 //! 【内置内核】【写类工具路径安全守卫】统一校验 `write`、`edit`、`apply_patch` 的目标文件路径，
-//! 逐段解析 `..` 与符号链接（含悬空符号链接），严格阻断目录穿越与工作区逃逸写入。
+//! 逐段解析 `..` 与符号链接，工作区外仅允许本次调用已授权的具体目标。
 
+use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
 /// 符号链接递归展开最大跳数（防止循环符号链接导致死循环）。
@@ -20,6 +21,56 @@ const MAX_SYMLINK_HOPS: usize = 16;
 /// 返回:
 /// - 校验通过时返回位于工作区内的规范绝对 `PathBuf`，越界或非法时返回可读错误原因
 pub fn resolve_safe_write_path(cwd: &Path, raw: &str) -> Result<PathBuf, String> {
+    WriteScope::default().resolve(cwd, raw)
+}
+
+/// 【文件工具】【写入范围】默认仅限工作区，预检时将每个原始路径绑定到具体目标。
+#[derive(Clone, Default)]
+pub struct WriteScope {
+    targets: BTreeMap<String, PathBuf>,
+    external: Vec<PathBuf>,
+}
+
+impl WriteScope {
+    /// 【文件工具】【预检路径】按工作目录 cwd 解析本次调用的 paths，返回待审批的目标快照。
+    pub(crate) fn inspect(cwd: &Path, paths: Vec<String>) -> Result<Self, String> {
+        let mut scope = Self::default();
+        for raw in paths {
+            let (root, target) = resolve_target(cwd, &raw)?;
+            if !target.starts_with(&root) {
+                scope.external.push(target.clone());
+            }
+            scope.targets.insert(raw, target);
+        }
+        scope.external.sort();
+        scope.external.dedup();
+        Ok(scope)
+    }
+
+    /// 【文件工具】【审批目标】返回本次调用涉及的全部工作区外文件。
+    pub(crate) fn external(&self) -> &[PathBuf] {
+        &self.external
+    }
+
+    /// 【文件工具】【复核写入】在 cwd 下重新解析 raw，返回与审批一致的目标或拒绝原因。
+    pub(crate) fn resolve(&self, cwd: &Path, raw: &str) -> Result<PathBuf, String> {
+        let (root, target) = resolve_target(cwd, raw)?;
+        if !self.targets.is_empty() {
+            if self.targets.get(raw) != Some(&target) {
+                return Err(format!("路径 `{raw}` 与预检目标不一致，请重新发起操作"));
+            }
+        } else if !target.starts_with(&root) {
+            return Err(format!(
+                "拒绝写入工作区之外的路径 `{raw}`（解析结果 `{}` 超出工作区 `{}`）",
+                target.display(), root.display()
+            ));
+        }
+        Ok(target)
+    }
+}
+
+/// 【文件工具】【解析目标】接收工作目录 cwd 和原始路径 raw，返回规范工作目录与真实文件路径。
+fn resolve_target(cwd: &Path, raw: &str) -> Result<(PathBuf, PathBuf), String> {
     let trimmed = raw.trim().trim_start_matches('@');
     if trimmed.is_empty() {
         return Err("路径不能为空".into());
@@ -40,18 +91,17 @@ pub fn resolve_safe_write_path(cwd: &Path, raw: &str) -> Result<PathBuf, String>
     };
     let resolved = resolve_components_following_symlinks(&candidate, 0)?;
 
-    // 3. 严格校验最终目标必须落在工作区目录之下，且不能覆盖工作区根目录本身
-    if !resolved.starts_with(&canon_root) {
-        return Err(format!(
-            "拒绝写入工作区之外的路径 `{raw}`（解析结果 `{}` 超出工作区 `{}`）",
-            resolved.display(),
-            canon_root.display()
-        ));
+    // 3. 工作区内的链接不能隐式取得外部写权限，外部目标必须显式指定
+    if !resolved.starts_with(&canon_root) && normalize_lexical(&candidate).starts_with(&canon_root) {
+        return Err(format!("路径 `{raw}` 通过符号链接指向工作区外，请明确指定目标文件"));
     }
     if resolved == canon_root {
         return Err(format!("目标路径 `{raw}` 指向工作区根目录本身，无法作为文件写入"));
     }
-    Ok(resolved)
+    if resolved.file_name().is_none() || resolved.is_dir() {
+        return Err(format!("目标路径 `{raw}` 不是文件路径"));
+    }
+    Ok((canon_root, resolved))
 }
 
 /// 展开 `~` / `~/` 前缀为主目录路径（与 `resolve_tool_path` 保持一致）。

@@ -28,6 +28,7 @@ use super::loop_runner::LoopRuntime;
 /// 【个人助手】【执行许可】把预检时的权限和执行环境绑定到单次调用，插话不会改变已审命令的运行方式。
 #[derive(Default)]
 pub(super) struct ToolPermit {
+    pub(super) write_scope: crate::kernel::tools::path_guard::WriteScope,
     pub(super) bot_guard: Option<Arc<BotExecutionGuard>>,
     pub(super) isolated_shell: bool,
 }
@@ -62,7 +63,7 @@ pub(super) async fn run_preflight_with_session(
         });
         let permit = ToolPermit {
             bot_guard: guard.bot_guard.clone(),
-            isolated_shell: false,
+            ..Default::default()
         };
         (signals, permit)
     };
@@ -159,6 +160,15 @@ async fn check_permission(
             }
         }
     }
+    // 【文件工具】【本次授权】只读会话不探测文件，Bot 沿用独立权限检查及默认工作区限制
+    if mode != super::hooks::ExecutionMode::Plan {
+        permit.write_scope = match super::write_permission::inspect(
+            cwd.as_ref(), tool.name(), args, runtime.worker_depth,
+        ) {
+            Ok(scope) => scope,
+            Err(reason) => return PreflightDecision::Block(reason),
+        };
+    }
     let mut effective_audit_cfg = jev_cfg.audit;
     effective_audit_cfg.enabled = audit_enabled;
     let jev_audit = evaluator.as_deref().filter(|_| audit_enabled).map(|eval| {
@@ -179,6 +189,7 @@ async fn check_permission(
         &always_allowed,
         runtime.host.as_ref(),
         jev_audit,
+        permit.write_scope.external(),
     )
     .await;
     if let PreflightDecision::Allow {
@@ -287,7 +298,15 @@ pub(super) async fn run_approved_tool(
     if name == "update_plan" {
         capture_latest_plan(session, &args).await;
     }
-    let ToolPermit { bot_guard, isolated_shell } = permit;
+    let ToolPermit { bot_guard, isolated_shell, write_scope } = permit;
+    if !write_scope.external().is_empty() {
+        let state = session.lock().await;
+        if state.bot_guard.is_some() || state.mode == super::hooks::ExecutionMode::Plan {
+            let out = ToolOutput::err_text("会话权限已变化，已取消工作区外写入");
+            emit_tool_finish(&runtime.event_tx, session_id, call_id, &out);
+            return out;
+        }
+    }
     if matches!(name, "bot_self" | "bot_items") {
         // 【个人助手】【复核绑定】等待审批或排队期间若已解绑或切换，旧工具不得继续使用其捕获的档案
         let state = session.lock().await;
@@ -318,6 +337,7 @@ pub(super) async fn run_approved_tool(
         Some(user_steer),
         cancel,
     );
+    ctx.write_scope = write_scope;
     if let Some(ref bg) = bot_guard {
         if name == "worker" && let Some(bridge) = ctx.worker_bridge.take() {
             let readonly = session.lock().await.mode == super::hooks::ExecutionMode::Plan;
@@ -423,6 +443,7 @@ pub(super) fn build_tool_context(
     ToolContext {
         session_id: session_id.to_string(),
         cwd: PathBuf::from(cwd),
+        write_scope: Default::default(),
         extra_env: runtime.extra_env.clone(),
         file_locks: Arc::clone(&runtime.file_locks),
         cancel,

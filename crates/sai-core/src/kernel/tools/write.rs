@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use crate::acp::ToolDiff;
 use crate::kernel::ai::ContentBlock;
 
-use super::{BoxFuture, KernelTool, ToolContext, ToolOutput, ToolRisk, resolve_safe_write_path};
+use super::{BoxFuture, KernelTool, ToolContext, ToolOutput, ToolRisk};
 
 /// 内置文件写入工具。
 pub struct WriteTool;
@@ -57,7 +57,7 @@ impl KernelTool for WriteTool {
             let Some(content) = args["content"].as_str() else {
                 return ToolOutput::err_text("write 参数缺失: content 必须为字符串");
             };
-            let abs = match resolve_safe_write_path(&ctx.cwd, raw_path) {
+            let abs = match ctx.write_scope.resolve(&ctx.cwd, raw_path) {
                 Ok(p) => p,
                 Err(msg) => return ToolOutput::err_text(format!("write 路径校验失败: {msg}")),
             };
@@ -77,6 +77,9 @@ impl KernelTool for WriteTool {
             }
 
             let old_text = tokio::fs::read_to_string(&abs).await.unwrap_or_default();
+            if ctx.write_scope.resolve(&ctx.cwd, raw_path).as_ref() != Ok(&abs) {
+                return ToolOutput::err_text("写入目标已变化，请重新发起操作");
+            }
             if let Err(err) = tokio::fs::write(&abs, content).await {
                 return ToolOutput::err_text(format!("写入文件 `{raw_path}` 失败: {err}"));
             }

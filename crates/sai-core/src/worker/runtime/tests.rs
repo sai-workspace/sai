@@ -420,6 +420,7 @@ async fn enforces_depth_limit_and_native_tool_risk_classification() {
         worker_bridge: Some(Arc::new(handle.clone())),
         web_runtime: None,
         im_runtime: None,
+        write_scope: Default::default(),
         worker_depth: 1,
     };
 

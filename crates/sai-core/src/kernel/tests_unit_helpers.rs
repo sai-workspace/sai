@@ -108,6 +108,7 @@ pub(super) fn make_tool_ctx(cwd: PathBuf) -> ToolContext {
         worker_bridge: None,
         web_runtime: None,
         im_runtime: None,
+        write_scope: Default::default(),
         worker_depth: 0,
     }
 }

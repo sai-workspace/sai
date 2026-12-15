@@ -7,7 +7,7 @@ use similar::TextDiff;
 use crate::acp::ToolDiff;
 use crate::kernel::ai::ContentBlock;
 
-use super::{BoxFuture, KernelTool, ToolContext, ToolOutput, ToolRisk, resolve_safe_write_path};
+use super::{BoxFuture, KernelTool, ToolContext, ToolOutput, ToolRisk};
 
 /// 单条目标替换片段。
 #[derive(Debug, Clone)]
@@ -89,7 +89,7 @@ impl KernelTool for EditTool {
                 Ok(p) => p,
                 Err(msg) => return ToolOutput::err_text(msg),
             };
-            let abs = match resolve_safe_write_path(&ctx.cwd, raw_path) {
+            let abs = match ctx.write_scope.resolve(&ctx.cwd, raw_path) {
                 Ok(p) => p,
                 Err(msg) => return ToolOutput::err_text(format!("edit 路径校验失败: {msg}")),
             };
@@ -122,6 +122,9 @@ impl KernelTool for EditTool {
 
             // 3. 还原 BOM 与原始换行符写回磁盘
             let final_content = format!("{bom}{}", restore_line_endings(&new_lf, original_crlf));
+            if ctx.write_scope.resolve(&ctx.cwd, raw_path).as_ref() != Ok(&abs) {
+                return ToolOutput::err_text("编辑目标已变化，请重新发起操作");
+            }
             if let Err(err) = tokio::fs::write(&abs, final_content).await {
                 return ToolOutput::err_text(format!("写回文件 `{raw_path}` 失败: {err}"));
             }

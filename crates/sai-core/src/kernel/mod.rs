@@ -50,6 +50,8 @@ mod tests_e2e_async;
 #[cfg(test)]
 mod tests_e2e_helpers;
 #[cfg(test)]
+mod tests_external_writes;
+#[cfg(test)]
 mod tests_goal_tools;
 #[cfg(test)]
 mod tests_im_tools;

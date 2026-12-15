@@ -304,6 +304,8 @@ impl UserSteerSignal {
 pub struct ToolContext {
     pub session_id: String,
     pub cwd: PathBuf,
+    /// 【文件工具】【写入范围】仅由本次调用的权限预检提供，默认限制在工作区内
+    pub write_scope: path_guard::WriteScope,
     pub extra_env: Vec<(String, String)>,
     pub file_locks: Arc<FileLockTable>,
     pub cancel: watch::Receiver<bool>,

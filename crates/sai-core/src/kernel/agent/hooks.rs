@@ -113,8 +113,10 @@ pub async fn preflight_tool_call_with_audit(
     always_allowed: &HashSet<String>,
     host: &dyn InteractiveHost,
     jev_audit: Option<JevAuditContext<'_>>,
+    external_paths: &[std::path::PathBuf],
 ) -> PreflightDecision {
     let risk = tool.effective_risk(args);
+    let external = !external_paths.is_empty();
 
     // 1. 只读检索与交互式工具无需审批直接放行
     if !risk.is_mutating() {
@@ -138,8 +140,8 @@ pub async fn preflight_tool_call_with_audit(
         ));
     }
 
-    // 4. AcceptEdits 模式自动放行文件编辑与写入
-    if mode == ExecutionMode::AcceptEdits && matches!(risk, ToolRisk::Edit | ToolRisk::Write) {
+    // 4. 【文件工具】【外部审批】自动编辑和会话记忆仅对工作区内的文件生效
+    if !external && mode == ExecutionMode::AcceptEdits && matches!(risk, ToolRisk::Edit | ToolRisk::Write) {
         return PreflightDecision::Allow {
             remember_kind: None,
         };
@@ -147,7 +149,7 @@ pub async fn preflight_tool_call_with_audit(
 
     // 5. 若用户在本会话中已选择同类工具“始终允许”，直接放行
     let kind_str = risk.acp_kind();
-    if always_allowed.contains(kind_str) {
+    if !external && always_allowed.contains(kind_str) {
         return PreflightDecision::Allow {
             remember_kind: None,
         };
@@ -193,6 +195,7 @@ pub async fn preflight_tool_call_with_audit(
             );
         }
         match outcome {
+            AuditOutcome::Allow(_) if external => {}
             AuditOutcome::Allow(_) => {
                 return PreflightDecision::Allow {
                     remember_kind: None,
@@ -211,8 +214,13 @@ pub async fn preflight_tool_call_with_audit(
     }
 
     // 7. 发起标准 ACP PermissionRequest，交由 TUI 卡片、微信远程审批或 Worker 护栏策略裁决
-    let title = format!("{}: {}", tool.name(), tool.title_for_args(args));
-    let req = PermissionRequest {
+    let title = if external {
+        let paths = external_paths.iter().map(|p| format!("{p:?}")).collect::<Vec<_>>().join(", ");
+        format!("工作区外写入 · {} · {paths}", tool.name())
+    } else {
+        format!("{}: {}", tool.name(), tool.title_for_args(args))
+    };
+    let mut req = PermissionRequest {
         rpc_id: Value::String(format!("perm_{call_id}")),
         session_id: session_id.to_string(),
         tool_call_id: call_id.to_string(),
@@ -239,6 +247,14 @@ pub async fn preflight_tool_call_with_audit(
         audit_escalation,
     };
 
+    // 【文件工具】【单次确认】外部写入仅接受明确的单次许可，不保存同类授权
+    if external {
+        req.options.retain(|option| option.option_id != "allow_always");
+        return match host.request_permission(req).await.as_deref() {
+            Some("allow_once") => PreflightDecision::Allow { remember_kind: None },
+            _ => PreflightDecision::Block("未获得本次工作区外写入许可，未修改文件".into()),
+        };
+    }
     match host.request_permission(req).await.as_deref() {
         Some("allow_once") => PreflightDecision::Allow {
             remember_kind: None,
