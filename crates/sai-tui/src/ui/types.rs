@@ -185,6 +185,7 @@ pub struct ViewState<'a> {
     pub tool_labels: ToolLabelStyle,
     pub started_at: Instant,
     pub toast: Option<(&'a str, bool)>,
+    pub show_background_shortcut: bool,
     pub background_tasks: &'a [BackgroundTask],
     pub subagents: &'a [crate::subagent::Agent],
     pub recent_sessions: &'a [SessionSummary],

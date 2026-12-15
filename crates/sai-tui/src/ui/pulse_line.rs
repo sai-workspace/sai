@@ -179,7 +179,11 @@ pub(super) fn draw_pulse_line(
             let rw = u16::try_from(line.width()).unwrap_or(0).min(area.width);
             (line, rw, Rect::default())
         } else {
-            let esc = crate::i18n::t(lang, "Esc 中断", "Esc Stop");
+            let esc = if view.show_background_shortcut && area.width >= 56 {
+                crate::i18n::t(lang, "Alt+B 转后台 · Esc 中断", "Alt+B Background · Esc Stop")
+            } else {
+                crate::i18n::t(lang, "Esc 中断", "Esc Stop")
+            };
             let rw = u16::try_from(esc.width()).unwrap_or(0).min(area.width);
             (Line::styled(esc, theme::faint()).right_aligned(), rw, Rect::default())
         };

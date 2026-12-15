@@ -7,6 +7,7 @@ mod acp_config_tests;
 mod acp_pool;
 pub(crate) mod backend_prefs;
 mod backend_switch;
+mod background_tools;
 pub mod btw;
 #[cfg(test)]
 mod btw_tests;

@@ -107,6 +107,9 @@ impl App {
             tool_labels: self.tool_labels,
             started_at: self.started_at,
             toast,
+            show_background_shortcut: self.background_shortcut_available()
+                && permission.is_none()
+                && self.elicitation.is_none(),
             background_tasks: if child.is_some() {
                 &[]
             } else {

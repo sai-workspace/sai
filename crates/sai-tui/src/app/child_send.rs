@@ -18,6 +18,9 @@ impl App {
             return;
         };
         let prompt = tab.editor.expanded_text();
+        if self.handle_background_command(&prompt) {
+            return;
+        }
         if matches!(prompt.trim(), "/context info" | "/ctx info") {
             self.child_tabs.current_mut().unwrap().editor.take_and_record();
             self.open_context_inspector();

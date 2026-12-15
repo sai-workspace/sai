@@ -20,6 +20,9 @@ impl App {
     /// - `force_immediate`: 为 `true` 时无视 `Queue` 模式直接并发发送（如 `Ctrl+S`）
     pub(super) fn submit_message(&mut self, text: String, force_immediate: bool) {
         let trimmed = text.trim();
+        if trimmed.starts_with('/') && self.handle_background_command(trimmed) {
+            return;
+        }
         let pending = std::mem::take(&mut self.pending_images);
         let attached: Vec<PendingImage> = pending
             .into_iter()

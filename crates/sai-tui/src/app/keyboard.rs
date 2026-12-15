@@ -284,6 +284,12 @@ impl App {
                 self.toggle_sidebar();
                 return;
             }
+            (KeyCode::Char('b' | 'B'), KeyModifiers::ALT) => {
+                if key.kind == KeyEventKind::Press && self.background_shortcut_available() {
+                    self.request_background_tools();
+                }
+                return;
+            }
             (KeyCode::Char('o'), KeyModifiers::CONTROL) => {
                 self.windows_paste.reset();
                 self.all_expanded = !self.all_expanded;

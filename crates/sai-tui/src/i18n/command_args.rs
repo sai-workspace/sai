@@ -418,7 +418,7 @@ pub fn command_category_badge(cmd: &str, lang: UiLang) -> Option<&'static str> {
         }
         "connect" | "acp" | "model" | "effort" | "title" => t(lang, "模型", "model"),
         "mode" | "yolo" | "plan" | "queue" | "codemode" | "tools" => t(lang, "模式", "mode"),
-        "worker" | "goal" | "skills" | "memory" => t(lang, "任务", "agent"),
+        "worker" | "goal" | "skills" | "memory" | "bg-tools" => t(lang, "任务", "agent"),
         "context" | "system-prompt" | "image" | "theme" | "lang" | "thought" | "todos" | "bg"
         | "sidebar" | "copy" => t(lang, "视图", "view"),
         "acp-config" | "prompt-config" | "jev" | "wechat" | "mouse" | "usage" | "status"
