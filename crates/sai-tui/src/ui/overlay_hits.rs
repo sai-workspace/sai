@@ -70,6 +70,9 @@ pub struct ElicitationHits {
     pub area: Rect,
     /// 多题页签热区：`(页签区域, field 索引)`
     pub tabs: Vec<(Rect, usize)>,
+    /// 【代理提问】【核对】核对入口与可返回修改的答案行
+    pub review_tab: Option<Rect>,
+    pub review_rows: Vec<(Rect, usize)>,
     /// 选项与自定义输入行热区：`(行区域, cursor_opt 索引, 是否为自定义输入行)`
     pub options: Vec<(Rect, usize, bool)>,
     /// URL 确认模式下的可点击链接区域

@@ -12,6 +12,7 @@ mod connect_modal_catalog;
 mod connect_modal_form;
 mod connect_modal_models;
 mod elicitation;
+mod elicitation_choices;
 mod elicitation_layout;
 mod elicitation_multi;
 mod footer;

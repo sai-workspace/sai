@@ -1,7 +1,7 @@
 //! 模态选择器、权限审批抽屉、代理提问表单与输入补全浮层的鼠标交互分发。
 
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
-use serde_json::json;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::clipboard;
 use crate::completion::CompletionKind;
@@ -302,14 +302,7 @@ impl App {
                 if let Some(action) = footer_hit {
                     match action {
                         OverlayFooterAction::Confirm => {
-                            let is_url = self.elicitation.as_ref().is_some_and(|s| {
-                                s.req.mode == "url" || s.req.fields.is_empty()
-                            });
-                            if is_url {
-                                self.answer_elicitation("accept", Some(json!({})));
-                            } else {
-                                self.try_submit_elicitation();
-                            }
+                            self.handle_elicitation_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
                         }
                         OverlayFooterAction::OpenUrl => {
                             if let Some(url) = self
@@ -323,20 +316,26 @@ impl App {
                             }
                         }
                         OverlayFooterAction::Close => {
-                            self.answer_elicitation("cancel", None);
+                            self.handle_elicitation_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
                         }
                         _ => {}
                     }
                     return Some(true);
                 }
+                if hits.review_tab.is_some_and(|r| rect_contains(r, col, row))
+                    && let Some(state) = &mut self.elicitation
+                {
+                    state.show_step(state.req.fields.len());
+                    return Some(true);
+                }
                 if let Some((_, tab_idx)) = hits
                     .tabs
                     .iter()
+                    .chain(&hits.review_rows)
                     .find(|(rect, _)| rect_contains(*rect, col, row))
                     && let Some(state) = &mut self.elicitation
-                    && *tab_idx < state.req.fields.len()
                 {
-                    state.active_field = *tab_idx;
+                    state.show_step(*tab_idx);
                     return Some(true);
                 }
                 if let Some((_, opt_idx, is_other)) = hits
@@ -384,6 +383,16 @@ impl App {
         let Some(state) = &mut self.elicitation else {
             return false;
         };
+        if let Some(scroll) = &mut state.review_scroll {
+            let next = if down {
+                (*scroll + 2).min(max_scroll)
+            } else {
+                scroll.saturating_sub(2)
+            };
+            let changed = next != *scroll;
+            *scroll = next;
+            return changed;
+        }
         let Some(ans) = state.answers.get_mut(state.active_field) else {
             return false;
         };
@@ -414,7 +423,7 @@ impl App {
         let Some(ans) = state.answers.get_mut(state.active_field) else {
             return false;
         };
-        if ans.editing_text {
+        if ans.editing_text || state.review_scroll.is_some() {
             return false;
         }
         let opt_len = match &field.kind {

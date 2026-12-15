@@ -56,8 +56,14 @@ pub(super) fn build_question_tool(
         });
 
     let effective_cancelled = record.as_ref().is_some_and(|r| r.cancelled)
-        || matches!(status.trim().to_ascii_lowercase().as_str(), "cancelled" | "canceled");
-    let is_error = matches!(status.trim().to_ascii_lowercase().as_str(), "failed" | "error");
+        || matches!(
+            status.trim().to_ascii_lowercase().as_str(),
+            "cancelled" | "canceled"
+        );
+    let is_error = matches!(
+        status.trim().to_ascii_lowercase().as_str(),
+        "failed" | "error"
+    );
     let is_pending = record.as_ref().is_some_and(|r| r.pending)
         || (!effective_cancelled
             && !is_error
@@ -87,7 +93,33 @@ pub(super) fn build_question_tool(
         " ▸"
     };
     let used = 2 + verb.width() + 3 + fold_mark.width();
-    let rest_room = usize::from(width).saturating_sub(used).max(6);
+    let mut rest_room = usize::from(width).saturating_sub(used).max(6);
+    // 【代理提问】【已答进度】仅在展开且有足够空间时显示答题数量，折叠态保留首题摘要
+    let progress = record
+        .as_deref()
+        .filter(|r| {
+            expanded && !is_pending && !is_error && !effective_cancelled && r.items.len() > 1
+        })
+        .and_then(|r| {
+            let done = r
+                .items
+                .iter()
+                .filter(|item| match &item.answer {
+                    QuestionAnswer::Selected(items) => !items.is_empty(),
+                    QuestionAnswer::Boolean(_) => true,
+                    QuestionAnswer::Text(s) => !s.trim().is_empty(),
+                    _ => false,
+                })
+                .count();
+            let label = match tool_labels {
+                ToolLabelStyle::Zh => format!(" · 已答 {done}/{}", r.items.len()),
+                ToolLabelStyle::Semantic => format!(" · {done}/{} answered", r.items.len()),
+            };
+            (rest_room >= label.width() + 15).then_some(label)
+        });
+    if let Some(label) = &progress {
+        rest_room -= label.width();
+    }
     let (summary_detail, top_msg_in_header) =
         build_header_summary(record.as_deref(), title, expanded, rest_room, tool_labels);
 
@@ -102,6 +134,9 @@ pub(super) fn build_question_tool(
             linebreak::clip(&summary_detail, rest_room as u16),
             theme::dim(),
         ));
+    }
+    if let Some(label) = progress {
+        header_spans.push(Span::styled(label, theme::good()));
     }
     if !fold_mark.is_empty() {
         header_spans.push(Span::styled(fold_mark, theme::faint()));
@@ -135,7 +170,15 @@ pub(super) fn build_question_tool(
         .first()
         .is_some_and(|it| it.question.trim() == top_msg);
     if !top_msg_in_header && !top_msg.is_empty() && !dup_first {
-        push_rail_wrapped(entry_id, "", theme::faint(), top_msg, theme::dim(), inner_w, out);
+        push_rail_wrapped(
+            entry_id,
+            "",
+            theme::faint(),
+            top_msg,
+            theme::dim(),
+            inner_w,
+            out,
+        );
     }
     if let Some(url) = &rec.url {
         let clean_url = sanitize::sanitize_inline(url.trim());
@@ -178,7 +221,10 @@ pub(super) fn build_question_tool(
         };
         let label_w = q_prefix.width();
         let a_base = if is_en { "A" } else { "答" };
-        let a_prefix = format!("{a_base}{}", " ".repeat(label_w.saturating_sub(a_base.width()).max(1)));
+        let a_prefix = format!(
+            "{a_base}{}",
+            " ".repeat(label_w.saturating_sub(a_base.width()).max(1))
+        );
         let sub_indent = " ".repeat(label_w);
 
         push_rail_wrapped(
@@ -191,9 +237,7 @@ pub(super) fn build_question_tool(
             out,
         );
 
-        if !item.description.trim().is_empty()
-            && item.description.trim() != item.question.trim()
-        {
+        if !item.description.trim().is_empty() && item.description.trim() != item.question.trim() {
             push_rail_wrapped(
                 entry_id,
                 &sub_indent,
@@ -241,7 +285,11 @@ pub(super) fn build_question_tool(
             (if is_en { "Cancelled" } else { "已取消" }, theme::warn())
         } else if is_pending {
             (
-                if is_en { "Waiting for confirmation…" } else { "等待确认…" },
+                if is_en {
+                    "Waiting for confirmation…"
+                } else {
+                    "等待确认…"
+                },
                 theme::dim(),
             )
         } else {
@@ -296,9 +344,17 @@ fn render_answer_rows(
                 .collect();
             if localized.len() <= 1 {
                 let text = localized.first().map(String::as_str).unwrap_or("");
-                push_rail_wrapped(entry_id, a_prefix, good_bold, text, theme::text(), inner_w, out);
+                push_rail_wrapped(
+                    entry_id,
+                    a_prefix,
+                    good_bold,
+                    text,
+                    theme::text(),
+                    inner_w,
+                    out,
+                );
             } else {
-                let joined = localized.join(" · ");
+                let joined = localized.join(if is_en { ", " } else { "、" });
                 let avail = inner_w.saturating_sub(a_prefix.width());
                 if !joined.contains('\n') && joined.width() <= avail {
                     push_rail_wrapped(
@@ -332,7 +388,15 @@ fn render_answer_rows(
             }
         }
         QuestionAnswer::Text(text) => {
-            push_rail_wrapped(entry_id, a_prefix, good_bold, text, theme::text(), inner_w, out);
+            push_rail_wrapped(
+                entry_id,
+                a_prefix,
+                good_bold,
+                text,
+                theme::text(),
+                inner_w,
+                out,
+            );
         }
         QuestionAnswer::Boolean(val) => {
             let label = match (val, is_en) {
@@ -341,11 +405,27 @@ fn render_answer_rows(
                 (true, false) => "是 (Yes)",
                 (false, false) => "否 (No)",
             };
-            push_rail_wrapped(entry_id, a_prefix, good_bold, label, theme::text(), inner_w, out);
+            push_rail_wrapped(
+                entry_id,
+                a_prefix,
+                good_bold,
+                label,
+                theme::text(),
+                inner_w,
+                out,
+            );
         }
         QuestionAnswer::Cancelled => {
             let label = if is_en { "Cancelled" } else { "已取消" };
-            push_rail_wrapped(entry_id, a_prefix, theme::warn(), label, theme::warn(), inner_w, out);
+            push_rail_wrapped(
+                entry_id,
+                a_prefix,
+                theme::warn(),
+                label,
+                theme::warn(),
+                inner_w,
+                out,
+            );
         }
         QuestionAnswer::Pending => {
             let label = if is_en {
@@ -353,7 +433,15 @@ fn render_answer_rows(
             } else {
                 "等待回答…"
             };
-            push_rail_wrapped(entry_id, a_prefix, theme::dim(), label, theme::dim(), inner_w, out);
+            push_rail_wrapped(
+                entry_id,
+                a_prefix,
+                theme::dim(),
+                label,
+                theme::dim(),
+                inner_w,
+                out,
+            );
         }
         QuestionAnswer::Unanswered => {
             if !has_raw_fallback {

@@ -13,6 +13,7 @@ use crate::sanitize;
 use crate::theme;
 use crate::transcript::is_generic_elicitation_message;
 
+use super::elicitation_choices::push_choice;
 use super::elicitation_multi::append_multi_select_body;
 
 /// 单个可点击选项在折行内容区中所占的视觉行区间 `[line_start, line_end)`。
@@ -80,29 +81,49 @@ pub(super) fn build_body(
         };
     }
 
+    if state.review_scroll.is_some() {
+        return build_review(state, max_w, lang);
+    }
     let active = state.active_field.min(field_count - 1);
     let field = &state.req.fields[active];
     let ans = &state.answers[active];
 
-    // 2. 若请求附带非泛化顶层背景说明且不同于当前题干，完整折行展示在题干上方
+    // 2. 【代理提问】【题干】标题优先显示，说明与标题保持相同的缩进
     let top_msg = state.req.message.trim();
-    if !is_generic_elicitation_message(top_msg) && top_msg != field.title.trim() {
-        push_wrapped_paragraphs(&mut lines, top_msg, max_w, theme::dim());
-    }
-
-    // 3. 问题标题与补充描述：完整软折行，保留段落换行与必填星标对齐
-    let req_mark = if field.required { "* " } else { "" };
+    let req_mark = if field.required { " * " } else { "   " };
     push_prefixed_wrapped(
         &mut lines,
         req_mark,
         theme::warn(),
         &field.title,
-        theme::accent_bold(),
+        theme::text().add_modifier(Modifier::BOLD),
         max_w,
     );
-    if !field.description.is_empty() {
-        push_wrapped_paragraphs(&mut lines, &field.description, max_w, theme::dim());
+    if !top_msg.is_empty()
+        && !is_generic_elicitation_message(top_msg)
+        && top_msg != field.title.trim()
+        && top_msg != field.description.trim()
+    {
+        push_prefixed_wrapped(
+            &mut lines,
+            "   ",
+            theme::dim(),
+            top_msg,
+            theme::dim(),
+            max_w,
+        );
     }
+    if !field.description.is_empty() {
+        push_prefixed_wrapped(
+            &mut lines,
+            "   ",
+            theme::dim(),
+            &field.description,
+            theme::dim(),
+            max_w,
+        );
+    }
+    lines.push(Line::default());
 
     // 4. 按题型分发渲染：单选使用圆形单选标（◉/○），多选交由独立模块渲染几何复选框（▣/□）
     match &field.kind {
@@ -111,13 +132,14 @@ pub(super) fn build_body(
             for (idx, opt) in opts.iter().enumerate() {
                 let is_cur = !ans.editing_text && ans.cursor_opt == idx;
                 let is_picked = ans.selected_idx == Some(idx);
-                let span = push_radio_option(
+                let span = push_choice(
                     &mut lines,
                     idx,
                     &opt.label,
                     &opt.description,
                     is_cur,
                     is_picked,
+                    false,
                     max_w,
                 );
                 if is_cur {
@@ -160,12 +182,12 @@ pub(super) fn build_body(
             let labels = if crate::i18n::is_en(lang) {
                 ["Yes", "No"]
             } else {
-                ["是 (Yes)", "否 (No)"]
+                ["是", "否"]
             };
             for (idx, label) in labels.iter().enumerate() {
                 let is_cur = ans.cursor_opt == idx;
                 let is_picked = (idx == 0) == ans.bool_val;
-                let span = push_radio_option(&mut lines, idx, label, "", is_cur, is_picked, max_w);
+                let span = push_choice(&mut lines, idx, label, "", is_cur, is_picked, false, max_w);
                 if is_cur {
                     focus_start = span.line_start;
                     focus_end = span.line_end;
@@ -174,7 +196,6 @@ pub(super) fn build_body(
             }
         }
         ElicitationFieldKind::Text { .. } | ElicitationFieldKind::Number { .. } => {
-            lines.push(Line::default());
             let start = lines.len();
             cursor_pos = push_wrapped_text_input(&mut lines, &ans.text, max_w);
             focus_start = start;
@@ -183,6 +204,10 @@ pub(super) fn build_body(
         }
     }
 
+    if let Some((_, row)) = cursor_pos {
+        focus_start = row;
+        focus_end = row + 1;
+    }
     BuiltElicitationBody {
         lines,
         options,
@@ -191,6 +216,79 @@ pub(super) fn build_body(
         focus_end,
         cursor_pos,
         cursor_is_first_opt,
+    }
+}
+
+/// 【代理提问】【核对页】按 width 和 lang 排版 state 的待提交记录，返回题目与答案共用的点击范围。
+fn build_review(
+    state: &ElicitationState,
+    width: usize,
+    lang: crate::i18n::UiLang,
+) -> BuiltElicitationBody {
+    use crate::i18n::{is_en, t};
+    use crate::transcript::QuestionAnswer;
+    let mut lines = Vec::new();
+    let mut options = Vec::new();
+    for (idx, item) in state
+        .to_question_record("accept")
+        .items
+        .into_iter()
+        .enumerate()
+    {
+        let line_start = lines.len();
+        let prefix = format!(" {}. ", idx + 1);
+        push_prefixed_wrapped(
+            &mut lines,
+            &prefix,
+            theme::accent_bold(),
+            &item.question,
+            theme::text(),
+            width,
+        );
+        let answer = match item.answer {
+            QuestionAnswer::Selected(mut labels) => {
+                if is_en(lang) {
+                    for label in &mut labels {
+                        if let Some(value) = label.strip_prefix("自定义: ") {
+                            *label = format!("Custom: {value}");
+                        }
+                    }
+                }
+                labels.join(t(lang, "、", ", "))
+            }
+            QuestionAnswer::Text(value) => value,
+            QuestionAnswer::Boolean(true) => t(lang, "是", "Yes").into(),
+            QuestionAnswer::Boolean(false) => t(lang, "否", "No").into(),
+            _ => String::new(),
+        };
+        let (text, ink) = if answer.is_empty() {
+            (t(lang, "未作答", "Unanswered"), theme::dim())
+        } else {
+            (answer.as_str(), theme::good())
+        };
+        push_prefixed_wrapped(
+            &mut lines,
+            &" ".repeat(prefix.width()),
+            ink,
+            text,
+            ink,
+            width,
+        );
+        options.push(OptionSpan {
+            line_start,
+            line_end: lines.len(),
+            opt_idx: idx,
+            is_other: false,
+        });
+    }
+    BuiltElicitationBody {
+        lines,
+        options,
+        url_line_range: None,
+        focus_start: 0,
+        focus_end: 1,
+        cursor_pos: None,
+        cursor_is_first_opt: false,
     }
 }
 
@@ -240,12 +338,7 @@ pub(super) fn compute_scroll_offset(
 }
 
 /// 将多段纯文本按 `max_w` 完整折行（保留原始换行符，不做截断）。
-fn push_wrapped_paragraphs(
-    lines: &mut Vec<Line<'static>>,
-    text: &str,
-    max_w: usize,
-    style: Style,
-) {
+fn push_wrapped_paragraphs(lines: &mut Vec<Line<'static>>, text: &str, max_w: usize, style: Style) {
     let clean = sanitize::sanitize_multiline(text.trim(), 4);
     if clean.is_empty() {
         return;
@@ -269,7 +362,7 @@ pub(super) fn push_prefixed_wrapped(
 ) {
     let clean = sanitize::sanitize_multiline(text.trim(), 4);
     let prefix_w = prefix.width();
-    let body_w = max_w.saturating_sub(prefix_w).max(4);
+    let body_w = max_w.saturating_sub(prefix_w).max(2);
     let indent = " ".repeat(prefix_w);
     let mut is_first = true;
     for raw in clean.split('\n') {
@@ -297,164 +390,6 @@ pub(super) fn push_prefixed_wrapped(
     }
 }
 
-/// 渲染单个单选/布尔选项及其完整说明（圆形 `◉` / `○` + 无括号序号 `1.`，单行放不下时悬挂折行）。
-///
-/// 参数:
-/// - `lines`: 目标渲染行缓冲
-/// - `opt_idx`: 选项序号（0-based）
-/// - `label`: 选项主标题
-/// - `description`: 可选补充说明
-/// - `is_cur`: 是否处于当前键盘/鼠标焦点
-/// - `is_picked`: 是否已被选中
-/// - `max_w`: 内容区可用列宽
-///
-/// 返回:
-/// - 该选项在内容区占据的视觉行区间
-fn push_radio_option(
-    lines: &mut Vec<Line<'static>>,
-    opt_idx: usize,
-    label: &str,
-    description: &str,
-    is_cur: bool,
-    is_picked: bool,
-    max_w: usize,
-) -> OptionSpan {
-    let line_start = lines.len();
-    let clean_label = sanitize::sanitize_multiline(label.trim(), 4);
-    let clean_desc = sanitize::sanitize_multiline(description.trim(), 4);
-    let gutter = if is_cur { "▸ " } else { "  " };
-    let glyph = if is_picked { "◉ " } else { "○ " };
-    let num = format!("{}. ", opt_idx + 1);
-    let prefix = format!("{gutter}{glyph}{num}");
-    let prefix_w = prefix.width();
-    let body_w = max_w.saturating_sub(prefix_w).max(4);
-    let indent = " ".repeat(prefix_w);
-
-    let single_line_ok = !clean_label.contains('\n')
-        && !clean_desc.contains('\n')
-        && prefix_w
-            + clean_label.width()
-            + if clean_desc.is_empty() {
-                0
-            } else {
-                3 + clean_desc.width()
-            }
-            <= max_w;
-
-    if single_line_ok {
-        if is_cur {
-            let full = if clean_desc.is_empty() {
-                format!("{prefix}{clean_label}")
-            } else {
-                format!("{prefix}{clean_label} — {clean_desc}")
-            };
-            let pad = max_w.saturating_sub(full.width());
-            lines.push(Line::styled(
-                format!("{full}{}", " ".repeat(pad)),
-                theme::picked_bar(),
-            ));
-        } else {
-            let mut spans = build_unfocused_radio_spans(gutter, glyph, &num, &clean_label, is_picked);
-            if !clean_desc.is_empty() {
-                spans.push(Span::styled(format!(" — {clean_desc}"), theme::dim()));
-            }
-            lines.push(Line::from(spans));
-        }
-        return OptionSpan {
-            line_start,
-            line_end: lines.len(),
-            opt_idx,
-            is_other: false,
-        };
-    }
-
-    // 多行完整折行：先折选项主标题，再以等宽悬挂缩进折行展示全部选项说明
-    let label_style = if is_cur {
-        theme::picked_bar()
-    } else if is_picked {
-        theme::good()
-    } else {
-        theme::text()
-    };
-    let desc_style = if is_cur {
-        theme::picked_bar()
-    } else {
-        theme::dim()
-    };
-
-    let mut first = true;
-    for raw in clean_label.split('\n') {
-        let cells: Vec<&str> = raw.graphemes(true).collect();
-        for range in linebreak::lines(&cells, body_w) {
-            let chunk = cells[range].concat();
-            if is_cur {
-                let lead = if first { prefix.as_str() } else { indent.as_str() };
-                let text_line = format!("{lead}{chunk}");
-                let pad = max_w.saturating_sub(text_line.width());
-                lines.push(Line::styled(
-                    format!("{text_line}{}", " ".repeat(pad)),
-                    label_style,
-                ));
-            } else if first {
-                let spans = build_unfocused_radio_spans(gutter, glyph, &num, &chunk, is_picked);
-                lines.push(Line::from(spans));
-            } else {
-                lines.push(Line::styled(format!("{indent}{chunk}"), label_style));
-            }
-            first = false;
-        }
-    }
-    if !clean_desc.is_empty() {
-        for raw in clean_desc.split('\n') {
-            let cells: Vec<&str> = raw.graphemes(true).collect();
-            for range in linebreak::lines(&cells, body_w) {
-                let text_line = format!("{indent}{}", cells[range].concat());
-                if is_cur {
-                    let pad = max_w.saturating_sub(text_line.width());
-                    lines.push(Line::styled(
-                        format!("{text_line}{}", " ".repeat(pad)),
-                        desc_style,
-                    ));
-                } else {
-                    lines.push(Line::styled(text_line, desc_style));
-                }
-            }
-        }
-    }
-
-    OptionSpan {
-        line_start,
-        line_end: lines.len(),
-        opt_idx,
-        is_other: false,
-    }
-}
-
-/// 组装未聚焦单选行的分色文本片段（圆形单选标 + 淡化序号 + 选项正文）。
-fn build_unfocused_radio_spans(
-    gutter: &'static str,
-    glyph: &'static str,
-    num: &str,
-    text: &str,
-    is_picked: bool,
-) -> Vec<Span<'static>> {
-    let (glyph_st, num_st, text_st) = if is_picked {
-        (
-            theme::good().add_modifier(Modifier::BOLD),
-            theme::dim(),
-            theme::good(),
-        )
-    } else {
-        (theme::faint(), theme::faint(), theme::text())
-    };
-    vec![
-        Span::raw(gutter),
-        Span::styled(glyph, glyph_st),
-        Span::styled(num.to_string(), num_st),
-        Span::styled(text.to_string(), text_st),
-    ]
-}
-
 /// 渲染单选/多选附带的「自定义」自由输入行（长内容自动折行，不截断已输入文本）。
 pub(super) fn push_wrapped_write_in(
     lines: &mut Vec<Line<'static>>,
@@ -467,32 +402,34 @@ pub(super) fn push_wrapped_write_in(
 ) -> (OptionSpan, Option<(u16, usize)>) {
     let line_start = lines.len();
     let gutter = if highlighted || editing { "▸ " } else { "  " };
-    let label = crate::i18n::t(lang, "自定义: ", "Custom: ");
+    let label = if max_w < 14 {
+        ""
+    } else {
+        crate::i18n::t(lang, "自填  ", "Other  ")
+    };
     let prefix = format!("{gutter}{label}");
     let prefix_w = prefix.width();
     let body_w = max_w.saturating_sub(prefix_w + 1).max(4);
     let indent = " ".repeat(prefix_w);
 
     if text.is_empty() && !editing {
-        let placeholder = crate::i18n::t(
-            lang,
-            "(按 i 或回车输入自定义回复)",
-            "(Press i or Enter for custom reply)",
-        );
-        if highlighted {
-            let full = format!("{prefix}{placeholder}");
-            let clipped = linebreak::clip(&full, max_w as u16);
-            let pad = max_w.saturating_sub(clipped.width());
-            lines.push(Line::styled(
-                format!("{clipped}{}", " ".repeat(pad)),
-                theme::picked_bar(),
-            ));
+        let placeholder = crate::i18n::t(lang, "填写自己的答案…", "Write your own answer…");
+        let ink = if highlighted {
+            theme::accent_bold()
         } else {
-            lines.push(Line::from(vec![
-                Span::styled(prefix, theme::dim()),
-                Span::styled(placeholder, theme::faint()),
-            ]));
+            theme::dim()
+        };
+        let mut line = Line::from(vec![
+            Span::styled(prefix, ink),
+            Span::styled(
+                linebreak::clip(placeholder, body_w as u16).to_string(),
+                theme::dim(),
+            ),
+        ]);
+        if highlighted {
+            line.style = line.style.bg(theme::palette().surface);
         }
+        lines.push(line);
         return (
             OptionSpan {
                 line_start,
@@ -511,12 +448,16 @@ pub(super) fn push_wrapped_write_in(
         let chunk = cells[range].concat();
         last_col = prefix_w + chunk.width();
         if highlighted && !editing {
-            let lead = if idx == 0 { prefix.as_str() } else { indent.as_str() };
+            let lead = if idx == 0 {
+                prefix.as_str()
+            } else {
+                indent.as_str()
+            };
             let full = format!("{lead}{chunk}");
             let pad = max_w.saturating_sub(full.width());
             lines.push(Line::styled(
                 format!("{full}{}", " ".repeat(pad)),
-                theme::picked_bar(),
+                theme::accent_bold().bg(theme::palette().surface),
             ));
         } else if idx == 0 {
             lines.push(Line::from(vec![
