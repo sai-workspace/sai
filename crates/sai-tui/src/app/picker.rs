@@ -116,6 +116,15 @@ impl App {
             KeyCode::Tab | KeyCode::BackTab if picker.kind == PickerKind::Resume => {
                 picker.toggle_scope();
             }
+            KeyCode::Tab | KeyCode::BackTab if picker.kind == PickerKind::Model => {
+                let forward = key.code == KeyCode::Tab && !key.modifiers.contains(KeyModifiers::SHIFT);
+                picker.jump_model_group(false, forward);
+            }
+            KeyCode::Up | KeyCode::Down
+                if picker.kind == PickerKind::Model && key.modifiers.contains(KeyModifiers::SHIFT) =>
+            {
+                picker.jump_model_group(true, key.code == KeyCode::Down);
+            }
             KeyCode::Up => {
                 picker.move_up();
                 selection_moved = true;
@@ -206,7 +215,7 @@ impl App {
         if let Some(item) = picker.selected_item().cloned() {
             self.theme_preview_origin = None;
             self.apply_picker_choice(kind, item);
-        } else if kind == PickerKind::InputHistory {
+        } else if matches!(kind, PickerKind::InputHistory | PickerKind::Model) {
             self.picker = Some(picker);
         } else if let Some((orig_id, orig_paint_bg)) = self.theme_preview_origin.take() {
             theme::restore_state(&orig_id, orig_paint_bg);

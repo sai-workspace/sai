@@ -91,18 +91,9 @@ impl App {
             ConnectStep::ChoosePreset {
                 rows,
                 selected,
-                filter,
+                confirm_delete: None,
                 ..
-            } => {
-                if filter.trim().is_empty() {
-                    step_selectable_row(rows, selected, !up)
-                } else if !filtered_preset.is_empty() {
-                    *selected = wrap_step(*selected, filtered_preset.len(), !up);
-                    true
-                } else {
-                    false
-                }
-            }
+            } => step_preset(rows, &filtered_preset, selected, !up, false),
             ConnectStep::CatalogOverlay(overlay) => {
                 let len = overlay.filtered_indices().len();
                 if len == 0 {
@@ -211,70 +202,63 @@ impl App {
         };
 
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        // 2. 筛选输入态：支持打字过滤的同时使用 ↑↓ / Ctrl+J/K/N/P 移动选中行
+        // 2. 【供应商接入】【列表导航】搜索与浏览共用可选行，空查询时也跳过标题
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        let down = match key.code {
+            KeyCode::Tab => Some(!shift),
+            KeyCode::BackTab | KeyCode::Up => Some(false),
+            KeyCode::Down => Some(true),
+            KeyCode::Char('k' | 'K' | 'p' | 'P') if ctrl => Some(false),
+            KeyCode::Char('j' | 'J' | 'n' | 'N') if ctrl => Some(true),
+            KeyCode::Char('k') if !*filtering => Some(false),
+            KeyCode::Char('j') if !*filtering => Some(true),
+            _ => None,
+        };
+        if let Some(down) = down {
+            let section = shift && matches!(key.code, KeyCode::Up | KeyCode::Down);
+            step_preset(rows, &filtered, selected, down, section);
+            return;
+        }
+
+        // 3. 【供应商接入】【修改筛选】仅在查询发生变化时重置选中项
         if *filtering {
             match key.code {
                 KeyCode::Esc => {
                     *filtering = false;
                     filter.clear();
-                    *selected = rows.iter().position(ConnectRow::selectable).unwrap_or(0);
                 }
                 KeyCode::Enter => {
                     *filtering = false;
+                    return;
                 }
-                KeyCode::Up => {
-                    if !filtered.is_empty() {
-                        *selected = wrap_step(*selected, filtered.len(), false);
-                    }
-                }
-                KeyCode::Down => {
-                    if !filtered.is_empty() {
-                        *selected = wrap_step(*selected, filtered.len(), true);
-                    }
-                }
-                KeyCode::Char('k' | 'K' | 'p' | 'P') if ctrl => {
-                    if !filtered.is_empty() {
-                        *selected = wrap_step(*selected, filtered.len(), false);
-                    }
-                }
-                KeyCode::Char('j' | 'J' | 'n' | 'N') if ctrl => {
-                    if !filtered.is_empty() {
-                        *selected = wrap_step(*selected, filtered.len(), true);
-                    }
-                }
-                KeyCode::Char('u' | 'U') if ctrl => {
-                    filter.clear();
-                    *selected = 0;
-                }
+                KeyCode::Char('u' | 'U') if ctrl => filter.clear(),
                 KeyCode::Backspace => {
                     filter.pop();
-                    *selected = if filter.trim().is_empty() {
-                        rows.iter().position(ConnectRow::selectable).unwrap_or(0)
-                    } else {
-                        0
-                    };
                 }
                 KeyCode::Char(ch) if !ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
                     filter.push(ch);
-                    *selected = 0;
                 }
-                _ => {}
+                _ => return,
             }
+            *selected = if filter.trim().is_empty() {
+                super::first_selectable_row(rows)
+            } else {
+                0
+            };
             return;
         }
 
         let is_filtered = !filter.trim().is_empty();
-        let active_row = if is_filtered {
-            filtered.get(*selected).and_then(|&idx| rows.get(idx)).cloned()
-        } else {
-            rows.get(*selected).cloned()
-        };
+        let active_row = filtered
+            .get(*selected)
+            .and_then(|&idx| rows.get(idx))
+            .cloned();
 
         match key.code {
             KeyCode::Esc => {
                 if is_filtered {
                     filter.clear();
-                    *selected = rows.iter().position(ConnectRow::selectable).unwrap_or(0);
+                    *selected = super::first_selectable_row(rows);
                 } else {
                     self.connect_modal = None;
                 }
@@ -282,25 +266,7 @@ impl App {
             KeyCode::Char('/') => {
                 *filtering = true;
                 filter.clear();
-                *selected = 0;
-            }
-            KeyCode::Up | KeyCode::Char('k') => {
-                if is_filtered {
-                    if !filtered.is_empty() {
-                        *selected = wrap_step(*selected, filtered.len(), false);
-                    }
-                } else {
-                    step_selectable_row(rows, selected, false);
-                }
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                if is_filtered {
-                    if !filtered.is_empty() {
-                        *selected = wrap_step(*selected, filtered.len(), true);
-                    }
-                } else {
-                    step_selectable_row(rows, selected, true);
-                }
+                *selected = super::first_selectable_row(rows);
             }
             KeyCode::Char('r' | 'R') => {
                 if let Some(ConnectRow::Provider(preset)) = active_row
@@ -389,23 +355,38 @@ impl App {
     }
 }
 
-/// 在带分组标题的行列表中上下移动并自动跳过不可选的 `Section` 行（支持首尾回绕）。
-fn step_selectable_row(rows: &[ConnectRow], selected: &mut usize, down: bool) -> bool {
-    let selectable: Vec<usize> = rows
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, r)| r.selectable().then_some(idx))
-        .collect();
-    if selectable.is_empty() {
+/// 【供应商接入】【移动焦点】按 down 方向在 filtered 中逐行或逐组移动 selected，返回焦点是否变化。
+fn step_preset(
+    rows: &[ConnectRow],
+    filtered: &[usize],
+    selected: &mut usize,
+    down: bool,
+    by_section: bool,
+) -> bool {
+    // 1. 【供应商接入】【定位标题】搜索会隐藏标题，按相邻命中项之间的原始行判断分组
+    let mut stops = Vec::new();
+    let mut start = 0;
+    for (view, &raw) in filtered.iter().enumerate() {
+        if !rows[raw].selectable() {
+            continue;
+        }
+        if !by_section || stops.is_empty() || rows[start..raw].iter().any(|r| !r.selectable()) {
+            stops.push(view);
+        }
+        start = raw + 1;
+    }
+    if stops.is_empty() || (by_section && stops.len() == 1) {
         return false;
     }
-    let pos = selectable.iter().position(|&i| i == *selected);
-    let next_idx = match pos {
-        Some(p) => selectable[wrap_step(p, selectable.len(), down)],
-        None => selectable[0],
+    // 2. 【供应商接入】【循环跳转】从组内任意位置跳到相邻组的首个命中项
+    let pos = stops.partition_point(|&i| i <= *selected);
+    let next = if pos == 0 {
+        0
+    } else {
+        wrap_step(pos - 1, stops.len(), down)
     };
-    let changed = next_idx != *selected;
-    *selected = next_idx;
+    let changed = *selected != stops[next];
+    *selected = stops[next];
     changed
 }
 

@@ -296,6 +296,7 @@ fn english_pickers_modals_and_viewers_render_without_cjk_leaks() {
     // 2. `/connect` 向导第 1 步、全目录浮层、第 2 步简洁/失败态与第 3 步模型列表
     submit_line(&mut app, "/connect");
     let conn_step1 = render_app_text(&mut app, 110, 34);
+    assert!(conn_step1.contains("Connect Provider") && conn_step1.contains("Search providers"));
     assert!(
         !contains_cjk(&conn_step1),
         "CJK leaked in English /connect step 1:\n{conn_step1}"
@@ -305,6 +306,7 @@ fn english_pickers_modals_and_viewers_render_without_cjk_leaks() {
         crossterm::event::KeyModifiers::NONE,
     ));
     let conn_step2 = render_app_text(&mut app, 110, 34);
+    assert!(conn_step2.contains("Show advanced") && !conn_step2.contains("Base URL"));
     assert!(
         !contains_cjk(&conn_step2),
         "CJK leaked in English /connect step 2:\n{conn_step2}"
@@ -318,6 +320,7 @@ fn english_pickers_modals_and_viewers_render_without_cjk_leaks() {
         crossterm::event::KeyModifiers::CONTROL,
     ));
     let conn_step2_adv = render_app_text(&mut app, 110, 34);
+    assert!(conn_step2_adv.contains("Hide advanced") && conn_step2_adv.contains("Model ID"));
     assert!(
         !contains_cjk(&conn_step2_adv),
         "CJK leaked in English /connect step 2 advanced:\n{conn_step2_adv}"
@@ -347,11 +350,11 @@ fn english_pickers_modals_and_viewers_render_without_cjk_leaks() {
             selected_row: 0,
             filter: String::new(),
             filtering: false,
-            catalog_enriched_count: 1,
             probe_kind: crate::app::ProbeSuccessKind::Listed { total: 1 },
         };
     }
     let conn_step3 = render_app_text(&mut app, 110, 34);
+    assert!(conn_step3.contains("Models 1/1") && conn_step3.contains("[Default]"));
     assert!(
         !contains_cjk(&conn_step3),
         "CJK leaked in English /connect step 3:\n{conn_step3}"

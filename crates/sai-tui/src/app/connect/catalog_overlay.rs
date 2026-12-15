@@ -43,10 +43,11 @@ impl CatalogOverlayState {
         cached: Option<Vec<CatalogProviderEntry>>,
         configured_ids: HashSet<String>,
     ) -> Self {
-        let (entries, loading_remote) = match cached {
+        let (mut entries, loading_remote) = match cached {
             Some(list) => (list, false),
             None => (offline_provider_catalog(), true),
         };
+        entries.retain(|entry| !configured_ids.contains(&entry.id.to_ascii_lowercase()));
         Self {
             entries,
             loading_remote,
@@ -57,7 +58,8 @@ impl CatalogOverlayState {
     }
 
     /// 远端 `models.dev` 全目录到达后热替换列表并保持当前高亮有效。
-    pub fn set_entries(&mut self, entries: Vec<CatalogProviderEntry>) {
+    pub fn set_entries(&mut self, mut entries: Vec<CatalogProviderEntry>) {
+        entries.retain(|entry| !self.configured_ids.contains(&entry.id.to_ascii_lowercase()));
         self.entries = entries;
         self.loading_remote = false;
         let len = self.filtered_indices().len();
@@ -105,11 +107,15 @@ impl CatalogOverlayState {
                     CatalogKeyOutcome::Close
                 }
             }
-            KeyCode::Up => {
+            KeyCode::Tab if key.modifiers.contains(KeyModifiers::SHIFT) => {
                 self.move_up(filtered.len());
                 CatalogKeyOutcome::Stay
             }
-            KeyCode::Down => {
+            KeyCode::Up | KeyCode::BackTab => {
+                self.move_up(filtered.len());
+                CatalogKeyOutcome::Stay
+            }
+            KeyCode::Down | KeyCode::Tab => {
                 self.move_down(filtered.len());
                 CatalogKeyOutcome::Stay
             }
@@ -183,17 +189,14 @@ impl CatalogOverlayState {
             .and_then(|v| detect_env_key(&[v]));
         let is_local = entry.base_url.contains("://127.0.0.1")
             || entry.base_url.contains("://localhost");
-        let is_existing = self.configured_ids.contains(&entry.id.to_ascii_lowercase());
         Some(ConnectPreset {
             label: entry.name.clone(),
-            detail: entry.base_url.clone(),
-            badge: String::new(),
             provider_id: entry.id.clone(),
             base_url: entry.base_url.clone(),
             protocol: entry.protocol,
             api_key: String::new(),
             detected_env,
-            is_existing,
+            is_existing: false,
             is_local,
             is_active_provider: false,
         })

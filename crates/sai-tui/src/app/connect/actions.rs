@@ -178,7 +178,6 @@ impl App {
     /// 则发一次最小单模型探测请求实测连通性与延迟。
     pub(super) fn trigger_connect_fetch(&mut self) {
         let lang = self.tool_labels;
-        let en = is_en(lang);
         let Some(tx) = self.connect_tx.clone() else {
             if let Some(modal) = &mut self.connect_modal
                 && let ConnectStep::EditForm(form) = &mut modal.step
@@ -242,21 +241,15 @@ impl App {
         let req_id = modal.next_request_id;
         modal.next_request_id = modal.next_request_id.saturating_add(1);
         let status_text = if use_single_probe {
-            if en {
-                format!("Probing model `{manual_model}` at {norm_url}…")
-            } else {
-                format!("正在向 {norm_url} 实测模型 `{manual_model}` 连通性…")
-            }
-        } else if en {
-            format!("Connecting to {norm_url} to fetch /models and enrich metadata…")
+            t(lang, "正在验证模型…", "Testing model…")
         } else {
-            format!("正在连接 {norm_url} 拉取模型并自动补全上下文与思考变体…")
+            t(lang, "正在获取模型…", "Loading models…")
         };
         modal.step = ConnectStep::Fetching {
             request_id: req_id,
             form: Box::new(form),
             started_at: Instant::now(),
-            status_text,
+            status_text: status_text.into(),
         };
 
         if use_single_probe {
@@ -287,7 +280,6 @@ impl App {
     /// 若尚未填写模型 ID，自动展开并聚焦「模型 ID」行提示补填；填好后直接补全元信息进入保存确认。
     pub(super) fn trigger_save_anyway(&mut self) {
         let lang = self.tool_labels;
-        let en = is_en(lang);
         let Some(mut form) = self.connect_modal.as_mut().and_then(|modal| {
             if let ConnectStep::EditForm(f) = &mut modal.step {
                 Some((**f).clone())
@@ -312,8 +304,8 @@ impl App {
             form.warning = Some(
                 t(
                     lang,
-                    "「仍然保存」需要先填写一个模型 ID（如 claude-sonnet-4-6 或 gpt-5）",
-                    "Save Anyway requires a Model ID first (e.g. claude-sonnet-4-6 or gpt-5)",
+                    "请先填写模型 ID",
+                    "Enter a model ID first",
                 )
                 .into(),
             );
@@ -351,11 +343,7 @@ impl App {
             request_id: req_id,
             form: Box::new(form),
             started_at: Instant::now(),
-            status_text: if en {
-                format!("Enriching metadata for `{model_id}` before saving…")
-            } else {
-                format!("正在为 `{model_id}` 自动补全上下文与思考变体…")
-            },
+            status_text: t(lang, "正在获取模型信息…", "Loading model details…").into(),
         };
 
         tokio::spawn(async move {

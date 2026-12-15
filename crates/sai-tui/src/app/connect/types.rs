@@ -80,8 +80,6 @@ impl ConnectSection {
 #[derive(Debug, Clone)]
 pub struct ConnectPreset {
     pub label: String,
-    pub detail: String,
-    pub badge: String,
     pub provider_id: String,
     pub base_url: String,
     pub protocol: ProtocolChoice,
@@ -104,6 +102,15 @@ pub enum ConnectRow {
 }
 
 impl ConnectRow {
+    /// 【供应商接入】【恢复焦点】比较更新前后的行，返回是否为同一供应商或入口。
+    pub(super) fn same_entry(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Provider(a), Self::Provider(b)) => a.provider_id == b.provider_id,
+            (Self::Custom, Self::Custom) | (Self::MoreCatalog, Self::MoreCatalog) => true,
+            _ => false,
+        }
+    }
+
     /// 判断光标是否可停靠在该行（分组标题不可选）。
     pub const fn selectable(&self) -> bool {
         !matches!(self, Self::Section(_))
@@ -160,7 +167,7 @@ impl EditFormState {
             out.push(FormSlot::Protocol);
             out.push(FormSlot::BaseUrl);
             out.push(FormSlot::ApiKey);
-            if self.is_preset {
+            if self.is_preset || self.is_existing {
                 out.push(FormSlot::ToggleAdvanced);
             }
         }
@@ -197,12 +204,7 @@ impl EditFormState {
     /// 构造新建自定义供应商的默认完整表单（焦点直达 Base URL）。
     pub fn new_custom(existing_ids: Vec<String>, lang: UiLang) -> Self {
         Self {
-            provider_name: t(
-                lang,
-                "自定义 OpenAI 兼容 / 中转站",
-                "Custom OpenAI-Compatible / Relay",
-            )
-            .into(),
+            provider_name: t(lang, "自定义供应商", "Custom Provider").into(),
             is_existing: false,
             is_preset: false,
             concise: false,
@@ -225,7 +227,6 @@ impl EditFormState {
 
     /// 由第 1 步选中的供应商条目构造预填充表单。
     pub fn from_preset(preset: ConnectPreset, existing_ids: Vec<String>) -> Self {
-        let concise = !preset.is_existing;
         let prefill_key = if !preset.api_key.is_empty() {
             preset.api_key.clone()
         } else if let Some(env) = &preset.detected_env {
@@ -233,9 +234,7 @@ impl EditFormState {
         } else {
             String::new()
         };
-        let initial_focus = if preset.is_existing {
-            FormSlot::ApiKey
-        } else if preset.is_local || preset.detected_env.is_some() {
+        let initial_focus = if preset.is_local || preset.detected_env.is_some() {
             FormSlot::ActionTest
         } else {
             FormSlot::ApiKey
@@ -244,7 +243,7 @@ impl EditFormState {
             provider_name: preset.label,
             is_existing: preset.is_existing,
             is_preset: !preset.is_existing,
-            concise,
+            concise: true,
             is_local: preset.is_local,
             detected_env: preset.detected_env,
             existing_ids,
@@ -263,7 +262,7 @@ impl EditFormState {
     }
 }
 
-/// 第 3 步顶部绿字连接校验来源摘要（对齐 `miyu` `checked: list / request` 与兜底保存）。
+/// 模型确认页的连接校验来源，用于区分已验证与跳过探测的结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProbeSuccessKind {
     /// 通过 `/models` 成功拉取模型列表
@@ -288,7 +287,7 @@ pub enum ConnectStep {
     },
     /// 第 1.5 步：「更多供应商…」全目录模糊搜索浮层
     CatalogOverlay(CatalogOverlayState),
-    /// 第 2 步：连接参数表单（预设默认简洁模式、自定义/编辑走完整模式，失败后展开模型 ID 与仍然保存）
+    /// 第 2 步：仅新增自定义供应商默认展开高级字段，失败后显示恢复操作
     EditForm(Box<EditFormState>),
     /// 第 2.5 步：后台异步探测或目录补全进度态（完整保留表单，取消或失败零丢失）
     Fetching {
@@ -309,7 +308,6 @@ pub enum ConnectStep {
         selected_row: usize,
         filter: String,
         filtering: bool,
-        catalog_enriched_count: usize,
         probe_kind: ProbeSuccessKind,
     },
 }

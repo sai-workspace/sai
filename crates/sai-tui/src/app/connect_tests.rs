@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use tokio::sync::mpsc;
@@ -144,12 +144,14 @@ fn connect_modal_full_flow_paste_tweak_save_and_render() {
             request_id: 7,
             form,
             started_at: Instant::now(),
-            status_text: "正在拉取模型并补全元数据…".into(),
+            status_text: "正在获取模型…".into(),
         };
     }
     assert!(app.is_connect_fetching());
     let frame_fetch = render_to_text(&mut app, 90, 26);
-    assert!(frame_fetch.contains("正在拉取模型"));
+    assert!(frame_fetch.contains("正在获取模型"));
+    assert!(!frame_fetch.contains("models.dev") && !frame_fetch.contains("myrelay.dev"));
+    assert_eq!(app.last_hits.overlay.connect_modal.popup.height, 3);
 
     // 过期 request_id 不应改变状态
     app.handle_connect_event(ConnectEvent::Fetched {
@@ -215,6 +217,11 @@ fn connect_modal_full_flow_paste_tweak_save_and_render() {
     assert!(frame3_compact.contains("deepseek-r1"));
     assert!(frame3_compact.contains("200k ctx"));
     assert!(frame3_compact.contains("[默认]"));
+    assert!(frame3_compact.contains("[x]") && frame3_compact.contains("[ ]"));
+    assert!(!frame3_compact.contains("连接成功") && !frame3_compact.contains("myrelay.dev"));
+    let narrow = render_to_text(&mut app, 33, 8);
+    assert!(narrow.contains("[默认]") && narrow.contains("deepseek-r1"), "{narrow}");
+    assert_eq!(app.last_hits.overlay.connect_modal.list_items.len(), 2);
 
     // 7. 回车保存写盘并关闭弹窗
     app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
@@ -292,6 +299,12 @@ fn connect_modal_miyu_flow_concise_need_model_save_anyway_catalog_and_delete() {
     let failed_frame = render_to_text(&mut app, 100, 30);
     assert!(failed_frame.contains("仍然保存"));
     assert!(failed_frame.contains("模型 ID"));
+    assert!(!failed_frame.contains("sk-relay-only"));
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    let short = render_to_text(&mut app, 30, 5);
+    assert!(short.contains("仍然保存"), "{short}");
+    assert_eq!(app.last_hits.overlay.connect_modal.form_slots[0].1, FormSlot::ActionSaveAnyway);
 
     // 3. 填入模型 ID 后通过 ManualEnriched (saved_anyway) 完成保存，再验证已配置列表与删除确认
     if let Some(modal) = &mut app.connect_modal
@@ -334,6 +347,26 @@ fn connect_modal_miyu_flow_concise_need_model_save_anyway_catalog_and_delete() {
     app.submit_text("/connect".into());
     let reopened_frame = render_to_text(&mut app, 100, 30);
     assert!(reopened_frame.contains("已配置"));
+    let ConnectStep::ChoosePreset { rows, .. } = &app.connect_modal.as_ref().unwrap().step else {
+        panic!("应返回供应商列表");
+    };
+    let saved_rows = rows.iter().filter(|row| {
+        matches!(row, ConnectRow::Provider(p) if p.provider_id.eq_ignore_ascii_case("openai"))
+    });
+    assert_eq!(saved_rows.count(), 1);
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    let saved = render_to_text(&mut app, 92, 24);
+    assert!(saved.contains("API Key") && saved.contains("展开高级选项"), "{saved}");
+    assert!(!saved.contains("Base URL") && !saved.contains("sk-relay-only"));
+    assert_eq!(app.last_hits.overlay.connect_modal.popup.height, 5);
+    app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    let advanced = render_to_text(&mut app, 92, 24);
+    assert!(advanced.contains("Base URL") && advanced.contains("收起高级选项"));
+    app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::SHIFT));
+    assert!(matches!(&app.connect_modal.as_ref().unwrap().step,
+        ConnectStep::EditForm(form) if form.focus == FormSlot::ApiKey && form.is_existing));
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
     app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
     let confirm_frame = render_to_text(&mut app, 100, 30);
     assert!(confirm_frame.contains("确认删除"));
@@ -365,6 +398,7 @@ fn connect_modal_miyu_flow_concise_need_model_save_anyway_catalog_and_delete() {
     }
     let catalog_frame = render_to_text(&mut app, 100, 30);
     assert!(catalog_frame.contains("Groq"));
+    assert!(!catalog_frame.contains("models.dev") && !catalog_frame.contains("https://"));
     app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     match app.connect_modal.as_ref().map(|m| &m.step) {
         Some(ConnectStep::EditForm(form)) => {
@@ -375,6 +409,90 @@ fn connect_modal_miyu_flow_concise_need_model_save_anyway_catalog_and_delete() {
     }
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 【供应商接入】【测试焦点】返回当前供应商的可见下标，断言选中项始终可操作。
+fn preset_focus(app: &App) -> usize {
+    let modal = app.connect_modal.as_ref().unwrap();
+    let ConnectStep::ChoosePreset { rows, selected, .. } = &modal.step else { panic!() };
+    assert!(rows[modal.filtered_preset_row_indices()[*selected]].selectable());
+    *selected
+}
+
+/// 【供应商接入】【搜索导航】验证空查询跳过标题，有筛选时按原分组循环且不清空查询。
+#[test]
+fn connect_navigation_uses_visible_rows_and_skips_headers() {
+    let mut app = App::new(None, "/tmp/sai".into(), None, true, true);
+    app.open_connect_modal("");
+    let ConnectStep::ChoosePreset { rows, .. } = &mut app.connect_modal.as_mut().unwrap().step else { panic!() };
+    let last = rows.len() - 1;
+    for row in &mut *rows {
+        if let ConnectRow::Provider(p) = row {
+            p.label = "custom match".into();
+        }
+    }
+    let visible = render_to_text(&mut app, 110, 32);
+    assert!(visible.contains("Tab 浏览") && visible.contains("Shift+↑↓ 分组"));
+    assert!(!visible.contains("1/3") && !visible.contains("https://"));
+    assert_eq!(app.last_hits.overlay.connect_modal.popup.width, 68);
+    for (code, modifiers, expected) in [
+        (KeyCode::Tab, KeyModifiers::NONE, 2),
+        (KeyCode::BackTab, KeyModifiers::NONE, 1),
+        (KeyCode::Tab, KeyModifiers::SHIFT, last),
+        (KeyCode::Up, KeyModifiers::SHIFT, 1),
+        (KeyCode::Down, KeyModifiers::SHIFT, last - 1),
+        (KeyCode::Down, KeyModifiers::SHIFT, 1),
+        (KeyCode::Char('/'), KeyModifiers::NONE, 1),
+        (KeyCode::Up, KeyModifiers::NONE, last),
+        (KeyCode::Down, KeyModifiers::NONE, 1),
+        (KeyCode::Char('u'), KeyModifiers::CONTROL, 1),
+        (KeyCode::Char(' '), KeyModifiers::NONE, 1),
+        (KeyCode::Down, KeyModifiers::SHIFT, last - 1),
+    ] {
+        app.handle_key(KeyEvent::new(code, modifiers));
+        assert_eq!(preset_focus(&app), expected, "{code:?}");
+    }
+    app.handle_paste("custom".into());
+    let total = app.connect_modal.as_ref().unwrap().filtered_preset_row_indices().len();
+    assert!(total > 2);
+    app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    assert_eq!(preset_focus(&app), 1);
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT));
+    assert_eq!(preset_focus(&app), total - 1);
+    assert!(matches!(&app.connect_modal.as_ref().unwrap().step,
+        ConnectStep::ChoosePreset { filter, filtering: true, .. } if filter.trim() == "custom"));
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT));
+    assert_eq!(preset_focus(&app), 0);
+}
+
+/// 【供应商接入】【鼠标导航】根据实际渲染热区在窄屏英文界面选择预设并展开高级表单。
+#[test]
+fn connect_compact_english_mouse_targets_follow_visible_rows() {
+    let mut app = App::new(None, "/tmp/sai".into(), None, true, true);
+    app.tool_labels = crate::i18n::UiLang::Semantic;
+    app.open_connect_modal("");
+    let view = render_to_text(&mut app, 35, 9);
+    assert!(view.contains("Connect Provider") && view.contains("Search providers"), "{view}");
+    let hits = &app.last_hits.overlay.connect_modal;
+    let (rect, index) = hits.list_items[0];
+    assert_eq!(index, 1);
+    assert_eq!(rect.y, hits.popup.y + 3);
+    let click = |rect: ratatui::layout::Rect| MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: rect.x + 1,
+        row: rect.y,
+        modifiers: KeyModifiers::NONE,
+    };
+    assert!(app.handle_connect_mouse(click(rect)));
+    let form = render_to_text(&mut app, 35, 9);
+    assert!(form.contains("Show advanced") && !form.contains("Base URL"));
+    let rect = app.last_hits.overlay.connect_modal.form_slots.iter()
+        .find(|(_, slot)| *slot == FormSlot::ToggleAdvanced).unwrap().0;
+    assert!(app.handle_connect_mouse(click(rect)));
+    let advanced = render_to_text(&mut app, 35, 9);
+    assert!(advanced.contains("Base URL") && advanced.contains("Hide advanced"));
+    assert!(app.last_hits.overlay.connect_modal.form_slots.iter().all(|(r, _)| r.bottom() <= 9));
 }
 
 #[test]

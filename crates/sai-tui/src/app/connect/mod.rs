@@ -63,19 +63,8 @@ pub fn build_connect_rows(
                 .api
                 .map(ProtocolChoice::from_wire_api)
                 .unwrap_or(ProtocolChoice::Auto);
-            let detail = if en {
-                format!("{} · {} models", saved.base_url, saved.model_count)
-            } else {
-                format!("{} · {} 个模型", saved.base_url, saved.model_count)
-            };
             rows.push(ConnectRow::Provider(ConnectPreset {
                 label: saved.id.clone(),
-                detail,
-                badge: if is_active {
-                    t(lang, "当前", "Active").into()
-                } else {
-                    t(lang, "已配置", "Saved").into()
-                },
                 provider_id: saved.id.clone(),
                 base_url: saved.base_url.clone(),
                 protocol: proto,
@@ -88,50 +77,28 @@ pub fn build_connect_rows(
         }
     }
 
-    // 2. 常用精选供应商（自动标记环境变量已就绪或已配置状态）
-    rows.push(ConnectRow::Section(ConnectSection::Featured));
+    // 2. 【供应商接入】【预设去重】已配置的供应商只在首组显示，避免空标题
+    let mut featured = false;
     for spec in featured_providers() {
-        let detected_env = detect_env_key(spec.env_vars);
-        let already_saved = configured_ids.contains(&spec.id.to_ascii_lowercase());
-        let badge = if already_saved {
-            t(lang, "已配置", "Saved").into()
-        } else if let Some(env) = &detected_env {
-            if en {
-                format!("Found ${env}")
-            } else {
-                format!("已找到 ${env}")
-            }
-        } else if en {
-            spec.badge_en.into()
-        } else {
-            spec.badge_zh.into()
-        };
-        let saved_entry = configured
-            .iter()
-            .find(|c| c.id.eq_ignore_ascii_case(spec.id));
+        if configured_ids.contains(&spec.id.to_ascii_lowercase()) {
+            continue;
+        }
+        if !featured {
+            rows.push(ConnectRow::Section(ConnectSection::Featured));
+            featured = true;
+        }
         rows.push(ConnectRow::Provider(ConnectPreset {
             label: if en {
                 spec.label_en.into()
             } else {
                 spec.label_zh.into()
             },
-            detail: if en {
-                spec.detail_en.into()
-            } else {
-                spec.detail_zh.into()
-            },
-            badge,
             provider_id: spec.id.into(),
-            base_url: saved_entry
-                .map(|s| s.base_url.clone())
-                .filter(|u| !u.is_empty())
-                .unwrap_or_else(|| spec.base_url.into()),
-            protocol: saved_entry
-                .and_then(|s| s.api.map(ProtocolChoice::from_wire_api))
-                .unwrap_or(spec.protocol),
-            api_key: saved_entry.map(|s| s.api_key.clone()).unwrap_or_default(),
-            detected_env,
-            is_existing: already_saved,
+            base_url: spec.base_url.into(),
+            protocol: spec.protocol,
+            api_key: String::new(),
+            detected_env: detect_env_key(spec.env_vars),
+            is_existing: false,
             is_local: false,
             is_active_provider: active_provider
                 .is_some_and(|cur| cur.eq_ignore_ascii_case(spec.id)),
@@ -139,28 +106,18 @@ pub fn build_connect_rows(
     }
 
     // 3. 探测到的本机推理服务（无服务时不占行）
-    if !locals.is_empty() {
+    let mut locals = locals.iter().filter(|svc| !configured_ids.contains(&svc.id.to_ascii_lowercase())).peekable();
+    if locals.peek().is_some() {
         rows.push(ConnectRow::Section(ConnectSection::Local));
         for svc in locals {
-            let badge = if svc.model_count > 0 {
-                if en {
-                    format!("Local · {} models", svc.model_count)
-                } else {
-                    format!("本机 · {} 模型", svc.model_count)
-                }
-            } else {
-                t(lang, "本机运行中", "Local Ready").into()
-            };
             rows.push(ConnectRow::Provider(ConnectPreset {
                 label: svc.label.clone(),
-                detail: svc.base_url.clone(),
-                badge,
                 provider_id: svc.id.clone(),
                 base_url: svc.base_url.clone(),
                 protocol: svc.protocol,
                 api_key: String::new(),
                 detected_env: None,
-                is_existing: configured_ids.contains(&svc.id.to_ascii_lowercase()),
+                is_existing: false,
                 is_local: true,
                 is_active_provider: active_provider
                     .is_some_and(|cur| cur.eq_ignore_ascii_case(&svc.id)),
@@ -320,6 +277,7 @@ impl App {
                 let active_prov = self.active_model_provider_id();
                 let Some(modal) = &mut self.connect_modal else { return };
                 modal.local_services = services;
+                let visible = modal.filtered_preset_row_indices();
                 if let ConnectStep::ChoosePreset {
                     rows,
                     selected,
@@ -328,23 +286,21 @@ impl App {
                 } = &mut modal.step
                 {
                     *local_probing = false;
-                    let prev_id = rows.get(*selected).and_then(|r| match r {
-                        ConnectRow::Provider(p) => Some(p.provider_id.clone()),
-                        _ => None,
-                    });
-                    *rows = build_connect_rows(
+                    let updated = build_connect_rows(
                         lang,
                         &configured_now,
                         &modal.local_services,
                         active_prov.as_deref(),
                     );
-                    *selected = prev_id
-                        .and_then(|id| {
-                            rows.iter().position(|r| {
-                                matches!(r, ConnectRow::Provider(p) if p.provider_id == id)
-                            })
-                        })
-                        .unwrap_or_else(|| first_selectable_row(rows));
+                    // 【供应商接入】【恢复焦点】重建前后分别按筛选索引查找，避免本机探测改变选中项
+                    let previous = std::mem::replace(rows, updated);
+                    let active = visible.get(*selected).and_then(|&i| previous.get(i));
+                    let visible = modal.filtered_preset_row_indices();
+                    if let ConnectStep::ChoosePreset { rows, selected, .. } = &mut modal.step {
+                        *selected = visible.iter().position(|&i| active.is_some_and(|r| r.same_entry(&rows[i])))
+                            .or_else(|| visible.iter().position(|&i| rows[i].selectable()))
+                            .unwrap_or(0);
+                    }
                 }
             }
             ConnectEvent::CatalogLoaded { entries } => {
@@ -389,7 +345,6 @@ impl App {
                             selected_row: 0,
                             filter: String::new(),
                             filtering: false,
-                            catalog_enriched_count: found.catalog_enriched_count,
                             probe_kind: ProbeSuccessKind::Listed { total },
                         };
                     }
@@ -401,8 +356,8 @@ impl App {
                             form.warning = Some(
                                 t(
                                     lang,
-                                    "该接口未返回模型列表：请填入一个模型 ID 后按 Enter 验证，或选「仍然保存」直接写入",
-                                    "Provider did not return /models: enter a Model ID to verify, or choose Save Anyway",
+                                    "填写模型 ID 后按 Enter 验证",
+                                    "Enter a model ID and press Enter to test",
                                 )
                                 .into(),
                             );
@@ -448,7 +403,6 @@ impl App {
                             selected_row: 0,
                             filter: String::new(),
                             filtering: false,
-                            catalog_enriched_count: 1,
                             probe_kind: ProbeSuccessKind::SingleRequest {
                                 latency_ms: ok.latency_ms,
                             },
@@ -497,7 +451,6 @@ impl App {
                     selected_row: 0,
                     filter: String::new(),
                     filtering: false,
-                    catalog_enriched_count: 1,
                     probe_kind: if saved_anyway {
                         ProbeSuccessKind::SavedAnyway
                     } else {

@@ -32,6 +32,12 @@ pub struct PickerItem {
 }
 
 impl PickerItem {
+    /// 【模型选择】【解析前缀】从当前模型标识返回有效供应商，忽略缺少前缀或模型名的条目。
+    fn model_provider(&self) -> Option<&str> {
+        let (provider, model) = self.id.split_once('/')?;
+        (!provider.trim().is_empty() && !model.trim().is_empty()).then_some(provider)
+    }
+
     pub fn simple(
         id: impl Into<String>,
         label: impl Into<String>,
@@ -157,6 +163,37 @@ impl PickerState {
         self.items.iter().filter(|i| i.same_cwd).count()
     }
 
+    /// 【模型选择】【分组导航】按 forward 方向循环定位供应商或其渠道（source），只更新筛选视图中的高亮。
+    pub(crate) fn jump_model_group(&mut self, source: bool, forward: bool) {
+        let visible = self.filtered();
+        let Some((_, current)) = visible.get(self.selected) else {
+            return;
+        };
+        let Some(provider) = current.model_provider() else {
+            return;
+        };
+        // 1. 【模型选择】【收集首行】外部后端可能交错返回多个供应商，按首次出现顺序去重
+        let mut seen = std::collections::HashSet::new();
+        let mut groups = Vec::new();
+        for (index, (_, item)) in visible.iter().enumerate() {
+            let Some(id) = item.model_provider() else { continue };
+            if source && provider != id {
+                continue;
+            }
+            // 【模型选择】【默认渠道】空 meta 表示直连模型，与具名渠道一起循环
+            let group = if source { item.meta.as_str() } else { id };
+            if seen.insert(group) {
+                groups.push((group, index));
+            }
+        }
+        // 2. 【模型选择】【循环定位】仅有一组时保留当前行
+        let key = if source { current.meta.as_str() } else { provider };
+        if groups.len() > 1 && let Some(pos) = groups.iter().position(|&(id, _)| id == key) {
+            let offset = if forward { 1 } else { groups.len() - 1 };
+            self.selected = groups[(pos + offset) % groups.len()].1;
+        }
+    }
+
     pub fn toggle_scope(&mut self) {
         if self.kind != PickerKind::Resume {
             return;
@@ -265,10 +302,11 @@ pub fn draw_picker(
             popup,
             bottom_y,
             &[
-                (t(lang, "↑↓ 选择 · ", "↑↓ Select · "), None),
+                (t(lang, "Tab 供应商 · ", "Tab Provider · "), None),
+                (t(lang, "Shift+↑↓ 渠道 · ", "Shift+↑↓ Source · "), None),
                 (t(lang, "Enter 确认", "Enter Confirm"), Some(OverlayFooterAction::Confirm)),
                 (" · ", None),
-                (t(lang, "Esc 关闭", "Esc Close"), Some(OverlayFooterAction::Close)),
+                ("Esc", Some(OverlayFooterAction::Close)),
             ],
             hover,
         )

@@ -4,6 +4,7 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -314,4 +315,105 @@ fn magpie_sources_distinguish_identical_names() {
     picker.query = "any/gpt-6.1".into();
     picker.selected = 0;
     assert_eq!(picker.selected_item().unwrap().id, "magpie/any/gpt-6.1-sol");
+}
+
+/// 【模型选择】【按键导航】验证供应商和渠道只在筛选结果内循环，确认前不下发配置。
+#[test]
+fn model_navigation_loops_over_filtered_providers_and_sources_before_enter() {
+    let (mut app, _) = setup(Path::new("unused"), &[
+        ("alpha/hidden", "Hidden"),
+        ("alpha/a/one", "Match 1"),
+        ("alpha/a/two", "Match 2"),
+        ("alpha/b/no", "Hidden"),
+        ("alpha/c/three", "Match 3"),
+        ("alpha/d/four", "Match 4"),
+        ("beta/skip", "Hidden"),
+        ("delta/a/five", "Match 5"),
+        ("delta/a/six", "Match 6"),
+        ("relay/old", "Match 7"),
+    ]);
+    app.primary_host.is_builtin = false;
+    let (tx, mut commands) = mpsc::unbounded_channel();
+    app.client = Some(crate::backend::BackendHandle::dummy_for_test(tx));
+    app.transcript.session_id = Some("navigation".into());
+    app.open_config_picker("model", "Select Model", PickerKind::Model);
+    let (view, _) = render(app.picker.as_ref().unwrap(), 90, 20);
+    assert!(view.contains("Tab Provider") && view.contains("Shift+↑↓ Source"), "{view}");
+    for ch in "Match".chars() {
+        app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    for (code, modifiers, expected) in [
+        (KeyCode::Down, KeyModifiers::NONE, "alpha/a/two"),
+        (KeyCode::Down, KeyModifiers::SHIFT, "alpha/c/three"),
+        (KeyCode::Down, KeyModifiers::SHIFT, "alpha/d/four"),
+        (KeyCode::Down, KeyModifiers::SHIFT, "alpha/a/one"),
+        (KeyCode::Up, KeyModifiers::SHIFT, "alpha/d/four"),
+        (KeyCode::Tab, KeyModifiers::NONE, "delta/a/five"),
+        (KeyCode::Down, KeyModifiers::NONE, "delta/a/six"),
+        (KeyCode::Up, KeyModifiers::SHIFT, "delta/a/six"),
+        (KeyCode::Tab, KeyModifiers::NONE, "relay/old"),
+        (KeyCode::Tab, KeyModifiers::NONE, "alpha/a/one"),
+        (KeyCode::Tab, KeyModifiers::SHIFT, "relay/old"),
+        (KeyCode::BackTab, KeyModifiers::NONE, "delta/a/five"),
+    ] {
+        app.handle_key(KeyEvent::new(code, modifiers));
+        let picker = app.picker.as_ref().unwrap();
+        assert_eq!(picker.query, "Match");
+        assert_eq!(picker.selected_item().unwrap().id, expected);
+        assert!(commands.try_recv().is_err());
+    }
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(app.picker.is_none());
+    assert!(matches!(commands.try_recv(), Ok(crate::acp::AcpCommand::SetConfigOption {
+        config_id, value, ..
+    }) if config_id == "model" && value == "delta/a/five"));
+}
+
+/// 【模型选择】【默认渠道】验证直连模型组成默认子组，可从组内跳往首渠道并反向返回首项。
+#[test]
+fn model_direct_entries_form_a_default_source_group() {
+    let (mut app, _) = setup(Path::new("unused"), &[
+        ("relay/first", "First"),
+        ("relay/old", "Old"),
+        ("relay/channel/one", "One"),
+        ("relay/channel/two", "Two"),
+        ("relay/last/three", "Three"),
+        ("z/other", "Other"),
+    ]);
+    app.primary_host.is_builtin = false;
+    app.open_config_picker("model", "Select Model", PickerKind::Model);
+    assert_eq!(app.picker.as_ref().unwrap().selected, 1);
+    for (code, expected) in [
+        (KeyCode::Down, "relay/channel/one"),
+        (KeyCode::Up, "relay/first"),
+        (KeyCode::Up, "relay/last/three"),
+        (KeyCode::Down, "relay/first"),
+    ] {
+        app.handle_key(KeyEvent::new(code, KeyModifiers::SHIFT));
+        assert_eq!(app.picker.as_ref().unwrap().selected_item().unwrap().id, expected);
+    }
+}
+
+/// 【模型选择】【空结果】验证无前缀、单组和空列表不误跳，无匹配时回车保留弹窗。
+#[test]
+fn model_navigation_ignores_missing_prefix_and_empty_matches() {
+    let (mut app, _) = setup(Path::new("unused"), &[
+        ("plain", "Plain"), ("only/first", "First"), ("only/second", "Second"),
+    ]);
+    app.primary_host.is_builtin = false;
+    app.open_config_picker("model", "Select Model", PickerKind::Model);
+    for index in [0, 2] {
+        app.picker.as_mut().unwrap().selected = index;
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT));
+        assert_eq!(app.picker.as_ref().unwrap().selected, index);
+    }
+    for code in [KeyCode::Char('z'), KeyCode::Tab, KeyCode::Enter] {
+        app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+    }
+    let picker = app.picker.as_ref().unwrap();
+    assert_eq!(picker.query, "z");
+    assert!(picker.selected_item().is_none());
+    let (view, hits) = render(picker, 42, 10);
+    assert!(hits.is_empty() && view.contains("No matches"));
 }

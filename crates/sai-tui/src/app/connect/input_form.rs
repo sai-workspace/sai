@@ -98,7 +98,12 @@ impl App {
         {
             let slots = form.slots();
             let cur_idx = slots.iter().position(|s| *s == form.focus).unwrap_or(0);
-            match key.code {
+            let code = if key.code == KeyCode::Tab && key.modifiers.contains(KeyModifiers::SHIFT) {
+                KeyCode::BackTab
+            } else {
+                key.code
+            };
+            match code {
                 KeyCode::Up | KeyCode::BackTab => {
                     let prev = if cur_idx == 0 {
                         slots.len().saturating_sub(1)
