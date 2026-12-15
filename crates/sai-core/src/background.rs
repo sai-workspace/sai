@@ -236,6 +236,18 @@ impl BackgroundTracker {
         self.active.iter().any(|t| t.is_background)
     }
 
+    /// 【后台任务】【手动移交】当前会话有内核支持移交的顶层前台工具时返回 `true`。
+    pub fn has_backgroundable_tool(&self) -> bool {
+        self.active.iter().any(|task| {
+            !task.is_background
+                && !task.call_id.contains("__cm_")
+                && matches!(
+                    task.name.as_str(),
+                    "web_search" | "web_fetch" | "grep" | "find" | "bash"
+                )
+        })
+    }
+
     /// 判断是否存在尚未转入后台的前台进行中工具调用（用于避免异步续答在工具执行期间提前收尾）。
     ///
     /// 返回:
@@ -351,6 +363,45 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// 【后台任务】【手动移交】验证只按前台顶层工具的真实名称判断资格。
+    #[test]
+    fn backgroundable_tools_require_exact_top_level_names() {
+        let mut tracker = BackgroundTracker::default();
+        for name in ["exec", "run_command", "mcp__grep", "Web_Search", "bash_script"] {
+            tracker.on_tool_event(name, 1, Some(name), Some("bash"), Some("execute"), None, None);
+        }
+        tracker.on_tool_event("parent__cm_1", 2, Some("bash"), None, None, None, None);
+        assert!(tracker.has_foreground_tool());
+        assert!(!tracker.has_backgroundable_tool());
+
+        for name in ["web_search", "web_fetch", "grep", "find", "bash"] {
+            tracker.on_tool_event(name, 3, Some(name), None, None, Some("in_progress"), None);
+            assert!(tracker.has_backgroundable_tool(), "{name}");
+            tracker.on_tool_event(name, 3, None, None, None, Some("completed"), None);
+            assert!(!tracker.has_backgroundable_tool());
+        }
+    }
+
+    /// 【后台任务】【增量确认】验证无名称的后台标记立即生效，直至收到最终结果。
+    #[test]
+    fn nameless_background_update_preserves_task_until_completion() {
+        let mut tracker = BackgroundTracker::default();
+        tracker.on_tool_event("a", 1, Some("web_search"), Some("搜索文档"), None, None, None);
+        assert!(tracker.has_backgroundable_tool());
+        tracker.on_tool_event(
+            "a", 1, None, None, None, None, Some(&json!({"background": true})),
+        );
+        assert!(!tracker.has_backgroundable_tool());
+        assert!(!tracker.has_foreground_tool());
+        assert_eq!(tracker.running_tasks()[0].name, "web_search");
+        tracker.on_prompt_finished("cancelled");
+        tracker.on_tool_event("a", 1, None, None, None, Some("in_progress"), None);
+        assert_eq!(tracker.running_count(), 1);
+        let done = tracker.on_tool_event("a", 1, None, None, None, Some("completed"), None);
+        assert_eq!(done.unwrap().label, "搜索文档");
+        assert!(!tracker.has_running());
+    }
 
     #[test]
     fn synchronous_tool_completing_in_turn_is_never_marked_background() {
