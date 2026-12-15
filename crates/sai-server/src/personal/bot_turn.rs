@@ -21,8 +21,8 @@ use crate::protocol::stream::ClientImagePayload;
 
 enum Input {
     User(BotInboundMessage, Vec<ClientImagePayload>),
-    Background(String),
-    WorkerReply(String),
+    ReviewReceipt(String),
+    AsyncReply(String),
 }
 
 struct RunningTurn {
@@ -39,12 +39,12 @@ pub(super) struct BotTurns {
 }
 
 impl BotTurns {
-    /// 【个人助手】【回合收件】向 queues 投递 entry，子任务回报使用内部编号，其他后台通知保留原顺序。
-    fn enqueue(queues: &TurnQueues, mut entry: QueuedPromptEntry, worker_reply: bool, from_user: bool) {
-        if worker_reply {
+    /// 【个人助手】【回合收件】向 queues 投递 entry，异步任务回报使用内部编号并保留真人插话信号。
+    fn enqueue(queues: &TurnQueues, mut entry: QueuedPromptEntry, async_reply: bool, from_user: bool) {
+        if async_reply {
             entry.prompt_id = 0;
         }
-        if worker_reply || from_user {
+        if async_reply || from_user {
             queues.push_steer(entry);
         } else {
             queues.push_follow_up(entry);
@@ -112,14 +112,14 @@ impl BotActorLoopState {
         self.dispatch_input(Input::User(msg, images)).await;
     }
 
-    /// 【个人助手】【后台通知】接收系统正文，续接后台结果，不中断当前审批。
-    pub(super) async fn dispatch_raw_prompt(&mut self, text: String) {
-        self.dispatch_input(Input::Background(text)).await;
+    /// 【个人助手】【审批回执】接收已核对归属的审批结果 text，在当前回合结束后处理。
+    pub(super) async fn dispatch_review_receipt(&mut self, text: String) {
+        self.dispatch_input(Input::ReviewReceipt(text)).await;
     }
 
-    /// 【个人助手】【子任务回报】将结果 text 交给现有权限检查，空闲时正常唤醒父会话。
-    pub(super) async fn dispatch_worker_reply(&mut self, text: String) {
-        self.dispatch_input(Input::WorkerReply(text)).await;
+    /// 【个人助手】【后台回报】将子任务或托管任务结果 text 交给现有权限检查并唤醒可接收回合。
+    pub(super) async fn dispatch_async_reply(&mut self, text: String) {
+        self.dispatch_input(Input::AsyncReply(text)).await;
     }
 
     /// 【个人助手】【准备输入】接收消息、图片和忙碌状态，返回附带任务状态的模型输入。
@@ -241,9 +241,9 @@ impl BotActorLoopState {
             }
         }
         // 2. 在会话锁内选择插话或新回合，防止旧队列在检查后被移除
-        let worker_reply = matches!(&input, Input::WorkerReply(_));
+        let async_reply = matches!(&input, Input::AsyncReply(_));
         let (text, images, from_user) = match input {
-            Input::Background(text) | Input::WorkerReply(text) => (text, Vec::new(), false),
+            Input::ReviewReceipt(text) | Input::AsyncReply(text) => (text, Vec::new(), false),
             Input::User(msg, images) => (
                 self.prepare_user(msg, &images, guard.active_turn.is_some()),
                 images,
@@ -259,7 +259,7 @@ impl BotActorLoopState {
         };
 
         if let Some(turn) = &guard.active_turn {
-            BotTurns::enqueue(&turn.queues, entry, worker_reply, from_user);
+            BotTurns::enqueue(&turn.queues, entry, async_reply, from_user);
         } else {
             let (cancel_tx, cancel_rx) = watch::channel(false);
             let queues = Arc::new(TurnQueues::default());
@@ -312,23 +312,30 @@ impl BotActorLoopState {
 mod tests {
     use super::*;
 
-    /// 【个人助手】【回报时机】验证子任务回报不触发用户插话，普通后台通知仍在回合末尾处理。
+    /// 【个人助手】【回报时机】验证后台完成通知不触发用户插话并进入下一请求。
     #[test]
-    fn worker_reply_reaches_next_request_without_interrupting_approval() {
+    fn async_reply_reaches_next_request_without_interrupting_approval() {
         let queues = TurnQueues::default();
         let signal = queues.subscribe_user_steer();
-        let entry = |prompt_id| QueuedPromptEntry {
+        let entry = |prompt_id, text: &str| QueuedPromptEntry {
             prompt_id,
-            message: build_user_llm_message("检查完成".into(), Vec::new()),
+            message: build_user_llm_message(text.into(), Vec::new()),
         };
-        BotTurns::enqueue(&queues, entry(1), false, false);
-        BotTurns::enqueue(&queues, entry(2), true, false);
+        BotTurns::enqueue(&queues, entry(1, "审批回执"), false, false);
+        BotTurns::enqueue(&queues, entry(2, "搜索完成"), true, false);
+        BotTurns::enqueue(&queues, entry(3, "子任务完成"), true, false);
+        BotTurns::enqueue(&queues, entry(4, "命令完成"), true, false);
         assert!(!signal.has_changed().unwrap());
         assert!(!queues.has_pending_user_steer());
         let replies = queues.drain_steering();
-        assert_eq!(replies.len(), 1);
-        assert_eq!(replies[0].prompt_id, 0);
-        assert_eq!(queues.drain_follow_up()[0].prompt_id, 1);
+        assert_eq!(replies.len(), 3);
+        assert!(replies.iter().all(|reply| reply.prompt_id == 0));
+        let receipts = queues.drain_follow_up();
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0].prompt_id, 1);
+        BotTurns::enqueue(&queues, entry(5, "用户插话"), false, true);
+        assert!(signal.has_changed().unwrap());
+        assert_eq!(queues.drain_steering()[0].prompt_id, 5);
     }
 
     /// 【个人助手】【停止超时】无参数，模拟忽略取消信号的异步操作，验证截止期限和强制结束。

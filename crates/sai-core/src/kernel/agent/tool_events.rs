@@ -344,23 +344,35 @@ pub(super) async fn run_approved_tool(
         }));
     }
     let update_profile = name == "bot_self" && tool.effective_risk(&args).is_mutating();
-    let mut out = if bot_guard.is_some() {
-        super::bot_execution::execute(tool.as_ref(), call_id, args, ctx, isolated_shell).await
-    } else if crate::kernel::tools::background::BackgroundTaskManager::supports_search(name, call_id) {
+    // 【个人助手】【搜索托管】独立恢复的审批没有回合桥接，仍由审批流程接收执行结果
+    let can_handoff = bot_guard.is_none() || ctx.runtime_bridge.is_some();
+    let mut out = if can_handoff
+        && crate::kernel::tools::background::BackgroundTaskManager::supports_search(name, call_id)
+    {
         // 【后台托管】【独立取消】外层等待负责前台取消，移交后检索只跟随后台任务的生命周期
         let (lifetime, independent) = watch::channel(false);
         let cancel = std::mem::replace(&mut ctx.cancel, independent);
         let steer = ctx.user_steer.take().expect("工具执行已绑定插话监听");
         let search_tool = Arc::clone(&tool);
+        let search_guard = bot_guard.clone();
         let id = call_id.to_owned();
         let input = args.clone();
         runtime.background_tasks.wait_search(
             session_id, call_id, tool.as_ref(), args, ctx.cwd.clone(), cancel, steer,
             Box::pin(async move {
                 let _lifetime = lifetime;
-                search_tool.execute(&id, input, ctx).await
+                let search = search_tool.execute(&id, input, ctx);
+                let Some(guard) = search_guard else { return search.await };
+                // 【个人助手】【搜索回报】后台日志和完成通知写入前脱敏，移交不重置原执行时限
+                let mut result = tokio::time::timeout(std::time::Duration::from_secs(30), search)
+                    .await
+                    .unwrap_or_else(|_| ToolOutput::err_text("操作等待超时，请检查状态，勿重复提交"));
+                guard.redact_tool_output(&mut result);
+                result
             }),
         ).await
+    } else if bot_guard.is_some() {
+        super::bot_execution::execute(tool.as_ref(), call_id, args, ctx, isolated_shell).await
     } else {
         if name == "bash" && !call_id.contains("__cm_")
             && let Some(manager) = ctx.background_tasks.as_mut()

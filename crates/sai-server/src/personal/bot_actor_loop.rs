@@ -141,7 +141,7 @@ pub(super) async fn run_actor_loop(
                     matches!(route.channel.as_str(), "" | "attach" | "winc" | "tui")
                 });
                 if local || st.session.lock().await.bot_guard.as_ref().is_some_and(|g| !task.is_empty() && g.task_key == task) {
-                    st.dispatch_raw_prompt(text).await;
+                    st.dispatch_review_receipt(text).await;
                 }
             }
             Some(done) = bg_rx.recv() => {
@@ -150,7 +150,8 @@ pub(super) async fn run_actor_loop(
                     "<runtime-context task=\"{}\">仅汇报此后台任务的结果，不改变其他命令或审批状态。\n{}\n</runtime-context>",
                     done.task_id, done.format_wakeup_prompt()
                 );
-                st.dispatch_raw_prompt(text).await;
+                let text = st.worker_redactor.redact_output(&text);
+                st.dispatch_async_reply(text).await;
             }
             maybe_cmd = cmd_rx.recv() => {
                 let Some(cmd) = maybe_cmd else { break; };
@@ -538,7 +539,7 @@ impl BotActorLoopState {
                 &rec.recent_user_messages,
             );
             let _ = self.ledger.mark_state(&rec.id, DeliveryState::Committed);
-            self.dispatch_worker_reply(wakeup).await;
+            self.dispatch_async_reply(wakeup).await;
             let _ = self.ledger.mark_state(&rec.id, DeliveryState::Delivered);
         }
     }

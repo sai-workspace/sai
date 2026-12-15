@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::time::Duration;
 
 use serde_json::json;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -56,16 +55,47 @@ impl WebSearchProvider for BlockingSearch {
     }
 }
 
-/// 验证手动转后台沿用原搜索请求，前台先结束，结果再唤醒模型
+/// 验证手动转后台沿用原搜索请求，前台先结束，结果再唤醒普通内置会话
 #[tokio::test]
 async fn background_running_web_search_resumes_once_and_wakes_session() {
+    verify_search_handoff(false).await;
+}
+
+/// 【个人助手】【检索移交】验证用户插话后原请求仍能完成，回报和工具卡均隐藏敏感内容。
+#[tokio::test]
+async fn bot_search_survives_steer_and_redacts_background_result() {
+    verify_search_handoff(true).await;
+}
+
+/// 【后台托管】【检索回报】bot 为真时使用受限会话和用户插话，否则使用普通会话和手动移交。
+async fn verify_search_handoff(bot: bool) {
+    use super::personal::{
+        AutomationKind, BotConfig, BotRuntimeScheduler, BotStore, InboxStore, SecretsBroker,
+    };
+    const PRIVATE: &str = "private-search-fixture-42";
     const CALL: &str = "call_search";
     const RESULT: &str = "BG_SEARCH_HIT_42";
     let (tx, mut requests) = mpsc::unbounded_channel();
     let mut registry =
         WebProviderRegistry::from_config(WebConfig::default(), None, Default::default());
     registry.register_search_provider(Arc::new(BlockingSearch(tx)));
+    let ws = temp_workspace("background-search");
+    let worker_guard = bot.then(|| {
+        let scheduler = BotRuntimeScheduler::new(
+            BotStore::new(ws.join("bots")),
+            InboxStore::new(ws.join("inbox.json")),
+            SecretsBroker::new(ws.join("vault.json")),
+        );
+        scheduler
+            .secrets
+            .set_secret("global", "FIXTURE", PRIVATE)
+            .unwrap();
+        let config = BotConfig::new_workspace("search", "检索", "").unwrap();
+        let profile = scheduler.bots.create_bot(config, "", "").unwrap();
+        Arc::new(scheduler.build_guard_for_run(&profile, AutomationKind::Routine, None, false))
+    });
     let launch = BuiltinLaunchConfig {
+        worker_guard,
         ephemeral: true,
         default_mode: Some(ExecutionMode::Yolo),
         web_runtime: Some(Arc::new(WebRuntime::from_registry(registry))),
@@ -77,7 +107,6 @@ async fn background_running_web_search_resumes_once_and_wakes_session() {
         ScriptedLlm::text_reply("搜索已转入后台"),
         ScriptedLlm::text_reply("已收到搜索结果"),
     ]));
-    let ws = temp_workspace("background-search");
     let cwd = ws.to_string_lossy().into_owned();
     let (events, mut rx) = mpsc::unbounded_channel();
     let backend =
@@ -96,14 +125,31 @@ async fn background_running_web_search_resumes_once_and_wakes_session() {
     });
 
     // 1. 供应商已收到请求，保留响应通道直到前台回合结束
-    let reply = tokio::time::timeout(Duration::from_secs(5), requests.recv())
-        .await
-        .expect("供应商未收到搜索请求")
-        .unwrap();
-    backend.send(AcpCommand::SetConfigOption {
-        session_id,
-        config_id: "__background_tool__".into(),
-        value: String::new(),
+    let reply = loop {
+        tokio::select! {
+            reply = requests.recv() => break reply.unwrap(),
+            event = recv_event(&mut rx) => match event {
+                AcpEvent::PermissionRequested(req) if bot => backend.send(AcpCommand::AnswerPermission {
+                    rpc_id: req.rpc_id, option_id: Some("allow_once".into()),
+                }),
+                AcpEvent::PromptFinished { .. } => panic!("搜索未启动，父回合已结束"),
+                _ => {}
+            }
+        }
+    };
+    backend.send(if bot {
+        AcpCommand::Prompt {
+            prompt_id: 2,
+            session_id,
+            text: "先处理另一件事".into(),
+            images: vec![],
+        }
+    } else {
+        AcpCommand::SetConfigOption {
+            session_id,
+            config_id: "__background_tool__".into(),
+            value: String::new(),
+        }
     });
 
     // 2. 原卡片先更新后台标记，模型随后回复，搜索仍未完成
@@ -147,7 +193,12 @@ async fn background_running_web_search_resumes_once_and_wakes_session() {
     assert_eq!(llm.seen_contexts.lock().unwrap().len(), 2);
 
     // 3. 仅释放原请求，核对完成事件和自动唤醒时模型实际收到的内容
-    reply.send(RESULT.into()).expect("原搜索请求已取消");
+    let title = if bot {
+        format!("{RESULT} {PRIVATE}")
+    } else {
+        RESULT.into()
+    };
+    reply.send(title).expect("原搜索请求已取消");
     let mut completed = false;
     text.clear();
     while !completed || text != "已收到搜索结果" {
@@ -162,7 +213,9 @@ async fn background_running_web_search_resumes_once_and_wakes_session() {
                     },
                 ..
             } if call_id == CALL && status == "completed" => {
-                assert!(output.unwrap().contains(RESULT));
+                let output = output.unwrap();
+                assert!(output.contains(RESULT));
+                assert!(!output.contains(PRIVATE));
                 completed = true;
             }
             AcpEvent::Update {
@@ -177,6 +230,7 @@ async fn background_running_web_search_resumes_once_and_wakes_session() {
     assert!(requests.try_recv().is_err(), "转后台不应再次发起搜索");
     let contexts = llm.seen_contexts.lock().unwrap();
     assert_eq!(contexts.len(), 3);
+    assert!(!format!("{:?}", contexts[2].messages).contains(PRIVATE));
     assert!(
         contexts[2].messages.iter().any(|message| matches!(
             message, LlmMessage::User { content, .. } if content.iter().any(|block|
