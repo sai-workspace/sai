@@ -12,11 +12,12 @@ use crate::linebreak;
 use crate::theme;
 
 use super::{HoverTarget, ViewState, activity};
+use crate::transcript::TokenSpeedState;
 
 /// 【终端】【停止提示】在 width 内将估算速度 speed 放在 esc 左侧，优先保留后台快捷键 background 和回底按钮 bottom，返回右对齐行及宽度。
 fn stop_line(
     width: u16,
-    speed: Option<String>,
+    speed: Option<Span<'static>>,
     background: &'static str,
     esc: &'static str,
     bottom: Option<Span<'static>>,
@@ -29,7 +30,7 @@ fn stop_line(
     if let Some(rate) = speed
         && rate.width() + reserved + 16 <= usize::from(width)
     {
-        spans.push(Span::styled(rate, theme::dim()));
+        spans.push(rate);
         spans.push(Span::styled(" · ", theme::faint()));
     }
     spans.push(Span::styled(esc, theme::faint()));
@@ -42,11 +43,30 @@ fn stop_line(
 /// 【终端】【速度布局】验证宽屏展示速度，窄屏优先保留停止与回底入口，无参数和返回值。
 #[test]
 fn speed_fits_before_stop_without_moving_bottom_button() {
-    let build = |width| stop_line(width, Some("≈23.4 tok/s".into()), "", "Esc Stop · ", Some(Span::raw("Bottom")));
+    let build = |width| {
+        stop_line(
+            width,
+            Some(Span::styled("≈23.4 tok/s", theme::accent())),
+            "",
+            "Esc Stop · ",
+            Some(Span::raw("Bottom")),
+        )
+    };
     let (wide, used) = build(80);
     assert_eq!(wide.to_string(), "≈23.4 tok/s · Esc Stop · Bottom");
     assert_eq!(wide.width(), usize::from(used));
     assert_eq!(build(32).0.to_string(), "Esc Stop · Bottom");
+}
+
+/// 【终端】【速度状态】根据实时或最近有效测速生成不同视觉状态的速度片段。
+fn speed_span(transcript: &crate::transcript::Transcript) -> Option<Span<'static>> {
+    transcript.token_speed_state().map(|state| match state {
+        TokenSpeedState::Current(speed) => Span::styled(
+            format!("≈{speed}"),
+            theme::accent(),
+        ),
+        TokenSpeedState::Last(speed) => Span::styled(speed, theme::dim()),
+    })
 }
 
 fn format_toast_line(msg: &str, is_err: bool, max_w: u16) -> Line<'static> {
@@ -194,7 +214,13 @@ pub(super) fn draw_pulse_line(
                 let esc = crate::i18n::t(lang, "Esc 中断 · ", "Esc Stop · ");
                 let combined_w = u16::try_from(esc.width() + btn.width()).unwrap_or(u16::MAX);
                 if combined_w <= area.width {
-                    let (line, rw) = stop_line(area.width, view.transcript.token_speed_status().map(|s| format!("≈{s}")), "", esc, Some(Span::styled(btn, btn_style)));
+                    let (line, rw) = stop_line(
+                        area.width,
+                        speed_span(view.transcript),
+                        "",
+                        esc,
+                        Some(Span::styled(btn, btn_style)),
+                    );
                     (line, rw, hit)
                 } else {
                     (Line::styled(btn, btn_style).right_aligned(), btn_w, hit)
@@ -212,7 +238,13 @@ pub(super) fn draw_pulse_line(
                 ""
             };
             let esc = crate::i18n::t(lang, "Esc 中断", "Esc Stop");
-            let (line, rw) = stop_line(area.width, view.transcript.token_speed_status().map(|s| format!("≈{s}")), background, esc, None);
+            let (line, rw) = stop_line(
+                area.width,
+                speed_span(view.transcript),
+                background,
+                esc,
+                None,
+            );
             (line, rw, Rect::default())
         };
 

@@ -187,7 +187,7 @@ fn hide_for_small_views_and_modal_overlays() {
     assert!(app.last_hits.overview.ticks.is_empty());
 }
 
-/// 【终端】【速览统计】验证右侧卡片同时显示模型、TTFT、速度、耗时和上下文命中率。
+/// 【终端】【速览时间】验证右侧卡片保留用户标题、助手摘要并追加持久化结束时间。
 #[test]
 fn preview_card_renders_turn_metrics() {
     let mut app = setup(1);
@@ -218,8 +218,16 @@ fn preview_card_renders_turn_metrics() {
     mouse(&mut app, 0, MouseEventKind::Moved);
     term.draw(|f| app.render(f)).unwrap();
     let card = capture(&term, app.last_hits.overview.popup.unwrap());
-    assert!(card.contains("test-model"), "{card}");
-    assert!(card.contains("TTFT"), "{card}");
-    assert!(card.contains("tok/s"), "{card}");
-    assert!(card.contains("ctx"), "{card}");
+    let expected_time = chrono::DateTime::from_timestamp_millis(1_700_000_000_000)
+        .unwrap()
+        .with_timezone(&chrono::Local)
+        .format("%H:%M")
+        .to_string();
+    assert!(card.contains("提问 1"), "{card}");
+    assert!(card.contains("回复 1"), "{card}");
+    assert!(card.contains(&expected_time), "{card}");
+    assert!(!card.contains("test-model"), "{card}");
+    assert!(!card.contains("TTFT"), "{card}");
+    assert!(!card.contains("tok/s"), "{card}");
+    assert!(!card.contains("ctx"), "{card}");
 }

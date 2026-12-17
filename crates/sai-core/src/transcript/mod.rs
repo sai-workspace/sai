@@ -23,6 +23,7 @@ mod user;
 pub use changes::{FileChangeKind, FileChangeSummary};
 pub use fold::{FoldReveal, FoldSection, ThoughtDisplay};
 pub use format::{format_duration, format_short, short_id};
+pub use live_rate::TokenSpeedState;
 pub use question::{
     QuestionAnswer, QuestionRecord, QuestionRecordItem, is_generic_elicitation_message,
     is_question_tool,

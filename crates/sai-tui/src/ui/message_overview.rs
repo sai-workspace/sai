@@ -236,58 +236,15 @@ fn draw_preview(
     )];
     let mut metric_lines = 0usize;
     if let Some(metrics) = metrics {
-        let mut overview = Vec::new();
         if let Some(time) = chrono::DateTime::from_timestamp_millis(metrics.finished_at_ms) {
-            overview.push(time.with_timezone(&chrono::Local).format("%H:%M").to_string());
-        }
-        if metrics.elapsed_ms > 0 {
-            overview.push(crate::transcript::format_duration(
-                std::time::Duration::from_millis(metrics.elapsed_ms),
-            ));
-        }
-        if !metrics.model_label.is_empty() {
-            overview.push(metrics.model_label.clone());
-        }
-        if !overview.is_empty() {
-            lines.push(Line::styled(
-                linebreak::clip(&overview.join(" · "), width),
-                theme::dim(),
-            ));
-            metric_lines += 1;
-        }
-        let mut generation = Vec::new();
-        if let Some(ttft) = metrics.ttft_ms {
-            generation.push(format!(
-                "TTFT {}",
-                crate::transcript::format_duration(std::time::Duration::from_millis(ttft))
-            ));
-        }
-        if let Some(speed) = metrics.tokens_per_second {
-            generation.push(format!("{speed:.1} tok/s"));
-        }
-        if !generation.is_empty() {
-            lines.push(Line::styled(
-                linebreak::clip(&generation.join(" · "), width),
-                theme::dim(),
-            ));
-            metric_lines += 1;
-        }
-        if metrics.context_tokens > 0 {
-            let cache = metrics
-                .cache_hit_percent
-                .map(|percent| format!(" C{percent}%"))
-                .unwrap_or_default();
             lines.push(Line::styled(
                 linebreak::clip(
-                    &format!(
-                        "ctx {}{cache}",
-                        crate::transcript::format_short(metrics.context_tokens)
-                    ),
+                    &time.with_timezone(&chrono::Local).format("%H:%M").to_string(),
                     width,
                 ),
                 theme::dim(),
             ));
-            metric_lines += 1;
+            metric_lines = 1;
         }
     }
     let cells: Vec<_> = body.graphemes(true).collect();

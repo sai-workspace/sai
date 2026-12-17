@@ -10,6 +10,15 @@ const IDLE: Duration = Duration::from_secs(2);
 const WINDOW: Duration = Duration::from_secs(3);
 const STEP: Duration = Duration::from_millis(100);
 
+/// 当前回合速度栏应展示的测速状态。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TokenSpeedState {
+    /// 最近窗口仍在接收输出，数值代表当前实时测速。
+    Current(String),
+    /// 当前没有有效实时窗口，数值代表最近一次有效测速。
+    Last(String),
+}
+
 #[derive(Debug, Default, Clone)]
 pub(super) struct LiveRate {
     samples: VecDeque<(Instant, u64)>,
@@ -108,13 +117,25 @@ impl Transcript {
             .map(|rate| format!("≈{}", format_token_speed(rate)))
     }
 
-    /// 返回当前测速或最近一次有效测速结果，适合 ESC、暂停和完成状态行使用。
-    pub fn token_speed_status(&self) -> Option<String> {
+    /// 返回当前测速或最近一次有效测速，并保留两者的展示状态。
+    pub fn token_speed_state(&self) -> Option<TokenSpeedState> {
+        if let Some(rate) = self
+            .turn_started
+            .and_then(|_| self.live_rate.speed(Instant::now()))
+        {
+            return Some(TokenSpeedState::Current(format_token_speed(rate)));
+        }
         self.live_rate
-            .speed(Instant::now())
-            .or(self.live_rate.last_valid)
-            .or_else(|| self.live_rate.last_speed())
-            .map(format_token_speed)
+            .last_valid_rate()
+            .or(self.last_turn_speed)
+            .map(|rate| TokenSpeedState::Last(format_token_speed(rate)))
+    }
+
+    /// 返回当前测速或最近一次有效测速的兼容文本。
+    pub fn token_speed_status(&self) -> Option<String> {
+        self.token_speed_state().map(|state| match state {
+            TokenSpeedState::Current(speed) | TokenSpeedState::Last(speed) => speed,
+        })
     }
 
     /// 返回当前窗口中的测速值，当前回合暂停或结束后返回空值。
@@ -185,5 +206,42 @@ mod tests {
             rate.record(t + Duration::from_millis(i * 100), "abcd");
         }
         assert_eq!(rate.speed(t + Duration::from_millis(400)), Some(10.0));
+    }
+
+    /// 【会话】【速度状态】验证实时测速与最近有效测速返回不同状态。
+    #[test]
+    fn speed_state_distinguishes_current_and_last_value() {
+        let mut transcript = Transcript::new();
+        let now = Instant::now();
+        transcript.turn_started = Some(now - Duration::from_secs(1));
+        transcript.live_rate.samples.push_back((
+            now - Duration::from_secs(1),
+            0,
+        ));
+        transcript.live_rate.last = Some((now - Duration::from_millis(100), 400));
+        assert!(matches!(
+            transcript.token_speed_state(),
+            Some(TokenSpeedState::Current(_))
+        ));
+
+        transcript.live_rate = LiveRate::default();
+        transcript.last_turn_speed = Some(42.0);
+        assert_eq!(
+            transcript.token_speed_state(),
+            Some(TokenSpeedState::Last("42.0 tok/s".into()))
+        );
+
+        transcript.turn_started = Some(now - Duration::from_secs(4));
+        transcript.live_rate.last = Some((now - Duration::from_secs(3), 400));
+        assert_eq!(
+            transcript.token_speed_state(),
+            Some(TokenSpeedState::Last("42.0 tok/s".into()))
+        );
+
+        transcript.live_rate.last_valid = Some(58.0);
+        assert_eq!(
+            transcript.token_speed_state(),
+            Some(TokenSpeedState::Last("58.0 tok/s".into()))
+        );
     }
 }
