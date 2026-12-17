@@ -263,7 +263,7 @@ pub(super) fn draw(frame: &mut Frame, full: Rect, view: &ViewState<'_>) -> Frame
     }
 }
 
-/// 绘制首页顶部品牌标识、ACP 连接状态与精简工作区路径行。
+/// 绘制首页顶部品牌标识、会话启动状态与精简工作区路径行。
 fn draw_header(frame: &mut Frame, area: Rect, view: &ViewState<'_>) {
     if area.height == 0 || area.width < 12 {
         return;
@@ -280,11 +280,11 @@ fn draw_header(frame: &mut Frame, area: Rect, view: &ViewState<'_>) {
 
     let lang = view.tool_labels;
     let right_room = usize::from(area.width).saturating_sub(left_w + 3);
-    if view.connecting {
+    if let Some(label) = view.connection_label {
         if right_room >= 8 {
             let anim_frame = activity::frame_at(view.started_at.elapsed());
             let status_line = activity::render_status_line_clipped(
-                crate::i18n::t(lang, "正在连接 ACP 服务…", "Connecting to ACP service…"),
+                label,
                 "",
                 anim_frame,
                 Some(right_room as u16),

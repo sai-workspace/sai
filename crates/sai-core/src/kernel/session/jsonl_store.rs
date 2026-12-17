@@ -2,7 +2,7 @@
 //! 支持追加落盘、按 ID 恢复与按最近修改时间排序列出历史会话。
 
 use std::fs::OpenOptions;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow};
@@ -183,6 +183,7 @@ impl JsonlSessionStore {
             }
         }
 
+        // 2. 【内置内核】【恢复历史】只读取候选文件的会话头，兼容重命名文件与 ID 前缀
         let mut matched: Option<(PathBuf, SessionTree)> = None;
         for dir in dirs {
             let Ok(rd) = std::fs::read_dir(&dir) else {
@@ -191,6 +192,12 @@ impl JsonlSessionStore {
             for file_entry in rd.filter_map(Result::ok) {
                 let path = file_entry.path();
                 if path.extension().and_then(|s| s.to_str()) != Some("jsonl") {
+                    continue;
+                }
+                let Some(id) = session_id_from_header(&path) else {
+                    continue;
+                };
+                if id != target && (matched.is_some() || !id.starts_with(target)) {
                     continue;
                 }
                 let Ok(tree) = read_jsonl_tree(&path) else {
@@ -273,6 +280,19 @@ impl JsonlSessionStore {
     }
 }
 
+/// 【内置内核】【读取标识】从 path 的首个非空行读取会话 ID，跳过损坏或不可读的文件。
+fn session_id_from_header(path: &Path) -> Option<String> {
+    let reader = BufReader::new(std::fs::File::open(path).ok()?);
+    for line in reader.lines() {
+        let line = line.ok()?;
+        if !line.trim().is_empty() {
+            let header: SessionHeader = serde_json::from_str(&line).ok()?;
+            return (header.record_type == "session").then_some(header.id);
+        }
+    }
+    None
+}
+
 /// 从磁盘完整解析单个 JSONL v3 会话文件。
 pub fn read_jsonl_tree(path: &Path) -> Result<SessionTree> {
     let text = std::fs::read_to_string(path)
@@ -328,6 +348,25 @@ fn sanitize_filename(raw: &str) -> String {
 mod tests {
     use super::*;
     use crate::kernel::session::{SessionEntryKind, SessionTitleSource};
+
+    /// 【内置内核】【恢复历史】验证文件改名后仍按头部标识查找，完整匹配优先于前缀。
+    #[test]
+    fn load_prefers_exact_header_id_over_prefix_and_filename() {
+        let dir = std::env::temp_dir().join(format!("sai-load-{:x}", rand::random::<u64>()));
+        let store = JsonlSessionStore::new(dir.clone());
+        let mut tree = SessionTree::new("/first".into(), None);
+        tree.header.id = "target-other".into();
+        store.create(&tree).unwrap();
+        tree.header.id = "target".into();
+        tree.header.cwd = "/second".into();
+        let original = store.create(&tree).unwrap();
+        let renamed = original.with_file_name("renamed.jsonl");
+        std::fs::rename(original, &renamed).unwrap();
+        assert_eq!(store.load("target", Some("/first")).unwrap().0, renamed);
+        assert_eq!(store.load("target-o", None).unwrap().1.header.id, "target-other");
+        assert!(store.load("missing", None).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn list_surfaces_parent_session_id_from_jsonl_header() {

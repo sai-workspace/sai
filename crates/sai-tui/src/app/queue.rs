@@ -126,7 +126,7 @@ impl App {
             self.toast(
                 crate::i18n::t(
                     self.tool_labels,
-                    "ACP 会话尚未就绪，消息已暂存队列",
+                    "会话尚未就绪，消息已暂存队列",
                     "Session not ready yet; message queued",
                 ),
                 true,

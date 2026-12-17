@@ -66,7 +66,7 @@ pub(super) fn resolve_config_value(
         })
         .collect();
     Err(format!(
-        "目标 ACP 后端未找到 {target_kind}='{q}'，可选项: {}",
+        "目标后端未找到 {target_kind}='{q}'，可选项: {}",
         choices.join(", ")
     ))
 }

@@ -337,7 +337,7 @@ impl App {
         } else {
             format!("正在连接 {}…", resolved.label)
         };
-        self.fallback_model_name = crate::i18n::t(self.tool_labels, "连接中…", "Connecting…").into();
+        self.fallback_model_name = "—".into();
         self.tier = None;
         self.transcript = Transcript::new();
         self.transcript.default_thought_display = if self.thought_compact {

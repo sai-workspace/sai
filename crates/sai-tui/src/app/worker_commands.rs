@@ -44,7 +44,7 @@ impl App {
                         .iter()
                         .map(|w| {
                             format!(
-                                "{} [{}] {} acp={} perm={} parent={}",
+                                "{} [{}] {} backend={} perm={} parent={}",
                                 w.worker_id,
                                 w.status,
                                 w.name,

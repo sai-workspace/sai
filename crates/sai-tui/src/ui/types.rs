@@ -177,7 +177,7 @@ pub struct ViewState<'a> {
     pub code_mode_badge: Option<&'a str>,
     pub tier: Option<&'a str>,
     pub busy: bool,
-    pub connecting: bool,
+    pub connection_label: Option<&'static str>,
     pub scroll: usize,
     pub scroll_target_entry: Option<u64>,
     pub sidebar_scroll: usize,

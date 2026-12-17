@@ -134,6 +134,25 @@ fn insert_test_worker(
     (worker_id, slot_key, backend_id, rx)
 }
 
+/// 【终端启动】【子代理侧栏】已就绪的内置子代理没有 ACP 标记，外部子代理保留协议名。
+#[test]
+fn startup_worker_badge_matches_backend() {
+    for (label, badge) in [("builtin", "Built-in"), ("codex", "ACP codex")] {
+        let mut app = App::new(None, ".".into(), None, true, false);
+        app.tool_labels = crate::i18n::UiLang::Semantic;
+        let (_, key, _, _rx) = insert_test_worker(
+            &mut app, "coder", label, Some("test"), "parent", WorkerPermissionPolicy::Ask, false, None,
+        );
+        let slot = app.parallel_sessions.get_mut(&key).unwrap();
+        slot.connecting = false;
+        slot.session_id = "worker-session".into();
+        app.switch_or_load_session(key);
+        let text = super::startup_tests::screen(&mut app);
+        assert!(text.contains(badge) && text.contains("Parent"), "{text}");
+        assert_eq!(text.contains("ACP"), label == "codex", "{text}");
+    }
+}
+
 /// 【子代理】【终端并行上限】无参数，验证启动中占用名额、拒绝时队列不变，空闲后允许投递，无返回值。
 #[test]
 fn parallel_limit_refuses_before_enqueue() {

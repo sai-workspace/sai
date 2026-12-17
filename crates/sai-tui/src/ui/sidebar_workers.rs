@@ -308,6 +308,7 @@ fn build_worker_subline(item: &SidebarWorkerItem) -> String {
         parts.push(r.clone());
     }
     if !item.model_label.trim().is_empty()
+        && item.model_label != "—"
         && item.model_label != "连接中…"
         && item.model_label != "Connecting…"
     {

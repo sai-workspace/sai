@@ -83,6 +83,8 @@ mod sidebar_scope;
 #[cfg(test)]
 mod sidebar_scope_tests;
 mod slash_completion;
+#[cfg(test)]
+mod startup_tests;
 mod title_commands;
 pub mod tree_viewer;
 mod tree_viewer_input;
@@ -347,7 +349,7 @@ impl App {
             fallback_model_name: if demo {
                 "Gemini 4 Neon".into()
             } else {
-                "连接中…".into()
+                "—".into()
             },
             tier: None,
             available_commands: Vec::new(),

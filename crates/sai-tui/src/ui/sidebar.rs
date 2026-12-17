@@ -112,7 +112,7 @@ pub fn draw(frame: &mut Frame, area: Rect, data: &SidebarData<'_>) -> SidebarHit
         lines.push(build_section_header(
             &format!("Worker · {w_name}"),
             theme::accent_bold(),
-            vec![Span::styled(format!("ACP {w_acp}"), theme::faint())],
+            Vec::new(),
             w,
             false,
             hover_bg,

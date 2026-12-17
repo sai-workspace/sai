@@ -217,7 +217,8 @@ impl App {
             reply_to,
             filter,
             show_all,
-        }) = self.wechat.pending_action.take()
+        }) = self.wechat.pending_action
+            .take_if(|action| matches!(action, PendingWechatAction::ListSessions { .. }))
         else {
             return;
         };
@@ -230,7 +231,8 @@ impl App {
             reply_to,
             kind_label,
             requested_name,
-        }) = self.wechat.pending_action.take()
+        }) = self.wechat.pending_action
+            .take_if(|action| matches!(action, PendingWechatAction::SwitchConfig { .. }))
         else {
             return;
         };
@@ -308,7 +310,7 @@ impl App {
         if items.is_empty() {
             self.reply_wechat_target(
                 &target,
-                format!("当前 ACP 后端未提供{heading}选项（当前：{current}）。"),
+                format!("当前后端未提供{heading}选项（当前：{current}）。"),
             );
             return;
         }
@@ -394,7 +396,7 @@ impl App {
         if items.is_empty() {
             self.reply_wechat_target(
                 &target,
-                format!("当前 ACP 后端未提供可切换的执行模式（当前：{current}）。"),
+                format!("当前后端未提供可切换的执行模式（当前：{current}）。"),
             );
             return;
         }

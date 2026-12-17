@@ -84,6 +84,7 @@ pub async fn run_builtin_kernel_with_clients(
         bg_done_tx,
     );
     let store = runtime.store.clone();
+    let mut history = super::adapter_history::SessionLists::default();
 
     let mut sessions: HashMap<String, Arc<AsyncMutex<BuiltinSession>>> = HashMap::new();
 
@@ -339,11 +340,7 @@ pub async fn run_builtin_kernel_with_clients(
                 }
             }
             AcpCommand::ListSessions { cwd } => {
-                let list = store
-                    .as_ref()
-                    .map(|s| s.list(cwd.as_deref()))
-                    .unwrap_or_default();
-                let _ = event_tx.send(AcpEvent::SessionsListed(list));
+                history.request(store.as_ref(), cwd, &event_tx);
             }
             AcpCommand::Prompt {
                 prompt_id,

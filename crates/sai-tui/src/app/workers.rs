@@ -146,7 +146,7 @@ impl App {
                     self.workers.max_depth,
                 );
                 let _ = reply.send(WorkerRpcResponse::Ok {
-                    message: "本机 ACP Worker 能力快照".into(),
+                    message: "本机 Worker 能力快照".into(),
                     worker: None,
                     workers: Vec::new(),
                     reply: None,
@@ -478,7 +478,7 @@ impl App {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned)
-            .unwrap_or_else(|| "连接中…".into());
+            .unwrap_or_else(|| "—".into());
         let meta = WorkerMeta {
             worker_id: worker_id.clone(),
             slot_key: slot_key.clone(),

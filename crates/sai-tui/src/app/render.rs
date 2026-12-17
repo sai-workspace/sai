@@ -94,7 +94,14 @@ impl App {
             code_mode_badge,
             tier: self.tier.as_deref(),
             busy: child.map_or_else(|| self.is_generating(), |tab| tab.busy),
-            connecting: child.is_none() && self.connecting,
+            connection_label: (child.is_none() && self.connecting).then(|| {
+                crate::i18n::ui_copy::connection_label(
+                    self.tool_labels,
+                    self.active_backend_is_builtin(),
+                    self.active_bot.is_some() && self.active_backend_id != 0,
+                    self.pending_resume.is_some(),
+                )
+            }),
             scroll: child.map_or(self.scroll, |tab| tab.scroll),
             scroll_target_entry,
             sidebar_scroll: self.sidebar_scroll,

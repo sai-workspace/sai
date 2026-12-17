@@ -203,24 +203,19 @@ impl ToolLabelStyle {
         }
     }
 
-    /// 返回侧边栏 Worker 顶部协议与父会话元信息行。
+    /// 【终端启动】【子代理身份】按后端 acp、父会话短标识 parent_short 和关闭状态 closed 返回侧栏说明。
     pub fn sidebar_worker_meta(self, acp: &str, parent_short: &str, closed: bool) -> String {
-        match self {
-            Self::Zh => {
-                let mut s = format!("  ACP {acp} · 父 {parent_short}");
-                if closed {
-                    s.push_str(" · 已关闭");
-                }
-                s
-            }
-            Self::Semantic => {
-                let mut s = format!("  ACP {acp} · Parent {parent_short}");
-                if closed {
-                    s.push_str(" · Closed");
-                }
-                s
-            }
-        }
+        let (builtin, parent, suffix) = match self {
+            Self::Zh => ("内置内核", "父", " · 已关闭"),
+            Self::Semantic => ("Built-in", "Parent", " · Closed"),
+        };
+        let backend = if acp == "builtin" {
+            builtin.to_owned()
+        } else {
+            format!("ACP {acp}")
+        };
+        let state = if closed { suffix } else { "" };
+        format!("  {backend} · {parent} {parent_short}{state}")
     }
 
     /// 返回侧边栏「上下文」区块标题。

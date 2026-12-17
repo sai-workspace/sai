@@ -423,9 +423,9 @@ impl App {
                 || (config_id == "thought_level" && c.id == "reasoning_effort")
         }) else {
             let msg = if is_en(lang) {
-                format!("Current ACP backend does not provide {title} options")
+                format!("Current backend does not provide {title} options")
             } else {
-                format!("当前 ACP 后端未提供 {title} 选项")
+                format!("当前后端未提供 {title} 选项")
             };
             self.toast(msg, true);
             return;
@@ -479,7 +479,7 @@ impl App {
             .collect();
         if items.is_empty() {
             self.toast(
-                t(lang, "当前 ACP 后端未提供模式列表", "Current backend provides no modes"),
+                t(lang, "当前后端未提供模式列表", "Current backend provides no modes"),
                 true,
             );
             return;

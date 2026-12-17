@@ -480,6 +480,8 @@ fn wechat_text_conversation_supports_model_workspace_new_resume_and_controls() {
     }
     let mut updated_opts = app.config_options.clone();
     updated_opts[0].current_value = "claude-sonnet-4".into();
+    // 【终端启动】【交错回执】后台历史扫描完成不得清除模型切换确认
+    app.handle_acp_event(AcpEvent::SessionsListed(Vec::new()));
     app.handle_acp_event(AcpEvent::ConfigUpdated(updated_opts));
     let after_model = drain_cmds(&mut broker_rx);
     assert!(direct_texts(&after_model).iter().any(|t| t.contains("已切换模型：Claude Sonnet 4")));
@@ -544,6 +546,8 @@ fn wechat_text_conversation_supports_model_workspace_new_resume_and_controls() {
         acp_rx.try_recv().unwrap(),
         AcpCommand::ListSessions { cwd: None }
     ));
+    // 【终端启动】【交错回执】配置刷新也不能清除正在等待的历史菜单
+    app.handle_acp_event(AcpEvent::ConfigUpdated(Vec::new()));
     app.handle_acp_event(AcpEvent::SessionsListed(vec![
         SessionSummary {
             session_id: "sess-ws-b-99".into(),

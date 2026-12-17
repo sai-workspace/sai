@@ -3,6 +3,19 @@
 
 use super::{UiLang, is_en};
 
+/// 【终端启动】【状态提示】按语言 lang、内置模式 builtin、常驻助手 bot 和恢复状态 resume 返回提示。
+pub fn connection_label(lang: UiLang, builtin: bool, bot: bool, resume: bool) -> &'static str {
+    if bot {
+        super::t(lang, "正在接入常驻 Bot 会话…", "Connecting to persistent Bot…")
+    } else if !builtin {
+        super::t(lang, "正在连接 ACP 服务…", "Connecting to ACP service…")
+    } else if resume {
+        super::t(lang, "正在恢复会话…", "Restoring session…")
+    } else {
+        super::t(lang, "正在启动内置内核…", "Starting built-in kernel…")
+    }
+}
+
 /// 返回首页顶部右侧的主题标签文案（区分透明模式与铺底模式）。
 pub fn home_theme_badge(lang: UiLang, transparent: bool, preset: &str) -> String {
     match (is_en(lang), transparent) {

@@ -5,6 +5,7 @@
 
 pub mod adapter;
 mod adapter_commands;
+mod adapter_history;
 pub mod adapter_host;
 pub mod adapter_knowledge_cmds;
 mod adapter_prompt_inspect;

@@ -30,7 +30,10 @@ impl App {
                     format!("{agent_name} v{agent_version}")
                 };
                 if let Some(client) = &self.client {
-                    client.send(AcpCommand::ListSessions { cwd: None });
+                    // 1. 【终端启动】【会话优先】内置内核等会话就绪再刷新历史，外部后端沿用原有顺序
+                    if !self.primary_host.is_builtin {
+                        client.send(AcpCommand::ListSessions { cwd: None });
+                    }
                     if let Some(sid) = self.pending_resume.clone() {
                         client.send(AcpCommand::LoadSession {
                             session_id: sid,
@@ -52,9 +55,14 @@ impl App {
                 tier,
                 is_load,
             } => {
-                // 若在建连期间用户已热切换至其他会话或 Worker，不覆写前台，仅释放重复占位
+                // 【终端启动】【本地助手】默认 Bot 绑定报错后仍会新建普通会话，只允许填入空白主会话
+                let local_fallback = !is_load
+                    && self.primary_host.is_builtin
+                    && self.primary_host.builtin_launch.default_bot_id.is_some()
+                    && self.transcript.session_id.is_none();
                 if self.active_backend_id != 0
                     || (!self.connecting
+                        && !local_fallback
                         && self.transcript.session_id.as_deref() != Some(session_id.as_str()))
                 {
                     return;
@@ -133,7 +141,18 @@ impl App {
                 if self.active_backend_id != 0 {
                     return;
                 }
-                // 3. 忽略未在池中且不属于当前会话的迟到推送
+                // 3. 【终端启动】【历史回放】内置内核按前缀加载后用完整 ID 回放，首条匹配后锁定该会话
+                if self.connecting
+                    && self.primary_host.is_builtin
+                    && self.transcript.session_id.is_none()
+                    && let Some(target) = &mut self.pending_resume
+                    && target != &session_id
+                    && !target.trim().is_empty()
+                    && session_id.starts_with(target.trim())
+                {
+                    target.clone_from(&session_id);
+                }
+                // 4. 忽略未在池中且不属于当前会话的迟到推送
                 let current = self.transcript.session_id.as_deref();
                 let stale = if self.connecting {
                     self.pending_resume.as_deref().map_or(
@@ -328,7 +347,14 @@ impl App {
             }
             AcpEvent::Error(msg) => {
                 if self.active_backend_id == 0 {
+                    // 【终端启动】【恢复失败】没有就绪事件时仍提供历史列表，方便重新选择会话
+                    let failed_resume = self.connecting && self.pending_resume.take().is_some();
                     self.connecting = false;
+                    if failed_resume && self.primary_host.is_builtin
+                        && let Some(client) = &self.client
+                    {
+                        client.send(AcpCommand::ListSessions { cwd: None });
+                    }
                     self.transcript.push_notice(msg.clone(), true);
                 }
                 self.toast(msg.clone(), true);
@@ -350,6 +376,7 @@ impl App {
                 self.parallel_sessions.retain(|_, s| s.backend_id != 0);
                 if self.active_backend_id == 0 {
                     self.connecting = false;
+                    self.pending_resume = None;
                     self.active_worker = None;
                     self.in_flight_prompts.clear();
                     self.busy = false;

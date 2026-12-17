@@ -51,8 +51,8 @@ impl App {
             self.toast(
                 crate::i18n::t(
                     self.tool_labels,
-                    "ACP 会话尚未就绪，请稍候",
-                    "ACP session not ready yet; please wait",
+                    "会话尚未就绪，请稍候",
+                    "Session not ready yet. Please wait.",
                 ),
                 true,
             );
