@@ -199,7 +199,15 @@ pub struct KnowledgeManagerState {
     /// 右侧预览区渲染缓存（仅在选中项、列宽、主题、图形协议、语言或内容修订号变化时重算）
     pub cached_doc: RenderedPromptDoc,
     pub lang: crate::i18n::UiLang,
-    cached_key: Option<(KnowledgeTab, String, u16, u64, u64, bool, crate::i18n::UiLang)>,
+    cached_key: Option<(
+        KnowledgeTab,
+        String,
+        u16,
+        u64,
+        u64,
+        bool,
+        crate::i18n::UiLang,
+    )>,
     doc_revision: u64,
 }
 
@@ -357,7 +365,11 @@ impl KnowledgeManagerState {
                     return true;
                 }
                 item.entry.name.to_ascii_lowercase().contains(&needle)
-                    || item.entry.description.to_ascii_lowercase().contains(&needle)
+                    || item
+                        .entry
+                        .description
+                        .to_ascii_lowercase()
+                        .contains(&needle)
                     || item.entry.source_tag().contains(&needle)
                     || item.exposure.as_str().contains(&needle)
             })
@@ -385,7 +397,10 @@ impl KnowledgeManagerState {
     }
 
     /// 返回当前选中的 Code Mode 配置字段。
-    pub fn selected_codemode_field(&self, lang: crate::i18n::UiLang) -> Option<CodeModeSettingField> {
+    pub fn selected_codemode_field(
+        &self,
+        lang: crate::i18n::UiLang,
+    ) -> Option<CodeModeSettingField> {
         let fields = self.codemode.filtered_fields(&self.search_query, lang);
         fields.get(self.selected).copied()
     }
@@ -417,9 +432,7 @@ impl KnowledgeManagerState {
             KnowledgeTab::Memory => self
                 .selected_memory()
                 .map(|m| m.summary.scope.scoped_key(&m.summary.name)),
-            KnowledgeTab::Jev => self
-                .selected_jev_field()
-                .map(|f| f.json_path().to_string()),
+            KnowledgeTab::Jev => self.selected_jev_field().map(|f| f.json_path().to_string()),
             KnowledgeTab::CodeMode => self
                 .selected_codemode_field(self.lang)
                 .map(|f| f.json_path().to_string()),
@@ -574,7 +587,10 @@ impl KnowledgeManagerState {
     }
 
     /// 修改当前选中技能的暴露档位并写盘持久化。
-    pub fn set_selected_skill_exposure(&mut self, exposure: SkillExposure) -> Result<String, String> {
+    pub fn set_selected_skill_exposure(
+        &mut self,
+        exposure: SkillExposure,
+    ) -> Result<String, String> {
         let Some(item) = self.selected_skill().cloned() else {
             return Err("当前未选中任何技能".into());
         };
@@ -630,7 +646,11 @@ impl KnowledgeManagerState {
             (next_exp != SkillExposure::Index).then_some(next_exp),
         );
         self.persist_skill_policy(next)?;
-        let scope = if builtin { "内置技能" } else { "外部技能" };
+        let scope = if builtin {
+            "内置技能"
+        } else {
+            "外部技能"
+        };
         Ok(format!(
             "已将{scope}默认暴露档位设为 `{}` ({})",
             next_exp.as_str(),

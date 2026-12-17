@@ -77,10 +77,11 @@ impl PromptConfigModalState {
         fallback_instruction_file: Option<&str>,
     ) -> Self {
         let cfg = load_prompt_config(models_path.as_deref());
-        let effective_file = cfg
-            .instruction_file
-            .as_deref()
-            .or_else(|| fallback_instruction_file.map(str::trim).filter(|s| !s.is_empty()));
+        let effective_file = cfg.instruction_file.as_deref().or_else(|| {
+            fallback_instruction_file
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        });
 
         let mut instruction_file = InputEditor::new();
         if let Some(path_str) = effective_file {

@@ -91,13 +91,8 @@ pub async fn maybe_spawn_auto_title(
 
     // 3. 启动后台旁路协程，自动命名失败静默保留兜底占位标题，绝不阻塞或打扰主对话
     tokio::spawn(async move {
-        let generated = run_title_llm_request(
-            &runtime,
-            &title_model,
-            prompt_text,
-            cancel_rx.clone(),
-        )
-        .await;
+        let generated =
+            run_title_llm_request(&runtime, &title_model, prompt_text, cancel_rx.clone()).await;
 
         let mut guard = session.lock().await;
         guard.title_cancel = None;
@@ -119,7 +114,9 @@ pub async fn maybe_spawn_auto_title(
                     update: SessionUpdate::SessionTitle(title),
                 });
                 if has_file && let Some(st) = &runtime.store {
-                    let _ = runtime.event_tx.send(AcpEvent::SessionsListed(st.list(None)));
+                    let _ = runtime
+                        .event_tx
+                        .send(AcpEvent::SessionsListed(st.list(None)));
                 }
             }
             Err(_err) => {
@@ -215,7 +212,9 @@ pub async fn apply_manual_session_rename(
         update: SessionUpdate::SessionTitle(title.clone()),
     });
     if has_file && let Some(st) = store {
-        let _ = runtime.event_tx.send(AcpEvent::SessionsListed(st.list(None)));
+        let _ = runtime
+            .event_tx
+            .send(AcpEvent::SessionsListed(st.list(None)));
     }
     Ok(title)
 }
@@ -279,7 +278,9 @@ pub async fn regenerate_session_title_now(
         update: SessionUpdate::SessionTitle(title.clone()),
     });
     if has_file && let Some(st) = store {
-        let _ = runtime.event_tx.send(AcpEvent::SessionsListed(st.list(None)));
+        let _ = runtime
+            .event_tx
+            .send(AcpEvent::SessionsListed(st.list(None)));
     }
     Ok((title, model_key))
 }

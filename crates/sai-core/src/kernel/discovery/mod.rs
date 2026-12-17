@@ -128,11 +128,7 @@ impl DiscoveredModel {
         ];
         if self.reasoning {
             if !self.thinking_levels.is_empty() {
-                let list: Vec<&str> = self
-                    .thinking_levels
-                    .iter()
-                    .map(|t| t.as_str())
-                    .collect();
+                let list: Vec<&str> = self.thinking_levels.iter().map(|t| t.as_str()).collect();
                 parts.push(if en {
                     format!("reason({})", list.join("/"))
                 } else {
@@ -155,7 +151,11 @@ impl DiscoveredModel {
             parts.push(tag.into());
         }
         if self.is_non_chat {
-            parts.push(if en { "non-chat".into() } else { "非对话".into() });
+            parts.push(if en {
+                "non-chat".into()
+            } else {
+                "非对话".into()
+            });
         }
         parts.join(" · ")
     }
@@ -260,8 +260,14 @@ pub async fn fetch_provider_models_detailed(
     protocol: ProtocolChoice,
 ) -> std::result::Result<DiscoveredProviderResult, ProbeFailure> {
     fetch_model_list(
-        provider_id, base_url, &resolve_key_for_probe(api_key), protocol, &Default::default(), true,
-    ).await
+        provider_id,
+        base_url,
+        &resolve_key_for_probe(api_key),
+        protocol,
+        &Default::default(),
+        true,
+    )
+    .await
 }
 
 /// 【模型选择】【刷新列表】根据供应商标识、地址、凭据、协议和自定义请求头返回模型，省略公共目录查询。
@@ -273,8 +279,14 @@ pub async fn refresh_provider_models(
     headers: &std::collections::HashMap<String, String>,
 ) -> std::result::Result<DiscoveredProviderResult, ProbeFailure> {
     fetch_model_list(
-        provider_id, base_url, api_key, ProtocolChoice::from_wire_api(api), headers, false,
-    ).await
+        provider_id,
+        base_url,
+        api_key,
+        ProtocolChoice::from_wire_api(api),
+        headers,
+        false,
+    )
+    .await
 }
 
 /// 【供应商接入】【请求列表】使用连接参数和请求头发现模型，按 enrich 决定是否补全公共目录，返回候选或失败阶段。
@@ -462,7 +474,11 @@ async fn fetch_model_list(
     }
 
     // 将对话模型排在前列，非对话模型沉底，方便快速勾选
-    models.sort_by(|a, b| a.is_non_chat.cmp(&b.is_non_chat).then_with(|| a.id.cmp(&b.id)));
+    models.sort_by(|a, b| {
+        a.is_non_chat
+            .cmp(&b.is_non_chat)
+            .then_with(|| a.id.cmp(&b.id))
+    });
 
     Ok(DiscoveredProviderResult {
         provider_id: eff_provider_id,

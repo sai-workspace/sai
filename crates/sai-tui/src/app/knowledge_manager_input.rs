@@ -1,9 +1,7 @@
 //! 【知识与能力管理】【离屏视图键盘与鼠标交互分发】处理 Skills / Memory 离屏管理界面的
 //! 全部按键导航、实时筛选、4 态暴露切换、内联记忆表单编辑、内联删除确认、列表/正文分栏滚动与滚动条拖拽。
 
-use crossterm::event::{
-    KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
-};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
 use crate::clipboard;
 use crate::kernel::tools::skill_policy::SkillExposure;
@@ -433,10 +431,8 @@ impl App {
                 if let Some(mgr) = &mut self.knowledge_manager {
                     if rect_contains(hits.list_area, col, row) && !mgr.narrow_preview_open {
                         let prev = mgr.list_scroll;
-                        mgr.list_scroll = mgr
-                            .list_scroll
-                            .saturating_add(3)
-                            .min(mgr.list_max_scroll);
+                        mgr.list_scroll =
+                            mgr.list_scroll.saturating_add(3).min(mgr.list_max_scroll);
                         return mgr.list_scroll != prev;
                     }
                     let prev = mgr.preview_scroll;
@@ -499,9 +495,7 @@ impl App {
                 false
             }
             MouseEventKind::Down(MouseButton::Left) => {
-                if on_preview_sb
-                    && let Some(mgr) = &mut self.knowledge_manager
-                {
+                if on_preview_sb && let Some(mgr) = &mut self.knowledge_manager {
                     mgr.dragging_scrollbar = true;
                     mgr.dragging_list_scrollbar = false;
                     self.hover = HoverTarget::Scrollbar;
@@ -512,17 +506,12 @@ impl App {
                     );
                     return true;
                 }
-                if on_list_sb
-                    && let Some(mgr) = &mut self.knowledge_manager
-                {
+                if on_list_sb && let Some(mgr) = &mut self.knowledge_manager {
                     mgr.dragging_list_scrollbar = true;
                     mgr.dragging_scrollbar = false;
                     self.hover = HoverTarget::Scrollbar;
-                    mgr.list_scroll = map_scrollbar_row_to_offset(
-                        row,
-                        hits.list_scrollbar,
-                        mgr.list_max_scroll,
-                    );
+                    mgr.list_scroll =
+                        map_scrollbar_row_to_offset(row, hits.list_scrollbar, mgr.list_max_scroll);
                     return true;
                 }
                 if let Some(act) = action_hit {

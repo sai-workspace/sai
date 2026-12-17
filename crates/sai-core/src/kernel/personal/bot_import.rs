@@ -131,7 +131,10 @@ pub fn plan_bot_import(
             let (clean, count) = read_and_redact(&p)?;
             redacted_secret_count += count;
             if !clean.trim().is_empty() {
-                soul_parts.push(format!("<!-- imported from {candidate} -->\n{}", clean.trim()));
+                soul_parts.push(format!(
+                    "<!-- imported from {candidate} -->\n{}",
+                    clean.trim()
+                ));
             }
         }
     }

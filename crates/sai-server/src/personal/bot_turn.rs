@@ -8,11 +8,11 @@ use tokio::sync::watch;
 use tokio::task::{JoinError, JoinHandle};
 use tokio::time::Instant;
 
+use crate::hub::bridge::convert_client_images;
 use sai_core::acp::{AcpEvent, SessionUpdate, ToolImage};
 use sai_core::kernel::agent::loop_runner::run_agent_turn;
 use sai_core::kernel::agent::{ActiveTurnHandle, QueuedPromptEntry, TurnQueues};
 use sai_core::kernel::build_user_llm_message;
-use crate::hub::bridge::convert_client_images;
 use sai_core::kernel::personal::format_active_workers_ledger;
 
 use super::bot_actor::{BotInboundMessage, BotOutboundEvent};
@@ -40,7 +40,12 @@ pub(super) struct BotTurns {
 
 impl BotTurns {
     /// 【个人助手】【回合收件】向 queues 投递 entry，异步任务回报使用内部编号并保留真人插话信号。
-    fn enqueue(queues: &TurnQueues, mut entry: QueuedPromptEntry, async_reply: bool, from_user: bool) {
+    fn enqueue(
+        queues: &TurnQueues,
+        mut entry: QueuedPromptEntry,
+        async_reply: bool,
+        from_user: bool,
+    ) {
         if async_reply {
             entry.prompt_id = 0;
         }
@@ -141,14 +146,18 @@ impl BotActorLoopState {
             .collect();
         let mut ledger_xml = format_active_workers_ledger(&workers, &live_sessions);
         // 【个人助手】【审批同步】只向所有者提供当前工作区仍待处理的审批编号
-        if msg.is_local_owner && let Some(ids) = self.reviews.pending_ids() {
+        if msg.is_local_owner
+            && let Some(ids) = self.reviews.pending_ids()
+        {
             let mut pending = self.worker_review_ids();
             if !ids.is_empty() {
                 pending.push(ids);
             }
             if !pending.is_empty() || msg.text.contains("审批") || msg.text.contains("ny-") {
                 let ids = pending.join(", ");
-                ledger_xml.push_str(&format!("\n<pending-bot-reviews>{ids}</pending-bot-reviews>"));
+                ledger_xml.push_str(&format!(
+                    "\n<pending-bot-reviews>{ids}</pending-bot-reviews>"
+                ));
             }
         }
         let full_prompt = if ledger_xml.is_empty() {
@@ -201,15 +210,19 @@ impl BotActorLoopState {
             return;
         }
         // 1. 【个人助手】【投递复核】防抖和排队期间可能撤销授权，执行前再按最新档案核对
-        if let Input::User(msg, _) = &input {
-            if (!msg.is_local_owner && !self.refresh_access().await)
+        if let Input::User(msg, _) = &input
+            && ((!msg.is_local_owner && !self.refresh_access().await)
                 || !self.profile.config.enabled
                 || (msg.channel == "wechat" && !self.profile.config.preferences.wechat_enabled)
-                || !self.profile.config.allows_requester(&msg.sender_id, msg.is_local_owner)
-            {
-                let _ = self.runtime.event_tx.send(AcpEvent::Error("Bot 已停用、档案不可用或消息授权已撤销".into()));
-                return;
-            }
+                || !self
+                    .profile
+                    .config
+                    .allows_requester(&msg.sender_id, msg.is_local_owner))
+        {
+            let _ = self.runtime.event_tx.send(AcpEvent::Error(
+                "Bot 已停用、档案不可用或消息授权已撤销".into(),
+            ));
+            return;
         }
         let mut guard = self.session.lock().await;
         if self.turns.current.is_some() && guard.active_turn.is_none() {

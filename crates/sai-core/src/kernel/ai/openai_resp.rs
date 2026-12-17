@@ -90,10 +90,7 @@ impl OpenAiResponsesAccumulator {
                         .or_else(|| item["call_id"].as_str())
                         .unwrap_or("")
                         .to_string();
-                    let call_id = item["call_id"]
-                        .as_str()
-                        .unwrap_or(&item_id)
-                        .to_string();
+                    let call_id = item["call_id"].as_str().unwrap_or(&item_id).to_string();
                     let name = item["name"].as_str().unwrap_or("").to_string();
                     if !item_id.is_empty() && !self.fn_calls.contains_key(&item_id) {
                         self.fn_order.push(item_id.clone());
@@ -167,8 +164,9 @@ impl OpenAiResponsesAccumulator {
                                 .as_str()
                                 .filter(|s| !s.is_empty())
                                 .map(str::to_string);
-                            let summary = extract_reasoning_summary_text(item)
-                                .or_else(|| (!self.thinking.is_empty()).then(|| self.thinking.clone()));
+                            let summary = extract_reasoning_summary_text(item).or_else(|| {
+                                (!self.thinking.is_empty()).then(|| self.thinking.clone())
+                            });
                             self.reasoning_items.push(ContentBlock::OpaqueReasoning {
                                 kind: OPAQUE_REASONING_OPENAI_RESPONSES.into(),
                                 id,
@@ -183,10 +181,7 @@ impl OpenAiResponsesAccumulator {
                             .or_else(|| item["call_id"].as_str())
                             .unwrap_or("")
                             .to_string();
-                        let call_id = item["call_id"]
-                            .as_str()
-                            .unwrap_or(&item_id)
-                            .to_string();
+                        let call_id = item["call_id"].as_str().unwrap_or(&item_id).to_string();
                         let name = item["name"].as_str().unwrap_or("").to_string();
                         let args = item["arguments"].as_str().unwrap_or("").to_string();
                         if let Some(entry) = self.fn_calls.get_mut(&item_id) {

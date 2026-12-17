@@ -95,9 +95,12 @@ fn run_worker_vm(
         })?;
 
         // 3. 装载深度冻结的 prelude 沙箱环境并启动顶层 async 脚本
-        let factory: Function = ctx
-            .eval(PRELUDE_JS)
-            .map_err(|e| anyhow::anyhow!("加载 Code Mode prelude 失败: {}", CaughtError::from_error(&ctx, e)))?;
+        let factory: Function = ctx.eval(PRELUDE_JS).map_err(|e| {
+            anyhow::anyhow!(
+                "加载 Code Mode prelude 失败: {}",
+                CaughtError::from_error(&ctx, e)
+            )
+        })?;
         let seed_json = serde_json::to_string(&payload)?;
         let controller: Object = factory
             .call((emit_fn, sched_timer_fn, clear_timer_fn, seed_json))
@@ -123,8 +126,8 @@ fn run_worker_vm(
             }
 
             if let Some(settled) = promise.result::<String>() {
-                let completion_json = settled
-                    .map_err(|e| anyhow::anyhow!("{}", CaughtError::from_error(&ctx, e)))?;
+                let completion_json =
+                    settled.map_err(|e| anyhow::anyhow!("{}", CaughtError::from_error(&ctx, e)))?;
                 let done_val: serde_json::Value = serde_json::from_str(&completion_json)?;
                 let error = done_val["error"].as_str().map(String::from);
                 let writes = serde_json::from_value(done_val["writes"].clone()).unwrap_or_default();

@@ -30,7 +30,10 @@ impl App {
     ///
     /// 返回:
     /// - 找到时返回 `Some(&BackendHandle)`
-    pub(super) fn client_for_backend(&self, backend_id: u64) -> Option<&crate::backend::BackendHandle> {
+    pub(super) fn client_for_backend(
+        &self,
+        backend_id: u64,
+    ) -> Option<&crate::backend::BackendHandle> {
         if backend_id == 0 {
             self.client.as_ref()
         } else {
@@ -74,7 +77,9 @@ impl App {
     pub fn handle_worker_control_call(&mut self, call: WorkerControlCall) {
         let WorkerControlCall { request, reply } = call;
         let path = self.connect_models_path();
-        if let Some(error) = crate::worker::parallel::rejection(&request, path.as_deref(), || self.running_workers()) {
+        if let Some(error) =
+            crate::worker::parallel::rejection(&request, path.as_deref(), || self.running_workers())
+        {
             let _ = reply.send(error);
             return;
         }
@@ -344,7 +349,12 @@ impl App {
         }
 
         // 2. 若指定了 `--role`，解析角色模板并与显式 CLI 参数合并（显式参数优先）
-        let role_preset = match params.role.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let role_preset = match params
+            .role
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             Some(role_name) => match resolve_role_preset(role_name, None) {
                 Ok(preset) => Some(preset),
                 Err(err) => {
@@ -380,7 +390,9 @@ impl App {
         let eff_oneshot = params.oneshot || role_preset.as_ref().is_some_and(|r| r.oneshot);
         let eff_worktree = params.worktree || role_preset.as_ref().is_some_and(|r| r.worktree);
         let eff_prompt = apply_role_prompt(
-            role_preset.as_ref().and_then(|r| r.system_prompt.as_deref()),
+            role_preset
+                .as_ref()
+                .and_then(|r| r.system_prompt.as_deref()),
             params.prompt,
         );
         let eff_role = role_preset.as_ref().map(|r| r.name.clone());

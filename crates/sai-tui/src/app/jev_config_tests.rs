@@ -73,9 +73,11 @@ fn save_jev_config_validates_bounds_and_preserves_other_models_json_sections() {
     assert!(save_jev_config(&models_path, &invalid).is_err());
 
     // 2. 合法配置增量写入并保留原有字段
-    let mut cfg = JevConfig::default();
-    cfg.endpoint = Some("https://proxy.example.com/v1".into());
-    cfg.api_key = Some("sk-secret-token-9876".into());
+    let mut cfg = JevConfig {
+        endpoint: Some("https://proxy.example.com/v1".into()),
+        api_key: Some("sk-secret-token-9876".into()),
+        ..JevConfig::default()
+    };
     cfg.routing.enabled = true;
     cfg.routing.threshold = 0.65;
     cfg.audit.enabled = true;
@@ -111,7 +113,13 @@ fn tui_jev_dual_mode_interactive_editing_masking_validation_and_reload_signal() 
 
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
     let handle = crate::backend::BackendHandle::dummy_for_test(cmd_tx);
-    let mut app = App::new(Some(handle), ws.to_string_lossy().into_owned(), None, true, false);
+    let mut app = App::new(
+        Some(handle),
+        ws.to_string_lossy().into_owned(),
+        None,
+        true,
+        false,
+    );
     app.primary_host.is_builtin = true;
     app.primary_host.builtin_launch.models_path = Some(models_path.clone());
     app.primary_host.builtin_launch.memories_dir = Some(mem_dir);
@@ -142,7 +150,10 @@ fn tui_jev_dual_mode_interactive_editing_masking_validation_and_reload_signal() 
             saw_reload = true;
         }
     }
-    assert!(saw_reload, "修改 Jev 配置后应通知内置内核热重载 `__reload_jev__`");
+    assert!(
+        saw_reload,
+        "修改 Jev 配置后应通知内置内核热重载 `__reload_jev__`"
+    );
 
     // 3. 聚焦 `jev.routing.threshold` 按 Right 步进（0.50 -> 0.55）
     app.knowledge_manager

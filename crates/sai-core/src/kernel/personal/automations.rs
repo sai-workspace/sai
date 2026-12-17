@@ -253,9 +253,11 @@ pub fn is_catch_up_due(
             if *weekdays_only && matches!(now.weekday(), Weekday::Sat | Weekday::Sun) {
                 return false;
             }
-            let Some(target_time) =
-                NaiveTime::from_hms_opt(u32::from((*hour).min(23)), u32::from((*minute).min(59)), 0)
-            else {
+            let Some(target_time) = NaiveTime::from_hms_opt(
+                u32::from((*hour).min(23)),
+                u32::from((*minute).min(59)),
+                0,
+            ) else {
                 return false;
             };
             let today_slot = Utc.from_utc_datetime(&now.date_naive().and_time(target_time));

@@ -65,8 +65,10 @@ impl App {
                     let step = usize::from(self.last_hits.overlay.permission.detail_area.height)
                         .saturating_sub(1)
                         .max(3);
-                    self.permission_detail_scroll =
-                        self.permission_detail_scroll.saturating_add(step).min(max_s);
+                    self.permission_detail_scroll = self
+                        .permission_detail_scroll
+                        .saturating_add(step)
+                        .min(max_s);
                 }
             }
             KeyCode::Char(c) if ('1'..='9').contains(&c) => {
@@ -117,11 +119,13 @@ impl App {
                 picker.toggle_scope();
             }
             KeyCode::Tab | KeyCode::BackTab if picker.kind == PickerKind::Model => {
-                let forward = key.code == KeyCode::Tab && !key.modifiers.contains(KeyModifiers::SHIFT);
+                let forward =
+                    key.code == KeyCode::Tab && !key.modifiers.contains(KeyModifiers::SHIFT);
                 picker.jump_model_group(false, forward);
             }
             KeyCode::Up | KeyCode::Down
-                if picker.kind == PickerKind::Model && key.modifiers.contains(KeyModifiers::SHIFT) =>
+                if picker.kind == PickerKind::Model
+                    && key.modifiers.contains(KeyModifiers::SHIFT) =>
             {
                 picker.jump_model_group(true, key.code == KeyCode::Down);
             }
@@ -142,7 +146,11 @@ impl App {
                 selection_moved = true;
             }
             KeyCode::Char('y' | 'Y') if picker.kind == PickerKind::YoloConfirm => {
-                let confirm = picker.items.iter().find(|item| item.id != "cancel").cloned();
+                let confirm = picker
+                    .items
+                    .iter()
+                    .find(|item| item.id != "cancel")
+                    .cloned();
                 self.picker = None;
                 if let Some(item) = confirm {
                     self.apply_picker_choice(PickerKind::YoloConfirm, item);
@@ -152,7 +160,11 @@ impl App {
             KeyCode::Char('n' | 'N') if picker.kind == PickerKind::YoloConfirm => {
                 self.dismiss_picker();
                 self.toast(
-                    t(self.tool_labels, "已取消切换 YOLO 模式", "Cancelled YOLO mode switch"),
+                    t(
+                        self.tool_labels,
+                        "已取消切换 YOLO 模式",
+                        "Cancelled YOLO mode switch",
+                    ),
                     false,
                 );
                 return;
@@ -289,7 +301,11 @@ impl App {
                     self.commit_mode_switch(&item.id);
                 } else {
                     self.toast(
-                        t(self.tool_labels, "已取消切换 YOLO 模式", "Cancelled YOLO mode switch"),
+                        t(
+                            self.tool_labels,
+                            "已取消切换 YOLO 模式",
+                            "Cancelled YOLO mode switch",
+                        ),
                         false,
                     );
                 }
@@ -346,12 +362,18 @@ impl App {
                 "mode:steer" => self.set_queued_mode(QueuedMode::SendImmediately),
                 "send_next" => {
                     if !self.send_queued_head_immediately() {
-                        self.toast(t(self.tool_labels, "当前待发队列为空", "Queue is empty"), false);
+                        self.toast(
+                            t(self.tool_labels, "当前待发队列为空", "Queue is empty"),
+                            false,
+                        );
                     }
                 }
                 "recall_last" => {
                     if !self.recall_last_queued_to_editor() {
-                        self.toast(t(self.tool_labels, "当前待发队列为空", "Queue is empty"), false);
+                        self.toast(
+                            t(self.tool_labels, "当前待发队列为空", "Queue is empty"),
+                            false,
+                        );
                     }
                 }
                 "clear" => {
@@ -379,7 +401,11 @@ impl App {
                         .apply_thought_display_all(crate::transcript::ThoughtDisplay::Expanded);
                     self.save_prefs();
                     self.toast(
-                        t(self.tool_labels, "思考展示已切换为展开全部", "Thinking set to expanded"),
+                        t(
+                            self.tool_labels,
+                            "思考展示已切换为展开全部",
+                            "Thinking set to expanded",
+                        ),
                         false,
                     );
                 }
@@ -409,7 +435,6 @@ impl App {
             PickerKind::Help => {}
         }
     }
-
 
     pub(super) fn open_config_picker(&mut self, config_id: &str, title: &str, kind: PickerKind) {
         let lang = self.tool_labels;
@@ -479,7 +504,11 @@ impl App {
             .collect();
         if items.is_empty() {
             self.toast(
-                t(lang, "当前后端未提供模式列表", "Current backend provides no modes"),
+                t(
+                    lang,
+                    "当前后端未提供模式列表",
+                    "Current backend provides no modes",
+                ),
                 true,
             );
             return;
@@ -505,7 +534,11 @@ impl App {
             ),
             PickerItem::simple(
                 mode_id,
-                t(lang, "确认进入 YOLO 全自动模式", "Confirm YOLO auto-approve mode"),
+                t(
+                    lang,
+                    "确认进入 YOLO 全自动模式",
+                    "Confirm YOLO auto-approve mode",
+                ),
                 t(
                     lang,
                     "免审批自动执行全部文件修改与 Shell 命令，并持久化该模式 (Y)",
@@ -516,7 +549,11 @@ impl App {
         ];
         self.picker = Some(PickerState::new(
             PickerKind::YoloConfirm,
-            t(lang, "二次确认 · 切换为 YOLO 模式", "Confirm · Switch to YOLO Mode"),
+            t(
+                lang,
+                "二次确认 · 切换为 YOLO 模式",
+                "Confirm · Switch to YOLO Mode",
+            ),
             items,
             0,
         ));
@@ -676,7 +713,11 @@ impl App {
             .collect();
         if prompts.is_empty() {
             self.toast(
-                t(self.tool_labels, "当前会话暂无用户消息", "No user messages in current session"),
+                t(
+                    self.tool_labels,
+                    "当前会话暂无用户消息",
+                    "No user messages in current session",
+                ),
                 false,
             );
             return;

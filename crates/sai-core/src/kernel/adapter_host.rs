@@ -7,9 +7,7 @@ use std::sync::Mutex;
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::acp::{
-    AcpEvent, ElicitationRequest, PermissionRequest, PlanItem, SessionUpdate,
-};
+use crate::acp::{AcpEvent, ElicitationRequest, PermissionRequest, PlanItem, SessionUpdate};
 
 use super::tools::{BoxFuture, ElicitationAnswer, InteractiveHost};
 
@@ -50,12 +48,7 @@ impl AdapterHost {
     }
 
     /// 唤醒指定 `rpc_id` 对应的挂起提问表单请求。
-    pub fn resolve_elicitation(
-        &self,
-        rpc_id: &Value,
-        action: String,
-        content: Option<Value>,
-    ) {
+    pub fn resolve_elicitation(&self, rpc_id: &Value, action: String, content: Option<Value>) {
         let key = rpc_id_key(rpc_id);
         let waiter = self
             .elicitations

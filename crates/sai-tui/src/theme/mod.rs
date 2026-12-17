@@ -7,9 +7,9 @@ mod custom;
 mod palette;
 mod presets;
 
-use std::path::PathBuf;
 #[cfg(test)]
 use std::cell::RefCell;
+use std::path::PathBuf;
 #[cfg(not(test))]
 use std::sync::{LazyLock, PoisonError, RwLock};
 
@@ -56,7 +56,8 @@ impl ThemeState {
 }
 
 #[cfg(not(test))]
-static THEME: LazyLock<RwLock<ThemeState>> = LazyLock::new(|| RwLock::new(ThemeState::new_default()));
+static THEME: LazyLock<RwLock<ThemeState>> =
+    LazyLock::new(|| RwLock::new(ThemeState::new_default()));
 
 #[cfg(test)]
 thread_local! {
@@ -604,23 +605,47 @@ mod tests {
 
     #[test]
     fn miyu_paper_and_expanded_builtin_presets_parse_with_distinct_palettes() {
-        assert_eq!(ThemePreset::parse("miyu-paper"), Some(ThemePreset::MiyuPaper));
+        assert_eq!(
+            ThemePreset::parse("miyu-paper"),
+            Some(ThemePreset::MiyuPaper)
+        );
         assert_eq!(ThemePreset::parse("paper"), Some(ThemePreset::MiyuPaper));
-        assert_eq!(ThemePreset::parse("warm-light"), Some(ThemePreset::MiyuPaper));
-        assert_eq!(ThemePreset::parse("mocha"), Some(ThemePreset::CatppuccinMocha));
+        assert_eq!(
+            ThemePreset::parse("warm-light"),
+            Some(ThemePreset::MiyuPaper)
+        );
+        assert_eq!(
+            ThemePreset::parse("mocha"),
+            Some(ThemePreset::CatppuccinMocha)
+        );
         assert_eq!(ThemePreset::parse("rose"), Some(ThemePreset::RosePine));
-        assert_eq!(ThemePreset::parse("kanagawa"), Some(ThemePreset::KanagawaWave));
+        assert_eq!(
+            ThemePreset::parse("kanagawa"),
+            Some(ThemePreset::KanagawaWave)
+        );
         assert_eq!(ThemePreset::parse("nord"), Some(ThemePreset::Nord));
-        assert_eq!(ThemePreset::parse("everforest"), Some(ThemePreset::EverforestDark));
-        assert_eq!(ThemePreset::parse("gruvbox"), Some(ThemePreset::GruvboxDark));
+        assert_eq!(
+            ThemePreset::parse("everforest"),
+            Some(ThemePreset::EverforestDark)
+        );
+        assert_eq!(
+            ThemePreset::parse("gruvbox"),
+            Some(ThemePreset::GruvboxDark)
+        );
         assert_eq!(ThemePreset::parse("dracula"), Some(ThemePreset::Dracula));
-        assert_eq!(ThemePreset::parse("latte"), Some(ThemePreset::CatppuccinLatte));
+        assert_eq!(
+            ThemePreset::parse("latte"),
+            Some(ThemePreset::CatppuccinLatte)
+        );
         assert_eq!(ThemePreset::ALL.len(), 14);
 
         let paper = build_preset_palette(ThemePreset::MiyuPaper, true);
         assert_eq!(paper.background, Color::Rgb(0xf6, 0xf2, 0xea));
         assert_eq!(paper.text, Color::Rgb(0x2b, 0x27, 0x23));
-        assert_ne!(paper.background, build_preset_palette(ThemePreset::MiyuDay, true).background);
+        assert_ne!(
+            paper.background,
+            build_preset_palette(ThemePreset::MiyuDay, true).background
+        );
         assert_ne!(
             build_preset_palette(ThemePreset::CatppuccinMocha, true).background,
             build_preset_palette(ThemePreset::RosePine, true).background
@@ -670,8 +695,14 @@ mod tests {
         let reloaded = load_custom_themes_from_dir(&dir);
         assert_eq!(reloaded.len(), 2);
         let exp = reloaded.iter().find(|t| t.id == "my-exported").unwrap();
-        assert_eq!(exp.palette.background, ThemePreset::RosePine.base_palette().background);
-        assert_eq!(exp.palette.accent, ThemePreset::RosePine.base_palette().accent);
+        assert_eq!(
+            exp.palette.background,
+            ThemePreset::RosePine.base_palette().background
+        );
+        assert_eq!(
+            exp.palette.accent,
+            ThemePreset::RosePine.base_palette().accent
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -706,9 +737,18 @@ mod tests {
             }
             rendered.push('\n');
         }
-        assert!(rendered.contains("Catppuccin Mocha"), "missing new theme:\n{rendered}");
-        assert!(rendered.contains("Rosé Pine"), "missing rose pine:\n{rendered}");
-        assert!(rendered.contains('■'), "missing theme swatch blocks:\n{rendered}");
+        assert!(
+            rendered.contains("Catppuccin Mocha"),
+            "missing new theme:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("Rosé Pine"),
+            "missing rose pine:\n{rendered}"
+        );
+        assert!(
+            rendered.contains('■'),
+            "missing theme swatch blocks:\n{rendered}"
+        );
 
         // 2. 下移光标触发实时预览，主题 ID 与 revision 立即变化
         app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));

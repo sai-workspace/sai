@@ -113,7 +113,9 @@ pub fn load_account(state_dir: &Path) -> Result<Option<WechatAccount>> {
     let raw = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(err).with_context(|| format!("读取微信账号失败：{}", path.display())),
+        Err(err) => {
+            return Err(err).with_context(|| format!("读取微信账号失败：{}", path.display()));
+        }
     };
     let account = serde_json::from_str::<WechatAccount>(&raw)
         .with_context(|| format!("解析微信账号文件失败：{}", path.display()))?;
@@ -277,7 +279,9 @@ pub fn load_broker_endpoint(state_dir: &Path) -> Result<Option<BrokerEndpoint>> 
     let raw = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(err).with_context(|| format!("读取 broker 端点失败：{}", path.display())),
+        Err(err) => {
+            return Err(err).with_context(|| format!("读取 broker 端点失败：{}", path.display()));
+        }
     };
     Ok(serde_json::from_str::<BrokerEndpoint>(&raw).ok())
 }
@@ -314,8 +318,7 @@ fn sync_buf_path(state_dir: &Path) -> PathBuf {
 pub(crate) fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     let data = serde_json::to_vec_pretty(value)?;
     let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
-    std::fs::write(&tmp, data)
-        .with_context(|| format!("写入临时文件失败：{}", tmp.display()))?;
+    std::fs::write(&tmp, data).with_context(|| format!("写入临时文件失败：{}", tmp.display()))?;
     if let Err(err) = std::fs::rename(&tmp, path) {
         // 1. Windows 目标文件已存在时直接覆盖写入并清理临时文件
         let _ = std::fs::remove_file(&tmp);

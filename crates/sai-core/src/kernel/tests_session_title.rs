@@ -154,7 +154,9 @@ fn title_sanitization_fallback_and_source_priority_work() {
 
     // 2. 模型输出清洗：剥离 <think>、代码围栏、JSON 包装、引号与尾标点
     assert_eq!(
-        sanitize_generated_title("<think>内部推理</think>\n```json\n{\"title\": \"「修复 500 错误。」\"}\n```"),
+        sanitize_generated_title(
+            "<think>内部推理</think>\n```json\n{\"title\": \"「修复 500 错误。」\"}\n```"
+        ),
         Some("修复 500 错误".into())
     );
     assert_eq!(
@@ -224,7 +226,9 @@ fn jsonl_store_list_skips_empty_ghost_session_files() {
 async fn new_session_without_prompt_creates_no_disk_file_until_first_message() {
     let ws = temp_workspace("lazy-session-ws");
     let sessions_dir = temp_workspace("lazy-session-store");
-    let llm = Arc::new(ScriptedLlm::new(vec![ScriptedLlm::text_reply("收到，开始处理")]));
+    let llm = Arc::new(ScriptedLlm::new(vec![ScriptedLlm::text_reply(
+        "收到，开始处理",
+    )]));
 
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
     let launch = BuiltinLaunchConfig {
@@ -283,7 +287,10 @@ async fn new_session_without_prompt_creates_no_disk_file_until_first_message() {
         images: Vec::new(),
     });
     loop {
-        if matches!(recv_event(&mut ev_rx).await, AcpEvent::PromptFinished { prompt_id: 1, .. }) {
+        if matches!(
+            recv_event(&mut ev_rx).await,
+            AcpEvent::PromptFinished { prompt_id: 1, .. }
+        ) {
             break;
         }
     }
@@ -368,7 +375,11 @@ async fn auto_title_uses_configured_title_model_without_touching_main_kv_cache()
     });
     let mut seen_titles = Vec::new();
     let mut turn1_done = false;
-    while !turn1_done || !seen_titles.iter().any(|t| t == "修复 auth/login.rs 空指针错误") {
+    while !turn1_done
+        || !seen_titles
+            .iter()
+            .any(|t| t == "修复 auth/login.rs 空指针错误")
+    {
         match recv_event(&mut ev_rx).await {
             AcpEvent::Update {
                 update: SessionUpdate::SessionTitle(t),
@@ -402,7 +413,10 @@ async fn auto_title_uses_configured_title_model_without_touching_main_kv_cache()
         images: Vec::new(),
     });
     loop {
-        if matches!(recv_event(&mut ev_rx).await, AcpEvent::PromptFinished { prompt_id: 2, .. }) {
+        if matches!(
+            recv_event(&mut ev_rx).await,
+            AcpEvent::PromptFinished { prompt_id: 2, .. }
+        ) {
             break;
         }
     }
@@ -465,7 +479,10 @@ async fn manual_rename_beats_in_flight_auto_title_and_auto_regenerate_works() {
         images: Vec::new(),
     });
     loop {
-        if matches!(recv_event(&mut ev_rx).await, AcpEvent::PromptFinished { prompt_id: 1, .. }) {
+        if matches!(
+            recv_event(&mut ev_rx).await,
+            AcpEvent::PromptFinished { prompt_id: 1, .. }
+        ) {
             break;
         }
     }
@@ -478,7 +495,10 @@ async fn manual_rename_beats_in_flight_auto_title_and_auto_regenerate_works() {
         images: Vec::new(),
     });
     loop {
-        if matches!(recv_event(&mut ev_rx).await, AcpEvent::PromptFinished { prompt_id: 2, .. }) {
+        if matches!(
+            recv_event(&mut ev_rx).await,
+            AcpEvent::PromptFinished { prompt_id: 2, .. }
+        ) {
             break;
         }
     }
@@ -496,7 +516,10 @@ async fn manual_rename_beats_in_flight_auto_title_and_auto_regenerate_works() {
         images: Vec::new(),
     });
     loop {
-        if matches!(recv_event(&mut ev_rx).await, AcpEvent::PromptFinished { prompt_id: 3, .. }) {
+        if matches!(
+            recv_event(&mut ev_rx).await,
+            AcpEvent::PromptFinished { prompt_id: 3, .. }
+        ) {
             break;
         }
     }

@@ -63,7 +63,10 @@ pub fn draw(
     let lines = build_body_lines(cache, inner_w, elapsed_ms, lang);
     let desired_h = (lines.len() as u16).saturating_add(4);
     let h = desired_h
-        .clamp(9.min(max_h), area.height.saturating_sub(4).max(9.min(max_h)))
+        .clamp(
+            9.min(max_h),
+            area.height.saturating_sub(4).max(9.min(max_h)),
+        )
         .min(max_h);
 
     let x = area.x + area.width.saturating_sub(w) / 2;
@@ -91,10 +94,7 @@ pub fn draw(
     ));
     if has_snap {
         segs.push((" · ", None));
-        segs.push((
-            t(lang, "C 复制", "C Copy"),
-            Some(OverlayFooterAction::Copy),
-        ));
+        segs.push((t(lang, "C 复制", "C Copy"), Some(OverlayFooterAction::Copy)));
     }
     segs.push((" · ", None));
     segs.push((
@@ -169,7 +169,10 @@ fn build_title_line(
 ) -> Line<'static> {
     let base = format!("{} (/usage)", cache.provider.heading(lang));
     let mut spans = vec![Span::styled(
-        format!(" {} ", linebreak::clip(&base, budget.saturating_sub(12).max(12))),
+        format!(
+            " {} ",
+            linebreak::clip(&base, budget.saturating_sub(12).max(12))
+        ),
         theme::accent_bold(),
     )];
     if cache.loading {
@@ -204,8 +207,16 @@ fn build_body_lines(
             probe.push(Span::raw("  "));
             probe.push(Span::styled(
                 match cache.provider {
-                    UsageProvider::Agy => t(lang, "正在查询 AGY 账号额度…", "Fetching AGY account quota…"),
-                    UsageProvider::Codex => t(lang, "正在查询 Codex 账号额度…", "Fetching Codex account quota…"),
+                    UsageProvider::Agy => t(
+                        lang,
+                        "正在查询 AGY 账号额度…",
+                        "Fetching AGY account quota…",
+                    ),
+                    UsageProvider::Codex => t(
+                        lang,
+                        "正在查询 Codex 账号额度…",
+                        "Fetching Codex account quota…",
+                    ),
                 },
                 theme::text(),
             ));
@@ -214,8 +225,16 @@ fn build_body_lines(
             lines.push(Line::from(vec![Span::styled(
                 linebreak::clip(
                     match cache.provider {
-                        UsageProvider::Agy => t(lang, "正在后台运行 agy usage，按 Esc 返回", "Running agy usage in the background. Press Esc to return."),
-                        UsageProvider::Codex => t(lang, "使用当前 Codex ACP 连接，按 Esc 返回", "Using the current Codex ACP connection. Press Esc to return."),
+                        UsageProvider::Agy => t(
+                            lang,
+                            "正在后台运行 agy usage，按 Esc 返回",
+                            "Running agy usage in the background. Press Esc to return.",
+                        ),
+                        UsageProvider::Codex => t(
+                            lang,
+                            "使用当前 Codex ACP 连接，按 Esc 返回",
+                            "Using the current Codex ACP connection. Press Esc to return.",
+                        ),
                     },
                     w,
                 ),
@@ -235,15 +254,26 @@ fn build_body_lines(
             for raw_line in err.lines() {
                 let cells: Vec<&str> = raw_line.graphemes(true).collect();
                 for range in linebreak::lines(&cells, usize::from(w)) {
-                    lines.push(Line::from(Span::styled(cells[range].concat(), theme::text())));
+                    lines.push(Line::from(Span::styled(
+                        cells[range].concat(),
+                        theme::text(),
+                    )));
                 }
             }
             lines.push(Line::default());
             lines.push(Line::from(Span::styled(
                 linebreak::clip(
                     match cache.provider {
-                        UsageProvider::Agy => t(lang, "请确认已登录 agy CLI 或在 /acp config 配置入口命令，按 R 重试", "Verify agy CLI login or path in /acp config, then press R to retry"),
-                        UsageProvider::Codex => t(lang, "按 R 重试，按 Esc 返回", "Press R to retry or Esc to return."),
+                        UsageProvider::Agy => t(
+                            lang,
+                            "请确认已登录 agy CLI 或在 /acp config 配置入口命令，按 R 重试",
+                            "Verify agy CLI login or path in /acp config, then press R to retry",
+                        ),
+                        UsageProvider::Codex => t(
+                            lang,
+                            "按 R 重试，按 Esc 返回",
+                            "Press R to retry or Esc to return.",
+                        ),
                     },
                     w,
                 ),
@@ -259,7 +289,11 @@ fn build_body_lines(
 
     // 2. 若本次后台刷新出错但存在旧快照，在顶部保留轻量告警而不抹掉已有数据
     if let Some(err) = &cache.error {
-        let prefix = t(lang, "! 刷新失败（显示上次缓存）：", "! Refresh failed (cached): ");
+        let prefix = t(
+            lang,
+            "! 刷新失败（显示上次缓存）：",
+            "! Refresh failed (cached): ",
+        );
         lines.push(Line::from(vec![
             Span::styled(prefix, theme::warn()),
             Span::styled(
@@ -297,7 +331,10 @@ fn append_group_lines(
     lines.push(Line::from(vec![
         Span::styled("◆ ", theme::accent()),
         Span::styled(
-            linebreak::clip(crate::usage::format::group_title(&group.name, lang), width.saturating_sub(2).max(8)),
+            linebreak::clip(
+                crate::usage::format::group_title(&group.name, lang),
+                width.saturating_sub(2).max(8),
+            ),
             theme::accent_bold(),
         ),
     ]));
@@ -322,7 +359,10 @@ fn append_group_lines(
         let text = crate::usage::format::format_detail(detail, lang);
         lines.push(Line::from(vec![
             Span::raw("  "),
-            Span::styled(linebreak::clip(&text, width.saturating_sub(2)), theme::dim()),
+            Span::styled(
+                linebreak::clip(&text, width.saturating_sub(2)),
+                theme::dim(),
+            ),
         ]));
     }
 }
@@ -344,7 +384,11 @@ fn append_bucket_lines(
     let (reset_str, is_idle) = format_reset_summary(bucket, now_utc, lang);
 
     let bar_style = quota_style(bucket.remaining_fraction);
-    let reset_style = if is_idle { theme::faint() } else { theme::dim() };
+    let reset_style = if is_idle {
+        theme::faint()
+    } else {
+        theme::dim()
+    };
 
     let wide_bar = 16usize;
     let inline_need = 2 + label_col + 2 + wide_bar + 1 + 5 + 3 + reset_str.width();

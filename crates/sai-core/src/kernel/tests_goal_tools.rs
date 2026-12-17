@@ -171,7 +171,10 @@ impl JevEvaluator for MockJevEvaluator {
         questions: Map<String, Value>,
         _timeout: Duration,
     ) -> BoxFuture<'a, Result<SystemOneReply>> {
-        self.calls.lock().unwrap().push((state.clone(), questions.clone()));
+        self.calls
+            .lock()
+            .unwrap()
+            .push((state.clone(), questions.clone()));
         let step = self.steps.lock().unwrap().pop_front();
         let res = match step {
             Some(f) => f(state, &questions),
@@ -458,8 +461,7 @@ async fn goal_tools_auto_injected_on_user_goal_and_reclaimed_on_clear() {
     let mut saw_goal_reply = false;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
     while tokio::time::Instant::now() < deadline && !(saw_complete && saw_goal_reply) {
-        if let Ok(Some(evt)) =
-            tokio::time::timeout(Duration::from_millis(250), ev_rx.recv()).await
+        if let Ok(Some(evt)) = tokio::time::timeout(Duration::from_millis(250), ev_rx.recv()).await
         {
             match evt {
                 AcpEvent::Update {
@@ -553,27 +555,29 @@ async fn goal_tools_auto_injected_on_user_goal_and_reclaimed_on_clear() {
 async fn goal_tools_exposed_via_jev_preselect_and_promoted_after_create_goal() {
     let ws = temp_ws("jev-goal-expose");
 
-    let jev = Arc::new(MockJevEvaluator::new(vec![Box::new(|_state, questions| {
-        let mut answers = Map::new();
-        for (qid, qval) in questions {
-            let kind = qval["instructions"]["capability"]["kind"]
-                .as_str()
-                .unwrap_or("");
-            let name = qval["instructions"]["capability"]["name"]
-                .as_str()
-                .unwrap_or("");
-            let p = if kind == "tool" && name == "create_goal" {
-                0.95
-            } else {
-                0.05
-            };
-            answers.insert(qid.clone(), json!({ "noul": p }));
-        }
-        Ok(SystemOneReply {
-            answers,
-            model: Some("jev-mock".into()),
-        })
-    })]));
+    let jev = Arc::new(MockJevEvaluator::new(vec![Box::new(
+        |_state, questions| {
+            let mut answers = Map::new();
+            for (qid, qval) in questions {
+                let kind = qval["instructions"]["capability"]["kind"]
+                    .as_str()
+                    .unwrap_or("");
+                let name = qval["instructions"]["capability"]["name"]
+                    .as_str()
+                    .unwrap_or("");
+                let p = if kind == "tool" && name == "create_goal" {
+                    0.95
+                } else {
+                    0.05
+                };
+                answers.insert(qid.clone(), json!({ "noul": p }));
+            }
+            Ok(SystemOneReply {
+                answers,
+                model: Some("jev-mock".into()),
+            })
+        },
+    )]));
 
     let llm = Arc::new(ScriptedLlm::new(vec![
         // Step 1：通过 Jev 暴露的 `create_goal` 经 `invoke_tool` 创建长程目标
@@ -637,7 +641,11 @@ async fn goal_tools_exposed_via_jev_preselect_and_promoted_after_create_goal() {
 
     // 2. 校验 Step 1：顶层仍不含 Goal 工具（零前缀开销），仅通过 `<jev-preselect>` 暴露并附带 `<runtime-context>` 指引
     let seen = llm.seen_contexts();
-    assert!(seen.len() >= 2, "应至少有 2 步模型调用，实际 {}", seen.len());
+    assert!(
+        seen.len() >= 2,
+        "应至少有 2 步模型调用，实际 {}",
+        seen.len()
+    );
     for name in GOAL_TOOLS {
         assert!(
             !has_tool_schema(&seen[0], name),

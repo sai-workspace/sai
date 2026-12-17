@@ -19,9 +19,9 @@ use crate::kernel::ai::{
     AssistantMessage, ContentBlock, LlmClient, LlmContext, LlmMessage, LlmUsage, ModelSpec,
     StopReason, StreamDelta, StreamOptions,
 };
+use crate::kernel::jev::JevConfig;
 use crate::kernel::jev::client::{JevEvaluator, SystemOneReply};
 use crate::kernel::jev::config::JevRoutingConfig;
-use crate::kernel::jev::JevConfig;
 use crate::kernel::tools::BoxFuture;
 use crate::kernel::{BuiltinBackend, BuiltinLaunchConfig};
 
@@ -340,9 +340,9 @@ async fn skills_list_skills_read_read_uri_and_tool_search_separate_sai_builtin_s
     let search_json: Value = serde_json::from_str(search_out).unwrap();
     let search_builtin = search_json["sai_builtin_skills"].as_array().unwrap();
     assert!(
-        search_builtin
-            .iter()
-            .any(|v| v["name"] == "sai-help" && v["source"] == "sai-builtin" && v["builtin"] == true)
+        search_builtin.iter().any(|v| v["name"] == "sai-help"
+            && v["source"] == "sai-builtin"
+            && v["builtin"] == true)
     );
 
     // 3. read 工具原生支持 builtin://sai/sai-help/SKILL.md 且支持分页参数

@@ -54,10 +54,18 @@ pub(super) fn parse_session_update(u: &Value) -> Option<SessionUpdate> {
             let content = &u["content"];
             let images = extract_content_images(content);
             let text = extract_user_chunk_text(content, !images.is_empty());
-            Some(SessionUpdate::UserMessageChunk { text, images, sent_at_ms: u["sent_at_ms"].as_i64() })
+            Some(SessionUpdate::UserMessageChunk {
+                text,
+                images,
+                sent_at_ms: u["sent_at_ms"].as_i64(),
+            })
         }
-        "agent_message_chunk" => Some(SessionUpdate::AgentMessageChunk(extract_text(&u["content"]))),
-        "agent_thought_chunk" => Some(SessionUpdate::AgentThoughtChunk(extract_text(&u["content"]))),
+        "agent_message_chunk" => Some(SessionUpdate::AgentMessageChunk(extract_text(
+            &u["content"],
+        ))),
+        "agent_thought_chunk" => Some(SessionUpdate::AgentThoughtChunk(extract_text(
+            &u["content"],
+        ))),
         "tool_call" => {
             let raw_input = u.get("rawInput").or_else(|| u.get("args")).cloned();
             let locations = extract_locations(u);
@@ -210,9 +218,9 @@ pub(super) fn parse_session_update(u: &Value) -> Option<SessionUpdate> {
                 .unwrap_or_default();
             Some(SessionUpdate::AvailableCommands(cmds))
         }
-        "config_option_update" => {
-            Some(SessionUpdate::ConfigOptions(parse_config_options(&u["configOptions"])))
-        }
+        "config_option_update" => Some(SessionUpdate::ConfigOptions(parse_config_options(
+            &u["configOptions"],
+        ))),
         "current_mode_update" => u["currentModeId"]
             .as_str()
             .map(|m| SessionUpdate::CurrentMode(m.to_string())),
@@ -504,9 +512,10 @@ pub(super) fn extract_timestamp_field(s: &Value) -> String {
                     return num.to_string();
                 }
             } else if let Some(num) = v.as_u64()
-                && num > 0 {
-                    return num.to_string();
-                }
+                && num > 0
+            {
+                return num.to_string();
+            }
         }
     }
     String::new()
@@ -515,14 +524,12 @@ pub(super) fn extract_timestamp_field(s: &Value) -> String {
 /// 将 `agy acp` 在 Windows 下返回的 `/D:/work/11%E6%9C%88/...` 解码成干净路径 `D:\work\11月\...`。
 pub fn decode_acp_cwd(raw: &str) -> String {
     let decoded = percent_decode(raw);
-    let stripped = if decoded.len() >= 3
-        && decoded.starts_with('/')
-        && decoded.as_bytes()[2] == b':'
-    {
-        &decoded[1..]
-    } else {
-        decoded.as_str()
-    };
+    let stripped =
+        if decoded.len() >= 3 && decoded.starts_with('/') && decoded.as_bytes()[2] == b':' {
+            &decoded[1..]
+        } else {
+            decoded.as_str()
+        };
     #[cfg(windows)]
     {
         stripped.replace('/', "\\")
@@ -538,12 +545,14 @@ fn percent_decode(s: &str) -> String {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len()
-            && let (Some(h), Some(l)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
-                out.push((h << 4) | l);
-                i += 3;
-                continue;
-            }
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(h), Some(l)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((h << 4) | l);
+            i += 3;
+            continue;
+        }
         out.push(bytes[i]);
         i += 1;
     }
@@ -651,4 +660,3 @@ mod tests {
         }
     }
 }
-

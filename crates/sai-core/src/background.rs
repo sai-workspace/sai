@@ -293,7 +293,13 @@ fn is_interactive_question_tool(name: &str) -> bool {
 /// 判断工具在启动参数或名称上是否显式声明为后台/异步任务。
 fn is_explicit_background(name: Option<&str>, raw_input: Option<&Value>) -> bool {
     if let Some(inp) = raw_input {
-        for key in ["IsDaemon", "is_daemon", "background", "is_background", "async"] {
+        for key in [
+            "IsDaemon",
+            "is_daemon",
+            "background",
+            "is_background",
+            "async",
+        ] {
             if inp.get(key).and_then(Value::as_bool) == Some(true) {
                 return true;
             }
@@ -368,8 +374,22 @@ mod tests {
     #[test]
     fn backgroundable_tools_require_exact_top_level_names() {
         let mut tracker = BackgroundTracker::default();
-        for name in ["exec", "run_command", "mcp__grep", "Web_Search", "bash_script"] {
-            tracker.on_tool_event(name, 1, Some(name), Some("bash"), Some("execute"), None, None);
+        for name in [
+            "exec",
+            "run_command",
+            "mcp__grep",
+            "Web_Search",
+            "bash_script",
+        ] {
+            tracker.on_tool_event(
+                name,
+                1,
+                Some(name),
+                Some("bash"),
+                Some("execute"),
+                None,
+                None,
+            );
         }
         tracker.on_tool_event("parent__cm_1", 2, Some("bash"), None, None, None, None);
         assert!(tracker.has_foreground_tool());
@@ -387,10 +407,24 @@ mod tests {
     #[test]
     fn nameless_background_update_preserves_task_until_completion() {
         let mut tracker = BackgroundTracker::default();
-        tracker.on_tool_event("a", 1, Some("web_search"), Some("搜索文档"), None, None, None);
+        tracker.on_tool_event(
+            "a",
+            1,
+            Some("web_search"),
+            Some("搜索文档"),
+            None,
+            None,
+            None,
+        );
         assert!(tracker.has_backgroundable_tool());
         tracker.on_tool_event(
-            "a", 1, None, None, None, None, Some(&json!({"background": true})),
+            "a",
+            1,
+            None,
+            None,
+            None,
+            None,
+            Some(&json!({"background": true})),
         );
         assert!(!tracker.has_backgroundable_tool());
         assert!(!tracker.has_foreground_tool());
@@ -417,15 +451,7 @@ mod tests {
         );
         assert!(!tracker.has_running());
 
-        let finished = tracker.on_tool_event(
-            "c1",
-            10,
-            None,
-            None,
-            None,
-            Some("completed"),
-            None,
-        );
+        let finished = tracker.on_tool_event("c1", 10, None, None, None, Some("completed"), None);
         assert!(finished.is_none());
         assert_eq!(tracker.running_count(), 0);
     }
@@ -547,15 +573,8 @@ mod tests {
         assert!(started.is_none());
         assert!(!tracker.has_running());
 
-        let finished = tracker.on_tool_event(
-            "c_sub",
-            40,
-            None,
-            None,
-            None,
-            Some("completed"),
-            None,
-        );
+        let finished =
+            tracker.on_tool_event("c_sub", 40, None, None, None, Some("completed"), None);
         assert!(finished.is_none());
         assert_eq!(tracker.running_count(), 0);
     }
@@ -584,15 +603,7 @@ mod tests {
         assert!(tracker.has_foreground_tool());
 
         // 父级 exec 到达 yield/completed 终态时，嵌套 __cm_1 不得继续阻塞异步续答的前台工具检查
-        tracker.on_tool_event(
-            "exec_1",
-            50,
-            None,
-            None,
-            None,
-            Some("completed"),
-            None,
-        );
+        tracker.on_tool_event("exec_1", 50, None, None, None, Some("completed"), None);
         assert!(!tracker.has_foreground_tool());
         assert_eq!(tracker.running_count(), 1);
     }

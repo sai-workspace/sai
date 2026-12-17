@@ -86,7 +86,10 @@ pub(super) fn append_workers_section(
         );
     }
     if running_cnt > 0 {
-        push_badge(tool_labels.sidebar_badge_running(running_cnt), theme::accent());
+        push_badge(
+            tool_labels.sidebar_badge_running(running_cnt),
+            theme::accent(),
+        );
     }
     if done_cnt > 0 && (running_cnt > 0 || waiting_cnt > 0 || error_cnt > 0) {
         push_badge(tool_labels.sidebar_badge_done(done_cnt), theme::dim());
@@ -106,8 +109,7 @@ pub(super) fn append_workers_section(
     let content_room = usize::from(w.saturating_sub(4));
     for (idx, item) in workers.iter().take(10).enumerate() {
         let is_cur = item.is_current;
-        let is_hover =
-            matches!(hover, HoverTarget::SidebarSession(sid) if sid == &item.slot_key);
+        let is_hover = matches!(hover, HoverTarget::SidebarSession(sid) if sid == &item.slot_key);
         let row_bg = if is_hover {
             Style::new().bg(hover_bg)
         } else {
@@ -125,72 +127,74 @@ pub(super) fn append_workers_section(
 
         let elapsed_tag = item.elapsed_secs.map(format_compact_elapsed);
         let elapsed_ref = elapsed_tag.as_deref();
-        let (status_sym, status_sym_style, right_tag, right_style) = if item.status
-            == SessionLiveStatus::WaitingInput
-            && !item.closed
-        {
-            (
-                "◈ ",
-                theme::warn().add_modifier(Modifier::BOLD).patch(row_bg),
-                tool_labels.sidebar_status_tag("waiting", None),
-                theme::warn().add_modifier(Modifier::BOLD).patch(row_bg),
-            )
-        } else if item.has_error {
-            (
-                "✕ ",
-                theme::error().add_modifier(Modifier::BOLD).patch(row_bg),
-                if item.closed {
-                    tool_labels.sidebar_status_tag("error_closed", None)
-                } else {
-                    tool_labels.sidebar_status_tag("error", None)
-                },
-                theme::error().add_modifier(Modifier::BOLD).patch(row_bg),
-            )
-        } else if item.closed {
-            (
-                "○ ",
-                theme::faint().patch(row_bg),
-                tool_labels.sidebar_status_tag("closed", elapsed_ref),
-                theme::faint().patch(row_bg),
-            )
-        } else {
-            match item.status {
-                SessionLiveStatus::WaitingInput => (
+        let (status_sym, status_sym_style, right_tag, right_style) =
+            if item.status == SessionLiveStatus::WaitingInput && !item.closed {
+                (
                     "◈ ",
                     theme::warn().add_modifier(Modifier::BOLD).patch(row_bg),
                     tool_labels.sidebar_status_tag("waiting", None),
                     theme::warn().add_modifier(Modifier::BOLD).patch(row_bg),
-                ),
-                SessionLiveStatus::Running => (
-                    if bg_cell.glyph == "•" { "• " } else { "∙ " },
-                    bg_cell.style.add_modifier(Modifier::BOLD).patch(row_bg),
-                    tool_labels.sidebar_status_tag("running", elapsed_ref),
-                    theme::accent().patch(row_bg),
-                ),
-                SessionLiveStatus::ActiveIdle { unread_done: true } => (
-                    "◉ ",
-                    theme::good().add_modifier(Modifier::BOLD).patch(row_bg),
-                    tool_labels.sidebar_status_tag("done", elapsed_ref),
-                    theme::good().patch(row_bg),
-                ),
-                SessionLiveStatus::ActiveIdle { unread_done: false } => (
-                    "● ",
-                    theme::dim().patch(row_bg),
-                    tool_labels.sidebar_status_tag("idle", elapsed_ref),
-                    if is_hover {
-                        theme::text().patch(row_bg)
+                )
+            } else if item.has_error {
+                (
+                    "✕ ",
+                    theme::error().add_modifier(Modifier::BOLD).patch(row_bg),
+                    if item.closed {
+                        tool_labels.sidebar_status_tag("error_closed", None)
                     } else {
-                        theme::dim().patch(row_bg)
+                        tool_labels.sidebar_status_tag("error", None)
                     },
-                ),
-                SessionLiveStatus::Inactive => (
+                    theme::error().add_modifier(Modifier::BOLD).patch(row_bg),
+                )
+            } else if item.closed {
+                (
                     "○ ",
                     theme::faint().patch(row_bg),
-                    tool_labels.sidebar_status_tag("closed", None),
+                    tool_labels.sidebar_status_tag("closed", elapsed_ref),
                     theme::faint().patch(row_bg),
-                ),
-            }
-        };
+                )
+            } else {
+                match item.status {
+                    SessionLiveStatus::WaitingInput => (
+                        "◈ ",
+                        theme::warn().add_modifier(Modifier::BOLD).patch(row_bg),
+                        tool_labels.sidebar_status_tag("waiting", None),
+                        theme::warn().add_modifier(Modifier::BOLD).patch(row_bg),
+                    ),
+                    SessionLiveStatus::Running => (
+                        if bg_cell.glyph == "•" {
+                            "• "
+                        } else {
+                            "∙ "
+                        },
+                        bg_cell.style.add_modifier(Modifier::BOLD).patch(row_bg),
+                        tool_labels.sidebar_status_tag("running", elapsed_ref),
+                        theme::accent().patch(row_bg),
+                    ),
+                    SessionLiveStatus::ActiveIdle { unread_done: true } => (
+                        "◉ ",
+                        theme::good().add_modifier(Modifier::BOLD).patch(row_bg),
+                        tool_labels.sidebar_status_tag("done", elapsed_ref),
+                        theme::good().patch(row_bg),
+                    ),
+                    SessionLiveStatus::ActiveIdle { unread_done: false } => (
+                        "● ",
+                        theme::dim().patch(row_bg),
+                        tool_labels.sidebar_status_tag("idle", elapsed_ref),
+                        if is_hover {
+                            theme::text().patch(row_bg)
+                        } else {
+                            theme::dim().patch(row_bg)
+                        },
+                    ),
+                    SessionLiveStatus::Inactive => (
+                        "○ ",
+                        theme::faint().patch(row_bg),
+                        tool_labels.sidebar_status_tag("closed", None),
+                        theme::faint().patch(row_bg),
+                    ),
+                }
+            };
 
         let title_style = if is_hover {
             let s = theme::text().add_modifier(Modifier::BOLD).patch(row_bg);
@@ -213,9 +217,7 @@ pub(super) fn append_workers_section(
                 | SessionLiveStatus::ActiveIdle { unread_done: true } => {
                     theme::text().patch(row_bg)
                 }
-                SessionLiveStatus::ActiveIdle { unread_done: false } => {
-                    theme::dim().patch(row_bg)
-                }
+                SessionLiveStatus::ActiveIdle { unread_done: false } => theme::dim().patch(row_bg),
                 SessionLiveStatus::WaitingInput => theme::warn().patch(row_bg),
                 SessionLiveStatus::Inactive => theme::faint().patch(row_bg),
             }
@@ -286,10 +288,7 @@ pub(super) fn append_workers_section(
                 ToolLabelStyle::Semantic => "  Alt+1..9 focus",
             }
         };
-        lines.push(Line::styled(
-            linebreak::clip(hint, w),
-            theme::faint(),
-        ));
+        lines.push(Line::styled(linebreak::clip(hint, w), theme::faint()));
     }
 }
 

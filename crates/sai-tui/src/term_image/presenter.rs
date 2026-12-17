@@ -94,8 +94,10 @@ impl TerminalImagePresenter {
                 if !old.graphic.cleanup.is_empty() {
                     out.write_all(old.graphic.cleanup.as_bytes())?;
                     wrote_any = true;
-                } else if matches!(old.graphic.protocol, ImageProtocol::Iterm | ImageProtocol::Sixel)
-                {
+                } else if matches!(
+                    old.graphic.protocol,
+                    ImageProtocol::Iterm | ImageProtocol::Sixel
+                ) {
                     // iTerm2 / Sixel 无独立删除协议，用空白字符覆盖原矩形消除图像鬼影
                     erase_rect_cells(out, old.rect)?;
                     wrote_any = true;

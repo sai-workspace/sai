@@ -238,8 +238,14 @@ mod tests {
 
         assert_eq!(id_root.key, id_sub.key);
         assert_eq!(dir_root, dir_sub);
-        assert_eq!(split_scoped_name("project:build-guide"), (Some(MemoryScope::Project), "build-guide"));
-        assert_eq!(split_scoped_name("global:style"), (Some(MemoryScope::Global), "style"));
+        assert_eq!(
+            split_scoped_name("project:build-guide"),
+            (Some(MemoryScope::Project), "build-guide")
+        );
+        assert_eq!(
+            split_scoped_name("global:style"),
+            (Some(MemoryScope::Global), "style")
+        );
         assert_eq!(split_scoped_name("plain-note"), (None, "plain-note"));
 
         let _ = std::fs::remove_dir_all(&root);

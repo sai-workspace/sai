@@ -117,10 +117,7 @@ fn separates_skills_from_slash_commands_and_rewrites_mentions_for_backend() {
 
 #[test]
 fn scans_skills_and_fuzzy_matches_workspace_files() {
-    let root = std::env::temp_dir().join(format!(
-        "agy_tui_completion_test_{}",
-        std::process::id()
-    ));
+    let root = std::env::temp_dir().join(format!("agy_tui_completion_test_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join(".agents/skills/my-skill")).unwrap();
     std::fs::create_dir_all(root.join("src/ui")).unwrap();
@@ -157,9 +154,9 @@ fn kernel_skill_roots_exclude_antigravity_cli_builtin_dir() {
 
     let kernel_roots = scan::skill_search_roots(cwd, Some(home), false);
     assert!(
-        !kernel_roots
-            .iter()
-            .any(|p| p.to_string_lossy().contains("antigravity-cli/builtin/skills")),
+        !kernel_roots.iter().any(|p| p
+            .to_string_lossy()
+            .contains("antigravity-cli/builtin/skills")),
         "内置内核不得扫描 antigravity-cli 内置 skills 目录"
     );
     assert!(kernel_roots.contains(&home.join(".gemini/skills")));
@@ -199,9 +196,17 @@ fn sai_builtin_skills_are_distinguished_and_cannot_be_shadowed_by_disk_skills() 
         .expect("should include built-in sai-help skill");
     assert_eq!(builtin.source, SkillSource::SaiBuiltin);
     assert!(builtin.is_sai_builtin());
-    assert_eq!(builtin.location_display(), "builtin://sai/sai-help/SKILL.md");
+    assert_eq!(
+        builtin.location_display(),
+        "builtin://sai/sai-help/SKILL.md"
+    );
     assert!(!builtin.read_content().unwrap().contains("SHADOW_BODY"));
-    assert!(builtin.read_content().unwrap().contains("sai 内置 Agent 帮助手册"));
+    assert!(
+        builtin
+            .read_content()
+            .unwrap()
+            .contains("sai 内置 Agent 帮助手册")
+    );
 
     let external = skills
         .iter()
@@ -236,7 +241,8 @@ fn completion_menu_badges_and_rewrites_distinguish_sai_builtin_vs_external_skill
     assert!(!ext.accent_primary);
 
     // 2. 内置内核转译附带 builtin:// 虚拟路径引用；外部 ACP 后端直接内联正文
-    let for_builtin = rewrite_skill_mentions_for_backend("看看 #sai-help 怎么配", &skills, &[], true);
+    let for_builtin =
+        rewrite_skill_mentions_for_backend("看看 #sai-help 怎么配", &skills, &[], true);
     assert!(for_builtin.contains("[Sai Builtin Skill sai-help: builtin://sai/sai-help/SKILL.md"));
     assert!(!for_builtin.contains("<sai-builtin-skill"));
 
@@ -310,10 +316,8 @@ fn nonblocking_file_completion_supports_loading_swr_and_generation_isolation() {
 fn progressive_workspace_scan_emits_early_batch_and_respects_cancellation() {
     use std::sync::atomic::AtomicBool;
 
-    let root = std::env::temp_dir().join(format!(
-        "sai_core_progressive_scan_{}",
-        std::process::id()
-    ));
+    let root =
+        std::env::temp_dir().join(format!("sai_core_progressive_scan_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let sub_a = root.join("dir_a");
     let sub_b = root.join("dir_b");
@@ -339,10 +343,9 @@ fn progressive_workspace_scan_emits_early_batch_and_respects_cancellation() {
     // 2. 取消令牌置 true 时立即返回空结果且不推送批次
     let cancelled = AtomicBool::new(true);
     let mut cancelled_calls = 0usize;
-    let empty =
-        scan_workspace_files_progressive(root.to_str().unwrap(), &cancelled, |_, _| {
-            cancelled_calls += 1;
-        });
+    let empty = scan_workspace_files_progressive(root.to_str().unwrap(), &cancelled, |_, _| {
+        cancelled_calls += 1;
+    });
     assert!(empty.is_empty());
     assert_eq!(cancelled_calls, 0);
 

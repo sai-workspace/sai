@@ -136,7 +136,10 @@ async fn handle_locate(
         );
     }
     match auth.answer_lan_locate(id, nonce) {
-        Some(resp) => json_secure(StatusCode::OK, serde_json::to_value(resp).unwrap_or_default()),
+        Some(resp) => json_secure(
+            StatusCode::OK,
+            serde_json::to_value(resp).unwrap_or_default(),
+        ),
         None => json_secure(
             StatusCode::NOT_FOUND,
             serde_json::json!({ "error": "未找到匹配的已配对设备或公网地址" }),

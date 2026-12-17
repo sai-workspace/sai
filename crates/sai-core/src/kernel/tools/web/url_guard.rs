@@ -22,18 +22,14 @@ pub fn validate_fetch_url(raw: &str) -> Result<Url, String> {
         return Err("url 不能为空".into());
     }
     if trimmed.chars().count() > MAX_FETCH_URL_CHARS {
-        return Err(format!(
-            "url 长度超出最大限制 ({MAX_FETCH_URL_CHARS} 字符)"
-        ));
+        return Err(format!("url 长度超出最大限制 ({MAX_FETCH_URL_CHARS} 字符)"));
     }
 
     let parsed = Url::parse(trimmed).map_err(|e| format!("无效的 URL `{trimmed}`: {e}"))?;
     match parsed.scheme() {
         "http" | "https" => {}
         other => {
-            return Err(format!(
-                "仅支持 http/https URL，拒绝协议 `{other}://`"
-            ));
+            return Err(format!("仅支持 http/https URL，拒绝协议 `{other}://`"));
         }
     }
     if parsed.host_str().is_none() {
@@ -69,7 +65,9 @@ pub fn ensure_public_http_target(url: &Url) -> Result<(), String> {
     if let Ok(ip) = stripped.parse::<IpAddr>()
         && !is_public_ip(ip)
     {
-        return Err(format!("拒绝直连私网、回环或保留 IP 地址 `{ip}`（SSRF 保护）"));
+        return Err(format!(
+            "拒绝直连私网、回环或保留 IP 地址 `{ip}`（SSRF 保护）"
+        ));
     }
     Ok(())
 }

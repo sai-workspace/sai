@@ -18,7 +18,10 @@ impl App {
         // 1. 合入当前前台会话（独立 Worker 与常驻 Bot 均由独立分区展示，尚未发送实质消息的空白草稿会话不提前占行）
         if self.active_bot.is_none()
             && let Some(cur_sid) = self.transcript.session_id.as_deref()
-            && self.active_worker.as_ref().is_none_or(|w| w.slot_key == cur_sid)
+            && self
+                .active_worker
+                .as_ref()
+                .is_none_or(|w| w.slot_key == cur_sid)
             && !cur_sid.starts_with("bot_")
         {
             let fg_materialized = !self.transcript.entries.is_empty()
@@ -73,7 +76,10 @@ impl App {
 
         // 2. 合入全部后台并行活跃会话（排除由独立分区展示的 Worker 与常驻 Bot）
         for slot in self.parallel_sessions.values() {
-            if slot.worker.as_ref().is_some_and(|w| w.slot_key != slot.session_id)
+            if slot
+                .worker
+                .as_ref()
+                .is_some_and(|w| w.slot_key != slot.session_id)
                 || slot.active_bot.is_some()
                 || slot.session_id.starts_with("bot_")
                 || !seen.insert(slot.session_id.clone())

@@ -141,7 +141,10 @@ pub async fn run_daemon(state_dir: &Path) -> Result<()> {
     log_info(
         state_dir,
         "IPC 就绪",
-        &format!("监听 127.0.0.1:{port} pid={pid} account={}", account.account_id),
+        &format!(
+            "监听 127.0.0.1:{port} pid={pid} account={}",
+            account.account_id
+        ),
     );
 
     let state = Arc::new(Mutex::new(BrokerState::new(
@@ -193,7 +196,11 @@ pub async fn run_daemon(state_dir: &Path) -> Result<()> {
     .await;
 
     // 6. 优雅停机：给长轮询协程短暂窗口调用 notifyStop 通知服务端下线
-    log_info(state_dir, "守护退出", "所有客户端已断开且空闲宽限期届满，准备退出");
+    log_info(
+        state_dir,
+        "守护退出",
+        "所有客户端已断开且空闲宽限期届满，准备退出",
+    );
     let _ = shutdown_tx.send(true);
     let mut poll_handle = poll_handle;
     if tokio::time::timeout(GRACEFUL_POLL_STOP_TIMEOUT, &mut poll_handle)

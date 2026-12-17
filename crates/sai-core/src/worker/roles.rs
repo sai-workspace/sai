@@ -157,10 +157,7 @@ pub fn resolve_role_preset(
 ) -> Result<WorkerRolePreset, String> {
     let presets = load_role_presets(custom_path);
     let needle = name.trim();
-    if let Some(found) = presets
-        .iter()
-        .find(|p| p.name.eq_ignore_ascii_case(needle))
-    {
+    if let Some(found) = presets.iter().find(|p| p.name.eq_ignore_ascii_case(needle)) {
         return Ok(found.clone());
     }
     let names: Vec<&str> = presets.iter().map(|p| p.name.as_str()).collect();

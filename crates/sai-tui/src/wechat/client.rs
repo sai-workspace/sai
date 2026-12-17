@@ -153,7 +153,13 @@ impl WechatClient {
             "base_info": self.base_info(),
         });
         match self
-            .post_json_raw(&self.poll_http, "ilink/bot/getupdates", payload, timeout, true)
+            .post_json_raw(
+                &self.poll_http,
+                "ilink/bot/getupdates",
+                payload,
+                timeout,
+                true,
+            )
             .await
         {
             Ok(resp) => Ok(GetUpdatesOutcome::Response(resp)),
@@ -173,8 +179,14 @@ impl WechatClient {
         if let Some(obj) = payload.as_object_mut() {
             obj.insert("base_info".to_string(), self.base_info());
         }
-        self.post_json(&self.api_http, "ilink/bot/getuploadurl", payload, API_TIMEOUT, true)
-            .await
+        self.post_json(
+            &self.api_http,
+            "ilink/bot/getuploadurl",
+            payload,
+            API_TIMEOUT,
+            true,
+        )
+        .await
     }
 
     /// 【微信接入】【发送文本】向指定接收人发送文本消息，超长内容自动按换行边界安全分段。
@@ -308,7 +320,10 @@ impl WechatClient {
         {
             Ok(v) => Ok(v),
             Err(PostJsonError::Timeout) => {
-                bail!("调用微信 iLink 接口超时（{}s）：{endpoint}", timeout.as_secs())
+                bail!(
+                    "调用微信 iLink 接口超时（{}s）：{endpoint}",
+                    timeout.as_secs()
+                )
             }
             Err(PostJsonError::Other(err)) => Err(err),
         }
@@ -372,8 +387,7 @@ impl WechatClient {
             None => {
                 let err = last_err.unwrap();
                 return Err(PostJsonError::Other(
-                    anyhow::Error::new(err)
-                        .context(format!("调用微信 iLink 接口失败：{endpoint}")),
+                    anyhow::Error::new(err).context(format!("调用微信 iLink 接口失败：{endpoint}")),
                 ));
             }
         };
@@ -385,8 +399,7 @@ impl WechatClient {
             Err(err) if err.is_timeout() => return Err(PostJsonError::Timeout),
             Err(err) => {
                 return Err(PostJsonError::Other(
-                    anyhow::Error::new(err)
-                        .context(format!("读取微信接口 {endpoint} 响应体失败")),
+                    anyhow::Error::new(err).context(format!("读取微信接口 {endpoint} 响应体失败")),
                 ));
             }
         };
@@ -570,7 +583,10 @@ mod tests {
 
     #[test]
     fn extracts_nonzero_ret_or_errcode() {
-        assert_eq!(extract_api_error_code(&json!({"ret": 0, "errcode": 0})), None);
+        assert_eq!(
+            extract_api_error_code(&json!({"ret": 0, "errcode": 0})),
+            None
+        );
         assert_eq!(extract_api_error_code(&json!({"ret": -2})), Some(-2));
         assert_eq!(extract_api_error_code(&json!({"errcode": -14})), Some(-14));
     }

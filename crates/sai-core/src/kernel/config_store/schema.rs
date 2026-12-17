@@ -19,7 +19,11 @@ use crate::kernel::tools::web::WebConfig;
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubagentConfig {
-    #[serde(default, alias = "max_parallel", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        alias = "max_parallel",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub max_parallel: Option<usize>,
 }
 

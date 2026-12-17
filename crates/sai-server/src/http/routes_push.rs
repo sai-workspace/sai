@@ -58,7 +58,9 @@ pub async fn pull_push(
     };
     // 自动补登防服务端重启后手机首次拉取返回 404
     if !state.push.is_registered(&caller.device_id) {
-        state.push.register(&caller.device_id, caller.device_name.clone());
+        state
+            .push
+            .register(&caller.device_id, caller.device_name.clone());
     }
     match state
         .push

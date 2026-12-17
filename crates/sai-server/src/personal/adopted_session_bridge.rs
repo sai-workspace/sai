@@ -164,12 +164,22 @@ pub(super) struct HubSessionBridgeAdapter {
 impl SessionRegistryBridge for HubSessionBridgeAdapter {
     /// 【子代理】【纳管计数】返回已接受派发、运行或等待审批的纳管会话数。
     fn running_adopted(&self) -> usize {
-        let sessions: Vec<_> = self.adopted.lock().expect("adopted 锁中毒").values()
-            .map(|a| (a.session_id.clone(), a.dispatched || a.pending_permission.is_some()))
+        let sessions: Vec<_> = self
+            .adopted
+            .lock()
+            .expect("adopted 锁中毒")
+            .values()
+            .map(|a| {
+                (
+                    a.session_id.clone(),
+                    a.dispatched || a.pending_permission.is_some(),
+                )
+            })
             .collect();
-        sessions.into_iter().filter(|(id, busy)| {
-            *busy || self.hub.inspect_live_session(id).is_some_and(|s| s.3)
-        }).count()
+        sessions
+            .into_iter()
+            .filter(|(id, busy)| *busy || self.hub.inspect_live_session(id).is_some_and(|s| s.3))
+            .count()
     }
 
     /// 【子代理】【纳管派发】按规范编号 target 向已纳管会话发送 prompt，返回同步投递结果。
@@ -181,16 +191,26 @@ impl SessionRegistryBridge for HubSessionBridgeAdapter {
             None => prompt.to_owned(),
         };
         // 1. 在释放锁前登记派发，后续请求和回显均可观察到同一状态
-        if let Err(err) = self.hub.dispatch_command(&session.session_id, ClientSessionCommand::Prompt {
-            text: text.clone(), images: Vec::new(), steer: true,
-        }) {
-            return Some(WorkerRpcResponse::Err { message: format!("投递至纳管会话失败: {err}") });
+        if let Err(err) = self.hub.dispatch_command(
+            &session.session_id,
+            ClientSessionCommand::Prompt {
+                text: text.clone(),
+                images: Vec::new(),
+                steer: true,
+            },
+        ) {
+            return Some(WorkerRpcResponse::Err {
+                message: format!("投递至纳管会话失败: {err}"),
+            });
         }
         session.pending_protocol = None;
         session.record_bot_prompt(&text);
         Some(WorkerRpcResponse::Ok {
             message: format!("已向纳管会话 Worker `{}` ({target}) 投递指令", session.name),
-            worker: None, workers: Vec::new(), reply: None, capabilities: None,
+            worker: None,
+            workers: Vec::new(),
+            reply: None,
+            capabilities: None,
         })
     }
 
@@ -447,30 +467,32 @@ impl SessionRegistryBridge for HubSessionBridgeAdapter {
                         }
                         ServerSessionEvent::PromptFinished { stop_reason, .. } => {
                             let summary = std::mem::take(&mut acc);
-                            let (deferred_proto, recent_user_messages) =
-                                if let Ok(mut g) = adopted_ref.lock()
-                                    && let Some(a) = g.get_mut(&wid_c)
-                                {
-                                    a.turns_completed += 1;
-                                    a.last_reply = Some(summary.clone());
-                                    let msgs = a.finish_turn_and_take_human_messages();
-                                    let proto = a.pending_protocol.take();
-                                    if let Some(p) = proto.as_deref() {
-                                        a.record_bot_prompt(p);
-                                    }
-                                    (proto, msgs)
-                                } else {
-                                    (None, Vec::new())
-                                };
+                            let (deferred_proto, recent_user_messages) = if let Ok(mut g) =
+                                adopted_ref.lock()
+                                && let Some(a) = g.get_mut(&wid_c)
+                            {
+                                a.turns_completed += 1;
+                                a.last_reply = Some(summary.clone());
+                                let msgs = a.finish_turn_and_take_human_messages();
+                                let proto = a.pending_protocol.take();
+                                if let Some(p) = proto.as_deref() {
+                                    a.record_bot_prompt(p);
+                                }
+                                (proto, msgs)
+                            } else {
+                                (None, Vec::new())
+                            };
                             if let Some(proto) = deferred_proto
-                                && hub_ref.dispatch_command(
-                                    &sid_c,
-                                    ClientSessionCommand::Prompt {
-                                        text: proto.clone(),
-                                        images: Vec::new(),
-                                        steer: false,
-                                    },
-                                ).is_err()
+                                && hub_ref
+                                    .dispatch_command(
+                                        &sid_c,
+                                        ClientSessionCommand::Prompt {
+                                            text: proto.clone(),
+                                            images: Vec::new(),
+                                            steer: false,
+                                        },
+                                    )
+                                    .is_err()
                                 && let Ok(mut g) = adopted_ref.lock()
                                 && let Some(a) = g.get_mut(&wid_c)
                             {
@@ -534,10 +556,14 @@ impl SessionRegistryBridge for HubSessionBridgeAdapter {
                 if initial_prompt_trimmed.is_some() {
                     guard.remove(&worker_id);
                     if should_inject_protocol && let Some(bid) = parent_bot_id {
-                        self.protocol_injected_keys.lock().expect("protocol_injected_keys 锁中毒")
+                        self.protocol_injected_keys
+                            .lock()
+                            .expect("protocol_injected_keys 锁中毒")
                             .remove(&(target_sid.clone(), bid));
                     }
-                    return WorkerRpcResponse::Err { message: format!("投递至纳管会话失败: {err}") };
+                    return WorkerRpcResponse::Err {
+                        message: format!("投递至纳管会话失败: {err}"),
+                    };
                 }
                 if let Some(entry) = guard.get_mut(&worker_id) {
                     entry.dispatched = false;

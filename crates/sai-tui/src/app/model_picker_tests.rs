@@ -81,11 +81,13 @@ fn model_picker_centers_focus_and_clamps_at_edges() {
     app.primary_host.is_builtin = false;
     let option = &mut app.config_options[0];
     option.current_value = "a/10".into();
-    option.options = (0..32).map(|i| ConfigChoice {
-        value: format!("{}/{i}", if i < 16 { "a" } else { "b" }),
-        name: format!("Model {i:02}"),
-        description: String::new(),
-    }).collect();
+    option.options = (0..32)
+        .map(|i| ConfigChoice {
+            value: format!("{}/{i}", if i < 16 { "a" } else { "b" }),
+            name: format!("Model {i:02}"),
+            description: String::new(),
+        })
+        .collect();
     app.open_config_picker("model", "Select Model", PickerKind::Model);
 
     // 1. 【模型选择】【窗口变化】同一个当前模型在奇数和偶数行的列表中都靠近中间
@@ -345,11 +347,20 @@ fn magpie_sources_distinguish_identical_names() {
     let picker = app.picker.as_mut().unwrap();
     let (wide, _) = render(picker, 90, 20);
     assert_eq!(wide.matches("magpie").count(), 1, "{wide}");
-    for label in ["any/GPT-6.1 Sol", "any/gpt-6-astra", "any/Beta", "any/Gamma"] {
+    for label in [
+        "any/GPT-6.1 Sol",
+        "any/gpt-6-astra",
+        "any/Beta",
+        "any/Gamma",
+    ] {
         assert!(wide.contains(label), "{wide}");
     }
     for source in ["any", "ai-chatflowsai-com"] {
-        assert!(wide.lines().any(|l| l.contains(source) && l.contains("GPT-6.1 Sol")), "{wide}");
+        assert!(
+            wide.lines()
+                .any(|l| l.contains(source) && l.contains("GPT-6.1 Sol")),
+            "{wide}"
+        );
     }
     picker.selected = 4;
     let (small, _) = render(picker, 34, 10);
@@ -362,25 +373,31 @@ fn magpie_sources_distinguish_identical_names() {
 /// 【模型选择】【按键导航】验证供应商和渠道只在筛选结果内循环，确认前不下发配置。
 #[test]
 fn model_navigation_loops_over_filtered_providers_and_sources_before_enter() {
-    let (mut app, _) = setup(Path::new("unused"), &[
-        ("alpha/hidden", "Hidden"),
-        ("alpha/a/one", "Match 1"),
-        ("alpha/a/two", "Match 2"),
-        ("alpha/b/no", "Hidden"),
-        ("alpha/c/three", "Match 3"),
-        ("alpha/d/four", "Match 4"),
-        ("beta/skip", "Hidden"),
-        ("delta/a/five", "Match 5"),
-        ("delta/a/six", "Match 6"),
-        ("relay/old", "Match 7"),
-    ]);
+    let (mut app, _) = setup(
+        Path::new("unused"),
+        &[
+            ("alpha/hidden", "Hidden"),
+            ("alpha/a/one", "Match 1"),
+            ("alpha/a/two", "Match 2"),
+            ("alpha/b/no", "Hidden"),
+            ("alpha/c/three", "Match 3"),
+            ("alpha/d/four", "Match 4"),
+            ("beta/skip", "Hidden"),
+            ("delta/a/five", "Match 5"),
+            ("delta/a/six", "Match 6"),
+            ("relay/old", "Match 7"),
+        ],
+    );
     app.primary_host.is_builtin = false;
     let (tx, mut commands) = mpsc::unbounded_channel();
     app.client = Some(crate::backend::BackendHandle::dummy_for_test(tx));
     app.transcript.session_id = Some("navigation".into());
     app.open_config_picker("model", "Select Model", PickerKind::Model);
     let (view, _) = render(app.picker.as_ref().unwrap(), 90, 20);
-    assert!(view.contains("Tab Provider") && view.contains("Shift+↑↓ Source"), "{view}");
+    assert!(
+        view.contains("Tab Provider") && view.contains("Shift+↑↓ Source"),
+        "{view}"
+    );
     for ch in "Match".chars() {
         app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
     }
@@ -406,22 +423,27 @@ fn model_navigation_loops_over_filtered_providers_and_sources_before_enter() {
     }
     app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     assert!(app.picker.is_none());
-    assert!(matches!(commands.try_recv(), Ok(crate::acp::AcpCommand::SetConfigOption {
+    assert!(
+        matches!(commands.try_recv(), Ok(crate::acp::AcpCommand::SetConfigOption {
         config_id, value, ..
-    }) if config_id == "model" && value == "delta/a/five"));
+    }) if config_id == "model" && value == "delta/a/five")
+    );
 }
 
 /// 【模型选择】【默认渠道】验证直连模型组成默认子组，可从组内跳往首渠道并反向返回首项。
 #[test]
 fn model_direct_entries_form_a_default_source_group() {
-    let (mut app, _) = setup(Path::new("unused"), &[
-        ("relay/first", "First"),
-        ("relay/old", "Old"),
-        ("relay/channel/one", "One"),
-        ("relay/channel/two", "Two"),
-        ("relay/last/three", "Three"),
-        ("z/other", "Other"),
-    ]);
+    let (mut app, _) = setup(
+        Path::new("unused"),
+        &[
+            ("relay/first", "First"),
+            ("relay/old", "Old"),
+            ("relay/channel/one", "One"),
+            ("relay/channel/two", "Two"),
+            ("relay/last/three", "Three"),
+            ("z/other", "Other"),
+        ],
+    );
     app.primary_host.is_builtin = false;
     app.open_config_picker("model", "Select Model", PickerKind::Model);
     assert_eq!(app.picker.as_ref().unwrap().selected, 1);
@@ -432,16 +454,24 @@ fn model_direct_entries_form_a_default_source_group() {
         (KeyCode::Down, "relay/first"),
     ] {
         app.handle_key(KeyEvent::new(code, KeyModifiers::SHIFT));
-        assert_eq!(app.picker.as_ref().unwrap().selected_item().unwrap().id, expected);
+        assert_eq!(
+            app.picker.as_ref().unwrap().selected_item().unwrap().id,
+            expected
+        );
     }
 }
 
 /// 【模型选择】【空结果】验证无前缀、单组和空列表不误跳，无匹配时回车保留弹窗。
 #[test]
 fn model_navigation_ignores_missing_prefix_and_empty_matches() {
-    let (mut app, _) = setup(Path::new("unused"), &[
-        ("plain", "Plain"), ("only/first", "First"), ("only/second", "Second"),
-    ]);
+    let (mut app, _) = setup(
+        Path::new("unused"),
+        &[
+            ("plain", "Plain"),
+            ("only/first", "First"),
+            ("only/second", "Second"),
+        ],
+    );
     app.primary_host.is_builtin = false;
     app.open_config_picker("model", "Select Model", PickerKind::Model);
     for index in [0, 2] {

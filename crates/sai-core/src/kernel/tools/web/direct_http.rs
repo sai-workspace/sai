@@ -68,22 +68,19 @@ impl DirectHttpFetchProvider {
         if !self.enforce_ssrf_guard {
             return Ok(());
         }
-        ensure_public_http_target(url).map_err(|msg| {
-            WebProviderError::new(&self.id, WebErrorKind::Forbidden, None, msg)
-        })?;
+        ensure_public_http_target(url)
+            .map_err(|msg| WebProviderError::new(&self.id, WebErrorKind::Forbidden, None, msg))?;
         // 1. 解析 DNS 并核验全部目标 IP 均位于公网路由段，防止 DNS Rebinding 指向内网
         let host = url.host_str().unwrap_or_default();
         let port = url.port_or_known_default().unwrap_or(80);
-        let addrs = tokio::net::lookup_host((host, port))
-            .await
-            .map_err(|e| {
-                WebProviderError::new(
-                    &self.id,
-                    WebErrorKind::Network,
-                    None,
-                    format!("DNS 解析主机 `{host}` 失败: {e}"),
-                )
-            })?;
+        let addrs = tokio::net::lookup_host((host, port)).await.map_err(|e| {
+            WebProviderError::new(
+                &self.id,
+                WebErrorKind::Network,
+                None,
+                format!("DNS 解析主机 `{host}` 失败: {e}"),
+            )
+        })?;
         let mut saw_any = false;
         for addr in addrs {
             saw_any = true;
@@ -197,10 +194,7 @@ impl WebFetchProvider for DirectHttpFetchProvider {
                             format!("重定向次数超过上限 ({MAX_REDIRECT_HOPS} 跳)"),
                         ));
                     }
-                    let Some(loc) = resp
-                        .headers()
-                        .get(LOCATION)
-                        .and_then(|v| v.to_str().ok())
+                    let Some(loc) = resp.headers().get(LOCATION).and_then(|v| v.to_str().ok())
                     else {
                         return Err(WebProviderError::new(
                             &self.id,
@@ -251,7 +245,13 @@ impl WebFetchProvider for DirectHttpFetchProvider {
                     .headers()
                     .get(CONTENT_TYPE)
                     .and_then(|v| v.to_str().ok())
-                    .map(|s| s.split(';').next().unwrap_or("").trim().to_ascii_lowercase());
+                    .map(|s| {
+                        s.split(';')
+                            .next()
+                            .unwrap_or("")
+                            .trim()
+                            .to_ascii_lowercase()
+                    });
                 if let Some(ct) = content_type.as_deref()
                     && !is_supported_text_content_type(ct)
                 {
@@ -317,7 +317,11 @@ fn is_supported_text_content_type(ct: &str) -> bool {
 }
 
 fn looks_like_html(text: &str) -> bool {
-    let head: String = text.chars().take(256).collect::<String>().to_ascii_lowercase();
+    let head: String = text
+        .chars()
+        .take(256)
+        .collect::<String>()
+        .to_ascii_lowercase();
     head.contains("<!doctype html") || head.contains("<html") || head.contains("<body")
 }
 
@@ -573,7 +577,10 @@ mod tests {
             <ul><li>site:example.com</li><li>lang:zh</li></ul>
           </body>
         </html>"#;
-        assert_eq!(extract_html_title(html).as_deref(), Some("DeepSeek & Search"));
+        assert_eq!(
+            extract_html_title(html).as_deref(),
+            Some("DeepSeek & Search")
+        );
         let md = html_to_readable_text(html);
         assert!(md.contains("# Search API"));
         assert!(md.contains("Supports <query> operators."));

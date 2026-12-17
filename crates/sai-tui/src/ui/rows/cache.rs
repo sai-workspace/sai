@@ -1,8 +1,8 @@
 //! 【渲染缓存】【有界 LRU 缓存】为 Markdown 渲染结果、思考折行、Myers Diff 与本地读取预览文件
 //! 提供基于内容哈希、文件 mtime 与访问代际（LRU）的有界缓存，消除 512 条清空悬崖与每帧深拷贝。
 
-use std::collections::{HashMap, HashSet};
 use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -111,8 +111,13 @@ impl MdCache {
         self.focus_preview(entry_id, block);
         let key = (self.scope, entry_id);
         if source {
-            if self.source_modes.len() >= MD_CACHE_MAX && !self.source_modes.contains_key(&key)
-                && let Some(old) = self.source_modes.keys().copied().min_by_key(|k| (k.0 == self.scope, k.1))
+            if self.source_modes.len() >= MD_CACHE_MAX
+                && !self.source_modes.contains_key(&key)
+                && let Some(old) = self
+                    .source_modes
+                    .keys()
+                    .copied()
+                    .min_by_key(|k| (k.0 == self.scope, k.1))
             {
                 self.source_modes.remove(&old);
                 self.entries.retain(|k, _| (k.scope, k.entry_id) != old);
@@ -210,7 +215,10 @@ impl MdCache {
         if slot.fingerprint != fp {
             slot.fingerprint = fp;
             let empty = HashSet::new();
-            let modes = self.source_modes.get(&(self.scope, entry_id)).unwrap_or(&empty);
+            let modes = self
+                .source_modes
+                .get(&(self.scope, entry_id))
+                .unwrap_or(&empty);
             slot.value = markdown::preview::render(text, width, modes);
         }
         &slot.value
@@ -332,10 +340,7 @@ where
     K: Eq + Hash + Clone,
 {
     let drop_n = count.max(1).min(map.len());
-    let mut order: Vec<(u64, K)> = map
-        .iter()
-        .map(|(k, v)| (v.last_used, k.clone()))
-        .collect();
+    let mut order: Vec<(u64, K)> = map.iter().map(|(k, v)| (v.last_used, k.clone())).collect();
     order.sort_unstable_by_key(|(ts, _)| *ts);
     for (_, k) in order.into_iter().take(drop_n) {
         map.remove(&k);
@@ -344,10 +349,7 @@ where
 
 fn evict_oldest_files(map: &mut HashMap<String, CachedReadFile>, count: usize) {
     let drop_n = count.max(1).min(map.len());
-    let mut order: Vec<(u64, String)> = map
-        .iter()
-        .map(|(k, v)| (v.last_used, k.clone()))
-        .collect();
+    let mut order: Vec<(u64, String)> = map.iter().map(|(k, v)| (v.last_used, k.clone())).collect();
     order.sort_unstable_by_key(|(ts, _)| *ts);
     for (_, k) in order.into_iter().take(drop_n) {
         map.remove(&k);

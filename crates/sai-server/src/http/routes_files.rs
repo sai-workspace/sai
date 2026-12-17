@@ -25,10 +25,7 @@ pub async fn read_file(
     if let Err(resp) = authenticate_business_request(&state, &headers) {
         return resp;
     }
-    match state
-        .hub
-        .read_workspace_file(&query.workspace, &query.path)
-    {
+    match state.hub.read_workspace_file(&query.workspace, &query.path) {
         Ok(resp) => Json(resp).into_response(),
         Err(err) => json_error(StatusCode::FORBIDDEN, &err.to_string()),
     }

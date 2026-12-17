@@ -306,7 +306,10 @@ fn build_header_summary_spans(
     row_bg: Style,
 ) -> Vec<Span<'static>> {
     let chevron = if collapsed { " ▸" } else { " ▾" };
-    let mut full = vec![Span::styled(file_count.to_string(), theme::dim().patch(row_bg))];
+    let mut full = vec![Span::styled(
+        file_count.to_string(),
+        theme::dim().patch(row_bg),
+    )];
     if total_added > 0 || total_removed > 0 {
         full.push(Span::styled(" · ", theme::faint().patch(row_bg)));
         if total_added > 0 {
@@ -344,7 +347,10 @@ fn build_file_stat_spans(added: usize, removed: usize, row_bg: Style) -> Vec<Spa
     }
     let mut spans = Vec::with_capacity(3);
     if added > 0 {
-        spans.push(Span::styled(format!("+{added}"), theme::good().patch(row_bg)));
+        spans.push(Span::styled(
+            format!("+{added}"),
+            theme::good().patch(row_bg),
+        ));
     }
     if removed > 0 {
         if added > 0 {

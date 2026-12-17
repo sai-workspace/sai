@@ -233,7 +233,11 @@ impl App {
                     self.start_new_session();
                 } else {
                     let workspaces = self.collect_known_workspaces();
-                    match crate::wechat::commands::resolve_workspace_input(arg, &self.cwd, &workspaces) {
+                    match crate::wechat::commands::resolve_workspace_input(
+                        arg,
+                        &self.cwd,
+                        &workspaces,
+                    ) {
                         crate::wechat::commands::WorkspaceResolution::Found(path) => {
                             self.start_new_session_in_cwd(path);
                         }
@@ -288,7 +292,11 @@ impl App {
                     if on {
                         crate::i18n::t(lang, "已开启主题铺底色", "Opaque theme background enabled")
                     } else {
-                        crate::i18n::t(lang, "已切换为透明背景（继承终端）", "Transparent terminal background enabled")
+                        crate::i18n::t(
+                            lang,
+                            "已切换为透明背景（继承终端）",
+                            "Transparent terminal background enabled",
+                        )
                     },
                     false,
                 );
@@ -320,7 +328,11 @@ impl App {
                     let md = self.transcript.full_conversation_markdown();
                     if md.is_empty() {
                         self.toast(
-                            if en { "Nothing to copy yet" } else { "当前会话暂无可复制内容" },
+                            if en {
+                                "Nothing to copy yet"
+                            } else {
+                                "当前会话暂无可复制内容"
+                            },
                             true,
                         );
                     } else {
@@ -350,7 +362,11 @@ impl App {
                         );
                     } else {
                         self.toast(
-                            if en { "No assistant reply to copy" } else { "暂无可复制的回答" },
+                            if en {
+                                "No assistant reply to copy"
+                            } else {
+                                "暂无可复制的回答"
+                            },
                             true,
                         );
                     }
@@ -428,11 +444,15 @@ impl App {
         }
         // 3. 主后端为内置内核且显式切换模型时，清空旧的启动覆盖项，避免重新切回内置内核时覆盖持久化模型
         let is_model = config_id == "model"
-            || self
-                .config_options
-                .iter()
-                .any(|c| (c.id == config_id || c.category == config_id) && (c.id == "model" || c.category == "model"));
-        if is_model && self.active_backend_id == 0 && !self.primary_host.is_builtin && !value.trim().is_empty() {
+            || self.config_options.iter().any(|c| {
+                (c.id == config_id || c.category == config_id)
+                    && (c.id == "model" || c.category == "model")
+            });
+        if is_model
+            && self.active_backend_id == 0
+            && !self.primary_host.is_builtin
+            && !value.trim().is_empty()
+        {
             self.restore_model = false;
             self.preferred_model = Some(value.to_owned());
             self.remember_backend_choice(|prefs| prefs.model = Some(value.into()));
@@ -485,9 +505,7 @@ impl App {
             return;
         }
         let Some(opt) = self.config_options.iter().find(|c| {
-            c.id == "thought_level"
-                || c.category == "thought_level"
-                || c.id == "reasoning_effort"
+            c.id == "thought_level" || c.category == "thought_level" || c.id == "reasoning_effort"
         }) else {
             return;
         };
@@ -497,9 +515,9 @@ impl App {
             .iter()
             .find(|o| o.value == pref)
             .or_else(|| {
-                opt.options
-                    .iter()
-                    .find(|o| o.value.eq_ignore_ascii_case(pref) || o.name.eq_ignore_ascii_case(pref))
+                opt.options.iter().find(|o| {
+                    o.value.eq_ignore_ascii_case(pref) || o.name.eq_ignore_ascii_case(pref)
+                })
             })
             .or_else(|| match_nearest_thought_choice(pref, &opt.options))
             .map(|o| o.value.clone());
@@ -549,7 +567,14 @@ impl App {
     pub(super) fn toggle_todo_bar(&mut self) {
         let lang = self.tool_labels;
         if self.transcript.latest_plan.is_empty() {
-            self.toast(crate::i18n::t(lang, "当前会话暂无待办 (Todos)", "No Todos in current session"), false);
+            self.toast(
+                crate::i18n::t(
+                    lang,
+                    "当前会话暂无待办 (Todos)",
+                    "No Todos in current session",
+                ),
+                false,
+            );
             return;
         }
         self.todo_bar_expanded = !self.todo_bar_expanded;
@@ -576,10 +601,16 @@ impl App {
                 content: None,
             });
         }
-        if let (Some(client), Some(sid)) = (self.active_client(), self.transcript.session_id.clone()) {
+        if let (Some(client), Some(sid)) =
+            (self.active_client(), self.transcript.session_id.clone())
+        {
             client.send(AcpCommand::Cancel { session_id: sid });
             self.toast(
-                crate::i18n::t(self.tool_labels, "已发送中断请求…", "Cancellation requested…"),
+                crate::i18n::t(
+                    self.tool_labels,
+                    "已发送中断请求…",
+                    "Cancellation requested…",
+                ),
                 false,
             );
         }
@@ -591,7 +622,6 @@ impl App {
         }
         self.sync_wechat_state();
     }
-
 }
 
 /// 当持久化思考偏好在当前模型选项中无精确匹配时，按思考强度序号选取距离最近的可用项。

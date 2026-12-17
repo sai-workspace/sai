@@ -191,7 +191,11 @@ impl App {
     ///
     /// 返回:
     /// - 成功处理的 `worker_id`
-    pub(super) fn close_single_worker(&mut self, slot_key: &str, remove_slot: bool) -> Option<String> {
+    pub(super) fn close_single_worker(
+        &mut self,
+        slot_key: &str,
+        remove_slot: bool,
+    ) -> Option<String> {
         let wid = self.slot_worker_id(slot_key)?;
         self.workers.resolve_waiters(
             &wid,
@@ -273,8 +277,9 @@ impl App {
             }
         } else if let Some(slot) = self.parallel_sessions.get_mut(slot_key) {
             let backend_id = slot.backend_id;
-            let cancel_sid = (backend_id == 0 && slot.is_generating() && !slot.session_id.is_empty())
-                .then(|| slot.session_id.clone());
+            let cancel_sid =
+                (backend_id == 0 && slot.is_generating() && !slot.session_id.is_empty())
+                    .then(|| slot.session_id.clone());
             if let Some(w) = &mut slot.worker {
                 w.closed = true;
                 w.turn_started_at = None;

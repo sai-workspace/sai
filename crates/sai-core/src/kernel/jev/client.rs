@@ -330,7 +330,10 @@ mod tests {
             json!({"type": "choice", "choice": "allow", "confidence": 0.9, "probabilities": {"allow": 0.9, "deny": 0.1}}),
         ];
         for bad in invalid_cases {
-            assert!(parse_choice(&bad, &labels).is_err(), "应拒绝非法分布: {bad}");
+            assert!(
+                parse_choice(&bad, &labels).is_err(),
+                "应拒绝非法分布: {bad}"
+            );
         }
     }
 }

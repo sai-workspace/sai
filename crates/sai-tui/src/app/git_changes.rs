@@ -154,9 +154,7 @@ pub fn scan_git_changes_blocking(cwd: &Path) -> GitChangesResult {
         ));
     }
 
-    rows.sort_by(|(ma, fa), (mb, fb)| {
-        mb.cmp(ma).then_with(|| fa.rel_path.cmp(&fb.rel_path))
-    });
+    rows.sort_by(|(ma, fa), (mb, fb)| mb.cmp(ma).then_with(|| fa.rel_path.cmp(&fb.rel_path)));
 
     GitChangesResult::Repo {
         repo_root: repo_root_norm,
@@ -254,7 +252,9 @@ pub(crate) fn parse_numstat_z(raw: &[u8]) -> HashMap<String, (usize, usize)> {
         let mut parts = line.splitn(3, '\t');
         let Some(add_s) = parts.next() else { continue };
         let Some(del_s) = parts.next() else { continue };
-        let Some(path_part) = parts.next() else { continue };
+        let Some(path_part) = parts.next() else {
+            continue;
+        };
         let added = add_s.trim().parse::<usize>().unwrap_or(0);
         let removed = del_s.trim().parse::<usize>().unwrap_or(0);
 
@@ -506,8 +506,12 @@ impl App {
                 files
                     .iter()
                     .map(|gf| {
-                        let linked =
-                            find_matching_transcript_change(transcript_changes, repo_root, &self.cwd, &gf.rel_path);
+                        let linked = find_matching_transcript_change(
+                            transcript_changes,
+                            repo_root,
+                            &self.cwd,
+                            &gf.rel_path,
+                        );
                         FileChangeSummary {
                             path: gf.rel_path.clone(),
                             norm_key: gf.rel_path.clone(),
@@ -538,9 +542,8 @@ fn compare_path_key(raw: &str) -> String {
         s = rest;
     }
     let norm = normalize_slash(s);
-    let is_win_drive = norm.len() >= 2
-        && norm.as_bytes()[0].is_ascii_alphabetic()
-        && norm.as_bytes()[1] == b':';
+    let is_win_drive =
+        norm.len() >= 2 && norm.as_bytes()[0].is_ascii_alphabetic() && norm.as_bytes()[1] == b':';
     if cfg!(windows) || is_win_drive {
         norm.to_ascii_lowercase()
     } else {
@@ -625,8 +628,13 @@ mod tests {
         assert_eq!(items[2], (*b"R ", "src/new_name.rs".into()));
         assert_eq!(items[3], (*b"D ", "obsolete.rs".into()));
 
-        let numstat = b"12\t3\tsrc/main.rs\05\t2\t\0src/old_name.rs\0src/new_name.rs\0-\t-\tlogo.png\00\t7\tobsolete.rs\0";
-        let stats = parse_numstat_z(numstat);
+        let numstat = [
+            b"12\t3\tsrc/main.rs\0".as_slice(),
+            b"5\t2\t\0src/old_name.rs\0src/new_name.rs\0-\t-\tlogo.png\0".as_slice(),
+            b"0\t7\tobsolete.rs\0".as_slice(),
+        ]
+        .concat();
+        let stats = parse_numstat_z(&numstat);
         assert_eq!(stats.get("src/main.rs"), Some(&(12, 3)));
         assert_eq!(stats.get("src/new_name.rs"), Some(&(5, 2)));
         assert_eq!(stats.get("logo.png"), Some(&(0, 0)));

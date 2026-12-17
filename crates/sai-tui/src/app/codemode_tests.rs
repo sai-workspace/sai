@@ -65,12 +65,21 @@ fn codemode_panel_roundtrip_persists_and_renders_bilingual() {
         Some(KnowledgeTab::CodeMode)
     );
     let zh_frame = render_text(&mut app, 118, 32);
-    assert!(zh_frame.contains("CodeMode"), "expected CodeMode tab in frame");
-    assert!(zh_frame.contains("tools.mode"), "expected tools.mode preview");
+    assert!(
+        zh_frame.contains("CodeMode"),
+        "expected CodeMode tab in frame"
+    );
+    assert!(
+        zh_frame.contains("tools.mode"),
+        "expected tools.mode preview"
+    );
 
     // 2. Space 循环切换 Direct -> CodeMode -> CodeModeOnly 并实时持久化到 agent.json
     app.handle_key(key(KeyCode::Char(' ')));
-    assert_eq!(load_tool_policy(Some(&models_path)).mode, ToolMode::CodeMode);
+    assert_eq!(
+        load_tool_policy(Some(&models_path)).mode,
+        ToolMode::CodeMode
+    );
     assert_eq!(sidebar_badge_for_mode(app.current_code_mode()), Some("CM"));
 
     app.handle_key(key(KeyCode::Char(' ')));
@@ -211,13 +220,22 @@ fn codemode_tool_card_activity_and_lossless_copy() {
     }
 
     let screen = render_text(&mut app, 76, 30);
-    assert!(screen.contains("JS · 2L"), "expected JS line count badge:\n{screen}");
-    assert!(screen.contains("cell-1"), "expected cell-1 badge:\n{screen}");
+    assert!(
+        screen.contains("JS · 2L"),
+        "expected JS line count badge:\n{screen}"
+    );
+    assert!(
+        screen.contains("cell-1"),
+        "expected cell-1 badge:\n{screen}"
+    );
     assert!(
         screen.contains("@exec · yield=15000ms"),
         "expected pragma summary:\n{screen}"
     );
-    assert!(screen.contains("终止 Cell"), "expected terminate badge:\n{screen}");
+    assert!(
+        screen.contains("终止 Cell"),
+        "expected terminate badge:\n{screen}"
+    );
 
     // 3. 划词复制跨越软折行的 JS 代码行时不得丢失任何空格
     let body = app.last_hits.body_text;

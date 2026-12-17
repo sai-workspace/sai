@@ -14,7 +14,12 @@ impl ToolLabelStyle {
     ///
     /// 返回:
     /// - 格式化后的前缀字符串
-    pub fn fold_omitted_prefix(self, section: FoldSection, omitted: usize, compact: bool) -> String {
+    pub fn fold_omitted_prefix(
+        self,
+        section: FoldSection,
+        omitted: usize,
+        compact: bool,
+    ) -> String {
         match (self, section == FoldSection::Thought, compact) {
             (Self::Zh, true, false) => format!("⋮ 前面还有 {omitted} 行"),
             (Self::Zh, true, true) => format!("⋮ 前 {omitted} 行"),
@@ -63,7 +68,12 @@ impl ToolLabelStyle {
     ///
     /// 返回:
     /// - 精确展开按钮标签
-    pub fn fold_reveal_exact_label(self, section: FoldSection, omitted: usize, compact: bool) -> String {
+    pub fn fold_reveal_exact_label(
+        self,
+        section: FoldSection,
+        omitted: usize,
+        compact: bool,
+    ) -> String {
         match (self, section == FoldSection::Thought, compact) {
             (Self::Zh, true, false) => format!("展开前 {omitted} 行"),
             (Self::Zh, true, true) => format!("+{omitted} 行"),

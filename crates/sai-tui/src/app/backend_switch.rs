@@ -4,9 +4,7 @@
 
 use tokio::sync::mpsc;
 
-use crate::acp::{
-    AcpCommand, AcpConfig, AcpEvent, merge_acp_env,
-};
+use crate::acp::{AcpCommand, AcpConfig, AcpEvent, merge_acp_env};
 use crate::backend::BackendHandle;
 use crate::kernel::BuiltinLaunchConfig;
 use crate::kernel::config_store::load_acp_config;
@@ -15,8 +13,8 @@ use crate::ui::overlay::{PickerItem, PickerKind, PickerState};
 use crate::worker::resolve_acp_spec;
 
 use super::App;
-use super::backend_prefs::{backend_key, BackendPrefs};
 use super::acp_config_modal::ACP_PICKER_OPEN_CONFIG_ID;
+use super::backend_prefs::{BackendPrefs, backend_key};
 
 /// 挂载在 `App` 上的主后端宿主上下文（支持运行期热切换与 `/connect` 热重载）。
 #[derive(Default)]
@@ -89,7 +87,11 @@ impl App {
         }
         let mut builtin_item = PickerItem::simple(
             "builtin",
-            t(lang, "内置内核 (sai-kernel)", "Built-in Kernel (sai-kernel)"),
+            t(
+                lang,
+                "内置内核 (sai-kernel)",
+                "Built-in Kernel (sai-kernel)",
+            ),
             t(
                 lang,
                 "默认进程内多协议内核 · 零外部依赖 · 支持 /connect",
@@ -108,8 +110,8 @@ impl App {
 
         // 2. 合并展示内置预设（含自定义覆盖）与用户新增的自定义 ACP 后端
         for row in effective_rows {
-            let is_cur = !self.primary_host.is_builtin
-                && self.backend_key.eq_ignore_ascii_case(&row.id);
+            let is_cur =
+                !self.primary_host.is_builtin && self.backend_key.eq_ignore_ascii_case(&row.id);
             if is_cur {
                 active_idx = items.len();
                 matched_known = true;
@@ -130,14 +132,30 @@ impl App {
                 if is_en(lang) {
                     format!(
                         "Entry: {} · Launch: {}{env_suffix}",
-                        if row.entry_command.is_empty() { "-" } else { &row.entry_command },
-                        if row.launch_command.is_empty() { "-" } else { &row.launch_command }
+                        if row.entry_command.is_empty() {
+                            "-"
+                        } else {
+                            &row.entry_command
+                        },
+                        if row.launch_command.is_empty() {
+                            "-"
+                        } else {
+                            &row.launch_command
+                        }
                     )
                 } else {
                     format!(
                         "入口：{} · 启动：{}{env_suffix}",
-                        if row.entry_command.is_empty() { "-" } else { &row.entry_command },
-                        if row.launch_command.is_empty() { "-" } else { &row.launch_command }
+                        if row.entry_command.is_empty() {
+                            "-"
+                        } else {
+                            &row.entry_command
+                        },
+                        if row.launch_command.is_empty() {
+                            "-"
+                        } else {
+                            &row.launch_command
+                        }
                     )
                 }
             } else if row.available {
@@ -149,7 +167,10 @@ impl App {
             } else if is_en(lang) {
                 format!("{} not found (configure via /acp config)", row.program)
             } else {
-                format!("未检测到 {}（可通过 /acp config 配置入口与启动命令）", row.program)
+                format!(
+                    "未检测到 {}（可通过 /acp config 配置入口与启动命令）",
+                    row.program
+                )
             };
             let mut item = PickerItem::simple(row.id.clone(), title, desc, is_cur);
             item.meta = if is_cur {
@@ -232,7 +253,9 @@ impl App {
         // 1. 先尝试启动目标后端；若启动失败不破坏现有连接
         let spawn_res = if resolved.is_builtin {
             let mut launch = self.primary_host.builtin_launch.clone();
-            launch.default_mode = selected.execution_mode.as_deref()
+            launch.default_mode = selected
+                .execution_mode
+                .as_deref()
                 .and_then(crate::kernel::agent::hooks::ExecutionMode::parse);
             BackendHandle::spawn_builtin(
                 self.cwd.clone(),
@@ -292,7 +315,9 @@ impl App {
             && std::path::Path::new(&resolved.program)
                 .file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|n| n.eq_ignore_ascii_case("agy") || n.eq_ignore_ascii_case("agy.exe"));
+                .is_some_and(|n| {
+                    n.eq_ignore_ascii_case("agy") || n.eq_ignore_ascii_case("agy.exe")
+                });
         self.completion_cache
             .set_include_agy_builtin_skills(is_local_agy);
         self.subagents = Default::default();
@@ -331,7 +356,12 @@ impl App {
         self.available_commands.clear();
         self.last_auto_applied_thought = None;
         self.agent_banner = if resolved.is_builtin {
-            crate::i18n::t(self.tool_labels, "sai-kernel (内置内核)", "sai-kernel (built-in)").into()
+            crate::i18n::t(
+                self.tool_labels,
+                "sai-kernel (内置内核)",
+                "sai-kernel (built-in)",
+            )
+            .into()
         } else if crate::i18n::is_en(self.tool_labels) {
             format!("Connecting to {}…", resolved.label)
         } else {
@@ -349,11 +379,22 @@ impl App {
         self.reset_transient_view_state();
 
         let notice = if resolved.is_builtin {
-            crate::i18n::t(self.tool_labels, "已切换至内置内核 (sai-kernel)", "Switched to built-in kernel (sai-kernel)").to_string()
+            crate::i18n::t(
+                self.tool_labels,
+                "已切换至内置内核 (sai-kernel)",
+                "Switched to built-in kernel (sai-kernel)",
+            )
+            .to_string()
         } else if crate::i18n::is_en(self.tool_labels) {
-            format!("Switched to ACP backend: {} ({})", resolved.label, resolved.raw_cmd)
+            format!(
+                "Switched to ACP backend: {} ({})",
+                resolved.label, resolved.raw_cmd
+            )
         } else {
-            format!("已切换至 ACP 后端：{} ({})", resolved.label, resolved.raw_cmd)
+            format!(
+                "已切换至 ACP 后端：{} ({})",
+                resolved.label, resolved.raw_cmd
+            )
         };
         self.toast(notice, false);
         true
@@ -373,14 +414,18 @@ impl App {
                 self.active_worker = None;
                 self.active_worktree = None;
             }
-            if let (Some(client), Some(sid)) = (self.client.as_ref(), self.transcript.session_id.clone()) {
+            if let (Some(client), Some(sid)) =
+                (self.client.as_ref(), self.transcript.session_id.clone())
+            {
                 client.send(AcpCommand::SetConfigOption {
                     session_id: sid,
                     config_id: "__reload_models__".into(),
                     value: full_model_key.clone(),
                 });
                 self.toast(
-                    format!("已接入 {provider_id}（{saved_count} 个模型），当前模型：{default_model_id}"),
+                    format!(
+                        "已接入 {provider_id}（{saved_count} 个模型），当前模型：{default_model_id}"
+                    ),
                     false,
                 );
                 return;

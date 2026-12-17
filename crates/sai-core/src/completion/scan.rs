@@ -88,10 +88,7 @@ pub fn discover_kernel_skills(cwd: &str) -> Vec<SkillEntry> {
 pub fn discover_skills_with_options(cwd: &str, include_agy_builtin: bool) -> Vec<SkillEntry> {
     // 1. 先登记全部 sai 内置技能，防止外部磁盘目录同名技能劫持或覆盖内置技能
     let mut out = builtin_skill_entries();
-    let mut seen: HashSet<String> = out
-        .iter()
-        .map(|s| s.name.to_ascii_lowercase())
-        .collect();
+    let mut seen: HashSet<String> = out.iter().map(|s| s.name.to_ascii_lowercase()).collect();
 
     // 2. 按优先级扫描外部工作区、用户全局及可选 agy 内置目录
     let home = std::env::var_os("USERPROFILE")
@@ -160,10 +157,7 @@ fn collect_skills_from_dir(
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
     };
-    let mut children: Vec<PathBuf> = entries
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .collect();
+    let mut children: Vec<PathBuf> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
     children.sort();
     for dir in children {
         let skill_md = dir.join("SKILL.md");

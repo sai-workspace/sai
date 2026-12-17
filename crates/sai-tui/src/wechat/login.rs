@@ -1,7 +1,7 @@
 //! 【微信接入】【扫码登录】二维码请求、状态轮询、终端 Unicode 半块二维码渲染以及 CLI/TUI 异步登录流程。
 
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -159,7 +159,7 @@ pub async fn poll_qrcode_status(
 /// 返回:
 /// - 登录成功后的 `WechatAccount`
 pub async fn run_cli_login(
-    state_dir: &PathBuf,
+    state_dir: &Path,
     base_url: Option<&str>,
     bot_type: Option<&str>,
     timeout_secs: u64,
@@ -191,20 +191,15 @@ pub async fn run_cli_login(
         if Instant::now() >= deadline {
             bail!("微信二维码登录超时，请重新执行登录");
         }
-        let status = match poll_qrcode_status(
-            &http,
-            &active_base,
-            &qr.qrcode,
-            verify_code.as_deref(),
-        )
-        .await
-        {
-            Ok(st) => st,
-            Err(_) => {
-                tokio::time::sleep(Duration::from_secs(2)).await;
-                continue;
-            }
-        };
+        let status =
+            match poll_qrcode_status(&http, &active_base, &qr.qrcode, verify_code.as_deref()).await
+            {
+                Ok(st) => st,
+                Err(_) => {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    continue;
+                }
+            };
         match status.status.as_str() {
             "wait" => {}
             "scaned" => {
@@ -385,7 +380,9 @@ pub fn spawn_login(
                 }
                 "confirmed" => match build_confirmed_account(status, &active_base) {
                     Ok(account) => {
-                        if let Some(dir) = &state_dir && let Err(err) = save_account(dir, &account) {
+                        if let Some(dir) = &state_dir
+                            && let Err(err) = save_account(dir, &account)
+                        {
                             let _ = event_tx.send(WechatLoginEvent::Failed(format!(
                                 "保存微信凭证失败：{err:#}"
                             )));
@@ -460,8 +457,7 @@ async fn parse_json_response<T: for<'de> Deserialize<'de>>(
     if !status.is_success() {
         bail!("微信 {label} 返回 HTTP {status}: {body}");
     }
-    serde_json::from_str::<T>(&body)
-        .with_context(|| format!("解析微信 {label} 响应失败：{body}"))
+    serde_json::from_str::<T>(&body).with_context(|| format!("解析微信 {label} 响应失败：{body}"))
 }
 
 fn login_headers() -> Result<reqwest::header::HeaderMap> {
@@ -481,6 +477,10 @@ mod tests {
     fn renders_non_empty_unicode_qrcode_matrix() {
         let lines = render_qrcode_lines("https://ilinkai.weixin.qq.com/test-qr").unwrap();
         assert!(lines.len() >= 10);
-        assert!(lines.iter().any(|l| l.contains('█') || l.contains('▀') || l.contains('▄')));
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains('█') || l.contains('▀') || l.contains('▄'))
+        );
     }
 }

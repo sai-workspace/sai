@@ -160,7 +160,11 @@ fn aggregates_net_diffs_classifies_amd_ignores_failed_and_disambiguates_names() 
     );
 
     let changes = tr.file_changes();
-    assert_eq!(changes.len(), 4, "failed diff must be excluded: {changes:?}");
+    assert_eq!(
+        changes.len(),
+        4,
+        "failed diff must be excluded: {changes:?}"
+    );
     // 按最近修改倒序：obsolete.rs -> app/mod.rs -> ui/mod.rs -> theme.rs
     assert_eq!(changes[0].kind, FileChangeKind::Deleted);
     assert_eq!((changes[0].added, changes[0].removed), (0, 2));
@@ -306,7 +310,8 @@ fn clicking_changed_file_inside_collapsed_turn_expands_turn_opens_diff_and_scrol
     app.connecting = false;
 
     // 1. 构造完整回合：思考 + 编辑 engine.rs + 长最终答复 -> finish_turn 后自动折叠前置过程
-    app.transcript.push_user("优化引擎执行路径".into(), Vec::new());
+    app.transcript
+        .push_user("优化引擎执行路径".into(), Vec::new());
     app.transcript.append_thought("分析 engine.rs 热点");
     app.transcript.finish_open_thoughts();
     let edit_entry_id = app.transcript.upsert_tool(

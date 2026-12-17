@@ -72,8 +72,7 @@ fn bytes_may_contain_unsafe(bytes: &[u8], allow_newline: bool) -> bool {
 /// 快速检测字符串是否包含需要清洗的回车、制表、ESC、C0/DEL/C1 或零宽/变体排版字符。
 #[inline]
 fn needs_multiline_sanitize(text: &str) -> bool {
-    bytes_may_contain_unsafe(text.as_bytes(), true)
-        && text.chars().any(is_unsafe_multiline_char)
+    bytes_may_contain_unsafe(text.as_bytes(), true) && text.chars().any(is_unsafe_multiline_char)
 }
 
 /// 剥离常见 7-bit 与 8-bit C1 ANSI/VT 终端转义序列（CSI / OSC / DCS / SOS / PM / APC / 双字节 ESC）。
@@ -362,10 +361,7 @@ pub fn sanitize_buffer(buf: &mut Buffer) {
         let has_unsafe =
             bytes_may_contain_unsafe(bytes, false) && sym.chars().any(is_unsafe_cell_char);
         if has_unsafe {
-            let cleaned: String = sym
-                .chars()
-                .filter(|&c| !is_unsafe_cell_char(c))
-                .collect();
+            let cleaned: String = sym.chars().filter(|&c| !is_unsafe_cell_char(c)).collect();
             if cleaned.is_empty() {
                 cell.set_symbol(" ");
             } else {
@@ -459,7 +455,10 @@ mod tests {
         // "OK link 中文✨" 宽度 8 + 2 + 2 + 2 = 14，对齐到 4 列制表位 16 需补 2 个空格
         assert_eq!(sanitize_multiline(raw, 4), "OK link 中文✨  X");
         assert_eq!(sanitize_code_line("a\tb\r\x1b[31m!\x1b[0m", 4), "a   b!");
-        assert_eq!(sanitize_inline("hello\r\r\n\tworld\x1b[31m!\x1b[0m"), "hello world!");
+        assert_eq!(
+            sanitize_inline("hello\r\r\n\tworld\x1b[31m!\x1b[0m"),
+            "hello world!"
+        );
     }
 
     #[test]
@@ -542,10 +541,22 @@ mod tests {
             }
             rendered.push('\n');
         }
-        assert!(rendered.contains("WINC v0.2.0 RELEASE"), "missing header:\n{rendered}");
-        assert!(rendered.contains("### ✨ Feature"), "missing feature heading:\n{rendered}");
-        assert!(rendered.contains("ANSI colored line"), "missing ANSI-stripped line:\n{rendered}");
-        assert!(rendered.contains("progress"), "missing bare-CR split line:\n{rendered}");
+        assert!(
+            rendered.contains("WINC v0.2.0 RELEASE"),
+            "missing header:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("### ✨ Feature"),
+            "missing feature heading:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("ANSI colored line"),
+            "missing ANSI-stripped line:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("progress"),
+            "missing bare-CR split line:\n{rendered}"
+        );
     }
 
     #[test]
@@ -564,6 +575,9 @@ mod tests {
         .unwrap();
         let seq = String::from_utf8_lossy(&out);
         assert!(seq.contains("  "), "expected gutter blank spaces: {seq:?}");
-        assert!(seq.contains("\x1b[21;11H"), "expected cursor restore: {seq:?}");
+        assert!(
+            seq.contains("\x1b[21;11H"),
+            "expected cursor restore: {seq:?}"
+        );
     }
 }

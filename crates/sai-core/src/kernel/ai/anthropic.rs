@@ -201,7 +201,9 @@ impl AnthropicAccumulator {
                 }
             }
             "message_delta" => {
-                if let Some(reason) = payload.pointer("/delta/stop_reason").and_then(Value::as_str)
+                if let Some(reason) = payload
+                    .pointer("/delta/stop_reason")
+                    .and_then(Value::as_str)
                 {
                     self.stop_reason = match reason {
                         "max_tokens" => StopReason::Length,

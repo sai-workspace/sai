@@ -275,10 +275,7 @@ mod tests {
             .await
             .expect("后台文件扫描应在超时内完成")
         {
-            let is_done = matches!(
-                ev,
-                CompletionIndexEvent::FilesBatch { complete: true, .. }
-            );
+            let is_done = matches!(ev, CompletionIndexEvent::FilesBatch { complete: true, .. });
             let _ = app.handle_completion_index_event(ev);
             if is_done {
                 finished = true;

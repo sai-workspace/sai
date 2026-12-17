@@ -14,9 +14,7 @@ use crate::kernel::config_store::{
     load_memory_distill_config, read_models_file, save_jev_config, save_memory_distill_config,
     save_skill_policy,
 };
-use crate::kernel::tools::memory::{
-    delete_scoped_memory, read_scoped_memory, write_scoped_memory,
-};
+use crate::kernel::tools::memory::{delete_scoped_memory, read_scoped_memory, write_scoped_memory};
 use crate::kernel::tools::memory_scope::{
     MemoryScope, resolve_project_memory_dir, split_scoped_name,
 };
@@ -173,7 +171,11 @@ impl App {
                 "**Jev System One 状态**\n- 端点：`{}` · 模型：`{}` · 密钥：{}\n- 语义路由：`{}`（threshold={:.2}, maxTools={}, maxSkills={}, maxMemories={}）\n- 权限审计：`{}`（minProb={:.2}, minConf={:.2}）",
                 info.endpoint,
                 info.model,
-                if info.has_api_key { "已配置" } else { "未配置" },
+                if info.has_api_key {
+                    "已配置"
+                } else {
+                    "未配置"
+                },
                 cfg.routing.enabled,
                 cfg.routing.threshold,
                 cfg.routing.max_tools,
@@ -213,8 +215,13 @@ impl App {
         match save_jev_config(&p, &cfg) {
             Ok(()) => {
                 self.notify_kernel_jev_reloaded();
-                self.transcript
-                    .push_notice(format!("{label}（已写入 `{}`）", crate::kernel::config_store::agent_config_path(&p).display()), false);
+                self.transcript.push_notice(
+                    format!(
+                        "{label}（已写入 `{}`）",
+                        crate::kernel::config_store::agent_config_path(&p).display()
+                    ),
+                    false,
+                );
                 self.toast(label, false);
             }
             Err(err) => self.toast(format!("保存 Jev 配置失败: {err}"), true),
@@ -315,13 +322,8 @@ impl App {
             if sub.eq_ignore_ascii_case("reload") {
                 self.notify_kernel_skills_reloaded();
             }
-            let md = render_skills_summary_markdown(
-                &self.cwd,
-                &policy,
-                jev_enabled,
-                &empty,
-                &empty,
-            );
+            let md =
+                render_skills_summary_markdown(&self.cwd, &policy, jev_enabled, &empty, &empty);
             self.transcript.push_notice(md, false);
             self.toast("已输出 Skills 暴露策略列表", false);
             return;
@@ -406,7 +408,11 @@ impl App {
                 Some(p)
             };
             policy.set_source_default(builtin, next_exp);
-            let scope_zh = if builtin { "内置技能" } else { "外部技能" };
+            let scope_zh = if builtin {
+                "内置技能"
+            } else {
+                "外部技能"
+            };
             let val_s = next_exp.map_or("index(缺省)", SkillExposure::as_str);
             self.save_local_skill_policy(
                 models_path.as_deref(),
@@ -435,8 +441,13 @@ impl App {
         match save_skill_policy(p, policy) {
             Ok(()) => {
                 self.notify_kernel_skills_reloaded();
-                self.transcript
-                    .push_notice(format!("{ok_msg}（已写入 `{}`）", crate::kernel::config_store::agent_config_path(p).display()), false);
+                self.transcript.push_notice(
+                    format!(
+                        "{ok_msg}（已写入 `{}`）",
+                        crate::kernel::config_store::agent_config_path(p).display()
+                    ),
+                    false,
+                );
                 self.toast(ok_msg, false);
             }
             Err(err) => self.toast(format!("保存技能策略失败: {err}"), true),
@@ -504,8 +515,10 @@ impl App {
                 self.toast(msg, false);
                 return;
             }
-            let summary = if matches!(act.to_ascii_lowercase().as_str(), "on" | "true" | "1" | "开")
-            {
+            let summary = if matches!(
+                act.to_ascii_lowercase().as_str(),
+                "on" | "true" | "1" | "开"
+            ) {
                 cfg.auto_distill_on_compaction = true;
                 "已开启压缩后自动记忆提炼".to_string()
             } else if matches!(
@@ -527,7 +540,10 @@ impl App {
                     format!("已将记忆提炼模型设为 `{v}`")
                 }
             } else {
-                self.toast("用法: /memory distill [on|off|model <键|default>|status]", true);
+                self.toast(
+                    "用法: /memory distill [on|off|model <键|default>|status]",
+                    true,
+                );
                 return;
             };
             if let Some(p) = models_path.as_deref() {
@@ -567,7 +583,8 @@ impl App {
                 self.toast("用法: /memory search [project|global] <关键词>", true);
                 return;
             }
-            let md = render_scoped_memory_search_markdown(&dir, cwd_opt, scope_opt, query_rest.trim());
+            let md =
+                render_scoped_memory_search_markdown(&dir, cwd_opt, scope_opt, query_rest.trim());
             self.transcript.push_notice(md, false);
             self.toast(format!("已检索记忆：`{}`", query_rest.trim()), false);
             return;
@@ -581,7 +598,10 @@ impl App {
             let (flag_scope, after_flag) = parse_local_scope_flag(rest);
             let (raw_name, content) = split_first_word(after_flag);
             if raw_name.is_empty() || content.is_empty() {
-                self.toast("用法: /memory add|append [--project|--global] <名称> <内容>", true);
+                self.toast(
+                    "用法: /memory add|append [--project|--global] <名称> <内容>",
+                    true,
+                );
                 return;
             }
             let (prefix_scope, pure_name) = split_scoped_name(raw_name);

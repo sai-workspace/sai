@@ -76,14 +76,18 @@ pub fn parse_exec_source(input: &str) -> Result<ParsedExecSource, String> {
     let mut lines = input.splitn(2, '\n');
     let first_line = lines.next().unwrap_or_default();
     let rest = lines.next().unwrap_or_default();
-    let raw_body = if let Some(pragma_raw) = first_line.trim_start().strip_prefix(CODE_MODE_PRAGMA_PREFIX) {
+    let raw_body = if let Some(pragma_raw) = first_line
+        .trim_start()
+        .strip_prefix(CODE_MODE_PRAGMA_PREFIX)
+    {
         if rest.trim().is_empty() {
             return Err("`// @exec:` 指令后必须紧跟 JavaScript 执行代码".into());
         }
         let directive = pragma_raw.trim();
         if directive.is_empty() {
             return Err(
-                "`// @exec:` 指令必须为包含 `yield_time_ms` / `max_output_tokens` 的 JSON 对象".into(),
+                "`// @exec:` 指令必须为包含 `yield_time_ms` / `max_output_tokens` 的 JSON 对象"
+                    .into(),
             );
         }
 
@@ -300,6 +304,9 @@ mod tests {
             }),
         };
         let sig = render_tool_ts_signature("read", &schema);
-        assert_eq!(sig, "tools.read(args?: { limit?: number; path: string }): Promise<any>");
+        assert_eq!(
+            sig,
+            "tools.read(args?: { limit?: number; path: string }): Promise<any>"
+        );
     }
 }

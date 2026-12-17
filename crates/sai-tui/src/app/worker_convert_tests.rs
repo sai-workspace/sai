@@ -18,8 +18,7 @@ use crate::input::InputEditor;
 use crate::transcript::Transcript;
 use crate::worker::worktree::WorktreeHandle;
 use crate::worker::{
-    WorkerControlCall, WorkerPermissionPolicy, WorkerRpcRequest, WorkerRpcResponse,
-    worker_slot_key,
+    WorkerControlCall, WorkerPermissionPolicy, WorkerRpcRequest, WorkerRpcResponse, worker_slot_key,
 };
 
 use super::acp_pool::{CallbackBatchKey, PendingCallbackBatch, PendingCallbackEntry};
@@ -99,7 +98,8 @@ fn make_slot(
 
 fn insert_ordinary_bg_session(app: &mut App, sid: &str, title: &str, history_reply: &str) {
     let mut slot = make_slot(app, sid, title, 0, None, None, false);
-    slot.transcript.push_user("之前的调研问题".into(), Vec::new());
+    slot.transcript
+        .push_user("之前的调研问题".into(), Vec::new());
     slot.transcript.append_assistant(history_reply);
     app.parallel_sessions.insert(sid.into(), slot);
 }
@@ -310,7 +310,11 @@ fn attach_ordinary_bg_session_runs_worker_hooks_and_close_preserves_primary_back
     // 4. 【终端会话】【激活纳管会话】直接使用原槽位，不丢失工具记录或重复加载
     app.switch_or_load_session("sess-research".into());
     assert!(app.active_worker.is_some());
-    assert!(app.build_sidebar_sessions().iter().any(|s| s.session_id == "sess-research"));
+    assert!(
+        app.build_sidebar_sessions()
+            .iter()
+            .any(|s| s.session_id == "sess-research")
+    );
     assert!(app.transcript.entries.iter().any(|e| matches!(
         &e.kind, crate::transcript::EntryKind::Tool { call_id, .. } if call_id == "tc-read"
     )));
@@ -409,7 +413,10 @@ fn attach_foreground_busy_session_supports_wait_and_blocks_wait_with_prompt() {
         *prompt = Some("额外新任务".into());
         *wait = true;
     }
-    assert!(matches!(call_rpc(&mut app, bad_req), WorkerRpcResponse::Err { .. }));
+    assert!(matches!(
+        call_rpc(&mut app, bad_req),
+        WorkerRpcResponse::Err { .. }
+    ));
 
     // 2. 不传 --prompt 仅用 --wait 热纳管当前运行中回合，待结束时唤醒等待者
     let mut wait_req = attach_req("sess-busy-fg", "sess-parent");
@@ -479,7 +486,10 @@ fn attach_enforces_cycle_detection_subtree_depth_and_cli_auto_guardrail() {
     if let WorkerRpcRequest::Attach { name, .. } = &mut req_b {
         *name = Some("worker-b".into());
     }
-    assert!(matches!(call_rpc(&mut app, req_b), WorkerRpcResponse::Ok { .. }));
+    assert!(matches!(
+        call_rpc(&mut app, req_b),
+        WorkerRpcResponse::Ok { .. }
+    ));
     let overflow = call_rpc(&mut app, attach_req("sess-a", "worker-b"));
     assert!(matches!(overflow, WorkerRpcResponse::Err { message } if message.contains("深度")));
 
@@ -572,9 +582,15 @@ fn detach_worker_preserves_backend_worktree_children_and_wakes_waiters() {
             target: Some(w1_id.clone()),
         },
     );
-    assert!(matches!(detach_resp, WorkerRpcResponse::Ok { message, .. } if message.contains("sai-worker/w-1-coder")));
-    assert!(matches!(wait_rx.try_recv().unwrap(), WorkerRpcResponse::Err { message } if message.contains("已转为普通会话")));
-    assert!(matches!(barrier_rx.try_recv().unwrap(), WorkerRpcResponse::Ok { message, .. } if message.contains("已脱离或关闭")));
+    assert!(
+        matches!(detach_resp, WorkerRpcResponse::Ok { message, .. } if message.contains("sai-worker/w-1-coder"))
+    );
+    assert!(
+        matches!(wait_rx.try_recv().unwrap(), WorkerRpcResponse::Err { message } if message.contains("已转为普通会话"))
+    );
+    assert!(
+        matches!(barrier_rx.try_recv().unwrap(), WorkerRpcResponse::Ok { message, .. } if message.contains("已脱离或关闭"))
+    );
     assert!(app.workers.pending_batches.is_empty());
 
     assert!(!app.parallel_sessions.contains_key(&w1_key));
@@ -598,7 +614,14 @@ fn detach_worker_preserves_backend_worktree_children_and_wakes_waiters() {
             .parent_session_id,
         "sess-w1-acp"
     );
-    assert_eq!(app.parallel_sessions[&w2_key].worker.as_ref().unwrap().depth, 1);
+    assert_eq!(
+        app.parallel_sessions[&w2_key]
+            .worker
+            .as_ref()
+            .unwrap()
+            .depth,
+        1
+    );
 
     // 2. 脱离后独立后端收到的权限与回合结束不再执行 Worker Auto 放行，也不回传旧父会话
     app.handle_worker_acp_event(
@@ -634,7 +657,14 @@ fn detach_worker_preserves_backend_worktree_children_and_wakes_waiters() {
         }
         other => panic!("expected Ok reattach, got {other:?}"),
     }
-    assert_eq!(app.parallel_sessions[&w2_key].worker.as_ref().unwrap().depth, 2);
+    assert_eq!(
+        app.parallel_sessions[&w2_key]
+            .worker
+            .as_ref()
+            .unwrap()
+            .depth,
+        2
+    );
 }
 
 #[test]

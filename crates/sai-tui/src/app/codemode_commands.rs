@@ -95,7 +95,11 @@ impl App {
 
         let Some(path) = self.effective_models_path() else {
             self.toast(
-                t(lang, "无法定位 agent.json 配置路径", "Unable to locate agent.json"),
+                t(
+                    lang,
+                    "无法定位 agent.json 配置路径",
+                    "Unable to locate agent.json",
+                ),
                 true,
             );
             return true;
@@ -115,7 +119,10 @@ impl App {
             }
             Err(err) => {
                 self.toast(
-                    format!("{}：{err}", t(lang, "保存 Code Mode 配置失败", "Failed to save Code Mode")),
+                    format!(
+                        "{}：{err}",
+                        t(lang, "保存 Code Mode 配置失败", "Failed to save Code Mode")
+                    ),
                     true,
                 );
             }

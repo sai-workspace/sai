@@ -38,7 +38,11 @@ pub fn from_permission_request(request_id: &str, req: &PermissionRequest) -> Pen
     };
     let body = match &req.audit_escalation {
         Some(esc) if !esc.summary.trim().is_empty() => {
-            format!("{}（{}）", compact_text(&req.title, 72), compact_text(&esc.summary, 64))
+            format!(
+                "{}（{}）",
+                compact_text(&req.title, 72),
+                compact_text(&esc.summary, 64)
+            )
         }
         _ => compact_text(&req.title, 120),
     };
@@ -124,7 +128,10 @@ pub fn from_needs_you_item(item: &NeedsYouItem) -> PendingPushEvent {
         channel: CHANNEL_DECISIONS,
         title,
         body,
-        session_id: item.session_id.clone().unwrap_or_else(|| item.bot_id.clone()),
+        session_id: item
+            .session_id
+            .clone()
+            .unwrap_or_else(|| item.bot_id.clone()),
         request_id: Some(item.id.clone()),
         deep_link: format!("sai://inbox/{}", item.id),
     }

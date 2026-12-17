@@ -78,8 +78,16 @@ const KNOWN_COMMAND_ALIASES: &[&str] = &[
 const ACP_ARGS: &[SlashArgSpec] = &[
     SlashArgSpec::leaf("builtin", "切换到内置内核", "Switch to built-in kernel"),
     SlashArgSpec::leaf("agy", "切换到 agy ACP 后端", "Switch to agy ACP backend"),
-    SlashArgSpec::leaf("codex", "切换到 codex ACP 后端", "Switch to codex ACP backend"),
-    SlashArgSpec::leaf("claude", "切换到 claude ACP 后端", "Switch to claude ACP backend"),
+    SlashArgSpec::leaf(
+        "codex",
+        "切换到 codex ACP 后端",
+        "Switch to codex ACP backend",
+    ),
+    SlashArgSpec::leaf(
+        "claude",
+        "切换到 claude ACP 后端",
+        "Switch to claude ACP backend",
+    ),
     SlashArgSpec::leaf("config", "打开 ACP 配置面板", "Open ACP config panel"),
     SlashArgSpec::takes_arg(
         "config default",
@@ -99,8 +107,16 @@ const ACP_CONFIG_ARGS: &[SlashArgSpec] = &[
 ];
 
 const WORKER_ARGS: &[SlashArgSpec] = &[
-    SlashArgSpec::leaf("list", "列出当前 Worker 会话", "List active Worker sessions"),
-    SlashArgSpec::takes_arg("attach", "将指定会话纳管为 Worker", "Attach a session as a Worker"),
+    SlashArgSpec::leaf(
+        "list",
+        "列出当前 Worker 会话",
+        "List active Worker sessions",
+    ),
+    SlashArgSpec::takes_arg(
+        "attach",
+        "将指定会话纳管为 Worker",
+        "Attach a session as a Worker",
+    ),
     SlashArgSpec::takes_arg(
         "detach",
         "将 Worker 脱离为独立会话",
@@ -110,19 +126,51 @@ const WORKER_ARGS: &[SlashArgSpec] = &[
 ];
 
 const GOAL_ARGS: &[SlashArgSpec] = &[
-    SlashArgSpec::leaf("edit", "编辑或新建长程自主目标", "Edit or create autonomous goal"),
+    SlashArgSpec::leaf(
+        "edit",
+        "编辑或新建长程自主目标",
+        "Edit or create autonomous goal",
+    ),
     SlashArgSpec::leaf("pause", "暂停当前目标", "Pause the current goal"),
-    SlashArgSpec::leaf("resume", "恢复当前目标并继续推进", "Resume the current goal"),
+    SlashArgSpec::leaf(
+        "resume",
+        "恢复当前目标并继续推进",
+        "Resume the current goal",
+    ),
     SlashArgSpec::leaf("clear", "清除当前目标", "Clear the current goal"),
 ];
 
 const CONTEXT_ARGS: &[SlashArgSpec] = &[
-    SlashArgSpec::leaf("200k", "将上下文窗口上限设为 200k", "Set context window cap to 200k"),
-    SlashArgSpec::leaf("300k", "将上下文窗口上限设为 300k", "Set context window cap to 300k"),
-    SlashArgSpec::leaf("400k", "将上下文窗口上限设为 400k", "Set context window cap to 400k"),
-    SlashArgSpec::leaf("500k", "将上下文窗口上限设为 500k", "Set context window cap to 500k"),
-    SlashArgSpec::leaf("max", "恢复模型最大上下文容量", "Restore model maximum context window"),
-    SlashArgSpec::leaf("info", "查看上下文用量与分类明细", "Inspect context usage and contents"),
+    SlashArgSpec::leaf(
+        "200k",
+        "将上下文窗口上限设为 200k",
+        "Set context window cap to 200k",
+    ),
+    SlashArgSpec::leaf(
+        "300k",
+        "将上下文窗口上限设为 300k",
+        "Set context window cap to 300k",
+    ),
+    SlashArgSpec::leaf(
+        "400k",
+        "将上下文窗口上限设为 400k",
+        "Set context window cap to 400k",
+    ),
+    SlashArgSpec::leaf(
+        "500k",
+        "将上下文窗口上限设为 500k",
+        "Set context window cap to 500k",
+    ),
+    SlashArgSpec::leaf(
+        "max",
+        "恢复模型最大上下文容量",
+        "Restore model maximum context window",
+    ),
+    SlashArgSpec::leaf(
+        "info",
+        "查看上下文用量与分类明细",
+        "Inspect context usage and contents",
+    ),
 ];
 
 const PROMPT_CONFIG_ARGS: &[SlashArgSpec] = &[
@@ -149,16 +197,32 @@ const PROMPT_CONFIG_ARGS: &[SlashArgSpec] = &[
 ];
 
 const TREE_ARGS: &[SlashArgSpec] = &[
-    SlashArgSpec::leaf("ui", "打开全屏交互分支树视图", "Open interactive branch tree view"),
+    SlashArgSpec::leaf(
+        "ui",
+        "打开全屏交互分支树视图",
+        "Open interactive branch tree view",
+    ),
     SlashArgSpec::leaf("root", "跳转到会话根节点", "Jump to session root node"),
 ];
 
 const SKILLS_ARGS: &[SlashArgSpec] = &[
     SlashArgSpec::leaf("ui", "打开 Skills 全屏管理视图", "Open Skills manager UI"),
-    SlashArgSpec::leaf("list", "列出全部 Skills 暴露策略", "List all Skills exposure policies"),
+    SlashArgSpec::leaf(
+        "list",
+        "列出全部 Skills 暴露策略",
+        "List all Skills exposure policies",
+    ),
     SlashArgSpec::takes_arg("show", "查看指定 Skill 正文", "Show a Skill body"),
-    SlashArgSpec::takes_arg("set", "设置单个 Skill 暴露档位", "Set a Skill exposure override"),
-    SlashArgSpec::takes_arg("reset", "重置单个 Skill 为默认档位", "Reset a Skill exposure override"),
+    SlashArgSpec::takes_arg(
+        "set",
+        "设置单个 Skill 暴露档位",
+        "Set a Skill exposure override",
+    ),
+    SlashArgSpec::takes_arg(
+        "reset",
+        "重置单个 Skill 为默认档位",
+        "Reset a Skill exposure override",
+    ),
     SlashArgSpec::takes_arg(
         "default builtin",
         "设置内置技能默认暴露档位",
@@ -169,27 +233,71 @@ const SKILLS_ARGS: &[SlashArgSpec] = &[
         "设置外部技能默认暴露档位",
         "Set default exposure for external skills",
     ),
-    SlashArgSpec::leaf("reload", "重载 Skills 目录与暴露配置", "Reload Skills catalog and policy"),
+    SlashArgSpec::leaf(
+        "reload",
+        "重载 Skills 目录与暴露配置",
+        "Reload Skills catalog and policy",
+    ),
 ];
 
 const MEMORY_ARGS: &[SlashArgSpec] = &[
-    SlashArgSpec::leaf("ui", "打开跨会话 Memory 管理视图", "Open cross-session Memory UI"),
-    SlashArgSpec::leaf("list", "列出全部跨会话记忆条目", "List all cross-session memories"),
+    SlashArgSpec::leaf(
+        "ui",
+        "打开跨会话 Memory 管理视图",
+        "Open cross-session Memory UI",
+    ),
+    SlashArgSpec::leaf(
+        "list",
+        "列出全部跨会话记忆条目",
+        "List all cross-session memories",
+    ),
     SlashArgSpec::takes_arg("show", "查看指定记忆正文", "Read a memory entry"),
-    SlashArgSpec::takes_arg("search", "按关键词检索跨会话记忆", "Search memories by keyword"),
-    SlashArgSpec::takes_arg("add", "新建或覆盖一条跨会话记忆", "Create or overwrite a memory"),
+    SlashArgSpec::takes_arg(
+        "search",
+        "按关键词检索跨会话记忆",
+        "Search memories by keyword",
+    ),
+    SlashArgSpec::takes_arg(
+        "add",
+        "新建或覆盖一条跨会话记忆",
+        "Create or overwrite a memory",
+    ),
     SlashArgSpec::takes_arg("append", "向指定记忆追加正文", "Append content to a memory"),
     SlashArgSpec::takes_arg("delete", "删除指定跨会话记忆", "Delete a memory entry"),
-    SlashArgSpec::leaf("dir", "查看并复制记忆存储目录", "Show and copy memories folder path"),
+    SlashArgSpec::leaf(
+        "dir",
+        "查看并复制记忆存储目录",
+        "Show and copy memories folder path",
+    ),
 ];
 
 const JEV_ARGS: &[SlashArgSpec] = &[
     SlashArgSpec::leaf("ui", "打开 Jev 交互配置视图", "Open Jev config UI"),
-    SlashArgSpec::leaf("status", "查看接入状态与路由/审计开关", "Show connection and switches"),
-    SlashArgSpec::leaf("routing on", "开启工具与 Skills 语义路由", "Enable tool and skill routing"),
-    SlashArgSpec::leaf("routing off", "关闭工具与 Skills 语义路由", "Disable tool and skill routing"),
-    SlashArgSpec::leaf("audit on", "开启 Jev 权限自动审计", "Enable Jev permission audit"),
-    SlashArgSpec::leaf("audit off", "关闭 Jev 权限自动审计", "Disable Jev permission audit"),
+    SlashArgSpec::leaf(
+        "status",
+        "查看接入状态与路由/审计开关",
+        "Show connection and switches",
+    ),
+    SlashArgSpec::leaf(
+        "routing on",
+        "开启工具与 Skills 语义路由",
+        "Enable tool and skill routing",
+    ),
+    SlashArgSpec::leaf(
+        "routing off",
+        "关闭工具与 Skills 语义路由",
+        "Disable tool and skill routing",
+    ),
+    SlashArgSpec::leaf(
+        "audit on",
+        "开启 Jev 权限自动审计",
+        "Enable Jev permission audit",
+    ),
+    SlashArgSpec::leaf(
+        "audit off",
+        "关闭 Jev 权限自动审计",
+        "Disable Jev permission audit",
+    ),
 ];
 
 const MODE_ARGS: &[SlashArgSpec] = &[
@@ -204,63 +312,171 @@ const MODE_ARGS: &[SlashArgSpec] = &[
         "Auto-approve edits; ask before commands",
     ),
     SlashArgSpec::leaf("yolo", "全自动免审批模式", "Full auto-approve mode"),
-    SlashArgSpec::leaf("plan", "只读规划模式，禁止写入变更", "Read-only planning mode"),
+    SlashArgSpec::leaf(
+        "plan",
+        "只读规划模式，禁止写入变更",
+        "Read-only planning mode",
+    ),
 ];
 
 const YOLO_ARGS: &[SlashArgSpec] = &[
-    SlashArgSpec::leaf("on", "开启 YOLO 全自动免审批模式", "Enable YOLO auto-approve mode"),
-    SlashArgSpec::leaf("off", "关闭 YOLO 并恢复默认模式", "Disable YOLO and return to default"),
+    SlashArgSpec::leaf(
+        "on",
+        "开启 YOLO 全自动免审批模式",
+        "Enable YOLO auto-approve mode",
+    ),
+    SlashArgSpec::leaf(
+        "off",
+        "关闭 YOLO 并恢复默认模式",
+        "Disable YOLO and return to default",
+    ),
     SlashArgSpec::leaf("toggle", "切换 YOLO 模式开关", "Toggle YOLO mode"),
 ];
 
 const PLAN_ARGS: &[SlashArgSpec] = &[
     SlashArgSpec::leaf("on", "开启 Plan 只读规划模式", "Enable Plan read-only mode"),
-    SlashArgSpec::leaf("off", "关闭 Plan 并恢复默认模式", "Disable Plan and return to default"),
-    SlashArgSpec::leaf("toggle", "切换 Plan 只读规划模式", "Toggle Plan read-only mode"),
+    SlashArgSpec::leaf(
+        "off",
+        "关闭 Plan 并恢复默认模式",
+        "Disable Plan and return to default",
+    ),
+    SlashArgSpec::leaf(
+        "toggle",
+        "切换 Plan 只读规划模式",
+        "Toggle Plan read-only mode",
+    ),
 ];
 
 const QUEUE_ARGS: &[SlashArgSpec] = &[
     SlashArgSpec::leaf("queue", "生成期新消息排队等待", "Queue messages while busy"),
-    SlashArgSpec::leaf("steer", "生成期新消息即时插话发送", "Steer immediately while busy"),
-    SlashArgSpec::leaf("toggle", "切换排队等待 / 即时插话模式", "Toggle Queue / Steer mode"),
-    SlashArgSpec::leaf("send", "立即发送队首待发消息", "Send queued head message now"),
-    SlashArgSpec::leaf("pop", "撤回队尾消息回输入框", "Recall last queued message to input"),
+    SlashArgSpec::leaf(
+        "steer",
+        "生成期新消息即时插话发送",
+        "Steer immediately while busy",
+    ),
+    SlashArgSpec::leaf(
+        "toggle",
+        "切换排队等待 / 即时插话模式",
+        "Toggle Queue / Steer mode",
+    ),
+    SlashArgSpec::leaf(
+        "send",
+        "立即发送队首待发消息",
+        "Send queued head message now",
+    ),
+    SlashArgSpec::leaf(
+        "pop",
+        "撤回队尾消息回输入框",
+        "Recall last queued message to input",
+    ),
     SlashArgSpec::leaf("clear", "清空全部待发队列消息", "Clear all queued messages"),
 ];
 
 const THEME_ARGS: &[SlashArgSpec] = &[
-    SlashArgSpec::leaf("reload", "重载自定义 JSON 主题", "Reload custom JSON themes"),
-    SlashArgSpec::leaf("export", "导出当前主题为 JSON 模板", "Export current theme JSON template"),
-    SlashArgSpec::leaf("dir", "查看并复制自定义主题目录", "Show and copy custom themes folder"),
+    SlashArgSpec::leaf(
+        "reload",
+        "重载自定义 JSON 主题",
+        "Reload custom JSON themes",
+    ),
+    SlashArgSpec::leaf(
+        "export",
+        "导出当前主题为 JSON 模板",
+        "Export current theme JSON template",
+    ),
+    SlashArgSpec::leaf(
+        "dir",
+        "查看并复制自定义主题目录",
+        "Show and copy custom themes folder",
+    ),
 ];
 
 const LANG_ARGS: &[SlashArgSpec] = &[
-    SlashArgSpec::leaf("zh", "切换为中文界面与语义工具标签", "Switch to Chinese UI and tool labels"),
-    SlashArgSpec::leaf("en", "切换为英文界面与语义工具标签", "Switch to English UI and tool labels"),
-    SlashArgSpec::leaf("toggle", "在中英文界面之间切换", "Toggle between Chinese and English UI"),
+    SlashArgSpec::leaf(
+        "zh",
+        "切换为中文界面与语义工具标签",
+        "Switch to Chinese UI and tool labels",
+    ),
+    SlashArgSpec::leaf(
+        "en",
+        "切换为英文界面与语义工具标签",
+        "Switch to English UI and tool labels",
+    ),
+    SlashArgSpec::leaf(
+        "toggle",
+        "在中英文界面之间切换",
+        "Toggle between Chinese and English UI",
+    ),
 ];
 
 const THOUGHT_ARGS: &[SlashArgSpec] = &[
-    SlashArgSpec::leaf("compact", "思考块默认单行收起", "Collapse thinking to single line"),
-    SlashArgSpec::leaf("preview", "思考块显示末尾 3 行预览", "Show 3-line thinking preview"),
+    SlashArgSpec::leaf(
+        "compact",
+        "思考块默认单行收起",
+        "Collapse thinking to single line",
+    ),
+    SlashArgSpec::leaf(
+        "preview",
+        "思考块显示末尾 3 行预览",
+        "Show 3-line thinking preview",
+    ),
     SlashArgSpec::leaf("expanded", "展开全部思考过程", "Expand all thinking blocks"),
-    SlashArgSpec::leaf("toggle", "切换单行收起与 3 行预览", "Toggle compact vs 3-line preview"),
+    SlashArgSpec::leaf(
+        "toggle",
+        "切换单行收起与 3 行预览",
+        "Toggle compact vs 3-line preview",
+    ),
 ];
 
 const TODOS_ARGS: &[SlashArgSpec] = &[
-    SlashArgSpec::leaf("compact", "待办清单默认单行收起", "Collapse Todos bar to single line"),
-    SlashArgSpec::leaf("expand", "待办清单默认展开展示", "Expand Todos list by default"),
-    SlashArgSpec::leaf("toggle", "切换待办清单收起与展开", "Toggle Todos compact vs expanded"),
+    SlashArgSpec::leaf(
+        "compact",
+        "待办清单默认单行收起",
+        "Collapse Todos bar to single line",
+    ),
+    SlashArgSpec::leaf(
+        "expand",
+        "待办清单默认展开展示",
+        "Expand Todos list by default",
+    ),
+    SlashArgSpec::leaf(
+        "toggle",
+        "切换待办清单收起与展开",
+        "Toggle Todos compact vs expanded",
+    ),
 ];
 
 const WECHAT_ARGS: &[SlashArgSpec] = &[
-    SlashArgSpec::leaf("on", "开启当前会话微信守护接入", "Enable WeChat bridge for session"),
-    SlashArgSpec::leaf("off", "关闭当前会话微信守护接入", "Disable WeChat bridge for session"),
+    SlashArgSpec::leaf(
+        "on",
+        "开启当前会话微信守护接入",
+        "Enable WeChat bridge for session",
+    ),
+    SlashArgSpec::leaf(
+        "off",
+        "关闭当前会话微信守护接入",
+        "Disable WeChat bridge for session",
+    ),
     SlashArgSpec::leaf("toggle", "切换当前会话微信接入开关", "Toggle WeChat bridge"),
-    SlashArgSpec::leaf("auto on", "启动默认自动开启微信接入", "Auto-start WeChat bridge on launch"),
-    SlashArgSpec::leaf("auto off", "启动不自动开启微信接入", "Disable WeChat bridge auto-start"),
-    SlashArgSpec::leaf("login", "打开微信扫码登录弹窗", "Open WeChat QR login modal"),
-    SlashArgSpec::leaf("status", "查看微信接入与自动启动状态", "Show WeChat bridge status"),
+    SlashArgSpec::leaf(
+        "auto on",
+        "启动默认自动开启微信接入",
+        "Auto-start WeChat bridge on launch",
+    ),
+    SlashArgSpec::leaf(
+        "auto off",
+        "启动不自动开启微信接入",
+        "Disable WeChat bridge auto-start",
+    ),
+    SlashArgSpec::leaf(
+        "login",
+        "打开微信扫码登录弹窗",
+        "Open WeChat QR login modal",
+    ),
+    SlashArgSpec::leaf(
+        "status",
+        "查看微信接入与自动启动状态",
+        "Show WeChat bridge status",
+    ),
     SlashArgSpec::leaf("logout", "退出当前微信登录态", "Disconnect WeChat login"),
 ];
 
@@ -271,26 +487,70 @@ const COPY_ARGS: &[SlashArgSpec] = &[SlashArgSpec::leaf(
 )];
 
 const CODEMODE_ARGS: &[SlashArgSpec] = &[
-    SlashArgSpec::leaf("ui", "打开 Code Mode 交互配置视图", "Open Code Mode config UI"),
-    SlashArgSpec::leaf("status", "查看当前 Code Mode 与工具暴露状态", "Show Code Mode status"),
+    SlashArgSpec::leaf(
+        "ui",
+        "打开 Code Mode 交互配置视图",
+        "Open Code Mode config UI",
+    ),
+    SlashArgSpec::leaf(
+        "status",
+        "查看当前 Code Mode 与工具暴露状态",
+        "Show Code Mode status",
+    ),
     SlashArgSpec::leaf("off", "切回直通模式 (Direct)", "Switch to Direct mode"),
     SlashArgSpec::leaf("on", "启用 Code Mode 与直通并存", "Enable mixed Code Mode"),
-    SlashArgSpec::leaf("only", "仅通过 JS Cell 编排调用工具", "Switch to Code Mode Only"),
+    SlashArgSpec::leaf(
+        "only",
+        "仅通过 JS Cell 编排调用工具",
+        "Switch to Code Mode Only",
+    ),
 ];
 
 const USAGE_ARGS: &[SlashArgSpec] = &[
-    SlashArgSpec::leaf("refresh", "忽略缓存重新查询当前账号额度", "Refresh account quota without using the cache"),
-    SlashArgSpec::leaf("copy", "复制当前额度摘要到剪贴板", "Copy quota summary to clipboard"),
+    SlashArgSpec::leaf(
+        "refresh",
+        "忽略缓存重新查询当前账号额度",
+        "Refresh account quota without using the cache",
+    ),
+    SlashArgSpec::leaf(
+        "copy",
+        "复制当前额度摘要到剪贴板",
+        "Copy quota summary to clipboard",
+    ),
 ];
 
 const TITLE_ARGS: &[SlashArgSpec] = &[
-    SlashArgSpec::leaf("on", "开启首轮后自动命名会话标题", "Enable auto session naming"),
-    SlashArgSpec::leaf("off", "关闭自动命名（仅用首句占位或手动改名）", "Disable auto session naming"),
-    SlashArgSpec::leaf("toggle", "切换会话自动命名开关", "Toggle auto session naming"),
+    SlashArgSpec::leaf(
+        "on",
+        "开启首轮后自动命名会话标题",
+        "Enable auto session naming",
+    ),
+    SlashArgSpec::leaf(
+        "off",
+        "关闭自动命名（仅用首句占位或手动改名）",
+        "Disable auto session naming",
+    ),
+    SlashArgSpec::leaf(
+        "toggle",
+        "切换会话自动命名开关",
+        "Toggle auto session naming",
+    ),
     SlashArgSpec::leaf("model", "打开标题模型选择器", "Open title model picker"),
-    SlashArgSpec::leaf("model auto", "标题模型恢复为跟随当前会话模型", "Follow active session model for titles"),
-    SlashArgSpec::leaf("status", "查看自动命名与标题模型配置", "Show title config status"),
-    SlashArgSpec::leaf("reset", "重置标题配置为默认", "Reset title config to defaults"),
+    SlashArgSpec::leaf(
+        "model auto",
+        "标题模型恢复为跟随当前会话模型",
+        "Follow active session model for titles",
+    ),
+    SlashArgSpec::leaf(
+        "status",
+        "查看自动命名与标题模型配置",
+        "Show title config status",
+    ),
+    SlashArgSpec::leaf(
+        "reset",
+        "重置标题配置为默认",
+        "Reset title config to defaults",
+    ),
 ];
 
 const RENAME_ARGS: &[SlashArgSpec] = &[SlashArgSpec::leaf(

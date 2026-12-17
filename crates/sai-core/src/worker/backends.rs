@@ -73,12 +73,18 @@ pub fn inspect_capabilities(
             if row.available {
                 format!("已配置自定义命令：{}", row.effective_cmd)
             } else {
-                format!("已配置命令 `{}`，但当前环境未找到入口 `{}`", row.effective_cmd, row.program)
+                format!(
+                    "已配置命令 `{}`，但当前环境未找到入口 `{}`",
+                    row.effective_cmd, row.program
+                )
             }
         } else if row.available {
             format!("本地 {} 可直接调用", row.program)
         } else {
-            format!("未找到入口 `{}`，可通过 /acp config 配置入口与启动命令", row.program)
+            format!(
+                "未找到入口 `{}`，可通过 /acp config 配置入口与启动命令",
+                row.program
+            )
         };
         backends.push(BackendCapability {
             alias: row.id,

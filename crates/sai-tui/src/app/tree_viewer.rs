@@ -67,7 +67,9 @@ impl TreeFilterMode {
     pub const fn accepts(self, kind: SessionTreeNodeKind) -> bool {
         match self {
             Self::Dialogue => kind.is_dialogue_node(),
-            Self::UsersOnly => matches!(kind, SessionTreeNodeKind::Root | SessionTreeNodeKind::User),
+            Self::UsersOnly => {
+                matches!(kind, SessionTreeNodeKind::Root | SessionTreeNodeKind::User)
+            }
             Self::All => true,
         }
     }
@@ -254,10 +256,10 @@ impl TreeViewerState {
             return;
         }
         if let Some(target_id) = prefer_node_id
-            && let Some(pos) = self
-                .visible_rows
-                .iter()
-                .position(|r| self.snapshot.nodes[r.node_idx].id == target_id)
+            && let Some(pos) = self.visible_rows.iter().position(|r| {
+                self.visible_node_for_row(r)
+                    .is_some_and(|n| n.id == target_id)
+            })
         {
             self.selected_idx = pos;
             self.ensure_selected_visible();
@@ -275,20 +277,29 @@ impl TreeViewerState {
         let target = self
             .visible_rows
             .iter()
-            .position(|r| self.snapshot.nodes[r.node_idx].is_active_leaf)
+            .position(|r| {
+                self.visible_node_for_row(r)
+                    .is_some_and(|n| n.is_active_leaf)
+            })
             .or_else(|| {
-                self.visible_rows
-                    .iter()
-                    .rposition(|r| self.snapshot.nodes[r.node_idx].on_active_path)
+                self.visible_rows.iter().rposition(|r| {
+                    self.visible_node_for_row(r)
+                        .is_some_and(|n| n.on_active_path)
+                })
             })
             .unwrap_or(0);
         self.select_index(target);
     }
 
+    /// 根据可见行安全取得对应的会话树节点，屏蔽异常快照中的失效索引。
+    pub fn visible_node_for_row(&self, row: &VisibleTreeRow) -> Option<&SessionTreeNode> {
+        self.snapshot.nodes.get(row.node_idx)
+    }
+
     /// 返回当前高亮选中的树节点引用。
     pub fn selected_node(&self) -> Option<&SessionTreeNode> {
         let row = self.visible_rows.get(self.selected_idx)?;
-        self.snapshot.nodes.get(row.node_idx)
+        self.visible_node_for_row(row)
     }
 
     /// 将选中下标设为目标位置并同步重置右侧预览滚动位置。
@@ -315,7 +326,9 @@ impl TreeViewerState {
         let next = if delta < 0 {
             self.selected_idx.saturating_sub(delta.unsigned_abs())
         } else {
-            self.selected_idx.saturating_add(delta as usize).min(max_idx)
+            self.selected_idx
+                .saturating_add(delta as usize)
+                .min(max_idx)
         };
         self.select_index(next);
     }
@@ -439,7 +452,11 @@ impl App {
         let trimmed = arg.trim();
         let Some(sid) = self.transcript.session_id.clone() else {
             self.toast(
-                crate::i18n::t(lang, "当前尚未建立会话，无法打开分支树", "No active session; cannot open branch tree"),
+                crate::i18n::t(
+                    lang,
+                    "当前尚未建立会话，无法打开分支树",
+                    "No active session; cannot open branch tree",
+                ),
                 true,
             );
             return true;
@@ -480,7 +497,11 @@ impl App {
             }
         } else {
             self.toast(
-                crate::i18n::t(lang, "当前未连接内置内核，无法查看会话分支树", "Builtin kernel not connected; cannot inspect tree"),
+                crate::i18n::t(
+                    lang,
+                    "当前未连接内置内核，无法查看会话分支树",
+                    "Builtin kernel not connected; cannot inspect tree",
+                ),
                 true,
             );
         }
@@ -498,7 +519,11 @@ impl App {
         if let Some(existing) = &mut self.tree_viewer {
             existing.refresh_snapshot(snapshot);
             self.toast(
-                crate::i18n::t(self.tool_labels, "已刷新会话分支树", "Refreshed session branch tree"),
+                crate::i18n::t(
+                    self.tool_labels,
+                    "已刷新会话分支树",
+                    "Refreshed session branch tree",
+                ),
                 false,
             );
         } else {
@@ -543,7 +568,11 @@ impl App {
                 self.editor.set_text(text);
             }
             self.toast(
-                crate::i18n::t(self.tool_labels, "已处于该分支节点", "Already on this branch node"),
+                crate::i18n::t(
+                    self.tool_labels,
+                    "已处于该分支节点",
+                    "Already on this branch node",
+                ),
                 false,
             );
             return;

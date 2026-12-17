@@ -300,8 +300,7 @@ impl App {
             return;
         };
         // 1. 子命令本身还需键入额外参数（带尾随空格，如 `/skills show `）时先补全到输入框，避免直接报错
-        let is_subcommand_taking_arg =
-            item.label.contains(' ') && item.insert_text.ends_with(' ');
+        let is_subcommand_taking_arg = item.label.contains(' ') && item.insert_text.ends_with(' ');
         if is_subcommand_taking_arg {
             self.editor
                 .replace_before_cursor(menu.replace_start, &item.insert_text);
@@ -390,15 +389,28 @@ mod tests {
         app.editor.set_text("/hel");
         app.handle_key(key(KeyCode::Enter));
         assert_eq!(app.editor.text(), "/help");
-        assert!(app.picker.is_none(), "首次 Enter 仅补全不完整命令，不应提前提交");
+        assert!(
+            app.picker.is_none(),
+            "首次 Enter 仅补全不完整命令，不应提前提交"
+        );
         app.handle_key(key(KeyCode::Enter));
-        assert!(app.picker.is_some(), "完整命令再次按 Enter 应立即打开帮助弹窗");
+        assert!(
+            app.picker.is_some(),
+            "完整命令再次按 Enter 应立即打开帮助弹窗"
+        );
     }
 
     /// 参考旧版 `sai`：完整基础命令（即便带尾随空格或高亮了第 N 条子命令）按 `Enter` 绝不被改成子命令。
     #[test]
     fn enter_never_changes_complete_base_command_to_subcommand() {
-        for raw in ["/goal", "/goal ", "/GOAL   ", "/jev ", "/theme ", "/context "] {
+        for raw in [
+            "/goal",
+            "/goal ",
+            "/GOAL   ",
+            "/jev ",
+            "/theme ",
+            "/context ",
+        ] {
             for sel in [0usize, 1, 2, 99] {
                 let mut app = make_app();
                 app.editor.set_text(raw);
@@ -431,7 +443,9 @@ mod tests {
 
         // 1. 多词子命令前缀匹配：`/jev ro` -> Tab -> `/jev routing on`
         app.editor.set_text("/jev ro");
-        let menu = app.active_completion_menu().expect("expected /jev ro matches");
+        let menu = app
+            .active_completion_menu()
+            .expect("expected /jev ro matches");
         let labels: Vec<&str> = menu.items.iter().map(|i| i.label.as_str()).collect();
         assert_eq!(labels, vec!["/jev routing on", "/jev routing off"]);
         app.handle_key(key(KeyCode::Down));
@@ -444,7 +458,9 @@ mod tests {
         assert_eq!(app.editor.text(), "/prompt file ");
 
         app.editor.set_text("/ctx ");
-        let ctx_menu = app.active_completion_menu().expect("expected /ctx subcommands");
+        let ctx_menu = app
+            .active_completion_menu()
+            .expect("expected /ctx subcommands");
         assert_eq!(ctx_menu.items[0].label, "/ctx 200k");
         assert!(ctx_menu.items.iter().any(|item| item.label == "/ctx info"));
 
@@ -496,8 +512,14 @@ mod tests {
         app.tool_labels = UiLang::Semantic;
         app.editor.set_text("/jev ");
         let view = screen_text(&mut app, 110, 32);
-        assert!(view.contains("Command Args"), "missing EN args title:\n{view}");
-        assert!(view.contains("/jev routing on"), "missing subcommand:\n{view}");
+        assert!(
+            view.contains("Command Args"),
+            "missing EN args title:\n{view}"
+        );
+        assert!(
+            view.contains("/jev routing on"),
+            "missing subcommand:\n{view}"
+        );
         assert!(
             !view.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)),
             "CJK leaked in EN subcommand completion menu:\n{view}"
@@ -539,6 +561,9 @@ mod tests {
         app.editor.set_text("/hel");
         let help_menu = app.active_completion_menu().expect("expected /hel menu");
         app.accept_command_completion_click(&help_menu, 0);
-        assert!(app.picker.is_some(), "clicking /help should open help picker");
+        assert!(
+            app.picker.is_some(),
+            "clicking /help should open help picker"
+        );
     }
 }

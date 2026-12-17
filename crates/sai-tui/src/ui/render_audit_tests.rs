@@ -77,7 +77,11 @@ fn wechat_qr_modal_blocks_mouse_selection_and_hides_cursor() {
     app.wechat.login_overlay = Some(WechatLoginOverlay::new_for_test(
         WechatLoginPhase::Waiting,
         "https://example.com/qr".into(),
-        vec!["████  ████".into(), "██  ██  ██".into(), "████  ████".into()],
+        vec![
+            "████  ████".into(),
+            "██  ██  ██".into(),
+            "████  ████".into(),
+        ],
         "请使用微信扫码确认".into(),
     ));
 
@@ -99,7 +103,10 @@ fn wechat_qr_modal_blocks_mouse_selection_and_hides_cursor() {
         row: body.y + 2,
         modifiers: KeyModifiers::NONE,
     });
-    assert_eq!(app.scroll, scroll_before, "wheel must not scroll body behind WeChat modal");
+    assert_eq!(
+        app.scroll, scroll_before,
+        "wheel must not scroll body behind WeChat modal"
+    );
 
     app.handle_mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
@@ -217,13 +224,10 @@ fn sidebar_wheel_scroll_shifts_items_and_hit_coordinates() {
         app.last_hits.sidebar.max_scroll > 0,
         "overflowing sidebar must expose positive max_scroll"
     );
-    let first_visible_before = app
-        .last_hits
-        .sidebar
-        .session_rows
-        .first()
-        .cloned()
-        .expect("recent session hit targets should be visible on first screen after IA reorder");
+    let first_visible_before =
+        app.last_hits.sidebar.session_rows.first().cloned().expect(
+            "recent session hit targets should be visible on first screen after IA reorder",
+        );
 
     // 1. 在侧边栏区域向下滚动滚轮，验证侧边栏偏移递增且热区坐标随滚动上移
     app.handle_mouse(MouseEvent {
@@ -232,7 +236,10 @@ fn sidebar_wheel_scroll_shifts_items_and_hit_coordinates() {
         row: side.y + 4,
         modifiers: KeyModifiers::NONE,
     });
-    assert!(app.sidebar_scroll > 0, "wheel down on sidebar should increase sidebar_scroll");
+    assert!(
+        app.sidebar_scroll > 0,
+        "wheel down on sidebar should increase sidebar_scroll"
+    );
     terminal.draw(|f| app.render(f)).unwrap();
     let shifted_after = app.last_hits.sidebar.session_rows.first().cloned();
     assert_ne!(
@@ -248,7 +255,8 @@ fn selection_preserves_space_between_soft_wrapped_english_words() {
     let mut app = App::new(None, "/tmp/agy-tui".into(), None, false, false);
     app.connecting = false;
     app.auto_follow = true;
-    app.transcript.push_user("测试软换行划词".into(), Vec::new());
+    app.transcript
+        .push_user("测试软换行划词".into(), Vec::new());
     app.transcript.append_assistant(
         "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi",
     );
@@ -264,7 +272,9 @@ fn selection_preserves_space_between_soft_wrapped_english_words() {
     };
     let copied = app.last_hits.extract_selection(sel);
     assert!(
-        copied.contains("alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi"),
+        copied.contains(
+            "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi"
+        ),
         "soft-wrapped English words must keep single space across line breaks:\n{copied:?}"
     );
 }
@@ -297,7 +307,10 @@ fn completion_menu_opens_and_masks_overlapping_image_placements() {
     let mut terminal = Terminal::new(TestBackend::new(110, 28)).unwrap();
     terminal.draw(|f| app.render(f)).unwrap();
     let comp = app.last_hits.overlay.completion.area;
-    assert!(comp.height > 0 && comp.width > 0, "completion menu should render for /t");
+    assert!(
+        comp.height > 0 && comp.width > 0,
+        "completion menu should render for /t"
+    );
     for placement in &app.last_hits.image_placements {
         let overlaps = placement.rect.x < comp.right()
             && comp.x < placement.rect.right()
@@ -306,8 +319,7 @@ fn completion_menu_opens_and_masks_overlapping_image_placements() {
         assert!(
             !overlaps,
             "native image placement {:?} must be masked when overlapping completion menu {:?}",
-            placement.rect,
-            comp
+            placement.rect, comp
         );
     }
 }
@@ -326,7 +338,10 @@ fn thought_and_todos_compact_commands_update_display_and_persist_prefs() {
     assert!(app.todos_compact);
     assert!(!app.todo_bar_expanded);
     assert!(!app.thought_compact);
-    assert_eq!(app.transcript.default_thought_display, ThoughtDisplay::Preview);
+    assert_eq!(
+        app.transcript.default_thought_display,
+        ThoughtDisplay::Preview
+    );
 
     app.transcript.push_user("测试收缩配置".into(), Vec::new());
     app.transcript
@@ -358,7 +373,10 @@ fn thought_and_todos_compact_commands_update_display_and_persist_prefs() {
     app.transcript.finish_turn("gemini", "end_turn", None);
     app.submit_text("/thought compact".into());
     assert!(app.thought_compact);
-    assert_eq!(app.transcript.default_thought_display, ThoughtDisplay::Collapsed);
+    assert_eq!(
+        app.transcript.default_thought_display,
+        ThoughtDisplay::Collapsed
+    );
     term.draw(|f| app.render(f)).unwrap();
     let collapsed_thought = buffer_to_text(term.backend().buffer(), 120, 28);
     assert!(
@@ -483,8 +501,14 @@ fn home_screen_never_truncates_shortcuts_and_supports_clicking_actions_and_sessi
             .collect::<Vec<_>>()
             .join("\n");
         assert!(text.contains("sai"), "missing title at {w}x{h}:\n{text}");
-        assert!(text.contains("/resume 恢复会话"), "missing resume hint at {w}x{h}:\n{text}");
-        assert!(text.contains("/help 帮助"), "help hint must never truncate at {w}x{h}:\n{text}");
+        assert!(
+            text.contains("/resume 恢复会话"),
+            "missing resume hint at {w}x{h}:\n{text}"
+        );
+        assert!(
+            text.contains("/help 帮助"),
+            "help hint must never truncate at {w}x{h}:\n{text}"
+        );
         assert!(
             text.contains("排查 agy todo 展示与启动页布局"),
             "missing recent session preview at {w}x{h}:\n{text}"
@@ -526,7 +550,9 @@ fn top_right_more_modal_hover_scrollbar_sidebar_i18n_and_partial_read_failure() 
     use crate::ui::HoverTarget;
     use crate::ui::overlay::PickerKind;
     use crate::ui::rows::{MdCache, ToolLabelStyle, build_body};
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    use crossterm::event::{
+        KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    };
 
     theme::init(ThemePreset::MiyuLavender, true);
     let mut app = App::new(None, "/tmp/agy-tui".into(), None, true, false);
@@ -539,10 +565,14 @@ fn top_right_more_modal_hover_scrollbar_sidebar_i18n_and_partial_read_failure() 
     app.transcript.total_cached_read = 4_000;
 
     for i in 1..=4 {
-        app.transcript.push_user(format!("用户提问第 {i} 条"), Vec::new());
+        app.transcript
+            .push_user(format!("用户提问第 {i} 条"), Vec::new());
         app.transcript.append_assistant(&format!(
             "这是第 {i} 轮回复\n{}\n",
-            (0..8).map(|n| format!("详情行 {i}-{n}")).collect::<Vec<_>>().join("\n")
+            (0..8)
+                .map(|n| format!("详情行 {i}-{n}"))
+                .collect::<Vec<_>>()
+                .join("\n")
         ));
         app.transcript.finish_turn("gemini", "end_turn", None);
     }
@@ -552,12 +582,18 @@ fn top_right_more_modal_hover_scrollbar_sidebar_i18n_and_partial_read_failure() 
     let text = buffer_to_text(term.backend().buffer(), 130, 26);
 
     // 1. 右侧边栏已去除「跳转消息」，顶部紧凑身份区直接展示项目名与路径，且完成英文语义化适配
-    assert!(!text.contains("跳转消息"), "sidebar must not show 跳转消息:\n{text}");
+    assert!(
+        !text.contains("跳转消息"),
+        "sidebar must not show 跳转消息:\n{text}"
+    );
     assert!(
         text.contains("agy-tui") && text.contains("/tmp/agy-tui"),
         "sidebar should show compact workspace identity:\n{text}"
     );
-    assert!(text.contains("Context"), "sidebar should show Context:\n{text}");
+    assert!(
+        text.contains("Context"),
+        "sidebar should show Context:\n{text}"
+    );
     assert!(text.contains("Usage"), "sidebar should show Usage:\n{text}");
 
     // 2. 正文右侧滚动条常态隐藏，悬停滚动条列时显示
@@ -566,7 +602,10 @@ fn top_right_more_modal_hover_scrollbar_sidebar_i18n_and_partial_read_failure() 
     let has_visible_bar = |buf: &ratatui::buffer::Buffer| -> bool {
         (body.y..body.bottom()).any(|y| matches!(buf[(bar_col, y)].symbol(), "┃" | "│"))
     };
-    assert!(!has_visible_bar(term.backend().buffer()), "scrollbar must be hidden when not hovered");
+    assert!(
+        !has_visible_bar(term.backend().buffer()),
+        "scrollbar must be hidden when not hovered"
+    );
     app.handle_mouse(MouseEvent {
         kind: MouseEventKind::Moved,
         column: bar_col,
@@ -575,11 +614,17 @@ fn top_right_more_modal_hover_scrollbar_sidebar_i18n_and_partial_read_failure() 
     });
     assert_eq!(app.hover, HoverTarget::Scrollbar);
     term.draw(|f| app.render(f)).unwrap();
-    assert!(has_visible_bar(term.backend().buffer()), "scrollbar must appear on hover");
+    assert!(
+        has_visible_bar(term.backend().buffer()),
+        "scrollbar must appear on hover"
+    );
 
     // 3. 点击顶部右侧 `more` 打开用户消息跳转弹窗，确认后跳转到对应消息
     let more_rect = app.last_hits.sticky_prompt.more_area;
-    assert!(more_rect.width > 0 && more_rect.height == 1, "top-right more button must exist");
+    assert!(
+        more_rect.width > 0 && more_rect.height == 1,
+        "top-right more button must exist"
+    );
     for kind in [
         MouseEventKind::Down(MouseButton::Left),
         MouseEventKind::Up(MouseButton::Left),
@@ -604,7 +649,10 @@ fn top_right_more_modal_hover_scrollbar_sidebar_i18n_and_partial_read_failure() 
     app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     assert!(app.picker.is_none());
     assert!(!app.auto_follow);
-    assert_eq!(app.scroll, 0, "jumping to first user prompt should scroll to top");
+    assert_eq!(
+        app.scroll, 0,
+        "jumping to first user prompt should scroll to top"
+    );
 
     // 4. 连续读取组部分失败：仅失败文件名标红，前缀与成功文件保持克制 dim，图标为橙色对勾 `✓`（theme::warn()）
     let mut tr = crate::transcript::Transcript::new();
@@ -637,11 +685,30 @@ fn top_right_more_modal_hover_scrollbar_sidebar_i18n_and_partial_read_failure() 
         theme::warn(),
         "partial failure checkmark should use theme::warn() orange style"
     );
-    assert!(full_text.contains("1 failed"), "partial failure should show count: {full_text}");
-    let ok_span = row.spans.iter().find(|s| s.content.as_ref() == "ok_a.rs").expect("ok_a span");
-    let err_span = row.spans.iter().find(|s| s.content.as_ref() == "missing.rs").expect("missing span");
-    assert_eq!(ok_span.style, theme::dim(), "succeeded file must remain dim, not red");
-    assert_eq!(err_span.style, theme::error(), "only failed file should be error red");
+    assert!(
+        full_text.contains("1 failed"),
+        "partial failure should show count: {full_text}"
+    );
+    let ok_span = row
+        .spans
+        .iter()
+        .find(|s| s.content.as_ref() == "ok_a.rs")
+        .expect("ok_a span");
+    let err_span = row
+        .spans
+        .iter()
+        .find(|s| s.content.as_ref() == "missing.rs")
+        .expect("missing span");
+    assert_eq!(
+        ok_span.style,
+        theme::dim(),
+        "succeeded file must remain dim, not red"
+    );
+    assert_eq!(
+        err_span.style,
+        theme::error(),
+        "only failed file should be error red"
+    );
 }
 
 #[test]
@@ -656,10 +723,14 @@ fn right_gutter_scrub_and_sticky_nav_distinct_coloring() {
     app.tool_labels = ToolLabelStyle::Semantic;
 
     for i in 1..=3 {
-        app.transcript.push_user(format!("测试顶栏导航第 {i} 条"), Vec::new());
+        app.transcript
+            .push_user(format!("测试顶栏导航第 {i} 条"), Vec::new());
         app.transcript.append_assistant(&format!(
             "回复 {i}\n{}\n",
-            (0..12).map(|n| format!("正文行 {i}-{n}")).collect::<Vec<_>>().join("\n")
+            (0..12)
+                .map(|n| format!("正文行 {i}-{n}"))
+                .collect::<Vec<_>>()
+                .join("\n")
         ));
         app.transcript.finish_turn("gemini", "end_turn", None);
     }
@@ -668,12 +739,24 @@ fn right_gutter_scrub_and_sticky_nav_distinct_coloring() {
     term.draw(|f| app.render(f)).unwrap();
 
     // 1. 滚动条隐藏时 right_gutter_scrub 应覆盖正文右侧 2 列空白槽；悬停显示滚动条后收窄为 1 列不擦滚动条
-    let scrub = app.last_hits.right_gutter_scrub.expect("right gutter scrub rect");
-    assert_eq!(scrub.width, 2, "hidden scrollbar should scrub both gap and scrollbar cols");
+    let scrub = app
+        .last_hits
+        .right_gutter_scrub
+        .expect("right gutter scrub rect");
+    assert_eq!(
+        scrub.width, 2,
+        "hidden scrollbar should scrub both gap and scrollbar cols"
+    );
     app.hover = HoverTarget::Scrollbar;
     term.draw(|f| app.render(f)).unwrap();
-    let scrub_hover = app.last_hits.right_gutter_scrub.expect("gap col scrub rect");
-    assert_eq!(scrub_hover.width, 1, "visible scrollbar should only scrub gap col");
+    let scrub_hover = app
+        .last_hits
+        .right_gutter_scrub
+        .expect("gap col scrub rect");
+    assert_eq!(
+        scrub_hover.width, 1,
+        "visible scrollbar should only scrub gap col"
+    );
 
     // 2. 顶部黏性条右侧 `↑ Jump` 使用 accent 色、`more` 徽标使用 picked 色，均区别于 dim/faint 正文色
     app.hover = HoverTarget::None;
@@ -714,7 +797,12 @@ fn top_right_sidebar_toggle_button_hover_and_click_roundtrip() {
             MouseEventKind::Down(MouseButton::Left),
             MouseEventKind::Up(MouseButton::Left),
         ] {
-            a.handle_mouse(MouseEvent { kind, column: x, row: y, modifiers: KeyModifiers::NONE });
+            a.handle_mouse(MouseEvent {
+                kind,
+                column: x,
+                row: y,
+                modifiers: KeyModifiers::NONE,
+            });
         }
     };
 
@@ -724,7 +812,10 @@ fn top_right_sidebar_toggle_button_hover_and_click_roundtrip() {
     assert!(toggle_open.width >= 3 && toggle_open.height == 1);
     assert!(app.last_hits.sidebar.area.width > 0);
     let open_row = buffer_to_text(term.backend().buffer(), 130, 1);
-    assert!(open_row.contains("[▸]"), "open sidebar should show [▸]: {open_row:?}");
+    assert!(
+        open_row.contains("[▸]"),
+        "open sidebar should show [▸]: {open_row:?}"
+    );
 
     app.handle_mouse(MouseEvent {
         kind: MouseEventKind::Moved,
@@ -741,7 +832,10 @@ fn top_right_sidebar_toggle_button_hover_and_click_roundtrip() {
     let toggle_closed = app.last_hits.sticky_prompt.sidebar_toggle_area;
     assert!(toggle_closed.width >= 3);
     let closed_row = buffer_to_text(term.backend().buffer(), 130, 1);
-    assert!(closed_row.contains("[◂]"), "closed sidebar should show [◂]: {closed_row:?}");
+    assert!(
+        closed_row.contains("[◂]"),
+        "closed sidebar should show [◂]: {closed_row:?}"
+    );
 
     click_at(&mut app, toggle_closed.x + 1, toggle_closed.y);
     assert!(app.show_sidebar);

@@ -393,8 +393,8 @@ fn default_file_name(kind: InboundMediaKind, mime: &str) -> String {
 }
 
 fn save_inbound_bytes(name: &str, bytes: &[u8]) -> Result<PathBuf> {
-    let dir = crate::paths::wechat_inbound_dir()
-        .join(chrono::Local::now().format("%Y%m%d").to_string());
+    let dir =
+        crate::paths::wechat_inbound_dir().join(chrono::Local::now().format("%Y%m%d").to_string());
     std::fs::create_dir_all(&dir)?;
     let safe = sanitize_file_name(name);
     let path = dir.join(format!(

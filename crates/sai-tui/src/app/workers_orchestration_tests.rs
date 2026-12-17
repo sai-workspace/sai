@@ -11,17 +11,14 @@ use ratatui::backend::TestBackend;
 use serde_json::json;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::acp::{
-    AcpCommand, AcpEvent, PermissionOption, PermissionRequest, SessionUpdate,
-};
+use crate::acp::{AcpCommand, AcpEvent, PermissionOption, PermissionRequest, SessionUpdate};
 use crate::backend::BackendHandle;
 use crate::background::BackgroundTracker;
 use crate::input::InputEditor;
 use crate::theme::{self, ThemePreset};
 use crate::transcript::Transcript;
 use crate::worker::{
-    WorkerControlCall, WorkerPermissionPolicy, WorkerRpcRequest, WorkerRpcResponse,
-    worker_slot_key,
+    WorkerControlCall, WorkerPermissionPolicy, WorkerRpcRequest, WorkerRpcResponse, worker_slot_key,
 };
 
 use super::session_slot::{SessionSlot, WorkerMeta};
@@ -177,7 +174,13 @@ fn ready_and_finish_worker(
 fn worker_reply_reaches_busy_parent_before_turn_end() {
     for parked in [false, true] {
         let (tx, mut parent) = mpsc::unbounded_channel();
-        let mut app = App::new(Some(BackendHandle::dummy_for_test(tx)), "/repo".into(), None, true, false);
+        let mut app = App::new(
+            Some(BackendHandle::dummy_for_test(tx)),
+            "/repo".into(),
+            None,
+            true,
+            false,
+        );
         app.primary_host.is_builtin = true;
         app.connecting = false;
         app.busy = true;
@@ -189,21 +192,43 @@ fn worker_reply_reaches_busy_parent_before_turn_end() {
             app.transcript.session_id = Some("other".into());
         }
         let group = parked.then_some("review");
-        let (_, _, bid, mut rx) = inject_worker(&mut app, "child", "parent", group,
-            WorkerPermissionPolicy::Readonly, None, None, Some("检查结果"));
-        let (_, _, peer, mut peer_rx) = inject_worker(&mut app, "peer", "parent", group,
-            WorkerPermissionPolicy::Readonly, None, None, Some("独立检查"));
+        let (_, _, bid, mut rx) = inject_worker(
+            &mut app,
+            "child",
+            "parent",
+            group,
+            WorkerPermissionPolicy::Readonly,
+            None,
+            None,
+            Some("检查结果"),
+        );
+        let (_, _, peer, mut peer_rx) = inject_worker(
+            &mut app,
+            "peer",
+            "parent",
+            group,
+            WorkerPermissionPolicy::Readonly,
+            None,
+            None,
+            Some("独立检查"),
+        );
         ready_and_finish_worker(&mut app, bid, &mut rx, "child-session", "第一条回报");
-        let cmd = parent.try_recv().expect("父会话仍在运行，子任务回报应在回合结束前发往内核");
-        assert!(matches!(cmd, AcpCommand::Prompt { prompt_id: 0, session_id, text, .. }
-            if session_id == "parent" && text.contains("第一条回报")));
+        let cmd = parent
+            .try_recv()
+            .expect("父会话仍在运行，子任务回报应在回合结束前发往内核");
+        assert!(
+            matches!(cmd, AcpCommand::Prompt { prompt_id: 0, session_id, text, .. }
+            if session_id == "parent" && text.contains("第一条回报"))
+        );
         assert!(app.queued_messages.is_empty() && parent.try_recv().is_err());
         if parked {
             assert!(app.parallel_sessions["parent"].queued_messages.is_empty());
         }
         ready_and_finish_worker(&mut app, peer, &mut peer_rx, "peer-session", "第二条回报");
-        assert!(matches!(parent.try_recv(), Ok(AcpCommand::Prompt { prompt_id: 0, session_id, text, .. })
-            if session_id == "parent" && text.contains("第二条回报") && !text.contains("第一条回报")));
+        assert!(
+            matches!(parent.try_recv(), Ok(AcpCommand::Prompt { prompt_id: 0, session_id, text, .. })
+            if session_id == "parent" && text.contains("第二条回报") && !text.contains("第一条回报"))
+        );
         assert!(parent.try_recv().is_err());
         let _ = std::fs::remove_dir_all(root);
     }
@@ -264,7 +289,11 @@ fn grouped_fan_in_coalesces_callbacks_into_single_boss_wake() {
             prompt_texts.push(text);
         }
     }
-    assert_eq!(prompt_texts.len(), 1, "同组两个 Worker 只能触发一次合批回调");
+    assert_eq!(
+        prompt_texts.len(),
+        1,
+        "同组两个 Worker 只能触发一次合批回调"
+    );
     assert!(prompt_texts[0].contains("[Worker 汇总] count=2 group=review-1"));
     assert!(prompt_texts[0].contains("架构建议：事件状态机"));
     assert!(prompt_texts[0].contains("安全建议：目录白名单"));
@@ -333,8 +362,16 @@ fn worker_wait_barrier_and_status_last_deduplicate_async_callbacks() {
     match resp {
         WorkerRpcResponse::Ok { workers, .. } => {
             assert_eq!(workers.len(), 2);
-            assert!(workers.iter().any(|w| w.worker_id == wid1 && w.last_reply.as_deref() == Some("结果 A")));
-            assert!(workers.iter().any(|w| w.worker_id == wid2 && w.last_reply.as_deref() == Some("结果 B")));
+            assert!(
+                workers
+                    .iter()
+                    .any(|w| w.worker_id == wid1 && w.last_reply.as_deref() == Some("结果 A"))
+            );
+            assert!(
+                workers
+                    .iter()
+                    .any(|w| w.worker_id == wid2 && w.last_reply.as_deref() == Some("结果 B"))
+            );
         }
         WorkerRpcResponse::Err { message } => panic!("unexpected err: {message}"),
         WorkerRpcResponse::Sessions { .. } => panic!("unexpected sessions response"),

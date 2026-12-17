@@ -66,7 +66,11 @@ pub struct WebProviderEntry {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub headers: HashMap<String, String>,
     /// 可选单供应商超时时长覆写（秒）
-    #[serde(default, alias = "timeout_secs", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        alias = "timeout_secs",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub timeout_secs: Option<u64>,
     /// 面向不同搜索供应商的可扩展自定义字段（例如引擎档位、地区码、自定义路由参数等）
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

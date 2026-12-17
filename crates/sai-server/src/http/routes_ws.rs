@@ -20,8 +20,8 @@ use crate::stream::{
     AttachDecision, ResumeParams, STREAM_NOT_RESUMABLE_CLOSE_CODE, STREAM_SUPERSEDED_CLOSE_CODE,
 };
 
-use super::{ServerAppState, authenticate_business_request, json_error};
 use super::bot_chat_events::BotChatEvents;
+use super::{ServerAppState, authenticate_business_request, json_error};
 
 #[derive(Deserialize)]
 pub struct WsQuery {
@@ -53,7 +53,8 @@ pub async fn ws_upgrade(
     if chat && state.hub.session_overview(&session_id).is_none() {
         return json_error(StatusCode::NOT_FOUND, "Bot 未启动");
     }
-    if !chat && state.hub.session_overview(&session_id).is_none()
+    if !chat
+        && state.hub.session_overview(&session_id).is_none()
         && let Err(err) = state.hub.get_or_load_snapshot(&session_id).await
     {
         return json_error(StatusCode::NOT_FOUND, &err.to_string());
@@ -68,7 +69,8 @@ pub async fn ws_upgrade(
     } else {
         1024 * 1024
     };
-    ws.max_frame_size(limit).max_message_size(limit)
+    ws.max_frame_size(limit)
+        .max_message_size(limit)
         .on_upgrade(move |socket| {
             handle_session_socket(socket, state, device_id, session_id, resume, chat)
         })
@@ -83,10 +85,12 @@ async fn handle_session_socket(
     chat: bool,
 ) {
     // 1. 订阅会话实时广播并同步快照
-    let subscribe = || if chat {
-        state.hub.subscribe_bot_chat(&session_id)
-    } else {
-        state.hub.subscribe_session(&session_id)
+    let subscribe = || {
+        if chat {
+            state.hub.subscribe_bot_chat(&session_id)
+        } else {
+            state.hub.subscribe_session(&session_id)
+        }
     };
     let Some((snapshot, mut event_rx)) = subscribe() else {
         let _ = socket.close().await;
@@ -96,7 +100,11 @@ async fn handle_session_socket(
     // 2. 若客户端启用可续传流，执行附着/续传握手并发送 stream_attached
     let stream_binding: Option<(String, u64)> = if let Some(params) = &resume {
         // 【网页对话】【断线续传】聊天和工作视图使用独立的回放缓冲，避免重连时回放执行详情
-        let stream_scope = if chat { format!("chat/{session_id}") } else { session_id.clone() };
+        let stream_scope = if chat {
+            format!("chat/{session_id}")
+        } else {
+            session_id.clone()
+        };
         match state.streams.attach(&device_id, &stream_scope, params) {
             AttachDecision::Rejected { attached_frame } => {
                 if let Ok(text) = serde_json::to_string(&attached_frame) {
@@ -132,7 +140,8 @@ async fn handle_session_socket(
                     }
                 } else {
                     // 全新逻辑流建立后发送首帧 Snapshot
-                    if let Ok(raw) = serde_json::to_string(&ServerSessionEvent::Snapshot { snapshot })
+                    if let Ok(raw) =
+                        serde_json::to_string(&ServerSessionEvent::Snapshot { snapshot })
                         && let Some(numbered) =
                             state.streams.record_outbound(&stream_key, conn_id, &raw)
                         && socket.send(Message::Text(numbered.into())).await.is_err()
@@ -290,7 +299,8 @@ async fn handle_client_text(
     let Ok(IncomingFrame {
         client_message_id,
         envelope,
-    }) = serde_json::from_str(text) else {
+    }) = serde_json::from_str(text)
+    else {
         return true;
     };
 

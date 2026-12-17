@@ -9,9 +9,7 @@ use serde_json::Value;
 
 use crate::kernel::ai::{ModelCost, ThinkingLevel, WireApi};
 
-use super::match_score::{
-    ModelMetadataPatch, map_catalog_thinking_level, sort_thinking_levels,
-};
+use super::match_score::{ModelMetadataPatch, map_catalog_thinking_level, sort_thinking_levels};
 
 /// 供应商 `/models` 接口直接解析出的模型 ID 与元数据集合。
 #[derive(Debug, Default)]
@@ -78,10 +76,7 @@ impl SupportedReasoningLevelEntry {
                 effort,
                 level,
                 value,
-            } => effort
-                .as_deref()
-                .or(level.as_deref())
-                .or(value.as_deref()),
+            } => effort.as_deref().or(level.as_deref()).or(value.as_deref()),
         }
     }
 }
@@ -196,7 +191,10 @@ impl CapabilitiesField {
     fn reasoning_support(&self) -> Option<bool> {
         match self {
             Self::List(_) => self.has_tag(&["reasoning", "thinking"]).then_some(true),
-            Self::Object(obj) => obj.reasoning.as_ref().and_then(CapabilityReasoning::is_supported),
+            Self::Object(obj) => obj
+                .reasoning
+                .as_ref()
+                .and_then(CapabilityReasoning::is_supported),
         }
     }
 
@@ -225,7 +223,10 @@ impl CapabilitiesField {
             Self::List(_) => self
                 .has_tag(&["vision", "image", "multimodal"])
                 .then_some(true),
-            Self::Object(obj) => obj.vision.as_ref().and_then(CapabilitySupport::is_supported),
+            Self::Object(obj) => obj
+                .vision
+                .as_ref()
+                .and_then(CapabilitySupport::is_supported),
         }
     }
 }
@@ -440,7 +441,12 @@ pub fn parse_models_response(body: &str, provider_id: &str) -> Result<ParsedProv
             .reasoning
             .as_ref()
             .map(ReasoningField::supports_thinking)
-            .or_else(|| entry.capabilities.as_ref().and_then(CapabilitiesField::reasoning_support))
+            .or_else(|| {
+                entry
+                    .capabilities
+                    .as_ref()
+                    .and_then(CapabilitiesField::reasoning_support)
+            })
             .or_else(|| {
                 let cap = !thinking_levels.is_empty()
                     || entry.supported_parameters.iter().any(|p| {
@@ -495,10 +501,8 @@ pub fn parse_models_response(body: &str, provider_id: &str) -> Result<ParsedProv
             .as_ref()
             .and_then(parse_per_token_pricing)
             .or_else(|| entry.cost.as_ref().and_then(parse_per_million_cost));
-        let (model_api, model_base_url) = resolve_model_api_and_base(
-            entry.recommended_api.as_deref(),
-            entry.api.as_ref(),
-        );
+        let (model_api, model_base_url) =
+            resolve_model_api_and_base(entry.recommended_api.as_deref(), entry.api.as_ref());
         let is_non_chat = entry
             .model_type
             .as_deref()

@@ -14,9 +14,7 @@ use crate::kernel::discovery::{
 };
 
 use super::catalog_overlay::CatalogOverlayState;
-use super::{
-    ConnectEvent, ConnectModalState, ConnectPreset, ConnectStep, EditFormState, FormSlot,
-};
+use super::{ConnectEvent, ConnectModalState, ConnectPreset, ConnectStep, EditFormState, FormSlot};
 use crate::app::{App, model_cache};
 
 impl App {
@@ -105,7 +103,11 @@ impl App {
             }
             Ok(false) => {
                 self.toast(
-                    t(lang, "未找到该已配置供应商", "Configured provider not found"),
+                    t(
+                        lang,
+                        "未找到该已配置供应商",
+                        "Configured provider not found",
+                    ),
                     true,
                 );
             }
@@ -160,7 +162,9 @@ impl App {
             {
                 form.concise = false;
                 form.error = Some(if en {
-                    format!("Provider ID `{raw_id}` already exists; pick another ID or edit it from list")
+                    format!(
+                        "Provider ID `{raw_id}` already exists; pick another ID or edit it from list"
+                    )
                 } else {
                     format!("供应商 ID `{raw_id}` 已存在，请更换编号或在列表直接编辑它")
                 });
@@ -237,7 +241,12 @@ impl App {
         // 2. 【模型接入】【恢复缓存】仅列表请求可复用缓存，手动指定模型仍走单独验证
         let cache_dir = self.model_cache_dir();
         let models_path = self.connect_models_path();
-        let cached = (!use_single_probe).then(|| self.model_directory.cached_provider(&form, cache_dir.as_deref())).flatten();
+        let cached = (!use_single_probe)
+            .then(|| {
+                self.model_directory
+                    .cached_provider(&form, cache_dir.as_deref())
+            })
+            .flatten();
         let Some(modal) = &mut self.connect_modal else {
             return;
         };
@@ -307,14 +316,7 @@ impl App {
         if model_id.is_empty() {
             form.needs_model = true;
             form.error = None;
-            form.warning = Some(
-                t(
-                    lang,
-                    "请先填写模型 ID",
-                    "Enter a model ID first",
-                )
-                .into(),
-            );
+            form.warning = Some(t(lang, "请先填写模型 ID", "Enter a model ID first").into());
             form.focus = FormSlot::ModelId;
             if let Some(modal) = &mut self.connect_modal {
                 modal.step = ConnectStep::EditForm(Box::new(form));
@@ -394,8 +396,7 @@ impl App {
             .get(selected_row)
             .and_then(|&idx| models.get(idx))
             .cloned();
-        let mut chosen: Vec<DiscoveredModel> =
-            models.into_iter().filter(|m| m.selected).collect();
+        let mut chosen: Vec<DiscoveredModel> = models.into_iter().filter(|m| m.selected).collect();
         if chosen.is_empty()
             && let Some(h) = highlighted.clone()
         {

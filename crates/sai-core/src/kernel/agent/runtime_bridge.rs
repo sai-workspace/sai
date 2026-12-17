@@ -198,7 +198,13 @@ impl KernelRuntimeBridge for SessionRuntimeBridge {
 
             let code_mode_svc = { self.session.lock().await.code_mode.clone() };
             match code_mode_svc
-                .wait_cell(cell_id, yield_time_ms, terminate, ctx.cancel, ctx.user_steer)
+                .wait_cell(
+                    cell_id,
+                    yield_time_ms,
+                    terminate,
+                    ctx.cancel,
+                    ctx.user_steer,
+                )
                 .await
             {
                 Ok(obs) => format_cell_observation(obs, max_tokens),
@@ -292,7 +298,11 @@ impl KernelRuntimeBridge for SessionRuntimeBridge {
                         provider: next_model.provider.clone(),
                         model_id: next_model.id.clone(),
                     });
-                    persist_entry_best_effort(&self.runtime.store, guard.file_path.as_deref(), &entry);
+                    persist_entry_best_effort(
+                        &self.runtime.store,
+                        guard.file_path.as_deref(),
+                        &entry,
+                    );
                 }
                 guard.jev_routing_enabled = next_state.jev_config.routing.enabled;
                 guard.jev_audit_enabled = next_state.jev_config.audit.enabled;
@@ -494,7 +504,12 @@ impl NestedToolDispatcher for CellNestedDispatcher {
                 let _approval_guard = self.bridge.approval_gate.lock().await;
                 if *cell_cancel.borrow() || *self.bridge.cancel.borrow() {
                     let out = ToolOutput::err_text("工具调用已取消");
-                    emit_tool_finish(&self.bridge.runtime.event_tx, &self.bridge.session_id, &nested_call_id, &out);
+                    emit_tool_finish(
+                        &self.bridge.runtime.event_tx,
+                        &self.bridge.session_id,
+                        &nested_call_id,
+                        &out,
+                    );
                     return Err(out.display_output);
                 }
                 let decision = run_preflight_with_session(

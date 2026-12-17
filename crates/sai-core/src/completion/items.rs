@@ -23,10 +23,7 @@ pub(super) fn build_command_items(
         return Vec::new();
     }
     let q = query.trim().to_ascii_lowercase();
-    let skill_names: HashSet<String> = skills
-        .iter()
-        .map(|s| s.name.to_ascii_lowercase())
-        .collect();
+    let skill_names: HashSet<String> = skills.iter().map(|s| s.name.to_ascii_lowercase()).collect();
     let match_rank = |name: &str, desc: &str| -> Option<u8> {
         if q.is_empty() {
             return Some(0);

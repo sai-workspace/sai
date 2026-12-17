@@ -127,7 +127,11 @@ pub fn draw(
     frame.render_widget(
         Paragraph::new(Line::styled(
             linebreak::clip(&summary, inner.width),
-            if customized { theme::accent() } else { theme::dim() },
+            if customized {
+                theme::accent()
+            } else {
+                theme::dim()
+            },
         )),
         Rect::new(inner.x, inner.y, inner.width, 1),
     );
@@ -166,7 +170,10 @@ pub fn draw(
         frame,
         instr_box,
         modal.instruction_file.text(),
-        modal.instruction_file.cursor_visual(body_w.saturating_sub(2).max(1)).1,
+        modal
+            .instruction_file
+            .cursor_visual(body_w.saturating_sub(2).max(1))
+            .1,
         t(
             lang,
             "留空表示不加载（可填 AGENTS.md、CLAUDE.md 或任意 xxx.md）",
@@ -190,9 +197,17 @@ pub fn draw(
         ),
         Some(resolved) if preview.exists && preview.char_count > 0 => (
             if is_en(lang) {
-                format!("Found: {} ({} chars)", resolved.display(), preview.char_count)
+                format!(
+                    "Found: {} ({} chars)",
+                    resolved.display(),
+                    preview.char_count
+                )
             } else {
-                format!("已定位：{}（{} 字符）", resolved.display(), preview.char_count)
+                format!(
+                    "已定位：{}（{} 字符）",
+                    resolved.display(),
+                    preview.char_count
+                )
             },
             theme::good(),
         ),
@@ -250,10 +265,7 @@ pub fn draw(
 
     // 6. 底部保留 1 行用于保存/错误状态反馈，其余空间全部给多行提示词编辑器
     let reserve_bottom = if modal.status_note.is_some() { 1 } else { 0 };
-    let base_h = inner
-        .bottom()
-        .saturating_sub(cur_y + reserve_bottom)
-        .max(4);
+    let base_h = inner.bottom().saturating_sub(cur_y + reserve_bottom).max(4);
     let base_box = Rect::new(pad_x, cur_y, body_w, base_h);
     hits.base_prompt_box = base_box;
 
@@ -404,7 +416,9 @@ fn draw_multiline_prompt_input(
     let scroll_y = if modal.manual_scroll {
         modal.base_scroll.min(max_scroll)
     } else {
-        cur_row.saturating_sub(vis_h.saturating_sub(1)).min(max_scroll)
+        cur_row
+            .saturating_sub(vis_h.saturating_sub(1))
+            .min(max_scroll)
     };
 
     let text_rect = Rect::new(inner.x, inner.y, text_w, inner.height);

@@ -146,7 +146,11 @@ impl KernelTool for ApplyPatchTool {
                 for path in std::iter::once(source).chain(dest) {
                     match ctx.write_scope.resolve(&ctx.cwd, path) {
                         Ok(abs) => lock_paths.insert(abs),
-                        Err(msg) => return ToolOutput::err_text(format!("apply_patch 路径校验失败: {msg}")),
+                        Err(msg) => {
+                            return ToolOutput::err_text(format!(
+                                "apply_patch 路径校验失败: {msg}"
+                            ));
+                        }
                     };
                 }
             }
@@ -231,7 +235,10 @@ impl KernelTool for ApplyPatchTool {
 
 /// 【个人助手】【审核补丁】解析工具参数，返回完整目标路径列表和是否包含删除或移动。
 pub(crate) fn review_paths(args: &Value) -> Result<(Vec<String>, bool), String> {
-    let patch = args["patch"].as_str().or_else(|| args["input"].as_str()).unwrap_or("");
+    let patch = args["patch"]
+        .as_str()
+        .or_else(|| args["input"].as_str())
+        .unwrap_or("");
     let mut paths = Vec::new();
     let mut removes = false;
     for op in parse_patch(patch)? {
@@ -288,10 +295,7 @@ fn parse_patch(raw: &str) -> Result<Vec<PatchOp>, String> {
             let mut added_lines = Vec::new();
             while i < end_idx && !lines[i].starts_with("*** ") {
                 let Some(content_line) = lines[i].strip_prefix('+') else {
-                    return Err(format!(
-                        "Add File `{path}` 第 {} 行必须以 `+` 开头",
-                        i + 1
-                    ));
+                    return Err(format!("Add File `{path}` 第 {} 行必须以 `+` 开头", i + 1));
                 };
                 added_lines.push(content_line);
                 i += 1;
@@ -388,14 +392,19 @@ fn parse_patch(raw: &str) -> Result<Vec<PatchOp>, String> {
 }
 
 /// 在内存中预校验并计算所有文件变更结果，全部通过后才统一落盘。
-async fn stage_patch_ops(ctx: &ToolContext, ops: &[PatchOp]) -> Result<Vec<StagedFileChange>, String> {
+async fn stage_patch_ops(
+    ctx: &ToolContext,
+    ops: &[PatchOp],
+) -> Result<Vec<StagedFileChange>, String> {
     let mut staged = Vec::with_capacity(ops.len());
     for op in ops {
         match op {
             PatchOp::Add { path, content } => {
                 let abs = ctx.write_scope.resolve(&ctx.cwd, path)?;
                 if tokio::fs::try_exists(&abs).await.unwrap_or(false) {
-                    return Err(format!("待新增文件 `{path}` 已存在，请改用 `*** Update File:`"));
+                    return Err(format!(
+                        "待新增文件 `{path}` 已存在，请改用 `*** Update File:`"
+                    ));
                 }
                 staged.push(StagedFileChange {
                     display_path: path.clone(),
@@ -508,8 +517,9 @@ fn apply_update_hunks(base_lf: &str, hunks: &[UpdateHunk], path: &str) -> Result
             continue;
         }
 
-        let Some(match_pos) = find_subsequence(&file_lines, &old_seq, search_from, hunk.is_end_of_file)
-            .or_else(|| find_subsequence(&file_lines, &old_seq, 0, hunk.is_end_of_file))
+        let Some(match_pos) =
+            find_subsequence(&file_lines, &old_seq, search_from, hunk.is_end_of_file)
+                .or_else(|| find_subsequence(&file_lines, &old_seq, 0, hunk.is_end_of_file))
         else {
             return Err(format!(
                 "文件 `{path}` 第 {} 个 hunk 上下文未匹配，请先用 `read` 确认最新行内容",

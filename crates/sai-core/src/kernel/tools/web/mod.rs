@@ -21,5 +21,7 @@ pub use provider::{
     WebProviderError, WebProviderFactory, WebSearchItem, WebSearchProvider, WebSearchRequest,
     WebSearchResponse,
 };
-pub use registry::{RoutedFetchResult, RoutedSearchResult, WebAttemptRecord, WebProviderRegistry, WebRuntime};
+pub use registry::{
+    RoutedFetchResult, RoutedSearchResult, WebAttemptRecord, WebProviderRegistry, WebRuntime,
+};
 pub use tools::{WEB_FETCH_TOOL_NAME, WEB_SEARCH_TOOL_NAME, WebFetchTool, WebSearchTool};

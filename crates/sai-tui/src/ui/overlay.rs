@@ -7,17 +7,17 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
-use crate::linebreak;
-use crate::theme;
+use super::HoverTarget;
 pub use super::format::{
     format_relative_time, format_relative_time_styled, parse_timestamp_secs, same_directory,
     shorten_path_left,
 };
 pub use super::overlay_drawers::draw_completion_menu;
-pub use super::permission_drawer::{draw_permission_drawer, permission_drawer_height};
-use super::HoverTarget;
 use super::overlay_hits::{OverlayFooterAction, PickerHits, build_right_hint_line};
 use super::overlay_resume::draw_resume_picker;
+pub use super::permission_drawer::{draw_permission_drawer, permission_drawer_height};
+use crate::linebreak;
+use crate::theme;
 
 #[derive(Debug, Clone)]
 pub struct PickerItem {
@@ -176,7 +176,9 @@ impl PickerState {
         let mut seen = std::collections::HashSet::new();
         let mut groups = Vec::new();
         for (index, (_, item)) in visible.iter().enumerate() {
-            let Some(id) = item.model_provider() else { continue };
+            let Some(id) = item.model_provider() else {
+                continue;
+            };
             if source && provider != id {
                 continue;
             }
@@ -187,8 +189,14 @@ impl PickerState {
             }
         }
         // 2. 【模型选择】【循环定位】仅有一组时保留当前行
-        let key = if source { current.meta.as_str() } else { provider };
-        if groups.len() > 1 && let Some(pos) = groups.iter().position(|&(id, _)| id == key) {
+        let key = if source {
+            current.meta.as_str()
+        } else {
+            provider
+        };
+        if groups.len() > 1
+            && let Some(pos) = groups.iter().position(|&(id, _)| id == key)
+        {
             let offset = if forward { 1 } else { groups.len() - 1 };
             self.selected = groups[(pos + offset) % groups.len()].1;
         }
@@ -269,12 +277,23 @@ pub fn draw_picker(
     }
 
     let max_w = area.width.max(1);
-    let width_limit = if picker.kind == PickerKind::Model { 80 } else { 82 };
-    let w = area.width.saturating_sub(6).clamp(36.min(max_w), width_limit.min(max_w));
+    let width_limit = if picker.kind == PickerKind::Model {
+        80
+    } else {
+        82
+    };
+    let w = area
+        .width
+        .saturating_sub(6)
+        .clamp(36.min(max_w), width_limit.min(max_w));
     let filtered = picker.filtered();
     let body_rows = filtered.len().clamp(3, 14) as u16;
     let max_h = area.height.max(1);
-    let chrome = if picker.kind == PickerKind::Model { 4 } else { 5 };
+    let chrome = if picker.kind == PickerKind::Model {
+        4
+    } else {
+        5
+    };
     let h = (body_rows + chrome)
         .min(area.height.saturating_sub(4).max(1))
         .max(7.min(max_h))
@@ -289,9 +308,15 @@ pub fn draw_picker(
 
     let p = theme::palette();
     frame.render_widget(Clear, popup);
-    let mut title_line = Line::from(Span::styled(format!(" {} ", picker.title), theme::accent_bold()));
+    let mut title_line = Line::from(Span::styled(
+        format!(" {} ", picker.title),
+        theme::accent_bold(),
+    ));
     let updating = t(lang, "· 刷新中 ", "· Refreshing ");
-    if picker.refreshing_models && !picker.items.is_empty() && title_line.width() + updating.width() + 12 < usize::from(w) {
+    if picker.refreshing_models
+        && !picker.items.is_empty()
+        && title_line.width() + updating.width() + 12 < usize::from(w)
+    {
         title_line.push_span(Span::styled(updating, theme::dim()));
     }
     let bottom_y = popup.bottom().saturating_sub(1);
@@ -301,7 +326,10 @@ pub fn draw_picker(
             bottom_y,
             &[
                 (t(lang, "↑↓/滚轮 浏览 · ", "↑↓/Wheel Scroll · "), None),
-                (t(lang, "Esc/点外部 关闭", "Esc/Outside Close"), Some(OverlayFooterAction::Close)),
+                (
+                    t(lang, "Esc/点外部 关闭", "Esc/Outside Close"),
+                    Some(OverlayFooterAction::Close),
+                ),
             ],
             hover,
         )
@@ -312,7 +340,10 @@ pub fn draw_picker(
             &[
                 (t(lang, "Tab 供应商 · ", "Tab Provider · "), None),
                 (t(lang, "Shift+↑↓ 渠道 · ", "Shift+↑↓ Source · "), None),
-                (t(lang, "Enter 确认", "Enter Confirm"), Some(OverlayFooterAction::Confirm)),
+                (
+                    t(lang, "Enter 确认", "Enter Confirm"),
+                    Some(OverlayFooterAction::Confirm),
+                ),
                 (" · ", None),
                 ("Esc", Some(OverlayFooterAction::Close)),
             ],
@@ -324,7 +355,10 @@ pub fn draw_picker(
             bottom_y,
             &[
                 (t(lang, "Tab 配置 · ", "Tab Edit · "), None),
-                (t(lang, "Enter 切换", "Enter Switch"), Some(OverlayFooterAction::Confirm)),
+                (
+                    t(lang, "Enter 切换", "Enter Switch"),
+                    Some(OverlayFooterAction::Confirm),
+                ),
                 (" · ", None),
                 ("Esc", Some(OverlayFooterAction::Close)),
             ],
@@ -336,9 +370,15 @@ pub fn draw_picker(
             bottom_y,
             &[
                 (t(lang, "↑↓/点击 选择 · ", "↑↓/Click Select · "), None),
-                (t(lang, "Enter 确认", "Enter Confirm"), Some(OverlayFooterAction::Confirm)),
+                (
+                    t(lang, "Enter 确认", "Enter Confirm"),
+                    Some(OverlayFooterAction::Confirm),
+                ),
                 (" · ", None),
-                (t(lang, "Esc/点外部 关闭", "Esc/Outside Close"), Some(OverlayFooterAction::Close)),
+                (
+                    t(lang, "Esc/点外部 关闭", "Esc/Outside Close"),
+                    Some(OverlayFooterAction::Close),
+                ),
             ],
             hover,
         )
@@ -373,7 +413,10 @@ pub fn draw_picker(
         let search_line = if picker.query.is_empty() {
             Line::from(vec![
                 Span::styled(" ❯ ", theme::accent()),
-                Span::styled(t(lang, "输入关键字筛选…", "Type to filter…"), theme::faint()),
+                Span::styled(
+                    t(lang, "输入关键字筛选…", "Type to filter…"),
+                    theme::faint(),
+                ),
             ])
         } else {
             Line::from(vec![
@@ -440,19 +483,38 @@ pub fn draw_picker(
             if picker.refreshing_models {
                 t(lang, "  正在获取模型…", "  Loading models…")
             } else {
-                t(lang, "  暂无可用模型，请检查 /connect", "  No models available. Check /connect")
+                t(
+                    lang,
+                    "  暂无可用模型，请检查 /connect",
+                    "  No models available. Check /connect",
+                )
             }
         } else if picker.kind == PickerKind::InputHistory && picker.items.is_empty() {
-            t(lang, "  当前会话暂无输入历史", "  No input history in this session")
+            t(
+                lang,
+                "  当前会话暂无输入历史",
+                "  No input history in this session",
+            )
         } else {
             t(lang, "  无匹配项", "  No matches")
         };
         lines.push(Line::styled(empty, theme::dim()));
     } else {
-        for (row_offset, (i, (_, item))) in filtered.iter().enumerate().skip(start).take(visible).enumerate() {
+        for (row_offset, (i, (_, item))) in filtered
+            .iter()
+            .enumerate()
+            .skip(start)
+            .take(visible)
+            .enumerate()
+        {
             if picker.kind != PickerKind::Help {
                 hits.items.push((
-                    Rect::new(list_area.x, list_area.y + row_offset as u16, list_area.width, 1),
+                    Rect::new(
+                        list_area.x,
+                        list_area.y + row_offset as u16,
+                        list_area.width,
+                        1,
+                    ),
                     i,
                 ));
             }
@@ -467,7 +529,14 @@ pub fn draw_picker(
             if picker.kind == PickerKind::Model && item.id.contains('/') {
                 // 2. 【模型选择】【分组首行】滚动或筛选后在首个可见行重显服务商，保持鼠标索引与模型一一对应
                 let show_provider = row_offset == 0 || item.detail != filtered[i - 1].1.detail;
-                lines.push(model_row(item, show_provider, provider_width, mark, is_sel, max_w));
+                lines.push(model_row(
+                    item,
+                    show_provider,
+                    provider_width,
+                    mark,
+                    is_sel,
+                    max_w,
+                ));
                 continue;
             }
             let swatches = if picker.kind == PickerKind::Theme {
@@ -514,7 +583,8 @@ pub fn draw_picker(
                 }
                 lines.push(Line::from(spans));
             } else {
-                let clipped_label = linebreak::clip(&item.label, text_max_w.saturating_sub(3) as u16);
+                let clipped_label =
+                    linebreak::clip(&item.label, text_max_w.saturating_sub(3) as u16);
                 let used_w = 1 + mark.width() + clipped_label.width() + detail.width();
                 let mut spans = vec![
                     Span::styled(" ", Style::new()),
@@ -560,7 +630,10 @@ pub(super) fn model_label(group: &str, name: &str, width: usize) -> String {
     if group.is_empty() || width < 6 {
         return linebreak::clip(name, width as u16);
     }
-    let name = name.strip_prefix(group).and_then(|s| s.strip_prefix('/')).unwrap_or(name);
+    let name = name
+        .strip_prefix(group)
+        .and_then(|s| s.strip_prefix('/'))
+        .unwrap_or(name);
     let available = width - 1;
     let budget = available.saturating_sub(name.width()).max(available / 3);
     let group = linebreak::clip(group, budget as u16);
@@ -579,7 +652,11 @@ fn model_row(
 ) -> Line<'static> {
     let mut left = String::from(" ");
     if provider_width > 0 {
-        let text = if show_provider { linebreak::clip(&item.detail, provider_width as u16) } else { String::new() };
+        let text = if show_provider {
+            linebreak::clip(&item.detail, provider_width as u16)
+        } else {
+            String::new()
+        };
         left.push_str(&text);
         left.push_str(&" ".repeat(provider_width.saturating_sub(text.width()) + 2));
     }
@@ -591,7 +668,21 @@ fn model_row(
     }
     Line::from(vec![
         Span::styled(left, theme::dim()),
-        Span::styled(mark, if item.active { theme::good() } else { theme::faint() }),
-        Span::styled(label, if item.active { theme::accent_bold() } else { theme::text() }),
+        Span::styled(
+            mark,
+            if item.active {
+                theme::good()
+            } else {
+                theme::faint()
+            },
+        ),
+        Span::styled(
+            label,
+            if item.active {
+                theme::accent_bold()
+            } else {
+                theme::text()
+            },
+        ),
     ])
 }

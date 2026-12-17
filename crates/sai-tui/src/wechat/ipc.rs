@@ -120,10 +120,7 @@ pub enum ClientToBroker {
         activity: InstanceActivity,
     },
     /// 请求 Broker 将本轮末条正文、权限卡或提问卡带实例标识推送到微信
-    SendOutbound {
-        kind: OutboundKind,
-        text: String,
-    },
+    SendOutbound { kind: OutboundKind, text: String },
     /// 回复指定微信用户的即时反馈（如权限审批回执、提问纠错提示，不抢占最近会话焦点）
     SendDirect {
         to_user_id: String,
@@ -176,9 +173,7 @@ pub enum BrokerToClient {
         images: Vec<TransferredImage>,
     },
     /// 出站发送错误反馈
-    OutboundError {
-        error: String,
-    },
+    OutboundError { error: String },
 }
 
 /// 从工作目录路径提取简洁项目名（供微信端 `[#1 agy-tui]` 与 `/ls` 展示）。

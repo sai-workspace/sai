@@ -43,9 +43,9 @@ mod tests_e2e_bot;
 #[cfg(test)]
 mod tests_runtime;
 #[cfg(test)]
-mod tests_self_e2e;
-#[cfg(test)]
 mod tests_self;
+#[cfg(test)]
+mod tests_self_e2e;
 
 pub use automations::{
     AutomationKind, AutomationSpec, BotScheduleInput, LookAroundConfig, MemoryUpkeepConfig,

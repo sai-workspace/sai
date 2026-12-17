@@ -16,6 +16,7 @@ use crate::kernel::jev::{
     build_routing_state, pending_candidates, select_candidates_detailed,
 };
 use crate::kernel::session::{SessionEntry, SessionEntryKind, SessionTree, generate_entry_id};
+use crate::kernel::tools::ToolOutput;
 use crate::kernel::tools::bm25::{Bm25Doc, score_bm25_docs};
 use crate::kernel::tools::exposure::{SessionToolVisibility, ToolMode};
 use crate::kernel::tools::memory::{
@@ -25,7 +26,6 @@ use crate::kernel::tools::memory_scope::{MemoryScope, split_scoped_name};
 use crate::kernel::tools::router::ToolRouter;
 use crate::kernel::tools::skill_policy::SkillPolicyConfig;
 use crate::kernel::tools::skills::read_skill_document_with_policy;
-use crate::kernel::tools::ToolOutput;
 
 use super::BuiltinSession;
 use super::jev_events::{
@@ -152,8 +152,7 @@ pub async fn run_turn_jev_preselect(
             return None;
         }
         let cwd = guard.cwd.clone();
-        let dialogue =
-            build_recent_dialogue_summary(&guard.tree, jev_cfg.routing.context_chars);
+        let dialogue = build_recent_dialogue_summary(&guard.tree, jev_cfg.routing.context_chars);
         let available = collect_already_available(router, &guard.tool_visibility);
         let cands = collect_unexposed_candidates(
             router,
@@ -263,8 +262,7 @@ pub async fn execute_request_capability(
     let (cwd, dialogue, available, candidates, skill_policy, jev_routing_enabled) = {
         let guard = session.lock().await;
         let cwd = guard.cwd.clone();
-        let dialogue =
-            build_recent_dialogue_summary(&guard.tree, jev_cfg.routing.context_chars);
+        let dialogue = build_recent_dialogue_summary(&guard.tree, jev_cfg.routing.context_chars);
         let available = collect_already_available(router, &guard.tool_visibility);
         let cands = collect_unexposed_candidates(
             router,
@@ -356,9 +354,12 @@ pub async fn execute_request_capability(
             }
         }
         for skill_name in &selection.skills {
-            if let Some((source, canonical, loc, doc)) =
-                read_skill_document_with_policy(&cwd, skill_name, &skill_policy, jev_routing_enabled)
-            {
+            if let Some((source, canonical, loc, doc)) = read_skill_document_with_policy(
+                &cwd,
+                skill_name,
+                &skill_policy,
+                jev_routing_enabled,
+            ) {
                 if guard.tool_visibility.mark_skill_loaded(canonical.clone()) {
                     changed = true;
                 }
@@ -379,7 +380,10 @@ pub async fn execute_request_capability(
             if let Ok((scope, key, doc)) =
                 read_candidate_memory(&runtime.memories_dir, &cwd, mem_name)
             {
-                if guard.tool_visibility.mark_memory_announced(mem_name.clone()) {
+                if guard
+                    .tool_visibility
+                    .mark_memory_announced(mem_name.clone())
+                {
                     changed = true;
                 }
                 memories_json.push(json!({
@@ -420,7 +424,10 @@ pub async fn execute_request_capability(
                 CandidateKind::Skill => "技能",
                 CandidateKind::Memory => "记忆",
             };
-            display_lines.push(format!("  [{tag}] {}  p={:.2}", item.name, item.probability));
+            display_lines.push(format!(
+                "  [{tag}] {}  p={:.2}",
+                item.name, item.probability
+            ));
         }
     } else {
         if !selection.tools.is_empty() {

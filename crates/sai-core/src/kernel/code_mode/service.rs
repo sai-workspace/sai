@@ -178,12 +178,17 @@ impl CodeModeService {
                         arguments,
                     } => {
                         let args_preview = format_args_preview(&arguments);
-                        live_sup.state.lock().await.call_traces.push(NestedCallRecord {
-                            id,
-                            tool_name: tool_name.clone(),
-                            args_preview,
-                            status: NestedCallStatus::Running,
-                        });
+                        live_sup
+                            .state
+                            .lock()
+                            .await
+                            .call_traces
+                            .push(NestedCallRecord {
+                                id,
+                                tool_name: tool_name.clone(),
+                                args_preview,
+                                status: NestedCallStatus::Running,
+                            });
                         let disp = Arc::clone(&dispatcher);
                         let tx = reply_tx.clone();
                         let nested_cancel = cell_cancel_rx.clone();
@@ -275,7 +280,9 @@ impl CodeModeService {
         user_steer: Option<UserSteerSignal>,
     ) -> Result<CellObservation, String> {
         let Some(live) = self.inner.cells.lock().await.get(cell_id).cloned() else {
-            return Err(format!("未找到运行中的 Code Mode Cell `{cell_id}`（可能已结束或关闭）"));
+            return Err(format!(
+                "未找到运行中的 Code Mode Cell `{cell_id}`（可能已结束或关闭）"
+            ));
         };
         if terminate {
             let started = Instant::now();
@@ -302,7 +309,14 @@ impl CodeModeService {
 
     /// 终止并清理当前会话全部活跃 Cell（在会话关闭或取消时调用）。
     pub async fn shutdown_all(&self) {
-        let cells: Vec<Arc<LiveCell>> = self.inner.cells.lock().await.drain().map(|(_, c)| c).collect();
+        let cells: Vec<Arc<LiveCell>> = self
+            .inner
+            .cells
+            .lock()
+            .await
+            .drain()
+            .map(|(_, c)| c)
+            .collect();
         for cell in cells {
             cell.interrupt.store(true, Ordering::SeqCst);
             let _ = cell.cancel_tx.send(true);
@@ -320,7 +334,8 @@ impl CodeModeService {
         mut user_steer: Option<UserSteerSignal>,
     ) -> CellObservation {
         let started = Instant::now();
-        let deadline = tokio::time::Instant::now() + Duration::from_millis(yield_time_ms.clamp(50, 600_000));
+        let deadline =
+            tokio::time::Instant::now() + Duration::from_millis(yield_time_ms.clamp(50, 600_000));
 
         loop {
             // 1. 必须在加锁检查状态前注册并启用 Notify 等待者，避免监督任务在放锁与 select 之间发送通知导致丢唤醒悬挂
@@ -494,7 +509,10 @@ pub fn format_cell_observation(obs: CellObservation, max_tokens: usize) -> ToolO
             CellOutputItem::Text(t) => text_lines.push(t),
             CellOutputItem::ImageDataUrl(url) => {
                 if let Some((mime, b64)) = parse_image_data_url(&url) {
-                    if base64::engine::general_purpose::STANDARD.decode(&b64).is_ok() {
+                    if base64::engine::general_purpose::STANDARD
+                        .decode(&b64)
+                        .is_ok()
+                    {
                         images.push(ToolImage {
                             path: None,
                             mime_type: Some(mime.clone()),

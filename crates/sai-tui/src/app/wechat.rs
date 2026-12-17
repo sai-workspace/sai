@@ -5,9 +5,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::clipboard::{self, LoadedImage};
-use crate::wechat::cards::{
-    ElicitationReply, apply_elicitation_reply, format_elicitation_card,
-};
+use crate::wechat::cards::{ElicitationReply, apply_elicitation_reply, format_elicitation_card};
 use crate::wechat::commands::{
     WechatCommand, WechatDialog, is_readonly_command, parse_wechat_command,
 };
@@ -160,7 +158,10 @@ impl App {
                 self.toast("已开启启动默认自动接入微信守护", false);
             }
         } else {
-            self.toast("已关闭启动默认自动接入（今后需通过 --wechat 或 /wechat on 接入）", false);
+            self.toast(
+                "已关闭启动默认自动接入（今后需通过 --wechat 或 /wechat on 接入）",
+                false,
+            );
         }
     }
 
@@ -331,12 +332,10 @@ impl App {
             KeyCode::Char('r' | 'R') => {
                 self.open_wechat_login_overlay();
             }
-            KeyCode::Char('c' | 'C') => {
-                if !overlay.qr_url.is_empty() {
-                    let url = overlay.qr_url.clone();
-                    clipboard::copy_text(&url);
-                    self.toast("已复制微信扫码登录链接到剪贴板", false);
-                }
+            KeyCode::Char('c' | 'C') if !overlay.qr_url.is_empty() => {
+                let url = overlay.qr_url.clone();
+                clipboard::copy_text(&url);
+                self.toast("已复制微信扫码登录链接到剪贴板", false);
             }
             _ => {}
         }
@@ -368,9 +367,10 @@ impl App {
                         },
                         false,
                     )),
-                    WechatBridgeState::SessionExpired { .. } => {
-                        Some(("微信登录会话已过期，请执行 /wechat login 重新扫码".into(), true))
-                    }
+                    WechatBridgeState::SessionExpired { .. } => Some((
+                        "微信登录会话已过期，请执行 /wechat login 重新扫码".into(),
+                        true,
+                    )),
                     WechatBridgeState::Error(err) => Some((format!("微信接入异常：{err}"), true)),
                     _ => None,
                 };
@@ -413,17 +413,32 @@ impl App {
             WechatLoginEvent::Confirmed(account) => {
                 self.wechat.login_overlay = None;
                 self.wechat.enabled = true;
-                if let Some(bridge) = &self.wechat.bridge
-                    && bridge.reload_account()
-                {
-                    self.toast(
-                        format!("微信登录成功（{}），已热更新共享守护凭证", account.account_id),
-                        false,
-                    );
+                if let Some(bridge) = &self.wechat.bridge {
+                    if bridge.reload_account() {
+                        self.toast(
+                            format!(
+                                "微信登录成功（{}），已热更新共享守护凭证",
+                                account.account_id
+                            ),
+                            false,
+                        );
+                    } else {
+                        self.start_wechat_bridge();
+                        self.toast(
+                            format!(
+                                "微信登录成功（{}），本会话正在接入共享守护",
+                                account.account_id
+                            ),
+                            false,
+                        );
+                    }
                 } else {
                     self.start_wechat_bridge();
                     self.toast(
-                        format!("微信登录成功（{}），本会话正在接入共享守护", account.account_id),
+                        format!(
+                            "微信登录成功（{}），本会话正在接入共享守护",
+                            account.account_id
+                        ),
                         false,
                     );
                 }

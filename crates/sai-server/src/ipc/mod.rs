@@ -4,10 +4,10 @@
 pub mod attach;
 mod bot_chat;
 pub mod daemon_backend;
-mod daemon_convert;
-pub mod host_bridge_client;
 #[cfg(test)]
 mod daemon_backend_tests;
+mod daemon_convert;
+pub mod host_bridge_client;
 
 use std::fs;
 use std::path::{Path, PathBuf};

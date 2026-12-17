@@ -206,9 +206,5 @@ fn sanitize_tool_call_id(raw: &str, api: WireApi) -> String {
             out.push('_');
         }
     }
-    if out.is_empty() {
-        "call_0".into()
-    } else {
-        out
-    }
+    if out.is_empty() { "call_0".into() } else { out }
 }

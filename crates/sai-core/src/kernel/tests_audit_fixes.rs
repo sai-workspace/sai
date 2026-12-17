@@ -100,9 +100,17 @@ async fn p0_01_write_edit_and_apply_patch_block_parent_traversal_and_symlink_esc
         &parent.join("abs-escape.txt").to_string_lossy(),
     ] {
         let out = WriteTool
-            .execute("w-bad", json!({ "path": bad, "content": "pwned" }), ctx.clone())
+            .execute(
+                "w-bad",
+                json!({ "path": bad, "content": "pwned" }),
+                ctx.clone(),
+            )
             .await;
-        assert!(out.is_error, "write 必须拦截越界路径 `{bad}`，实际成功: {}", out.display_output);
+        assert!(
+            out.is_error,
+            "write 必须拦截越界路径 `{bad}`，实际成功: {}",
+            out.display_output
+        );
     }
     assert!(!parent.join("traversal-write.txt").exists());
     assert!(!parent.join("escape.txt").exists());
@@ -121,7 +129,10 @@ async fn p0_01_write_edit_and_apply_patch_block_parent_traversal_and_symlink_esc
         )
         .await;
     assert!(e_out.is_error, "edit 必须拦截 ../ 越界路径");
-    assert_eq!(std::fs::read_to_string(&outside_existing).unwrap(), "untouched\n");
+    assert_eq!(
+        std::fs::read_to_string(&outside_existing).unwrap(),
+        "untouched\n"
+    );
 
     // 3. apply_patch 拦截 Add / Delete / Move to 越界，且任一越界整批原子拒绝
     let add_escape = "*** Begin Patch\n*** Add File: ../escape.txt\n+pwned\n*** End Patch";
@@ -144,7 +155,10 @@ async fn p0_01_write_edit_and_apply_patch_block_parent_traversal_and_symlink_esc
         .await;
     assert!(ap2.is_error, "apply_patch Move to 必须拦截 ../ 穿越");
     assert!(!parent.join("moved-escape.txt").exists());
-    assert_eq!(std::fs::read_to_string(ws.join("inside.txt")).unwrap(), "hello\n");
+    assert_eq!(
+        std::fs::read_to_string(ws.join("inside.txt")).unwrap(),
+        "hello\n"
+    );
 
     let del_escape = "*** Begin Patch\n*** Delete File: ../outside-existing.txt\n*** End Patch";
     let ap3 = ApplyPatchTool
@@ -162,7 +176,11 @@ async fn p0_01_write_edit_and_apply_patch_block_parent_traversal_and_symlink_esc
         symlink(&out_dir, ws.join("link_out")).unwrap();
         symlink(out_dir.join("dangling.txt"), ws.join("dangling_link")).unwrap();
 
-        for sym_bad in ["link_out/evil.txt", "link_out/../evil2.txt", "dangling_link"] {
+        for sym_bad in [
+            "link_out/evil.txt",
+            "link_out/../evil2.txt",
+            "dangling_link",
+        ] {
             let out = WriteTool
                 .execute(
                     "w-sym",
@@ -189,7 +207,11 @@ async fn p0_01_write_edit_and_apply_patch_block_parent_traversal_and_symlink_esc
             ctx,
         )
         .await;
-    assert!(!ok.is_error, "工作区内合法路径不应被误拦: {}", ok.display_output);
+    assert!(
+        !ok.is_error,
+        "工作区内合法路径不应被误拦: {}",
+        ok.display_output
+    );
     assert_eq!(std::fs::read_to_string(ws.join("ok.txt")).unwrap(), "safe");
 
     let _ = std::fs::remove_dir_all(&parent);
@@ -330,7 +352,11 @@ async fn p1_02_grep_streams_large_files_supports_regex_and_rejects_invalid_regex
             ctx.clone(),
         )
         .await;
-    assert!(!g16.is_error, "16MB dir grep failed: {}", g16.display_output);
+    assert!(
+        !g16.is_error,
+        "16MB dir grep failed: {}",
+        g16.display_output
+    );
     assert!(
         g16.display_output.contains("big_16m.log:")
             && g16.display_output.contains("NEEDLE_16MB_TOKEN_42"),
@@ -374,54 +400,109 @@ async fn ripgrep_engine_respects_gitignore_filters_globs_and_skips_binary_files(
 
     // 1. 构造含 .git 标记、.gitignore、.rgignore、隐藏目录、二进制文件与子目录的工作区
     std::fs::create_dir_all(ws.join(".git")).unwrap();
-    std::fs::write(ws.join(".git/config"), "MATCH_TOKEN_SHOULD_BE_SKIPPED_IN_GIT\n").unwrap();
-    std::fs::write(ws.join(".gitignore"), "ignored_dir/\n*.ignored\n!keep.ignored\n").unwrap();
+    std::fs::write(
+        ws.join(".git/config"),
+        "MATCH_TOKEN_SHOULD_BE_SKIPPED_IN_GIT\n",
+    )
+    .unwrap();
+    std::fs::write(
+        ws.join(".gitignore"),
+        "ignored_dir/\n*.ignored\n!keep.ignored\n",
+    )
+    .unwrap();
     std::fs::create_dir_all(ws.join("ignored_dir")).unwrap();
-    std::fs::write(ws.join("ignored_dir/secret.txt"), "MATCH_TOKEN_IGNORED_DIR\n").unwrap();
+    std::fs::write(
+        ws.join("ignored_dir/secret.txt"),
+        "MATCH_TOKEN_IGNORED_DIR\n",
+    )
+    .unwrap();
     std::fs::write(ws.join("skip.ignored"), "MATCH_TOKEN_IGNORED_EXT\n").unwrap();
     std::fs::write(ws.join("keep.ignored"), "MATCH_TOKEN_NEGATED_KEEP\n").unwrap();
     std::fs::create_dir_all(ws.join(".tool-audit/run1")).unwrap();
-    std::fs::write(ws.join(".tool-audit/run1/a.rs"), "MATCH_TOKEN_HIDDEN_AUDIT\n").unwrap();
+    std::fs::write(
+        ws.join(".tool-audit/run1/a.rs"),
+        "MATCH_TOKEN_HIDDEN_AUDIT\n",
+    )
+    .unwrap();
     std::fs::write(ws.join("bin.dat"), b"\x00\x01\x02MATCH_TOKEN_BINARY\x00\n").unwrap();
 
     // 2. 目录级 grep 必须尊重 .gitignore（含取反规则）、跳过 .git 与二进制，同时可检索隐藏目录
     let dir_out = GrepTool
-        .execute("rg-dir", json!({ "pattern": "MATCH_TOKEN_[A-Z_]+", "path": "." }), ctx.clone())
+        .execute(
+            "rg-dir",
+            json!({ "pattern": "MATCH_TOKEN_[A-Z_]+", "path": "." }),
+            ctx.clone(),
+        )
         .await;
-    assert!(!dir_out.is_error, "dir grep failed: {}", dir_out.display_output);
-    assert!(dir_out.display_output.contains("keep.ignored:1:MATCH_TOKEN_NEGATED_KEEP"));
-    assert!(dir_out.display_output.contains(".tool-audit/run1/a.rs:1:MATCH_TOKEN_HIDDEN_AUDIT"));
-    assert!(!dir_out.display_output.contains("MATCH_TOKEN_SHOULD_BE_SKIPPED_IN_GIT"));
+    assert!(
+        !dir_out.is_error,
+        "dir grep failed: {}",
+        dir_out.display_output
+    );
+    assert!(
+        dir_out
+            .display_output
+            .contains("keep.ignored:1:MATCH_TOKEN_NEGATED_KEEP")
+    );
+    assert!(
+        dir_out
+            .display_output
+            .contains(".tool-audit/run1/a.rs:1:MATCH_TOKEN_HIDDEN_AUDIT")
+    );
+    assert!(
+        !dir_out
+            .display_output
+            .contains("MATCH_TOKEN_SHOULD_BE_SKIPPED_IN_GIT")
+    );
     assert!(!dir_out.display_output.contains("MATCH_TOKEN_IGNORED_DIR"));
     assert!(!dir_out.display_output.contains("MATCH_TOKEN_IGNORED_EXT"));
     assert!(!dir_out.display_output.contains("MATCH_TOKEN_BINARY"));
 
     // 3. 显式指定被上级 .gitignore 忽略的目录时仍可直接搜索内部文件
     let explicit_ignored = GrepTool
-        .execute("rg-exp", json!({ "pattern": "MATCH_TOKEN_IGNORED_DIR", "path": "ignored_dir" }), ctx.clone())
+        .execute(
+            "rg-exp",
+            json!({ "pattern": "MATCH_TOKEN_IGNORED_DIR", "path": "ignored_dir" }),
+            ctx.clone(),
+        )
         .await;
     assert!(
-        !explicit_ignored.is_error && explicit_ignored.display_output.contains("ignored_dir/secret.txt:1:"),
+        !explicit_ignored.is_error
+            && explicit_ignored
+                .display_output
+                .contains("ignored_dir/secret.txt:1:"),
         "显式搜索被忽略目录应命中，实际: {}",
         explicit_ignored.display_output
     );
 
     // 4. glob 正/反向过滤与非法 glob 显式报错
     let glob_rs = GrepTool
-        .execute("rg-glob", json!({ "pattern": "MATCH_TOKEN", "glob": "*.rs" }), ctx.clone())
+        .execute(
+            "rg-glob",
+            json!({ "pattern": "MATCH_TOKEN", "glob": "*.rs" }),
+            ctx.clone(),
+        )
         .await;
     assert!(!glob_rs.is_error);
     assert!(glob_rs.display_output.contains(".tool-audit/run1/a.rs:1:"));
     assert!(!glob_rs.display_output.contains("keep.ignored"));
 
     let bad_glob = GrepTool
-        .execute("rg-bad-glob", json!({ "pattern": "MATCH_TOKEN", "glob": "[unclosed" }), ctx.clone())
+        .execute(
+            "rg-bad-glob",
+            json!({ "pattern": "MATCH_TOKEN", "glob": "[unclosed" }),
+            ctx.clone(),
+        )
         .await;
     assert!(bad_glob.is_error && bad_glob.display_output.contains("glob"));
 
     // 5. 单文件二进制搜索显式标注跳过原因，find 同样遵循 .gitignore 规则
     let bin_single = GrepTool
-        .execute("rg-bin", json!({ "pattern": "MATCH_TOKEN", "path": "bin.dat" }), ctx.clone())
+        .execute(
+            "rg-bin",
+            json!({ "pattern": "MATCH_TOKEN", "path": "bin.dat" }),
+            ctx.clone(),
+        )
         .await;
     assert!(!bin_single.is_error && bin_single.display_output.contains("Skipped binary file"));
 
@@ -485,7 +566,8 @@ fn text_msg(body: &str) -> AssistantMessage {
 }
 
 #[tokio::test]
-async fn code_mode_exec_with_failed_read_and_terminal_manage_task_stop_completes_without_blocking() {
+async fn code_mode_exec_with_failed_read_and_terminal_manage_task_stop_completes_without_blocking()
+{
     let (parent, ws) = temp_sandbox("cm-nonblock");
     std::fs::create_dir_all(ws.join("sub_dir")).unwrap();
 
@@ -520,7 +602,10 @@ console.log(JSON.stringify({ tid, readErr: res.readErr, statusErr: res.statusErr
     };
 
     let llm = Arc::new(ScriptedAuditLlm {
-        steps: Mutex::new(VecDeque::from([step1, text_msg("CODE_MODE_AUDIT_FINISHED")])),
+        steps: Mutex::new(VecDeque::from([
+            step1,
+            text_msg("CODE_MODE_AUDIT_FINISHED"),
+        ])),
     });
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<AcpEvent>();
     let backend = BuiltinBackend::spawn_with_clients(

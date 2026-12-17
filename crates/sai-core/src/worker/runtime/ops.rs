@@ -100,7 +100,10 @@ impl WorkerActorState {
             });
         } else {
             let _ = reply.send(WorkerRpcResponse::Ok {
-                message: format!("已向 Worker `{}` ({}) 发送任务", summary.name, summary.worker_id),
+                message: format!(
+                    "已向 Worker `{}` ({}) 发送任务",
+                    summary.name, summary.worker_id
+                ),
                 worker: Some(Box::new(summary)),
                 workers: Vec::new(),
                 reply: None,
@@ -121,7 +124,9 @@ impl WorkerActorState {
         if let Some(grp) = group.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             for id in &self.order {
                 if let Some(w) = self.workers.get(id)
-                    && w.group.as_deref().is_some_and(|g| g.eq_ignore_ascii_case(grp))
+                    && w.group
+                        .as_deref()
+                        .is_some_and(|g| g.eq_ignore_ascii_case(grp))
                 {
                     resolved_ids.push(id.clone());
                 }
@@ -170,7 +175,10 @@ impl WorkerActorState {
         };
         if w.is_in_flight() {
             return WorkerRpcResponse::Err {
-                message: format!("Worker `{}` ({wid}) 仍在运行中，请等待其完成后再合并", w.name),
+                message: format!(
+                    "Worker `{}` ({wid}) 仍在运行中，请等待其完成后再合并",
+                    w.name
+                ),
             };
         }
         let Some(wt) = w.worktree.clone() else {

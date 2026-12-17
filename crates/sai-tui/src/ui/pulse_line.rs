@@ -61,17 +61,18 @@ fn speed_fits_before_stop_without_moving_bottom_button() {
 /// 【终端】【速度状态】根据实时或最近有效测速生成不同视觉状态的速度片段。
 fn speed_span(transcript: &crate::transcript::Transcript) -> Option<Span<'static>> {
     transcript.token_speed_state().map(|state| match state {
-        TokenSpeedState::Current(speed) => Span::styled(
-            format!("≈{speed}"),
-            theme::accent(),
-        ),
+        TokenSpeedState::Current(speed) => Span::styled(format!("≈{speed}"), theme::accent()),
         TokenSpeedState::Last(speed) => Span::styled(speed, theme::dim()),
     })
 }
 
 fn format_toast_line(msg: &str, is_err: bool, max_w: u16) -> Line<'static> {
     let prefix = if is_err { "✕ " } else { "✓ " };
-    let style = if is_err { theme::error() } else { theme::good() };
+    let style = if is_err {
+        theme::error()
+    } else {
+        theme::good()
+    };
     let text = format!("{prefix}{msg}");
     Line::styled(linebreak::clip(&text, max_w), style)
 }
@@ -115,7 +116,9 @@ pub(super) fn draw_pulse_line(
         if let Some((msg, true)) = view.toast {
             let max_toast_w = (area.width / 2).max(12).min(area.width);
             let toast_line = format_toast_line(msg, true, max_toast_w).right_aligned();
-            let rw = u16::try_from(toast_line.width()).unwrap_or(0).min(area.width);
+            let rw = u16::try_from(toast_line.width())
+                .unwrap_or(0)
+                .min(area.width);
             let left_w = area.width.saturating_sub(rw.saturating_add(1));
             if left_w > 0 {
                 frame.render_widget(
@@ -179,7 +182,10 @@ pub(super) fn draw_pulse_line(
             if !detail.is_empty() {
                 detail.push_str(" · ");
             }
-            detail.push_str(&format!("{} {active_agents}", view.tool_labels.subagent_label()));
+            detail.push_str(&format!(
+                "{} {active_agents}",
+                view.tool_labels.subagent_label()
+            ));
         }
         let anim_frame = activity::frame_at(view.started_at.elapsed());
         let label = activity::infer_work_status_styled(view.transcript, view.tool_labels);
@@ -194,8 +200,15 @@ pub(super) fn draw_pulse_line(
                 let toast_avail = area.width.saturating_sub(btn_w.saturating_add(3));
                 if toast_avail >= 8 {
                     let prefix = if is_err { "✕ " } else { "✓ " };
-                    let style = if is_err { theme::error() } else { theme::good() };
-                    let budget = (area.width / 2).saturating_sub(btn_w + 3).min(toast_avail).max(8);
+                    let style = if is_err {
+                        theme::error()
+                    } else {
+                        theme::good()
+                    };
+                    let budget = (area.width / 2)
+                        .saturating_sub(btn_w + 3)
+                        .min(toast_avail)
+                        .max(8);
                     let clipped = linebreak::clip(&format!("{prefix}{msg}"), budget);
                     let rw = u16::try_from(clipped.width() + 3 + btn.width())
                         .unwrap_or(0)
@@ -336,7 +349,10 @@ fn render_background_badge_line(
     };
     let elapsed = activity::format_elapsed(first.elapsed());
     let suffix = if count > 1 {
-        format!("{}{elapsed}", crate::i18n::t(tool_labels, " 等 · ", " etc. · "))
+        format!(
+            "{}{elapsed}",
+            crate::i18n::t(tool_labels, " 等 · ", " etc. · ")
+        )
     } else {
         format!(" · {elapsed}")
     };

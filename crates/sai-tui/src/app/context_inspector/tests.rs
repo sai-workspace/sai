@@ -139,15 +139,24 @@ fn live_snapshot_and_mouse_navigation() {
     );
     app.handle_acp_event(AcpEvent::SystemPromptSnapshot(snapshot()));
     let text = screen(&mut app, 42, 16);
-    assert!(text.contains("32k / 128k") && text.contains("46%   360"), "{text}");
+    assert!(
+        text.contains("32k / 128k") && text.contains("46%   360"),
+        "{text}"
+    );
     let text = screen(&mut app, 112, 20);
     assert!(text.contains("25.0%") && text.contains("80.0%") && text.contains("src/lib.rs"));
     let v = app.context_inspector.as_ref().unwrap();
     assert!(v.report.sums.iter().all(|n| *n > 0));
     assert!(!text.contains("系统提示词  系统提示词"));
     assert!(text.contains("32,000 / 128,000") && text.contains("96,000"));
-    assert!(text.lines().any(|s| s.contains("读取文件") && s.contains("46%   360")));
-    assert!(text.lines().any(|s| s.contains("记忆与提醒") && s.contains("2%    13")));
+    assert!(
+        text.lines()
+            .any(|s| s.contains("读取文件") && s.contains("46%   360"))
+    );
+    assert!(
+        text.lines()
+            .any(|s| s.contains("记忆与提醒") && s.contains("2%    13"))
+    );
     assert_eq!(v.report.sums[Category::Tools as usize], 170);
     assert_eq!(
         v.report

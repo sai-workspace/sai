@@ -8,8 +8,8 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc, oneshot};
 
-use sai_core::kernel::agent::loop_runner::LoopRuntime;
 use sai_core::kernel::agent::BuiltinSession;
+use sai_core::kernel::agent::loop_runner::LoopRuntime;
 use sai_core::kernel::personal::{BotProfile, format_worker_event_wakeup};
 use sai_core::kernel::tools::background::BackgroundTaskCompleted;
 use sai_core::worker::runtime::WorkerRuntimeEvent;
@@ -277,8 +277,12 @@ pub(super) async fn run_actor_loop(
 
 impl BotActorLoopState {
     fn handle_inbound_fast_path(&mut self, msg: &BotInboundMessage) -> bool {
-        if !self.profile.config.enabled || (msg.channel == "wechat" && !self.profile.config.preferences.wechat_enabled) {
-            let _ = self.runtime.event_tx.send(sai_core::acp::AcpEvent::Error("Bot 或微信接入已停用".into()));
+        if !self.profile.config.enabled
+            || (msg.channel == "wechat" && !self.profile.config.preferences.wechat_enabled)
+        {
+            let _ = self.runtime.event_tx.send(sai_core::acp::AcpEvent::Error(
+                "Bot 或微信接入已停用".into(),
+            ));
             return false;
         }
         if !self.dedup.check_and_insert(msg.dedup_key.as_deref()) {
@@ -316,7 +320,10 @@ impl BotActorLoopState {
         }
 
         // 单条 Worker 权限卡挂起时，自然语言同意/拒绝直接零延迟放行/拦截
-        if msg.is_local_owner && self.pending_approvals.len() == 1 && self.reviews.count() == 0 && self.pending_elicitations.len() == 0
+        if msg.is_local_owner
+            && self.pending_approvals.len() == 1
+            && self.reviews.count() == 0
+            && self.pending_elicitations.len() == 0
             && let Some(allow) = parse_natural_approval_reply(&msg.text)
             && let Some(wid) = self.pending_approvals.keys().next().cloned()
         {
@@ -332,7 +339,9 @@ impl BotActorLoopState {
                 .lock()
                 .is_ok_and(|route| route.channel == msg.channel && route.recipient == msg.sender_id)
             && self.pending_elicitations.len() == 1
-            && let Some((req_id, _)) = self.pending_elicitations.try_resolve_natural_reply(&msg.text)
+            && let Some((req_id, _)) = self
+                .pending_elicitations
+                .try_resolve_natural_reply(&msg.text)
         {
             self.update_reply_route(&msg.channel, &msg.sender_id, msg.context_token.clone());
             self.hub
@@ -374,8 +383,9 @@ impl BotActorLoopState {
                 action,
                 content,
             } => {
-                if self.answer_worker_form(&request_id,&action,content.as_ref())
-                    || self.reviews.answer(&request_id, &action, content.as_ref()) {
+                if self.answer_worker_form(&request_id, &action, content.as_ref())
+                    || self.reviews.answer(&request_id, &action, content.as_ref())
+                {
                     return;
                 }
                 self.pending_elicitations.resolve_in_hub(

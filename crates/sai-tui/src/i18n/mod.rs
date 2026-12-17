@@ -104,8 +104,8 @@ pub fn localize_builtin_choice_desc(desc: &str, lang: UiLang) -> String {
     }
     // 1. 执行模式标准描述精确映射
     match desc {
-        "只读自动放行，修改文件与执行命令前请求确认"
-        | "只读自动放行，编辑与命令执行前请求审批" => {
+        "只读自动放行，修改文件与执行命令前请求确认" | "只读自动放行，编辑与命令执行前请求审批" =>
+        {
             return "Auto-approve reads; ask before edits and commands".to_string();
         }
         "自动放行文件编辑与写入，执行命令前请求确认"
@@ -115,8 +115,8 @@ pub fn localize_builtin_choice_desc(desc: &str, lang: UiLang) -> String {
         "全自动免审批模式，直接放行所有文件修改与命令执行" => {
             return "Full auto mode; approve all file edits and shell commands".to_string();
         }
-        "只读规划模式，禁止修改文件与执行命令"
-        | "只读分析模式，禁止修改文件或执行写入命令" => {
+        "只读规划模式，禁止修改文件与执行命令" | "只读分析模式，禁止修改文件或执行写入命令" =>
+        {
             return "Read-only planning mode; block file edits and mutating commands".to_string();
         }
         "关闭显式推理思考" => {
@@ -141,7 +141,8 @@ pub fn localize_builtin_choice_desc(desc: &str, lang: UiLang) -> String {
                 .replace(" · 甜点推荐", " · recommended")
         );
     }
-    if desc.contains(" · 可用") || desc.contains(" · 未配置凭据") || desc.contains(" · 思考") {
+    if desc.contains(" · 可用") || desc.contains(" · 未配置凭据") || desc.contains(" · 思考")
+    {
         return desc
             .replace(" · 思考", " · reasoning")
             .replace(" · 可用", " · ready")

@@ -5,8 +5,8 @@ use crate::i18n::UiLang;
 use crate::theme::{self, ThemePreset};
 use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{Terminal, backend::TestBackend, layout::Rect};
-use sai_core::prefs::UserPrefs;
 use sai_core::acp::TurnMetrics;
+use sai_core::prefs::UserPrefs;
 use unicode_width::UnicodeWidthStr;
 
 /// 【终端】【速览夹具】构造含 count 轮消息的主会话，返回应用。
@@ -196,7 +196,12 @@ fn preview_card_renders_turn_metrics() {
         .transcript
         .entries
         .iter()
-        .find(|entry| matches!(entry.kind, sai_core::transcript::EntryKind::Assistant { .. }))
+        .find(|entry| {
+            matches!(
+                entry.kind,
+                sai_core::transcript::EntryKind::Assistant { .. }
+            )
+        })
         .map(|entry| entry.id)
         .unwrap();
     app.transcript.turn_metrics.insert(

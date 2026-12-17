@@ -103,8 +103,14 @@ fn webhook_hmac_verification_blocks_invalid_signature_and_stale_replay() {
     assert!(verify_webhook_request(secret, Some("sha256=deadbeef"), None, body, now).is_err());
     assert!(verify_webhook_request(secret, None, None, body, now).is_err());
     assert!(
-        verify_webhook_request(secret, Some(&sig), Some(&(now - 900).to_string()), body, now)
-            .is_err()
+        verify_webhook_request(
+            secret,
+            Some(&sig),
+            Some(&(now - 900).to_string()),
+            body,
+            now
+        )
+        .is_err()
     );
 }
 

@@ -301,10 +301,8 @@ mod tests {
 
     #[test]
     fn discovers_and_merges_sessions_across_builtin_agy_codex_and_claude() {
-        let base = std::env::temp_dir().join(format!(
-            "winc-multi-session-test-{}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("winc-multi-session-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
 
         // 1. 构造 builtin JSONL 会话
@@ -377,10 +375,16 @@ mod tests {
         };
         let discovered = discover_sessions_from_roots(&roots, 20);
         let backends: HashSet<&str> = discovered.iter().map(|s| s.backend.as_str()).collect();
-        assert!(backends.contains("builtin"), "missing builtin: {discovered:?}");
+        assert!(
+            backends.contains("builtin"),
+            "missing builtin: {discovered:?}"
+        );
         assert!(backends.contains("agy"), "missing agy: {discovered:?}");
         assert!(backends.contains("codex"), "missing codex: {discovered:?}");
-        assert!(backends.contains("claude"), "missing claude: {discovered:?}");
+        assert!(
+            backends.contains("claude"),
+            "missing claude: {discovered:?}"
+        );
         assert!(
             discovered.iter().all(|s| s.session_id != "sub-1"),
             "claude subagent sidechain must be ignored"

@@ -22,7 +22,11 @@ impl App {
             return;
         }
         if matches!(prompt.trim(), "/context info" | "/ctx info") {
-            self.child_tabs.current_mut().unwrap().editor.take_and_record();
+            self.child_tabs
+                .current_mut()
+                .unwrap()
+                .editor
+                .take_and_record();
             self.open_context_inspector();
             return;
         }

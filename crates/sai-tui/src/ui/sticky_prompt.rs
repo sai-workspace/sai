@@ -296,7 +296,9 @@ pub(super) fn draw(
         if toggle_w > 0 {
             cursor_right = cursor_right.saturating_sub(1);
         }
-        let mw = u16::try_from(more_w).unwrap_or(0).min(cursor_right.saturating_sub(area.x));
+        let mw = u16::try_from(more_w)
+            .unwrap_or(0)
+            .min(cursor_right.saturating_sub(area.x));
         cursor_right = cursor_right.saturating_sub(mw);
         Rect::new(cursor_right, area.y, mw, 1)
     } else {
@@ -338,7 +340,8 @@ pub(super) fn draw_top_controls(
     let is_more_hover = matches!(hover, HoverTarget::TopMore);
     let is_toggle_hover = matches!(hover, HoverTarget::SidebarToggle);
 
-    let toggle_part = sidebar_toggle.map(|is_open| build_sidebar_toggle_spans(is_open, is_toggle_hover, false));
+    let toggle_part =
+        sidebar_toggle.map(|is_open| build_sidebar_toggle_spans(is_open, is_toggle_hover, false));
     let toggle_w = toggle_part.as_ref().map_or(0, |(_, w)| *w);
 
     let compact = total_w < 30;
@@ -388,7 +391,9 @@ pub(super) fn draw_top_controls(
         if toggle_w > 0 {
             cursor_right = cursor_right.saturating_sub(1);
         }
-        let mw = u16::try_from(more_w).unwrap_or(0).min(cursor_right.saturating_sub(group_rect.x));
+        let mw = u16::try_from(more_w)
+            .unwrap_or(0)
+            .min(cursor_right.saturating_sub(group_rect.x));
         cursor_right = cursor_right.saturating_sub(mw);
         Rect::new(cursor_right, area.y, mw, 1)
     } else {

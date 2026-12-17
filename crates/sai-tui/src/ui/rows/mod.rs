@@ -45,8 +45,8 @@ pub use cache::MdCache;
 pub use copy_meta::RowCopyMeta;
 pub use fold::{InlineAction, InlineButton};
 use thought::build_thought;
-pub use tool_labels::ToolLabelStyle;
 use tool::build_tool;
+pub use tool_labels::ToolLabelStyle;
 
 #[derive(Debug, Clone)]
 pub struct RenderRow {
@@ -137,7 +137,12 @@ pub fn build_body(
         }
         // 0.1 已展开的过程明细在最终正文前追加底部收起行，避免长过程来回滚动寻找顶栏
         if let Some(&fold) = turn_folds.expanded_by_anchor.get(&idx) {
-            turn_fold::build_expanded_turn_fold_footer(fold.anchor_id, width, tool_labels, &mut rows);
+            turn_fold::build_expanded_turn_fold_footer(
+                fold.anchor_id,
+                width,
+                tool_labels,
+                &mut rows,
+            );
             if let Some((anchor_id, start_row)) = active_turn_fold.take()
                 && rows.len().saturating_sub(start_row) >= MIN_STICKY_BLOCK_ROWS
             {
@@ -187,12 +192,26 @@ pub fn build_body(
                     for e in group {
                         entry_starts.insert(e.id, row_start);
                     }
-                    read_group::build_collapsed_read_group(group, width, busy, elapsed_ms, tool_labels, &mut rows);
+                    read_group::build_collapsed_read_group(
+                        group,
+                        width,
+                        busy,
+                        elapsed_ms,
+                        tool_labels,
+                        &mut rows,
+                    );
                     idx = end;
                     continue;
                 }
                 let group_header_row = rows.len();
-                read_group::build_expanded_read_group_header(group, width, busy, elapsed_ms, tool_labels, &mut rows);
+                read_group::build_expanded_read_group_header(
+                    group,
+                    width,
+                    busy,
+                    elapsed_ms,
+                    tool_labels,
+                    &mut rows,
+                );
                 let child_width = width.saturating_sub(2).max(8);
                 for entry in group {
                     let child_start = rows.len();
@@ -243,11 +262,14 @@ pub fn build_body(
                                 btn.col_start = btn.col_start.saturating_add(2);
                                 btn.col_end = btn.col_end.saturating_add(2);
                             }
-                            row.copy_meta.content_left = row.copy_meta.content_left.saturating_add(2);
+                            row.copy_meta.content_left =
+                                row.copy_meta.content_left.saturating_add(2);
                         }
                         let child_end = rows.len();
                         let child_open = *expanded || (!images.is_empty() && !*image_collapsed);
-                        if child_open && child_end.saturating_sub(child_start) >= MIN_STICKY_BLOCK_ROWS {
+                        if child_open
+                            && child_end.saturating_sub(child_start) >= MIN_STICKY_BLOCK_ROWS
+                        {
                             sticky_folds.push(StickyFoldSpan {
                                 action: StickyFoldAction::Entry(entry.id),
                                 header_row: child_start,
@@ -310,9 +332,18 @@ pub fn build_body(
                 cache,
                 &mut rows,
             ),
-            EntryKind::Tool { expanded, name, .. } if crate::subagent::is_subagent_family_tool(name)
-                && subagents.iter().any(|agent| agent.entry_id == entry.id) => {
-                subagent::append(entry.id, subagents, *expanded, width, tool_labels, &mut rows);
+            EntryKind::Tool { expanded, name, .. }
+                if crate::subagent::is_subagent_family_tool(name)
+                    && subagents.iter().any(|agent| agent.entry_id == entry.id) =>
+            {
+                subagent::append(
+                    entry.id,
+                    subagents,
+                    *expanded,
+                    width,
+                    tool_labels,
+                    &mut rows,
+                );
             }
             EntryKind::Tool {
                 name,
@@ -347,30 +378,26 @@ pub fn build_body(
                 &mut rows,
                 &mut inline_images,
             ),
-            EntryKind::Assistant { done_line } => {
-                build_assistant(
-                    entry,
-                    done_line.as_deref(),
-                    width,
-                    tool_labels,
-                    cache,
-                    &mut rows,
-                    &mut inline_images,
-                    &mut previews,
-                )
-            }
-            EntryKind::Plan { items, expanded } => {
-                plan::build_plan(
-                    entry.id,
-                    items,
-                    *expanded,
-                    width,
-                    busy,
-                    elapsed_ms,
-                    tool_labels,
-                    &mut rows,
-                )
-            }
+            EntryKind::Assistant { done_line } => build_assistant(
+                entry,
+                done_line.as_deref(),
+                width,
+                tool_labels,
+                cache,
+                &mut rows,
+                &mut inline_images,
+                &mut previews,
+            ),
+            EntryKind::Plan { items, expanded } => plan::build_plan(
+                entry.id,
+                items,
+                *expanded,
+                width,
+                busy,
+                elapsed_ms,
+                tool_labels,
+                &mut rows,
+            ),
             EntryKind::Notice { is_error } => build_notice(entry, *is_error, width, &mut rows),
             EntryKind::GoalTurn {
                 round,
@@ -499,9 +526,8 @@ fn build_user(
     let inner_w = usize::from(width.saturating_sub(2)).max(1);
     let surface = theme::palette().surface;
     let chip_style = if surface == ratatui::style::Color::Reset {
-        theme::md_image().add_modifier(
-            ratatui::style::Modifier::BOLD | ratatui::style::Modifier::UNDERLINED,
-        )
+        theme::md_image()
+            .add_modifier(ratatui::style::Modifier::BOLD | ratatui::style::Modifier::UNDERLINED)
     } else {
         theme::md_image().bg(surface)
     };
@@ -547,12 +573,7 @@ fn build_user(
                 links: line_links,
                 buttons: line_buttons,
                 action: RowAction::None,
-                copy_meta: RowCopyMeta::wrapped(
-                    2,
-                    wrap_idx > 0,
-                    wrap_core_width,
-                    wrap_trailing_ws,
-                ),
+                copy_meta: RowCopyMeta::wrapped(2, wrap_idx > 0, wrap_core_width, wrap_trailing_ws),
             });
         }
     }
@@ -620,7 +641,13 @@ fn build_assistant(
         if let Some(card) = cards.next_if(|card| card.row == index) {
             let focused = focus == Some((entry.id, card.id));
             let target = preview::Target::new(entry.id, base_row, card, line.lead.len(), focused);
-            out.push(preview::header(&target, &line.lead, width, tool_labels, false));
+            out.push(preview::header(
+                &target,
+                &line.lead,
+                width,
+                tool_labels,
+                false,
+            ));
             previews.push(target);
             continue;
         }
@@ -633,7 +660,13 @@ fn build_assistant(
             .folded
             .links
             .iter()
-            .map(|(a, b, url)| (a.saturating_add(lead_w), b.saturating_add(lead_w), url.clone()))
+            .map(|(a, b, url)| {
+                (
+                    a.saturating_add(lead_w),
+                    b.saturating_add(lead_w),
+                    url.clone(),
+                )
+            })
             .collect();
         out.push(RenderRow {
             entry_id: entry.id,
@@ -641,11 +674,7 @@ fn build_assistant(
             links,
             buttons: Vec::new(),
             action: RowAction::None,
-            copy_meta: RowCopyMeta::from_folded(
-                line.content_offset,
-                line.decorative,
-                &line.folded,
-            ),
+            copy_meta: RowCopyMeta::from_folded(line.content_offset, line.decorative, &line.folded),
         });
     }
     for (idx, img) in md.images.iter().enumerate() {
@@ -685,7 +714,11 @@ fn build_assistant(
 }
 
 fn build_notice(entry: &Entry, is_error: bool, width: u16, out: &mut Vec<RenderRow>) {
-    let style = if is_error { theme::error() } else { theme::dim() };
+    let style = if is_error {
+        theme::error()
+    } else {
+        theme::dim()
+    };
     let prefix = if is_error { "✕ " } else { "• " };
     let inner_w = usize::from(width.saturating_sub(2)).max(1);
     let clean = crate::sanitize::sanitize_multiline(&entry.text, 4);

@@ -32,7 +32,10 @@ impl CodeModeCatalogItem {
             .next()
             .unwrap_or("")
             .trim();
-        format!("- [{}] `{}` — {first_sentence}", self.namespace, self.signature)
+        format!(
+            "- [{}] `{}` — {first_sentence}",
+            self.namespace, self.signature
+        )
     }
 }
 
@@ -101,7 +104,10 @@ pub fn render_initial_catalog(snapshot: &CodeModeCatalogSnapshot) -> Option<Stri
         if item.pinned {
             pinned.push(item);
         } else {
-            by_ns.entry(item.namespace.as_str()).or_default().push_back(item);
+            by_ns
+                .entry(item.namespace.as_str())
+                .or_default()
+                .push_back(item);
         }
     }
 
@@ -138,7 +144,9 @@ pub fn render_initial_catalog(snapshot: &CodeModeCatalogSnapshot) -> Option<Stri
         return None;
     }
 
-    let mut out = String::from("<code-mode-catalog>\nEnabled `tools.*` declarations (also accessible via `tools.<namespace>.<name>`):\n");
+    let mut out = String::from(
+        "<code-mode-catalog>\nEnabled `tools.*` declarations (also accessible via `tools.<namespace>.<name>`):\n",
+    );
     out.push_str(&lines.join("\n"));
     if omitted > 0 || snapshot.deferred_count > 0 {
         out.push_str(&format!(
@@ -270,6 +278,9 @@ mod tests {
         assert!(delta.contains("<code-mode-catalog-delta>"));
         assert!(delta.contains("Added:\n- [history] `tools.history_search"));
         assert!(delta.contains("Removed:\n- `tools.zeta`"));
-        assert!(!delta.contains("tools.read"), "未变化工具不应在 Delta 中重复出现");
+        assert!(
+            !delta.contains("tools.read"),
+            "未变化工具不应在 Delta 中重复出现"
+        );
     }
 }

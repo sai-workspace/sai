@@ -24,13 +24,13 @@ pub use changes::{FileChangeKind, FileChangeSummary};
 pub use fold::{FoldReveal, FoldSection, ThoughtDisplay};
 pub use format::{format_duration, format_short, short_id};
 pub use live_rate::TokenSpeedState;
+use metrics::format_turn_done_line;
 pub use question::{
     QuestionAnswer, QuestionRecord, QuestionRecordItem, is_generic_elicitation_message,
     is_question_tool,
 };
 pub use tool_labels::{ToolLabelStyle, WorkStatusKind, is_code_mode_tool};
 pub use turn_fold::TurnProcessFold;
-use metrics::format_turn_done_line;
 
 /// 工具条目的合并状态快照（供子代理追踪器读取完整入参、输出与状态）。
 #[derive(Debug, Clone)]
@@ -243,10 +243,11 @@ impl Transcript {
         self.note_text_chunk(chunk);
         if let Some(last) = self.entries.last_mut()
             && let EntryKind::Thought { elapsed, .. } = &mut last.kind
-                && elapsed.is_none() {
-                    last.text.push_str(chunk);
-                    return;
-                }
+            && elapsed.is_none()
+        {
+            last.text.push_str(chunk);
+            return;
+        }
         // 避免模型/ACP 后端在收尾阶段补发纯空白思考增量时凭空新建空白思考块，破坏回合末尾锚点
         if chunk.trim().is_empty() {
             return;
@@ -268,9 +269,10 @@ impl Transcript {
             if let EntryKind::Thought {
                 started, elapsed, ..
             } = &mut e.kind
-                && elapsed.is_none() {
-                    *elapsed = Some(started.elapsed());
-                }
+                && elapsed.is_none()
+            {
+                *elapsed = Some(started.elapsed());
+            }
         }
     }
 
@@ -282,10 +284,11 @@ impl Transcript {
         self.finish_open_thoughts();
         if let Some(last) = self.entries.last_mut()
             && let EntryKind::Assistant { done_line } = &last.kind
-                && done_line.is_none() {
-                    last.text.push_str(chunk);
-                    return;
-                }
+            && done_line.is_none()
+        {
+            last.text.push_str(chunk);
+            return;
+        }
         if chunk.trim().is_empty() {
             return;
         }
@@ -346,7 +349,10 @@ impl Transcript {
             if e.kind.is_turn_start() {
                 break;
             }
-            if let EntryKind::Plan { items: existing, .. } = &mut e.kind {
+            if let EntryKind::Plan {
+                items: existing, ..
+            } = &mut e.kind
+            {
                 *existing = items;
                 self.latest_plan_entry_id = Some(e.id);
                 return;
@@ -387,15 +393,19 @@ impl Transcript {
         let elapsed = persisted_metrics
             .as_ref()
             .map(|m| Duration::from_millis(m.elapsed_ms))
-            .unwrap_or_else(|| started
-            .map(|t| finished_at.saturating_duration_since(t))
-            .unwrap_or_default());
+            .unwrap_or_else(|| {
+                started
+                    .map(|t| finished_at.saturating_duration_since(t))
+                    .unwrap_or_default()
+            });
         let ttft = persisted_metrics
             .as_ref()
             .and_then(|m| m.ttft_ms.map(Duration::from_millis))
-            .or_else(|| started
-            .zip(first_token)
-            .map(|(s, f)| f.saturating_duration_since(s)));
+            .or_else(|| {
+                started
+                    .zip(first_token)
+                    .map(|(s, f)| f.saturating_duration_since(s))
+            });
 
         if let Some(u) = usage {
             self.total_input = self.total_input.saturating_add(u.input_tokens);
@@ -556,10 +566,7 @@ impl Transcript {
                         matched = true;
                         break;
                     }
-                    EntryKind::Tool {
-                        expanded,
-                        ..
-                    } => {
+                    EntryKind::Tool { expanded, .. } => {
                         *expanded = !*expanded;
                         collapsed = !*expanded;
                         matched = true;

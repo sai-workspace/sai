@@ -272,7 +272,8 @@ impl KnowledgeManagerState {
         if let Some(old_name) = original_name {
             let old_scope = original_scope.unwrap_or(saved_scope);
             if old_name != key || old_scope != saved_scope {
-                let _ = delete_scoped_memory(&self.memories_dir, cwd_opt, Some(old_scope), &old_name);
+                let _ =
+                    delete_scoped_memory(&self.memories_dir, cwd_opt, Some(old_scope), &old_name);
             }
         }
         self.editor = None;

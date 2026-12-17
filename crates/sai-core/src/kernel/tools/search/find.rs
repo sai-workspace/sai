@@ -10,7 +10,9 @@ use serde_json::{Value, json};
 
 use super::{build_walker, cancel::ScanCancel, format_display_path, glob_match};
 use crate::kernel::tools::truncate::{DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, truncate_head};
-use crate::kernel::tools::{BoxFuture, KernelTool, ToolContext, ToolOutput, ToolRisk, resolve_tool_path};
+use crate::kernel::tools::{
+    BoxFuture, KernelTool, ToolContext, ToolOutput, ToolRisk, resolve_tool_path,
+};
 
 /// 内置按名称或通配符查找文件工具（`find`）。
 pub struct FindTool;
@@ -65,7 +67,11 @@ impl KernelTool for FindTool {
         ctx: ToolContext,
     ) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
-            let Some(pattern) = args["pattern"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            let Some(pattern) = args["pattern"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
                 return ToolOutput::err_text("find 参数缺失: pattern 不能为空");
             };
             let root = args["path"]
@@ -78,7 +84,8 @@ impl KernelTool for FindTool {
             let pat = pattern.to_string();
 
             let (cancel, _lifetime) = ScanCancel::new(ctx.cancel);
-            let res = tokio::task::spawn_blocking(move || run_find(&root, &pat, limit, cancel)).await;
+            let res =
+                tokio::task::spawn_blocking(move || run_find(&root, &pat, limit, cancel)).await;
             match res {
                 Ok(Ok(text)) => ToolOutput::ok_text(text),
                 Ok(Err(err)) => ToolOutput::err_text(err),
@@ -98,7 +105,12 @@ impl KernelTool for FindTool {
 ///
 /// 返回:
 /// - 成功返回换行分隔的相对路径列表，目录不存在时返回错误
-fn run_find(root: &Path, pattern: &str, limit: usize, cancel: ScanCancel) -> Result<String, String> {
+fn run_find(
+    root: &Path,
+    pattern: &str,
+    limit: usize,
+    cancel: ScanCancel,
+) -> Result<String, String> {
     cancel.check()?;
     if !root.is_dir() {
         return Err(format!("目录不存在: {}", root.display()));
@@ -126,11 +138,7 @@ fn run_find(root: &Path, pattern: &str, limit: usize, cancel: ScanCancel) -> Res
     shared.cancel.check()?;
 
     // 3. 确定性排序、截断并执行输出头截断
-    let mut matched = shared
-        .results
-        .lock()
-        .map(|g| g.clone())
-        .unwrap_or_default();
+    let mut matched = shared.results.lock().map(|g| g.clone()).unwrap_or_default();
     if matched.is_empty() {
         return Ok("No files found matching pattern.".into());
     }

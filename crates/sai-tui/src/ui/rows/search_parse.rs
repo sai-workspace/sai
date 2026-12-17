@@ -306,7 +306,7 @@ fn parse_path_list_output(output: &str, empty_lines: &[&str]) -> PathListParsed 
         if trimmed.is_empty() {
             continue;
         }
-        if empty_lines.iter().any(|line| trimmed == *line) {
+        if empty_lines.contains(&trimmed) {
             parsed.empty_notice = Some(trimmed.to_string());
             continue;
         }

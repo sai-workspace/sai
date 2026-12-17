@@ -16,8 +16,8 @@ use ratatui::layout::Rect;
 use ratatui::style::Color;
 use ratatui::text::Span;
 
-pub use cache::cached_is_file;
 use cache::SplitPreviewCache;
+pub use cache::cached_is_file;
 pub use decode::{
     COMPOSER_TILE_COLS, COMPOSER_TILE_GAP, COMPOSER_TILE_ROWS, ImageSource,
     is_supported_image_path, probe_dimensions, probe_dimensions_with_key,
@@ -33,6 +33,8 @@ const GRAPHIC_POS_MAX: usize = 128;
 /// 负缓存容量：超限（>16MiB）或损坏图片仅存 16B 哈希，与正缓存物理隔离，绝不驱逐合法缩略图。
 const PREVIEW_NEG_MAX: usize = 2048;
 const GRAPHIC_NEG_MAX: usize = 512;
+
+type ComposerTileRows = Arc<Vec<Vec<Span<'static>>>>;
 
 /// 图片放置种类（区分输入框 `6x3` 带边框缩略图、正文/工具块级图与行内/表格居中透明图）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -108,8 +110,7 @@ pub fn composer_tile_halfblocks(source: &ImageSource) -> Option<Arc<Vec<Vec<Span
     border.hash(&mut h);
     let key = h.finish();
 
-    static CACHE: OnceLock<Mutex<SplitPreviewCache<Arc<Vec<Vec<Span<'static>>>>>>> =
-        OnceLock::new();
+    static CACHE: OnceLock<Mutex<SplitPreviewCache<ComposerTileRows>>> = OnceLock::new();
     let lock = CACHE.get_or_init(|| {
         Mutex::new(SplitPreviewCache::new(
             COMPOSER_TILE_POS_MAX,
@@ -200,7 +201,8 @@ pub fn tool_image_preview_with_key(
     let built = decode::decode_image(source).ok().map(|img| {
         let orig_width = img.width();
         let orig_height = img.height();
-        let (cols, rows) = decode::fit_inline_cells(orig_width, orig_height, max_cols, max_rows, cell_px);
+        let (cols, rows) =
+            decode::fit_inline_cells(orig_width, orig_height, max_cols, max_rows, cell_px);
         let halfblock_rows = encode::encode_halfblock_rows(&img, cols, rows, bg);
         Arc::new(ToolImagePreview {
             orig_width,
@@ -240,74 +242,75 @@ pub fn encode_placement_cached(
     let key = h.finish();
 
     static CACHE: OnceLock<Mutex<SplitPreviewCache<Arc<EncodedGraphic>>>> = OnceLock::new();
-    let lock = CACHE.get_or_init(|| {
-        Mutex::new(SplitPreviewCache::new(GRAPHIC_POS_MAX, GRAPHIC_NEG_MAX))
-    });
+    let lock =
+        CACHE.get_or_init(|| Mutex::new(SplitPreviewCache::new(GRAPHIC_POS_MAX, GRAPHIC_NEG_MAX)));
     if let Ok(mut guard) = lock.lock()
         && let Some(cached) = guard.get(key)
     {
         return cached;
     }
 
-    let built = decode::decode_image(&placement.source).ok().and_then(|img| {
-        let cols = usize::from(placement.rect.width.max(1));
-        let vis_rows_u16 = placement.rect.height.max(1);
-        let vis_rows = usize::from(vis_rows_u16);
-        let total_rows_u16 = placement.total_rows.max(vis_rows_u16);
-        let total_rows = usize::from(total_rows_u16);
-        let encoded = match placement.kind {
-            PlacementKind::ComposerTile => {
-                let canvas = decode::compose_composer_tile(&img, cell_px, bg, border);
-                encode::encode_native_graphic(&canvas, cols, vis_rows, cell_px, protocol)
-            }
-            PlacementKind::ToolInline | PlacementKind::InlineGraphic => {
-                let center_x = placement.kind == PlacementKind::InlineGraphic;
-                let full_canvas =
-                    encode::rasterize_inline_rgba(&img, cols, total_rows, cell_px, center_x);
-                if protocol == ImageProtocol::Kitty {
-                    // Kitty 原生支持源矩形裁剪 (x,y,w,h)，滚动全过程复用同一张整图 image_id 零重传
-                    let src_rect = encode::compute_crop_pixel_rect(
-                        full_canvas.width(),
-                        full_canvas.height(),
-                        placement.crop_top_rows,
-                        vis_rows_u16,
-                        total_rows_u16,
-                    );
-                    encode::encode_native_rgba_graphic(
-                        &full_canvas,
-                        cols,
-                        vis_rows,
-                        cell_px,
-                        protocol,
-                        bg,
-                        src_rect,
-                    )
-                } else {
-                    let final_canvas = if placement.crop_top_rows > 0 || vis_rows_u16 < total_rows_u16
-                    {
-                        encode::crop_rgba_rows(
-                            &full_canvas,
+    let built = decode::decode_image(&placement.source)
+        .ok()
+        .and_then(|img| {
+            let cols = usize::from(placement.rect.width.max(1));
+            let vis_rows_u16 = placement.rect.height.max(1);
+            let vis_rows = usize::from(vis_rows_u16);
+            let total_rows_u16 = placement.total_rows.max(vis_rows_u16);
+            let total_rows = usize::from(total_rows_u16);
+            let encoded = match placement.kind {
+                PlacementKind::ComposerTile => {
+                    let canvas = decode::compose_composer_tile(&img, cell_px, bg, border);
+                    encode::encode_native_graphic(&canvas, cols, vis_rows, cell_px, protocol)
+                }
+                PlacementKind::ToolInline | PlacementKind::InlineGraphic => {
+                    let center_x = placement.kind == PlacementKind::InlineGraphic;
+                    let full_canvas =
+                        encode::rasterize_inline_rgba(&img, cols, total_rows, cell_px, center_x);
+                    if protocol == ImageProtocol::Kitty {
+                        // Kitty 原生支持源矩形裁剪 (x,y,w,h)，滚动全过程复用同一张整图 image_id 零重传
+                        let src_rect = encode::compute_crop_pixel_rect(
+                            full_canvas.width(),
+                            full_canvas.height(),
                             placement.crop_top_rows,
                             vis_rows_u16,
                             total_rows_u16,
+                        );
+                        encode::encode_native_rgba_graphic(
+                            &full_canvas,
+                            cols,
+                            vis_rows,
+                            cell_px,
+                            protocol,
+                            bg,
+                            src_rect,
                         )
                     } else {
-                        full_canvas
-                    };
-                    encode::encode_native_rgba_graphic(
-                        &final_canvas,
-                        cols,
-                        vis_rows,
-                        cell_px,
-                        protocol,
-                        bg,
-                        None,
-                    )
+                        let final_canvas =
+                            if placement.crop_top_rows > 0 || vis_rows_u16 < total_rows_u16 {
+                                encode::crop_rgba_rows(
+                                    &full_canvas,
+                                    placement.crop_top_rows,
+                                    vis_rows_u16,
+                                    total_rows_u16,
+                                )
+                            } else {
+                                full_canvas
+                            };
+                        encode::encode_native_rgba_graphic(
+                            &final_canvas,
+                            cols,
+                            vis_rows,
+                            cell_px,
+                            protocol,
+                            bg,
+                            None,
+                        )
+                    }
                 }
-            }
-        };
-        encoded.ok().map(Arc::new)
-    });
+            };
+            encoded.ok().map(Arc::new)
+        });
 
     if let Ok(mut guard) = lock.lock() {
         guard.insert(key, built.clone());
@@ -321,7 +324,7 @@ pub fn generate_demo_png_base64() -> String {
     for (x, y, px) in img.enumerate_pixels_mut() {
         let fx = x as f32 / 159.0;
         let fy = y as f32 / 95.0;
-        let wave = ((fx * 6.28).sin() * 0.5 + 0.5) * 40.0;
+        let wave = ((fx * std::f32::consts::TAU).sin() * 0.5 + 0.5) * 40.0;
         let r = (36.0 + fx * 110.0 + fy * 35.0).clamp(0.0, 255.0) as u8;
         let g = (48.0 + (1.0 - fx) * 95.0 + wave).clamp(0.0, 255.0) as u8;
         let b = (115.0 + fy * 120.0).clamp(0.0, 255.0) as u8;
@@ -415,12 +418,22 @@ mod tests {
             total_rows: 3,
         };
         let kitty = encode_placement_cached(&placement, ImageProtocol::Kitty).unwrap();
-        assert!(kitty.transmission.as_deref().unwrap().starts_with("\x1b_Ga=t,t=d,f=100,q=2,i="));
+        assert!(
+            kitty
+                .transmission
+                .as_deref()
+                .unwrap()
+                .starts_with("\x1b_Ga=t,t=d,f=100,q=2,i=")
+        );
         assert!(kitty.payload.contains("c=6,r=3\x1b\\"));
         assert!(kitty.cleanup.starts_with("\x1b_Ga=d,d=i,q=2,i="));
 
         let iterm = encode_placement_cached(&placement, ImageProtocol::Iterm).unwrap();
-        assert!(iterm.payload.starts_with("\x1b]1337;File=inline=1;width=6;height=3"));
+        assert!(
+            iterm
+                .payload
+                .starts_with("\x1b]1337;File=inline=1;width=6;height=3")
+        );
 
         let sixel = encode_placement_cached(&placement, ImageProtocol::Sixel).unwrap();
         assert!(sixel.payload.starts_with("\x1bPq\"1;1;"));
@@ -447,21 +460,32 @@ mod tests {
         };
 
         let mut frame1 = Vec::new();
-        presenter.present(&mut frame1, std::slice::from_ref(&p), Some((5, 24))).unwrap();
+        presenter
+            .present(&mut frame1, std::slice::from_ref(&p), Some((5, 24)))
+            .unwrap();
         let f1 = String::from_utf8_lossy(&frame1);
-        assert!(f1.contains("\x1b_Ga=t,t=d,f=100"), "first frame transmits png");
+        assert!(
+            f1.contains("\x1b_Ga=t,t=d,f=100"),
+            "first frame transmits png"
+        );
         assert!(f1.contains("\x1b_Ga=p,q=2,C=1"), "first frame places image");
 
         // 同一帧位置与内容未变：零重传零闪烁
         let mut frame2 = Vec::new();
         presenter.present(&mut frame2, &[p], Some((5, 24))).unwrap();
-        assert!(frame2.is_empty(), "unchanged kitty placement should not re-emit");
+        assert!(
+            frame2.is_empty(),
+            "unchanged kitty placement should not re-emit"
+        );
 
         // 图片被移除：发送定向清理指令
         let mut frame3 = Vec::new();
         presenter.present(&mut frame3, &[], Some((5, 24))).unwrap();
         let f3 = String::from_utf8_lossy(&frame3);
-        assert!(f3.contains("\x1b_Ga=d,d=i,q=2,i="), "removed placement sends targeted cleanup");
+        assert!(
+            f3.contains("\x1b_Ga=d,d=i,q=2,i="),
+            "removed placement sends targeted cleanup"
+        );
 
         probe::test_override::set(None);
     }
@@ -505,7 +529,10 @@ mod tests {
         probe::test_override::set(Some(ImageProtocol::Kitty));
         term.draw(|f| app.render(f)).unwrap();
         assert_eq!(app.last_hits.image_placements.len(), 1);
-        assert_eq!(app.last_hits.image_placements[0].kind, PlacementKind::ComposerTile);
+        assert_eq!(
+            app.last_hits.image_placements[0].kind,
+            PlacementKind::ComposerTile
+        );
         assert_eq!(app.last_hits.image_placements[0].rect, tile);
 
         // 3. 右键点击缩略图：移除待发图片与输入框中的 [图片 #1] 芯片
@@ -524,7 +551,9 @@ mod tests {
         // 4. 工具条图片：generate_image 完成后自动展示首图，Kitty 模式下收集 ToolInline 放置且弹窗打开时隐藏防穿透
         let mut tool_app = crate::app::App::new(None, "/tmp/agy-tui".into(), None, false, false);
         tool_app.connecting = false;
-        tool_app.transcript.push_user("帮我画一张系统架构示意图".into(), Vec::new());
+        tool_app
+            .transcript
+            .push_user("帮我画一张系统架构示意图".into(), Vec::new());
         let gen_id = tool_app.transcript.upsert_tool(
             "call_gen_1".into(),
             Some("generate_image".into()),
@@ -583,8 +612,14 @@ mod tests {
             }
             text.push('\n');
         }
-        assert!(text.contains("PNG 160×96"), "missing image size badge:\n{text}");
-        assert!(text.contains('▀'), "missing halfblock pixels in tool card:\n{text}");
+        assert!(
+            text.contains("PNG 160×96"),
+            "missing image size badge:\n{text}"
+        );
+        assert!(
+            text.contains('▀'),
+            "missing halfblock pixels in tool card:\n{text}"
+        );
 
         probe::test_override::set(None);
     }

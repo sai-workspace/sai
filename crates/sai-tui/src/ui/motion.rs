@@ -61,11 +61,8 @@ pub fn elapsed_ms(elapsed: Duration) -> u64 {
 /// 返回:
 /// - 量化后的毫秒时间
 fn quantize(t_ms: u64, step_ms: u64) -> u64 {
-    if step_ms == 0 {
-        t_ms
-    } else {
-        (t_ms / step_ms) * step_ms
-    }
+    t_ms.checked_div(step_ms)
+        .map_or(t_ms, |steps| steps * step_ms)
 }
 
 /// 计算时间在周期内的归一化相位 `[0, 1)`。
@@ -101,11 +98,7 @@ fn ease_in_out_sine(x: f64) -> f64 {
 /// - `[0, 1]` 区间幅度
 fn ping_pong(t_ms: u64, period_ms: u64) -> f64 {
     let p = phase(t_ms, period_ms);
-    if p < 0.5 {
-        p * 2.0
-    } else {
-        2.0 - p * 2.0
-    }
+    if p < 0.5 { p * 2.0 } else { 2.0 - p * 2.0 }
 }
 
 /// 非对称呼吸曲线：吸气段缓升，呼气段缓降。
@@ -177,7 +170,10 @@ fn hash01(n: i32) -> f64 {
 fn smooth_noise(x: f64, seed: i32) -> f64 {
     let i = x.floor() as i32;
     let f = x - (i as f64);
-    let a = hash01(i.wrapping_mul(374_761_393).wrapping_add(seed.wrapping_mul(668_265_263)));
+    let a = hash01(
+        i.wrapping_mul(374_761_393)
+            .wrapping_add(seed.wrapping_mul(668_265_263)),
+    );
     let b = hash01(
         i.wrapping_add(1)
             .wrapping_mul(374_761_393)
@@ -198,7 +194,11 @@ fn smooth_noise(x: f64, seed: i32) -> f64 {
 /// - 混合后的 RGB 三元组
 fn blend_rgb(from: (u8, u8, u8), to: (u8, u8, u8), ratio: f64) -> (u8, u8, u8) {
     let r = ratio.clamp(0.0, 1.0);
-    let mix = |a: u8, b: u8| ((b as f64) * r + (a as f64) * (1.0 - r)).round().clamp(0.0, 255.0) as u8;
+    let mix = |a: u8, b: u8| {
+        ((b as f64) * r + (a as f64) * (1.0 - r))
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
     (mix(from.0, to.0), mix(from.1, to.1), mix(from.2, to.2))
 }
 
@@ -438,7 +438,11 @@ mod tests {
             );
             seen.insert(cell.glyph);
         }
-        assert_eq!(seen.len(), 4, "Logic think should cycle through all 4 glyphs: {seen:?}");
+        assert_eq!(
+            seen.len(),
+            4,
+            "Logic think should cycle through all 4 glyphs: {seen:?}"
+        );
     }
 
     #[test]

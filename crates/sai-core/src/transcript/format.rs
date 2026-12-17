@@ -244,11 +244,23 @@ mod tests {
             EntryKind::Assistant { done_line } => done_line.as_deref().unwrap(),
             other => panic!("expected assistant done line, got {other:?}"),
         };
-        assert!(done.contains("首字 2.0s"), "missing ttft in done line: {done}");
+        assert!(
+            done.contains("首字 2.0s"),
+            "missing ttft in done line: {done}"
+        );
         // 生成总计 400 + 240 = 640 tokens，解码耗时约 8s -> 约 80.0 tok/s
-        assert!(done.contains("tok/s"), "missing token speed in done line: {done}");
-        assert!(done.contains("80.0 tok/s"), "unexpected speed in done line: {done}");
-        assert!(done.contains("156.7k(C98%)"), "missing context cache in done line: {done}");
+        assert!(
+            done.contains("tok/s"),
+            "missing token speed in done line: {done}"
+        );
+        assert!(
+            done.contains("80.0 tok/s"),
+            "unexpected speed in done line: {done}"
+        );
+        assert!(
+            done.contains("156.7k(C98%)"),
+            "missing context cache in done line: {done}"
+        );
     }
 
     #[test]

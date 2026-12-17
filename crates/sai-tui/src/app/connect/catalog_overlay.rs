@@ -6,9 +6,7 @@ use std::collections::HashSet;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use crate::kernel::discovery::{
-    CatalogProviderEntry, detect_env_key, offline_provider_catalog,
-};
+use crate::kernel::discovery::{CatalogProviderEntry, detect_env_key, offline_provider_catalog};
 
 use super::{ConnectPreset, fuzzy_match_score};
 
@@ -183,12 +181,9 @@ impl CatalogOverlayState {
         let filtered = self.filtered_indices();
         let &entry_idx = filtered.get(filtered_row)?;
         let entry = self.entries.get(entry_idx)?;
-        let detected_env = entry
-            .env_var
-            .as_deref()
-            .and_then(|v| detect_env_key(&[v]));
-        let is_local = entry.base_url.contains("://127.0.0.1")
-            || entry.base_url.contains("://localhost");
+        let detected_env = entry.env_var.as_deref().and_then(|v| detect_env_key(&[v]));
+        let is_local =
+            entry.base_url.contains("://127.0.0.1") || entry.base_url.contains("://localhost");
         Some(ConnectPreset {
             label: entry.name.clone(),
             provider_id: entry.id.clone(),

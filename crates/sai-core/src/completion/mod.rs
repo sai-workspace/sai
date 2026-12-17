@@ -429,7 +429,12 @@ pub fn detect_trigger(full_text: &str, text_before_cursor: &str) -> Option<Compl
     // 1. 检查光标所在当前词是否以 `#` 或 `@` 开头（前导必须是行首或空白，避开 URL 锚点与邮箱）
     let token_start = text_before_cursor
         .rfind(char::is_whitespace)
-        .map_or(0, |idx| idx + text_before_cursor[idx..].chars().next().map_or(1, char::len_utf8));
+        .map_or(0, |idx| {
+            idx + text_before_cursor[idx..]
+                .chars()
+                .next()
+                .map_or(1, char::len_utf8)
+        });
     let token = &text_before_cursor[token_start..];
     if let Some(query) = token.strip_prefix('#') {
         return Some(CompletionTrigger {
@@ -533,11 +538,11 @@ pub fn rewrite_skill_mentions_for_backend(
             let raw_name = &text[name_start..name_end];
             let lower = raw_name.to_ascii_lowercase();
             let followed_by_boundary = name_end == bytes.len()
-                || text[name_end..]
-                    .chars()
-                    .next()
-                    .is_some_and(|c| c.is_whitespace() || matches!(c, ',' | '，' | '。' | ':' | '：'));
-            if !raw_name.is_empty() && followed_by_boundary
+                || text[name_end..].chars().next().is_some_and(|c| {
+                    c.is_whitespace() || matches!(c, ',' | '，' | '。' | ':' | '：')
+                });
+            if !raw_name.is_empty()
+                && followed_by_boundary
                 && let Some(entry) = skill_map.get(&lower)
             {
                 if !entry.is_sai_builtin() && remote_set.contains(&lower) {

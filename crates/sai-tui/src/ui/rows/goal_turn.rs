@@ -77,7 +77,10 @@ pub(super) fn build_goal_turn(
     // 4. 右侧填充水平细线至阅读列右端，形成清晰的轮次分界线
     if max_w > used + 2 {
         let rule_len = max_w - used - 1;
-        spans.push(Span::styled(format!(" {}", "─".repeat(rule_len)), theme::faint()));
+        spans.push(Span::styled(
+            format!(" {}", "─".repeat(rule_len)),
+            theme::faint(),
+        ));
     }
 
     out.push(RenderRow {
@@ -223,7 +226,10 @@ mod tests {
             .iter()
             .filter(|e| matches!(e.kind, EntryKind::Assistant { done_line: Some(_) }))
             .count();
-        assert_eq!(done_count, 1, "第 2 轮开始时应自动结算第 1 轮并补写 ▣ 结束行");
+        assert_eq!(
+            done_count, 1,
+            "第 2 轮开始时应自动结算第 1 轮并补写 ▣ 结束行"
+        );
 
         let mut term = Terminal::new(TestBackend::new(110, 32)).unwrap();
         term.draw(|f| app.render(f)).unwrap();

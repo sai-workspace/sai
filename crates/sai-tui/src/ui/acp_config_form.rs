@@ -295,9 +295,7 @@ fn draw_single_input_row(
 
     let raw = editor.text();
     let box_bg = if focused { p.row_focus_bg } else { p.surface };
-    let box_fg = if readonly {
-        p.dim
-    } else if raw.is_empty() {
+    let box_fg = if readonly || raw.is_empty() {
         p.dim
     } else {
         p.text

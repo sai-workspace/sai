@@ -175,7 +175,9 @@ fn opencode_endpoint_detection_and_protocol_url_dedup() {
     use crate::kernel::ai::is_opencode_endpoint;
 
     assert!(is_opencode_endpoint("https://opencode.ai/zen/go/v1"));
-    assert!(is_opencode_endpoint("https://opencode.ai/inference/go/anthropic/v1"));
+    assert!(is_opencode_endpoint(
+        "https://opencode.ai/inference/go/anthropic/v1"
+    ));
     assert!(is_opencode_endpoint("https://api.opencode.ai/v1"));
     assert!(!is_opencode_endpoint("https://api.openai.com/v1"));
     assert!(!is_opencode_endpoint("http://127.0.0.1:3425"));
@@ -189,11 +191,17 @@ fn opencode_endpoint_detection_and_protocol_url_dedup() {
         "https://opencode.ai/inference/go/anthropic/v1/messages"
     );
     assert_eq!(
-        gemini::resolve_stream_url("https://generativelanguage.googleapis.com", "gemini-2.5-pro"),
+        gemini::resolve_stream_url(
+            "https://generativelanguage.googleapis.com",
+            "gemini-2.5-pro"
+        ),
         "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse"
     );
     assert_eq!(
-        gemini::resolve_stream_url("https://opencode.ai/inference/go/google/v1beta", "gemini-4-argon"),
+        gemini::resolve_stream_url(
+            "https://opencode.ai/inference/go/google/v1beta",
+            "gemini-4-argon"
+        ),
         "https://opencode.ai/inference/go/google/v1beta/models/gemini-4-argon:streamGenerateContent?alt=sse"
     );
 }
@@ -218,7 +226,10 @@ fn rolling_output_capture_preserves_true_tail_and_streams_full_log_to_disk() {
         "超限截断后应附带完整落盘日志路径:\n{rendered}"
     );
 
-    let log_path = cap.log_path().expect("超限后应已创建磁盘日志文件").to_path_buf();
+    let log_path = cap
+        .log_path()
+        .expect("超限后应已创建磁盘日志文件")
+        .to_path_buf();
     let full = std::fs::read_to_string(&log_path).expect("应能读取完整落盘日志");
     assert!(full.contains("日志行-0001-"), "完整磁盘日志必须保留首行");
     assert!(full.contains("日志行-2500-"), "完整磁盘日志必须保留末行");
@@ -307,7 +318,10 @@ async fn bash_background_and_manage_task_lifecycle_on_native_shell() {
             saw_terminal_ui = true;
         }
     }
-    assert!(saw_terminal_ui, "后台任务结束后应向前端推送终态 ToolCallUpdate");
+    assert!(
+        saw_terminal_ui,
+        "后台任务结束后应向前端推送终态 ToolCallUpdate"
+    );
 
     // 4. 启动 is_daemon 长任务并通过 manage_task(stop) 强杀整棵进程树（不触发唤醒通知）
     let daemon_cmd = if cfg!(windows) {
@@ -416,9 +430,14 @@ fn tool_result_images_forwarded_across_all_protocols_and_gated_by_capability() {
     // 1. OpenAI Chat Completions: supports_images = true
     let mut chat_model = sample_model("openai", "gpt-4.1", WireApi::OpenAiCompletions);
     let chat_ctx = build_ctx(WireApi::OpenAiCompletions, "openai", "gpt-4.1");
-    let chat_body = openai_chat::build_request_body(&chat_model, &chat_ctx, &StreamOptions::default());
+    let chat_body =
+        openai_chat::build_request_body(&chat_model, &chat_ctx, &StreamOptions::default());
     let chat_msgs = chat_body["messages"].as_array().unwrap();
-    assert_eq!(chat_msgs.len(), 6, "应为 system + user + assistant + 2*tool + 1*user(image)");
+    assert_eq!(
+        chat_msgs.len(),
+        6,
+        "应为 system + user + assistant + 2*tool + 1*user(image)"
+    );
     assert_eq!(chat_msgs[3]["role"], "tool");
     assert_eq!(chat_msgs[3]["tool_call_id"], "call_img");
     assert_eq!(chat_msgs[4]["role"], "tool");
@@ -434,9 +453,14 @@ fn tool_result_images_forwarded_across_all_protocols_and_gated_by_capability() {
 
     // OpenAI Chat Completions: supports_images = false
     chat_model.supports_images = false;
-    let chat_no_img = openai_chat::build_request_body(&chat_model, &chat_ctx, &StreamOptions::default());
+    let chat_no_img =
+        openai_chat::build_request_body(&chat_model, &chat_ctx, &StreamOptions::default());
     let chat_no_img_msgs = chat_no_img["messages"].as_array().unwrap();
-    assert_eq!(chat_no_img_msgs.len(), 5, "纯文本模型不应追加图片 user 消息");
+    assert_eq!(
+        chat_no_img_msgs.len(),
+        5,
+        "纯文本模型不应追加图片 user 消息"
+    );
     assert!(
         chat_no_img_msgs[3]["content"]
             .as_str()
@@ -447,9 +471,14 @@ fn tool_result_images_forwarded_across_all_protocols_and_gated_by_capability() {
     // 2. OpenAI Responses: supports_images = true
     let mut resp_model = sample_model("openai", "gpt-5", WireApi::OpenAiResponses);
     let resp_ctx = build_ctx(WireApi::OpenAiResponses, "openai", "gpt-5");
-    let resp_body = openai_resp::build_request_body(&resp_model, &resp_ctx, &StreamOptions::default());
+    let resp_body =
+        openai_resp::build_request_body(&resp_model, &resp_ctx, &StreamOptions::default());
     let resp_items = resp_body["input"].as_array().unwrap();
-    assert_eq!(resp_items.len(), 6, "应为 user + 2*function_call + 2*function_call_output + 1*user(image)");
+    assert_eq!(
+        resp_items.len(),
+        6,
+        "应为 user + 2*function_call + 2*function_call_output + 1*user(image)"
+    );
     assert_eq!(resp_items[3]["type"], "function_call_output");
     assert_eq!(resp_items[3]["call_id"], "call_img");
     assert_eq!(resp_items[4]["type"], "function_call_output");
@@ -462,9 +491,14 @@ fn tool_result_images_forwarded_across_all_protocols_and_gated_by_capability() {
 
     // OpenAI Responses: supports_images = false
     resp_model.supports_images = false;
-    let resp_no_img = openai_resp::build_request_body(&resp_model, &resp_ctx, &StreamOptions::default());
+    let resp_no_img =
+        openai_resp::build_request_body(&resp_model, &resp_ctx, &StreamOptions::default());
     let resp_no_img_items = resp_no_img["input"].as_array().unwrap();
-    assert_eq!(resp_no_img_items.len(), 5, "纯文本模型不应追加 input_image 消息");
+    assert_eq!(
+        resp_no_img_items.len(),
+        5,
+        "纯文本模型不应追加 input_image 消息"
+    );
     assert!(
         resp_no_img_items[3]["output"]
             .as_str()
@@ -477,7 +511,11 @@ fn tool_result_images_forwarded_across_all_protocols_and_gated_by_capability() {
     let gem_ctx = build_ctx(WireApi::GoogleGenerativeAi, "google", "gemini-2.5-pro");
     let gem_body = gemini::build_request_body(&gem_model, &gem_ctx, &StreamOptions::default());
     let gem_contents = gem_body["contents"].as_array().unwrap();
-    assert_eq!(gem_contents.len(), 3, "Gemini 应将所有 functionResponse 与 inlineData 归入同一条 user 消息");
+    assert_eq!(
+        gem_contents.len(),
+        3,
+        "Gemini 应将所有 functionResponse 与 inlineData 归入同一条 user 消息"
+    );
     assert_eq!(gem_contents[2]["role"], "user");
     let gem_parts = gem_contents[2]["parts"].as_array().unwrap();
     assert_eq!(gem_parts.len(), 3);
@@ -505,7 +543,11 @@ fn tool_result_images_forwarded_across_all_protocols_and_gated_by_capability() {
     let ant_tool_blocks = ant_body["messages"][2]["content"][0]["content"]
         .as_array()
         .unwrap();
-    assert!(ant_tool_blocks.iter().any(|b| b["type"] == "image" && b["source"]["data"] == "QUJD"));
+    assert!(
+        ant_tool_blocks
+            .iter()
+            .any(|b| b["type"] == "image" && b["source"]["data"] == "QUJD")
+    );
     ant_model.supports_images = false;
     let ant_no_img = anthropic::build_request_body(&ant_model, &ant_ctx, &StreamOptions::default());
     let ant_no_img_blocks = ant_no_img["messages"][2]["content"][0]["content"]
@@ -538,10 +580,14 @@ fn tool_result_images_forwarded_across_all_protocols_and_gated_by_capability() {
         tools: Vec::new(),
     };
     resp_model.supports_images = true;
-    let resp_only = openai_resp::build_request_body(&resp_model, &img_only_ctx, &StreamOptions::default());
+    let resp_only =
+        openai_resp::build_request_body(&resp_model, &img_only_ctx, &StreamOptions::default());
     assert_eq!(resp_only["input"][0]["output"], "[image attached below]");
     assert_eq!(resp_only["input"][1]["output"], "");
-    assert_eq!(resp_only["input"][2]["content"][1]["image_url"], "data:image/jpeg;base64,WVlZ");
+    assert_eq!(
+        resp_only["input"][2]["content"][1]["image_url"],
+        "data:image/jpeg;base64,WVlZ"
+    );
 
     gem_model.supports_images = true;
     let gem_only = gemini::build_request_body(&gem_model, &img_only_ctx, &StreamOptions::default());
@@ -553,7 +599,10 @@ fn tool_result_images_forwarded_across_all_protocols_and_gated_by_capability() {
         gem_only["contents"][0]["parts"][1]["functionResponse"]["response"]["output"],
         ""
     );
-    assert_eq!(gem_only["contents"][0]["parts"][2]["inlineData"]["data"], "WVlZ");
+    assert_eq!(
+        gem_only["contents"][0]["parts"][2]["inlineData"]["data"],
+        "WVlZ"
+    );
 }
 
 #[test]
@@ -660,7 +709,12 @@ fn context_budget_parsing_clamping_persistence_and_compaction_threshold() {
     let opts = reg.build_config_options(relay_model, ThinkingLevel::High, "default");
     let ctx_opt = opts.iter().find(|c| c.id == "context_limit").unwrap();
     assert_eq!(ctx_opt.current_value, "300000");
-    assert!(ctx_opt.options.iter().any(|o| o.value == "max" && o.name == "最大 (1m)"));
+    assert!(
+        ctx_opt
+            .options
+            .iter()
+            .any(|o| o.value == "max" && o.name == "最大 (1m)")
+    );
     let model_opt = opts.iter().find(|c| c.id == "model").unwrap();
     let relay_choice = model_opt
         .options
@@ -678,10 +732,8 @@ fn context_budget_parsing_clamping_persistence_and_compaction_threshold() {
 
 #[test]
 fn build_config_options_excludes_unconfigured_models() {
-    let dir = std::env::temp_dir().join(format!(
-        "sai-configured-models-only-{}",
-        std::process::id()
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("sai-configured-models-only-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let models_path = dir.join("models.json");
@@ -758,4 +810,3 @@ fn build_config_options_excludes_unconfigured_models() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
-

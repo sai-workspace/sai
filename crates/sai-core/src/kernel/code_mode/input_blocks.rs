@@ -11,7 +11,13 @@ pub const INPUT_BLOCK_PREFIX: &str = "// @input:";
 const MAX_INPUT_BLOCKS: usize = 64;
 
 /// 保留原型属性名，禁止作为 `inputs.<name>` 键名防止原型冲突。
-const RESERVED_INPUT_NAMES: &[&str] = &["__proto__", "prototype", "constructor", "toString", "valueOf"];
+const RESERVED_INPUT_NAMES: &[&str] = &[
+    "__proto__",
+    "prototype",
+    "constructor",
+    "toString",
+    "valueOf",
+];
 
 /// 输入块预解析结果（含行号保真的 JS 代码与只读输入映射）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -205,7 +211,10 @@ text(a + inputs.cmd);";
             parsed.inputs.get("readme").map(String::as_str),
             Some("Run `npm run ${task}` from C:\\work\\app\n\"quoted\" and 'single'")
         );
-        assert_eq!(parsed.inputs.get("cmd").map(String::as_str), Some("echo hi"));
+        assert_eq!(
+            parsed.inputs.get("cmd").map(String::as_str),
+            Some("echo hi")
+        );
 
         // 验证原第 5 行 `const a = inputs.readme;` 与第 9 行 `text(...)` 仍处于完全相同的行号
         let out_lines: Vec<&str> = parsed.code.split('\n').collect();
@@ -218,7 +227,10 @@ text(a + inputs.cmd);";
     fn preserves_trailing_newline_when_empty_line_precedes_tag() {
         let src = "// @input: body <<'END'\nline1\n\nEND\ntext(inputs.body);";
         let parsed = extract_input_blocks(src).unwrap();
-        assert_eq!(parsed.inputs.get("body").map(String::as_str), Some("line1\n"));
+        assert_eq!(
+            parsed.inputs.get("body").map(String::as_str),
+            Some("line1\n")
+        );
     }
 
     #[test]

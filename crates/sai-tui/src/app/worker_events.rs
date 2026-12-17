@@ -3,9 +3,7 @@
 
 use std::time::Instant;
 
-use crate::acp::{
-    AcpCommand, AcpEvent, ConfigOption, ModeInfo, PermissionRequest, SessionUpdate,
-};
+use crate::acp::{AcpCommand, AcpEvent, ConfigOption, ModeInfo, PermissionRequest, SessionUpdate};
 use crate::worker::policy::{PermissionDecision, evaluate_permission};
 use crate::worker::{WorkerPermissionPolicy, WorkerRpcResponse};
 
@@ -42,7 +40,10 @@ impl App {
                 } else {
                     return;
                 };
-                if pending.as_ref().is_some_and(|(req, _)| req.session_id == session_id && req.rpc_id == rpc_id) {
+                if pending
+                    .as_ref()
+                    .is_some_and(|(req, _)| req.session_id == session_id && req.rpc_id == rpc_id)
+                {
                     *pending = None;
                     self.sync_wechat_state();
                 }
@@ -90,8 +91,10 @@ impl App {
             AcpEvent::SessionsListed(mut list) => {
                 if is_fg && self.active_bot.is_some() {
                     list.sort_by(|a, b| {
-                        let ta = crate::ui::overlay::parse_timestamp_secs(&a.updated_at).unwrap_or(0);
-                        let tb = crate::ui::overlay::parse_timestamp_secs(&b.updated_at).unwrap_or(0);
+                        let ta =
+                            crate::ui::overlay::parse_timestamp_secs(&a.updated_at).unwrap_or(0);
+                        let tb =
+                            crate::ui::overlay::parse_timestamp_secs(&b.updated_at).unwrap_or(0);
                         tb.cmp(&ta)
                     });
                     self.recent_sessions = list;
@@ -135,7 +138,9 @@ impl App {
                         );
                         if !req_for_wechat.tool_call_id.starts_with("bot_review_") {
                             self.notify_wechat_permission_for_slot(
-                                Some(&slot_key), Some(&format!("后台会话「{title}」")), &req_for_wechat,
+                                Some(&slot_key),
+                                Some(&format!("后台会话「{title}」")),
+                                &req_for_wechat,
                             );
                         }
                     }
@@ -168,7 +173,10 @@ impl App {
                         w.waiting_approval_since = Some(Instant::now());
                         w.approval_alerted = false;
                         w.current_action = Some("等待提问回复".into());
-                        self.toast(format!("Worker [{name}] 等待提问回复，点击右侧栏处理"), false);
+                        self.toast(
+                            format!("Worker [{name}] 等待提问回复，点击右侧栏处理"),
+                            false,
+                        );
                     } else {
                         self.toast(
                             format!("后台会话「{name}」等待提问回复（点击右侧切换）"),
@@ -392,9 +400,7 @@ impl App {
         if let Some(query) = req_model.as_deref() {
             match resolve_config_value(&opts_ref, "model", query) {
                 Ok((config_id, value, already_set)) => {
-                    if !already_set
-                        && let Some(client) = self.client_for_backend(backend_id)
-                    {
+                    if !already_set && let Some(client) = self.client_for_backend(backend_id) {
                         client.send(AcpCommand::SetConfigOption {
                             session_id: session_id.clone(),
                             config_id,
@@ -414,9 +420,7 @@ impl App {
         {
             match resolve_config_value(&opts_ref, "thought_level", query) {
                 Ok((config_id, value, already_set)) => {
-                    if !already_set
-                        && let Some(client) = self.client_for_backend(backend_id)
-                    {
+                    if !already_set && let Some(client) = self.client_for_backend(backend_id) {
                         client.send(AcpCommand::SetConfigOption {
                             session_id: session_id.clone(),
                             config_id,
@@ -470,12 +474,7 @@ impl App {
         }
     }
 
-    fn on_worker_config_updated(
-        &mut self,
-        slot_key: &str,
-        is_fg: bool,
-        opts: Vec<ConfigOption>,
-    ) {
+    fn on_worker_config_updated(&mut self, slot_key: &str, is_fg: bool, opts: Vec<ConfigOption>) {
         let ready_now = if is_fg {
             let had_opts = !opts.is_empty();
             if had_opts {

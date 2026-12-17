@@ -25,10 +25,7 @@ use super::{RenderRow, RowAction, RowCopyMeta, ToolLabelStyle};
 ///
 /// 返回:
 /// - 可并入连续读取分组时返回 `true`
-pub(super) fn is_groupable_read_entry(
-    entry: &Entry,
-    subagents: &[crate::subagent::Agent],
-) -> bool {
+pub(super) fn is_groupable_read_entry(entry: &Entry, subagents: &[crate::subagent::Agent]) -> bool {
     let EntryKind::Tool {
         name,
         title,
@@ -56,7 +53,8 @@ pub(super) fn is_groupable_read_entry(
         let clean_title = crate::sanitize::sanitize_inline(title);
         let read_path = extract_read_path(&clean_title, raw_input.as_ref());
         // 读图工具需保留小图直出体验，不收进纯文本探索条
-        if !resolve_tool_images(images, read_path.as_deref(), output, raw_input.as_ref()).is_empty() {
+        if !resolve_tool_images(images, read_path.as_deref(), output, raw_input.as_ref()).is_empty()
+        {
             return false;
         }
     } else if !images.is_empty() {
@@ -235,7 +233,11 @@ pub(super) fn build_collapsed_read_group(
         } else {
             0
         };
-        let item_style = if *failed { theme::error() } else { theme::dim() };
+        let item_style = if *failed {
+            theme::error()
+        } else {
+            theme::dim()
+        };
         if idx == 0 {
             if name_w + tail_reserve <= names_budget {
                 spans.push(Span::styled(name.clone(), item_style));
@@ -269,7 +271,11 @@ pub(super) fn build_collapsed_read_group(
     if !failed_suffix.is_empty() {
         spans.push(Span::styled(
             failed_suffix,
-            if all_failed { theme::error() } else { theme::warn() },
+            if all_failed {
+                theme::error()
+            } else {
+                theme::warn()
+            },
         ));
     }
     spans.push(Span::styled(fold_mark, theme::faint()));
@@ -326,7 +332,11 @@ pub(super) fn build_expanded_read_group_header(
     if !failed_suffix.is_empty() {
         spans.push(Span::styled(
             failed_suffix,
-            if all_failed { theme::error() } else { theme::warn() },
+            if all_failed {
+                theme::error()
+            } else {
+                theme::warn()
+            },
         ));
     }
     spans.push(Span::styled(" ▾", theme::faint()));
@@ -428,10 +438,22 @@ mod tests {
 
         term.draw(|f| app.render(f)).unwrap();
         let expanded = read_screen(&term);
-        assert!(expanded.contains("探索 · 3 次读取 ▾"), "missing expanded group header:\n{expanded}");
-        assert!(expanded.contains("读取 · aa.rs"), "missing expanded aa.rs:\n{expanded}");
-        assert!(expanded.contains("读取 · bb.rs"), "missing expanded bb.rs:\n{expanded}");
-        assert!(expanded.contains("读取 · cc.rs"), "missing expanded cc.rs:\n{expanded}");
+        assert!(
+            expanded.contains("探索 · 3 次读取 ▾"),
+            "missing expanded group header:\n{expanded}"
+        );
+        assert!(
+            expanded.contains("读取 · aa.rs"),
+            "missing expanded aa.rs:\n{expanded}"
+        );
+        assert!(
+            expanded.contains("读取 · bb.rs"),
+            "missing expanded bb.rs:\n{expanded}"
+        );
+        assert!(
+            expanded.contains("读取 · cc.rs"),
+            "missing expanded cc.rs:\n{expanded}"
+        );
 
         // 3. 展开后仍可继续点击单条「读取 · aa.rs」查看源码预览
         let aa_row = expanded
@@ -454,7 +476,10 @@ mod tests {
         });
         term.draw(|f| app.render(f)).unwrap();
         let detail = read_screen(&term);
-        assert!(detail.contains("fn aa() {}"), "clicking individual read row should open preview:\n{detail}");
+        assert!(
+            detail.contains("fn aa() {}"),
+            "clicking individual read row should open preview:\n{detail}"
+        );
 
         // 4. 再次点击顶部「探索 · 3 次读取 ▾」整组收起回「探索 aa.rs bb.rs cc.rs ▸」
         let (&hdr_row, _) = app
@@ -524,10 +549,16 @@ mod tests {
         let mut term = Terminal::new(TestBackend::new(90, 26)).unwrap();
         term.draw(|f| app.render(f)).unwrap();
         let screen = read_screen(&term);
-        assert!(!screen.contains("探索 "), "single text read + image read must not group:\n{screen}");
+        assert!(
+            !screen.contains("探索 "),
+            "single text read + image read must not group:\n{screen}"
+        );
         assert!(screen.contains("读取 · main.rs"));
         assert!(screen.contains("读取 · preview.png"));
-        assert!(screen.contains('▀'), "image read thumbnail must still render");
+        assert!(
+            screen.contains('▀'),
+            "image read thumbnail must still render"
+        );
 
         term_image::probe::test_override::set(None);
     }

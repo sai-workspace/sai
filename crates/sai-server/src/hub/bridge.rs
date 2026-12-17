@@ -12,9 +12,9 @@ use sai_core::transcript::{EntryKind, Transcript};
 
 use crate::protocol::dto::{PlanItemDto, TimelineItemDto, ToolDiffDto};
 use crate::protocol::stream::{
-    AuditEscalationDto, ClientImagePayload, ConfigChoiceDto, ConfigOptionDto,
-    ElicitationFieldDto, ElicitationFieldKindDto, ElicitationOptionDto, ElicitationRequestDto,
-    PermissionOptionDto, PermissionRequestDto, TurnMetricsDto, TurnUsageDto,
+    AuditEscalationDto, ClientImagePayload, ConfigChoiceDto, ConfigOptionDto, ElicitationFieldDto,
+    ElicitationFieldKindDto, ElicitationOptionDto, ElicitationRequestDto, PermissionOptionDto,
+    PermissionRequestDto, TurnMetricsDto, TurnUsageDto,
 };
 
 /// 手机端通过嵌入式网关向桌面宿主（如 Winc `AgentHost`）下发的实时协同命令。
@@ -277,7 +277,8 @@ pub fn convert_turn_metrics(metrics: &TurnMetrics) -> TurnMetricsDto {
 
 /// 【远程网关】【历史投影】接收会话 transcript，返回带原始发送时间的时间线条目。
 pub fn project_transcript_timeline(transcript: &Transcript) -> Vec<TimelineItemDto> {
-    transcript.entries
+    transcript
+        .entries
         .iter()
         .map(|e| match &e.kind {
             EntryKind::User { images } => TimelineItemDto::User {
@@ -333,13 +334,9 @@ pub fn project_transcript_timeline(transcript: &Transcript) -> Vec<TimelineItemD
                 token_budget,
                 time_used_seconds,
             } => {
-                let budget = token_budget
-                    .map(|b| format!("/{b}"))
-                    .unwrap_or_default();
+                let budget = token_budget.map(|b| format!("/{b}")).unwrap_or_default();
                 let label = if e.text.trim().is_empty() {
-                    format!(
-                        "Goal 第 {round} 轮 · {tokens_used}{budget} tok · {time_used_seconds}s"
-                    )
+                    format!("Goal 第 {round} 轮 · {tokens_used}{budget} tok · {time_used_seconds}s")
                 } else {
                     e.text.clone()
                 };

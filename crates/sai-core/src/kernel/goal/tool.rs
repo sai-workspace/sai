@@ -453,7 +453,10 @@ impl KernelTool for ScheduleWakeTool {
                     "either `delay_seconds` or `wake_at_iso` must be provided",
                 );
             };
-            match runtime.sleep_goal_from_tool(wake_at_ms, parsed.reason).await {
+            match runtime
+                .sleep_goal_from_tool(wake_at_ms, parsed.reason)
+                .await
+            {
                 Ok(goal) => ok_goal_json(Some(goal), false),
                 Err(err) => ToolOutput::err_text(err),
             }

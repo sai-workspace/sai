@@ -95,10 +95,7 @@ pub fn draw(
         ));
         if !modal.answer.trim().is_empty() {
             segs.push((" · ", None));
-            segs.push((
-                t(lang, "c 复制", "c Copy"),
-                Some(OverlayFooterAction::Copy),
-            ));
+            segs.push((t(lang, "c 复制", "c Copy"), Some(OverlayFooterAction::Copy)));
         }
         segs.push((" · ", None));
         segs.push((
@@ -318,9 +315,17 @@ fn build_body_lines(
     // 2. 思考过程折叠行或展开正文
     if !modal.thought.trim().is_empty() {
         let toggle_hint = if modal.show_thought {
-            t(lang, "▾ 思考过程（按 t 收起）", "▾ Thinking (press t to collapse)")
+            t(
+                lang,
+                "▾ 思考过程（按 t 收起）",
+                "▾ Thinking (press t to collapse)",
+            )
         } else {
-            t(lang, "▸ 思考过程（按 t 展开）", "▸ Thinking (press t to expand)")
+            t(
+                lang,
+                "▸ 思考过程（按 t 展开）",
+                "▸ Thinking (press t to expand)",
+            )
         };
         lines.push(Line::from(Span::styled(toggle_hint, theme::dim())));
         if modal.show_thought {

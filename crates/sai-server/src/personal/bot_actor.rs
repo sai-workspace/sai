@@ -275,7 +275,8 @@ impl BotActorHandle {
         } else {
             Vec::new()
         };
-        deps.hub.load_bot_history(&session_id, &bot_dir, Some(&replay_updates))?;
+        deps.hub
+            .load_bot_history(&session_id, &bot_dir, Some(&replay_updates))?;
         let initial_mode = session.mode.as_str().to_owned();
         let initial_opts = super::bot_settings::options(&runtime, &session);
         let est_used = session.tree.estimate_context_tokens();
@@ -288,7 +289,10 @@ impl BotActorHandle {
             Some(initial_model_label.clone()),
             hub_cmd_tx,
         );
-        deps.hub.push.configure_bot(&session_id, Some(deps.profile.config.preferences.notifications));
+        deps.hub.push.configure_bot(
+            &session_id,
+            Some(deps.profile.config.preferences.notifications),
+        );
         deps.hub.hydrate_bot_session_state(
             &session_id,
             &replay_updates,
@@ -323,7 +327,8 @@ impl BotActorHandle {
                 if let AcpEvent::Update {
                     update: SessionUpdate::UserMessageChunk { text, images, .. },
                     ..
-                } = ev {
+                } = ev
+                {
                     let labels = images
                         .iter()
                         .enumerate()
@@ -407,8 +412,12 @@ impl BotActorHandle {
         let actor_state = BotActorLoopState {
             bots: deps.scheduler.bots.clone(),
             reviews: super::bot_reviews::BotReviews::start(
-                deps.scheduler.clone(), deps.profile.config.clone(), session_id.clone(),
-                session_arc.clone(), runtime.clone(), deps.hub.clone(),
+                deps.scheduler.clone(),
+                deps.profile.config.clone(),
+                session_id.clone(),
+                session_arc.clone(),
+                runtime.clone(),
+                deps.hub.clone(),
             ),
             profile: deps.profile,
             session_id: session_id.clone(),
@@ -516,7 +525,10 @@ impl BotActorHandle {
     }
 
     /// 【网页对话】【投递审批】接收带有任务和请求编号的答复，返回是否成功投递。
-    pub(super) fn submit_approval(&self, answer: super::bot_worker_approval::CheckedApproval) -> bool {
+    pub(super) fn submit_approval(
+        &self,
+        answer: super::bot_worker_approval::CheckedApproval,
+    ) -> bool {
         self.cmd_tx.send(ActorCmd::CheckedApproval(answer)).is_ok()
     }
 
@@ -531,7 +543,10 @@ impl BotActorHandle {
         if self.cmd_tx.send(ActorCmd::QueryStatus(tx)).is_err() {
             return None;
         }
-        tokio::time::timeout(std::time::Duration::from_secs(2), rx).await.ok()?.ok()
+        tokio::time::timeout(std::time::Duration::from_secs(2), rx)
+            .await
+            .ok()?
+            .ok()
     }
 
     /// 优雅关闭该 BotActor（保留磁盘 `session.jsonl` 与记忆文件）。
@@ -610,7 +625,8 @@ impl InteractiveHost for BotActorHost {
         let form = super::bot_elicitation::permission_form(req);
         Box::pin(async move {
             let answer = self.request_elicitation(form).await?;
-            (answer.action == "accept" && answer.content?[super::bot_elicitation::CONFIRM_TOOL] == true)
+            (answer.action == "accept"
+                && answer.content?[super::bot_elicitation::CONFIRM_TOOL] == true)
                 .then(|| "allow_once".to_owned())
         })
     }
@@ -636,7 +652,10 @@ impl InteractiveHost for BotActorHost {
             self.session_id.clone(),
             request_id,
         );
-        self.hub.ingest_bot_event(&self.session_id, &AcpEvent::ElicitationRequested(req.clone()));
+        self.hub.ingest_bot_event(
+            &self.session_id,
+            &AcpEvent::ElicitationRequested(req.clone()),
+        );
 
         // 2. 【个人助手】【发起提问】文件确认卡入队失败时立即撤销等待
         if route.channel == "wechat" {

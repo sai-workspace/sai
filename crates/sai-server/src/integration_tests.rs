@@ -149,7 +149,10 @@ async fn end_to_end_pairing_resumable_ws_push_pull_and_desktop_bridge() {
         .unwrap();
     assert_eq!(pulled.items.len(), 1);
     assert_eq!(pulled.items[0].channel, "decisions");
-    let req_id = pulled.items[0].request_id.clone().expect("应携带 request_id");
+    let req_id = pulled.items[0]
+        .request_id
+        .clone()
+        .expect("应携带 request_id");
 
     // 5. 建立可续传 WS 连接、通过 cseq 批准权限、断线重连后验证增量补发与 cseq 幂等
     let stream_id = "BBBBBBBBBBBBBBBBBBBBBB";
@@ -181,12 +184,17 @@ async fn end_to_end_pairing_resumable_ws_push_pull_and_desktop_bridge() {
         },
     })
     .unwrap();
-    ws1.send(Message::Text(cmd_json.clone().into())).await.unwrap();
+    ws1.send(Message::Text(cmd_json.clone().into()))
+        .await
+        .unwrap();
     let ack_txt = ws1.next().await.unwrap().unwrap().into_text().unwrap();
     let cmd_ack: CommandAckFrame = serde_json::from_str(&ack_txt).unwrap();
     assert_eq!(cmd_ack.cseq, 1);
     assert!(cmd_ack.ok);
-    assert!(bridge_rx.try_recv().is_ok(), "桌面宿主应收到一次权限审批回传");
+    assert!(
+        bridge_rx.try_recv().is_ok(),
+        "桌面宿主应收到一次权限审批回传"
+    );
 
     // 重发 cseq=1 必须幂等去重
     ws1.send(Message::Text(cmd_json.into())).await.unwrap();
@@ -241,7 +249,9 @@ async fn end_to_end_pairing_resumable_ws_push_pull_and_desktop_bridge() {
         let id_hash = sha256_hex(&tok_hash);
         let nonce = "test_nonce_1234567890";
         let loc: LanLocateResponse = client
-            .get(format!("http://127.0.0.1:{lan_port}/api/v1/public-access/locate"))
+            .get(format!(
+                "http://127.0.0.1:{lan_port}/api/v1/public-access/locate"
+            ))
             .query(&[("id", id_hash.as_str()), ("nonce", nonce)])
             .send()
             .await
@@ -413,7 +423,9 @@ async fn host_bridge_mirrors_agy_and_codex_sessions_for_bot_adopt_send_approve_a
             model: &'a sai_core::kernel::ai::ModelSpec,
             context: &'a sai_core::kernel::ai::LlmContext,
             _options: &'a sai_core::kernel::ai::StreamOptions,
-            _delta_tx: Option<tokio::sync::mpsc::UnboundedSender<sai_core::kernel::ai::StreamDelta>>,
+            _delta_tx: Option<
+                tokio::sync::mpsc::UnboundedSender<sai_core::kernel::ai::StreamDelta>,
+            >,
             _cancel: tokio::sync::watch::Receiver<bool>,
         ) -> sai_core::kernel::ai::StreamFuture<'a> {
             let mut texts = Vec::new();
@@ -719,9 +731,7 @@ async fn host_bridge_mirrors_agy_and_codex_sessions_for_bot_adopt_send_approve_a
 
     // 7. 解除纳管（Worker -> 普通会话）：原 agy 会话仍在线且 is_worker 恢复为 false
     let detach_resp = bridge
-        .dispatch(WorkerRpcRequest::Detach {
-            target: Some(wid),
-        })
+        .dispatch(WorkerRpcRequest::Detach { target: Some(wid) })
         .await;
     assert!(matches!(detach_resp, WorkerRpcResponse::Ok { .. }));
     let after = bridge.list_live_sessions();

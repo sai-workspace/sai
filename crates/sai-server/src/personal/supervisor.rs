@@ -182,7 +182,13 @@ impl BotSupervisor {
             bail!("Bot 已停用，请先在设置中启用");
         }
         // 【个人助手】【启动去重】仅串行化同一 Bot 的冷启动，多个设备同时打开仍只注册一个 Actor
-        let start = self.starts.lock().expect("启动锁中毒").entry(clean_id.clone()).or_default().clone();
+        let start = self
+            .starts
+            .lock()
+            .expect("启动锁中毒")
+            .entry(clean_id.clone())
+            .or_default()
+            .clone();
         let _guard = start.lock().expect("启动锁中毒");
         if let Some(existing) = self.get_actor(&clean_id) {
             return Ok(existing.session_id().to_owned());
@@ -220,16 +226,21 @@ impl BotSupervisor {
 
     /// 暂停或恢复指定在线 Bot 的外部入站消费。
     pub fn set_bot_paused(&self, bot_id: &str, paused: bool) -> bool {
-        self.get_actor(bot_id)
-            .is_some_and(|a| a.set_paused(paused))
+        self.get_actor(bot_id).is_some_and(|a| a.set_paused(paused))
     }
 
     /// 向指定 Bot 非阻塞投递一条用户入站消息（若配置已启用且尚未启动，自动按需拉起）。
     pub fn deliver_inbound(&self, bot_id: &str, msg: BotInboundMessage) -> Result<()> {
         let clean_id = bot_id.trim().to_ascii_lowercase();
         // 1. 【个人助手】【渠道准入】先检查磁盘配置，已停用的渠道不能触发冷启动
-        let profile = self.scheduler.bots.load_bot(&clean_id)?.ok_or_else(|| anyhow::anyhow!("Bot 不存在"))?;
-        if !profile.config.enabled || (msg.channel == "wechat" && !profile.config.preferences.wechat_enabled) {
+        let profile = self
+            .scheduler
+            .bots
+            .load_bot(&clean_id)?
+            .ok_or_else(|| anyhow::anyhow!("Bot 不存在"))?;
+        if !profile.config.enabled
+            || (msg.channel == "wechat" && !profile.config.preferences.wechat_enabled)
+        {
             bail!("Bot 或微信接入已停用");
         }
         let actor = match self.get_actor(&clean_id) {
@@ -247,11 +258,26 @@ impl BotSupervisor {
     }
 
     /// 【网页对话】【任务审批】接收 Bot、任务、请求和单次授权选项，返回邮箱内最终核对结果。
-    pub(crate) async fn answer_current_approval(&self, id: &str, worker: String, request: String, option: Option<String>) -> bool {
-        let Some(actor) = self.get_actor(id) else { return false };
+    pub(crate) async fn answer_current_approval(
+        &self,
+        id: &str,
+        worker: String,
+        request: String,
+        option: Option<String>,
+    ) -> bool {
+        let Some(actor) = self.get_actor(id) else {
+            return false;
+        };
         let (result, rx) = tokio::sync::oneshot::channel();
-        actor.submit_approval(super::bot_worker_approval::CheckedApproval {worker,request,option,result})
-            && matches!(tokio::time::timeout(std::time::Duration::from_secs(2),rx).await,Ok(Ok(true)))
+        actor.submit_approval(super::bot_worker_approval::CheckedApproval {
+            worker,
+            request,
+            option,
+            result,
+        }) && matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), rx).await,
+            Ok(Ok(true))
+        )
     }
 
     /// 放行或拒绝指定 Bot 下属 Worker 的挂起权限审批。
@@ -384,9 +410,12 @@ impl BotSupervisor {
         };
         let mut by_id: HashMap<String, BotRuntimeStatus> = HashMap::new();
         // 【个人助手】【状态查询】各 Bot 独立应答，慢任务不能拖住其他联系人的状态刷新
-        let results = futures_util::future::join_all(online_handles.into_iter().map(|(id, handle)| async move {
-            (id, handle.status().await)
-        })).await;
+        let results = futures_util::future::join_all(
+            online_handles
+                .into_iter()
+                .map(|(id, handle)| async move { (id, handle.status().await) }),
+        )
+        .await;
         for (id, status) in results {
             if let Some(st) = status {
                 by_id.insert(id, st);
@@ -415,7 +444,11 @@ impl BotSupervisor {
                 }
             }
         }
-        out.sort_by(|a, b| b.online.cmp(&a.online).then_with(|| a.bot_id.cmp(&b.bot_id)));
+        out.sort_by(|a, b| {
+            b.online
+                .cmp(&a.online)
+                .then_with(|| a.bot_id.cmp(&b.bot_id))
+        });
         out
     }
 
@@ -436,7 +469,11 @@ impl BotSupervisor {
                     .load_bot(id)
                     .ok()
                     .flatten()
-                    .is_some_and(|p| p.config.enabled && p.config.preferences.wechat_enabled && p.config.auto_connect_im)
+                    .is_some_and(|p| {
+                        p.config.enabled
+                            && p.config.preferences.wechat_enabled
+                            && p.config.auto_connect_im
+                    })
             })
             .collect()
     }
@@ -459,7 +496,11 @@ impl BotSupervisor {
 
     fn get_actor(&self, bot_id: &str) -> Option<BotActorHandle> {
         let clean = bot_id.trim().to_ascii_lowercase();
-        self.actors.lock().expect("actors 锁中毒").get(&clean).cloned()
+        self.actors
+            .lock()
+            .expect("actors 锁中毒")
+            .get(&clean)
+            .cloned()
     }
 
     fn collect_crash_orphans(&self) -> Vec<WorkerSummary> {

@@ -9,13 +9,13 @@ use crate::kernel::personal::{
     build_worker_protocol_instruction, extract_bot_id_from_session_key,
 };
 use crate::worker::artifacts::{WorkerTimelineEvent, append_timeline_event};
+use crate::worker::bridge::SessionPermissions;
 use crate::worker::roles::{apply_role_prompt, resolve_role_preset};
 use crate::worker::worktree::{create_worktree_in_root, remove_worktree};
 use crate::worker::{
     ENV_CALLER_SESSION, ENV_WORKER_DEPTH, WorkerPermissionPolicy, WorkerRpcResponse,
 };
 use std::path::{Path, PathBuf};
-use crate::worker::bridge::SessionPermissions;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
@@ -82,9 +82,15 @@ impl WorkerActorState {
         let eff_oneshot = args.oneshot || role_preset.as_ref().is_some_and(|r| r.oneshot);
         let eff_worktree = args.worktree || role_preset.as_ref().is_some_and(|r| r.worktree);
         let role_policy = role_preset.as_ref().and_then(|r| r.permission);
-        let requested = args.permission.or_else(|| role_policy.filter(|policy| {
-            args.guard.is_none() || matches!(policy, WorkerPermissionPolicy::Readonly | WorkerPermissionPolicy::Deny)
-        }));
+        let requested = args.permission.or_else(|| {
+            role_policy.filter(|policy| {
+                args.guard.is_none()
+                    || matches!(
+                        policy,
+                        WorkerPermissionPolicy::Readonly | WorkerPermissionPolicy::Deny
+                    )
+            })
+        });
         let mut eff_permission = if args.readonly {
             WorkerPermissionPolicy::Readonly
         } else {
@@ -118,14 +124,28 @@ impl WorkerActorState {
         if let Some(parent) = &args.permissions {
             use crate::kernel::agent::hooks::ExecutionMode;
             use WorkerPermissionPolicy::*;
-            let readonly = args.readonly || parent.mode == ExecutionMode::Plan
+            let readonly = args.readonly
+                || parent.mode == ExecutionMode::Plan
                 || matches!(role_policy, Some(Readonly | Deny))
-                || role_preset.as_ref().and_then(|r| r.mode.as_deref()).and_then(ExecutionMode::parse) == Some(ExecutionMode::Plan);
+                || role_preset
+                    .as_ref()
+                    .and_then(|r| r.mode.as_deref())
+                    .and_then(ExecutionMode::parse)
+                    == Some(ExecutionMode::Plan);
             if readonly && eff_worktree {
-                let _ = reply.send(WorkerRpcResponse::Err { message: "只读子代理不能新建工作树".into() });
+                let _ = reply.send(WorkerRpcResponse::Err {
+                    message: "只读子代理不能新建工作树".into(),
+                });
                 return;
             }
-            eff_mode = Some(if readonly { "plan" } else { parent.mode.as_str() }.into());
+            eff_mode = Some(
+                if readonly {
+                    "plan"
+                } else {
+                    parent.mode.as_str()
+                }
+                .into(),
+            );
             eff_permission = if role_policy == Some(Deny) || (readonly && !spec.is_builtin) {
                 Deny
             } else if readonly {
@@ -172,9 +192,16 @@ impl WorkerActorState {
                 return;
             }
             if spec.is_builtin {
-                let mode = inherited_mode(parent.policy.mode, readonly, requested, eff_mode.as_deref());
-                eff_mode = Some(crate::kernel::personal::map_bot_permission_to_execution_mode(mode).as_str().into());
-                if mode == BotPermissionMode::ReadOnly && eff_permission != WorkerPermissionPolicy::Deny {
+                let mode =
+                    inherited_mode(parent.policy.mode, readonly, requested, eff_mode.as_deref());
+                eff_mode = Some(
+                    crate::kernel::personal::map_bot_permission_to_execution_mode(mode)
+                        .as_str()
+                        .into(),
+                );
+                if mode == BotPermissionMode::ReadOnly
+                    && eff_permission != WorkerPermissionPolicy::Deny
+                {
                     eff_permission = WorkerPermissionPolicy::Readonly;
                 }
             } else {
@@ -217,7 +244,8 @@ impl WorkerActorState {
         // 4. 组装子后端启动配置与异步事件转发通道
         let mut child_launch = self.base_launch.clone();
         child_launch.ephemeral = true;
-        child_launch.worker_allowed_kinds = args.permissions
+        child_launch.worker_allowed_kinds = args
+            .permissions
             .filter(|_| spec.is_builtin && eff_mode.as_deref() != Some("plan"))
             .map(|parent| parent.allowed_kinds)
             .unwrap_or_default();
@@ -226,7 +254,10 @@ impl WorkerActorState {
         if let Some(parent) = args.guard.take() {
             let mut inherited = (*parent).clone();
             inherited.policy.mode = inherited_mode(
-                parent.policy.mode, eff_mode.as_deref() == Some("plan"), requested, eff_mode.as_deref(),
+                parent.policy.mode,
+                eff_mode.as_deref() == Some("plan"),
+                requested,
+                eff_mode.as_deref(),
             );
             // 【个人助手】【子代理范围】工作树属于当前子代理，禁止继承宿主的外发渠道和继续派生权限
             let mut root = PathBuf::from(&run_cwd);
@@ -450,14 +481,23 @@ fn inherited_mode(
     requested: Option<WorkerPermissionPolicy>,
     mode: Option<&str>,
 ) -> BotPermissionMode {
-    use BotPermissionMode::*;
     use crate::kernel::agent::hooks::ExecutionMode;
+    use BotPermissionMode::*;
     let mode = mode.and_then(ExecutionMode::parse);
-    if readonly || parent == ReadOnly || mode == Some(ExecutionMode::Plan)
-        || matches!(requested, Some(WorkerPermissionPolicy::Readonly | WorkerPermissionPolicy::Deny)) {
+    if readonly
+        || parent == ReadOnly
+        || mode == Some(ExecutionMode::Plan)
+        || matches!(
+            requested,
+            Some(WorkerPermissionPolicy::Readonly | WorkerPermissionPolicy::Deny)
+        )
+    {
         return ReadOnly;
     }
-    if parent == Ask || requested == Some(WorkerPermissionPolicy::Ask) || mode == Some(ExecutionMode::Default) {
+    if parent == Ask
+        || requested == Some(WorkerPermissionPolicy::Ask)
+        || mode == Some(ExecutionMode::Default)
+    {
         return Ask;
     }
     if parent == AcceptEdits || mode == Some(ExecutionMode::AcceptEdits) {
@@ -474,11 +514,25 @@ mod inheritance_tests {
     fn child_never_exceeds_parent() {
         use BotPermissionMode::*;
         for parent in [ReadOnly, Ask, AcceptEdits, FullAccess] {
-            assert_eq!(inherited_mode(parent,false,None,None),parent);
-            assert_eq!(inherited_mode(parent,false,Some(WorkerPermissionPolicy::Auto),Some("yolo")),parent);
-            assert_eq!(inherited_mode(parent,true,None,None),ReadOnly);
+            assert_eq!(inherited_mode(parent, false, None, None), parent);
+            assert_eq!(
+                inherited_mode(
+                    parent,
+                    false,
+                    Some(WorkerPermissionPolicy::Auto),
+                    Some("yolo")
+                ),
+                parent
+            );
+            assert_eq!(inherited_mode(parent, true, None, None), ReadOnly);
         }
-        assert_eq!(inherited_mode(FullAccess,false,Some(WorkerPermissionPolicy::Ask),None),Ask);
-        assert_eq!(inherited_mode(FullAccess,false,None,Some("accept-edits")),AcceptEdits);
+        assert_eq!(
+            inherited_mode(FullAccess, false, Some(WorkerPermissionPolicy::Ask), None),
+            Ask
+        );
+        assert_eq!(
+            inherited_mode(FullAccess, false, None, Some("accept-edits")),
+            AcceptEdits
+        );
     }
 }

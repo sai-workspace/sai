@@ -63,7 +63,9 @@ pub fn render_skills_summary_markdown(
     if skills.is_empty() {
         out.push_str("\n（当前工作区与全局目录下未发现技能）\n");
     } else {
-        out.push_str("\n| 技能名 | 来源 | 暴露档 | 状态 | 简介 |\n| --- | --- | --- | --- | --- |\n");
+        out.push_str(
+            "\n| 技能名 | 来源 | 暴露档 | 状态 | 简介 |\n| --- | --- | --- | --- | --- |\n",
+        );
         for entry in &skills {
             let exp = policy.resolve_for_entry(entry, jev_routing_enabled);
             let override_mark = if policy.has_explicit_override(&entry.name) {
@@ -253,7 +255,8 @@ pub async fn handle_skills_slash(
     let (sub, rest) = split_first_word(trimmed);
 
     // 1. 查看技能列表与策略摘要
-    if trimmed.is_empty() || sub.eq_ignore_ascii_case("list") || sub.eq_ignore_ascii_case("status") {
+    if trimmed.is_empty() || sub.eq_ignore_ascii_case("list") || sub.eq_ignore_ascii_case("status")
+    {
         let guard = session.lock().await;
         return render_skills_summary_markdown(
             &guard.cwd,
@@ -360,7 +363,11 @@ pub async fn handle_skills_slash(
         };
         let mut next_policy = { session.lock().await.skill_policy.clone() };
         next_policy.set_source_default(builtin, next_exp);
-        let scope_label = if builtin { "内置技能" } else { "外部技能" };
+        let scope_label = if builtin {
+            "内置技能"
+        } else {
+            "外部技能"
+        };
         let val_label = next_exp.map_or("index(缺省)", SkillExposure::as_str);
         return apply_and_persist_skill_policy(
             runtime,
@@ -638,7 +645,10 @@ fn handle_memory_distill_subcommand(runtime: &LoopRuntime, rest: &str) -> String
     });
     if let Some(path) = save_path {
         match save_memory_distill_config(&path, &normalized) {
-            Ok(_) => format!("{summary}，已持久化至 `{}` 并即时生效。", crate::kernel::config_store::agent_config_path(&path).display()),
+            Ok(_) => format!(
+                "{summary}，已持久化至 `{}` 并即时生效。",
+                crate::kernel::config_store::agent_config_path(&path).display()
+            ),
             Err(err) => format!("{summary}（仅当前会话生效，写盘失败：{err}）。"),
         }
     } else {
@@ -693,7 +703,10 @@ async fn apply_and_persist_skill_policy(
         match save_skill_policy(&path, &next_policy) {
             Ok(()) => {
                 let _ = runtime.config.reload_from_disk(false);
-                format!("，已持久化至 `{}` 并热生效。", crate::kernel::config_store::agent_config_path(&path).display())
+                format!(
+                    "，已持久化至 `{}` 并热生效。",
+                    crate::kernel::config_store::agent_config_path(&path).display()
+                )
             }
             Err(err) => format!("（仅当前会话生效，写盘失败：{err}）。"),
         }
@@ -715,9 +728,7 @@ fn split_first_word(input: &str) -> (&str, &str) {
 }
 
 fn clip_table_cell(text: &str, max_chars: usize) -> String {
-    let clean = text
-        .replace('|', "\\|")
-        .replace(['\r', '\n'], " ");
+    let clean = text.replace('|', "\\|").replace(['\r', '\n'], " ");
     let trimmed = clean.trim();
     if trimmed.chars().count() <= max_chars {
         trimmed.to_string()

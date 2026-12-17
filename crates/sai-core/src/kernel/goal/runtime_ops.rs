@@ -66,7 +66,8 @@ impl GoalRuntimeHandle {
             .mark_current_turn_goal_active(goal.goal_id.clone())
             .is_none()
         {
-            self.accounting().mark_idle_goal_active(goal.goal_id.clone());
+            self.accounting()
+                .mark_idle_goal_active(goal.goal_id.clone());
         }
         if let Some(title) = maybe_title {
             let _ = self.event_tx().send(AcpEvent::Update {
@@ -75,7 +76,9 @@ impl GoalRuntimeHandle {
             });
         }
         if just_materialized && let Some(st) = self.store() {
-            let _ = self.event_tx().send(AcpEvent::SessionsListed(st.list(None)));
+            let _ = self
+                .event_tx()
+                .send(AcpEvent::SessionsListed(st.list(None)));
         }
         self.emit_goal_updated(Some(goal.clone()));
         Ok(goal)
@@ -288,7 +291,8 @@ impl GoalRuntimeHandle {
                     self.inject_active_turn_steering(build_objective_updated_message(&goal))
                         .await;
                 } else {
-                    self.accounting().mark_idle_goal_active(goal.goal_id.clone());
+                    self.accounting()
+                        .mark_idle_goal_active(goal.goal_id.clone());
                 }
                 if let Some(title) = maybe_title {
                     let _ = self.event_tx().send(AcpEvent::Update {
@@ -297,7 +301,9 @@ impl GoalRuntimeHandle {
                     });
                 }
                 if just_materialized && let Some(st) = self.store() {
-                    let _ = self.event_tx().send(AcpEvent::SessionsListed(st.list(None)));
+                    let _ = self
+                        .event_tx()
+                        .send(AcpEvent::SessionsListed(st.list(None)));
                 }
                 self.emit_goal_updated(Some(goal.clone()));
                 if !has_active_turn {
@@ -317,18 +323,14 @@ impl GoalRuntimeHandle {
                 }
                 let (goal, objective_changed, has_active_turn) = {
                     let mut guard = self.session_lock().await;
-                    let mut goal = guard
-                        .tree
-                        .build_context()
-                        .goal
-                        .ok_or_else(|| "当前会话尚无目标，请先使用 `/goal <目标>` 创建".to_string())?;
+                    let mut goal = guard.tree.build_context().goal.ok_or_else(|| {
+                        "当前会话尚无目标，请先使用 `/goal <目标>` 创建".to_string()
+                    })?;
                     let changed = goal.objective != objective;
                     goal.objective = objective;
                     goal.token_budget = token_budget;
                     goal.status = if status == ThreadGoalStatus::Active
-                        && goal
-                            .token_budget
-                            .is_some_and(|b| goal.tokens_used >= b)
+                        && goal.token_budget.is_some_and(|b| goal.tokens_used >= b)
                     {
                         ThreadGoalStatus::BudgetLimited
                     } else {
@@ -367,7 +369,8 @@ impl GoalRuntimeHandle {
                             };
                             self.inject_active_turn_steering(steer_msg).await;
                         } else {
-                            self.accounting().mark_idle_goal_active(goal.goal_id.clone());
+                            self.accounting()
+                                .mark_idle_goal_active(goal.goal_id.clone());
                         }
                     }
                     _ => {
@@ -396,9 +399,7 @@ impl GoalRuntimeHandle {
                         .ok_or_else(|| "当前会话尚无目标".to_string())?;
                     if target_status == ThreadGoalStatus::Active
                         && goal.status == ThreadGoalStatus::BudgetLimited
-                        && goal
-                            .token_budget
-                            .is_some_and(|b| goal.tokens_used >= b)
+                        && goal.token_budget.is_some_and(|b| goal.tokens_used >= b)
                     {
                         return Err(
                             "该目标已耗尽 Token 预算，请先通过 `/goal edit` 调高预算或开启新目标"
@@ -438,7 +439,8 @@ impl GoalRuntimeHandle {
                                 .accounting()
                                 .mark_current_turn_goal_active(goal.goal_id.clone());
                         } else {
-                            self.accounting().mark_idle_goal_active(goal.goal_id.clone());
+                            self.accounting()
+                                .mark_idle_goal_active(goal.goal_id.clone());
                         }
                     }
                     ThreadGoalStatus::Paused | ThreadGoalStatus::Sleeping => {

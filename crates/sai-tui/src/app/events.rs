@@ -10,10 +10,18 @@ impl App {
     /// 【主后端】【同步选项】用 opts 替换当前连接的能力列表，缓存该连接已经确认的模式和模型。
     fn replace_primary_options(&mut self, opts: Vec<crate::acp::ConfigOption>) {
         self.config_options = opts;
-        if let Some(mode) = self.config_options.iter().find(|o| o.id == "mode" || o.category == "mode") {
+        if let Some(mode) = self
+            .config_options
+            .iter()
+            .find(|o| o.id == "mode" || o.category == "mode")
+        {
             self.current_mode = mode.current_value.clone();
         }
-        if self.config_options.iter().any(|o| (o.id == "model" || o.category == "model") && !o.current_value.is_empty()) {
+        if self
+            .config_options
+            .iter()
+            .any(|o| (o.id == "model" || o.category == "model") && !o.current_value.is_empty())
+        {
             self.primary_model_label = Some(self.model_label());
         }
     }
@@ -86,7 +94,10 @@ impl App {
                 if let Some(name) = current_model_name {
                     self.primary_model_label = Some(name);
                 }
-                self.fallback_model_name = self.primary_model_label.clone().unwrap_or_else(|| "—".into());
+                self.fallback_model_name = self
+                    .primary_model_label
+                    .clone()
+                    .unwrap_or_else(|| "—".into());
                 self.preserve_session_config = is_load;
                 self.tier = tier;
                 self.restore_model = !is_load && self.preferred_model.is_some();
@@ -155,10 +166,11 @@ impl App {
                 // 4. 忽略未在池中且不属于当前会话的迟到推送
                 let current = self.transcript.session_id.as_deref();
                 let stale = if self.connecting {
-                    self.pending_resume.as_deref().map_or(
-                        current == Some(session_id.as_str()),
-                        |target| target != session_id,
-                    )
+                    self.pending_resume
+                        .as_deref()
+                        .map_or(current == Some(session_id.as_str()), |target| {
+                            target != session_id
+                        })
                 } else {
                     current.is_some_and(|active| active != session_id)
                 };
@@ -175,9 +187,11 @@ impl App {
             AcpEvent::PermissionResolved { session_id, rpc_id } => {
                 self.refresh_review_count();
                 // 【子会话】【关闭审批】迟到的回执不能关闭下一张卡或其他会话的请求
-                if self.permission.as_ref().is_some_and(|(req, _)| {
-                    req.session_id == session_id && req.rpc_id == rpc_id
-                }) {
+                if self
+                    .permission
+                    .as_ref()
+                    .is_some_and(|(req, _)| req.session_id == session_id && req.rpc_id == rpc_id)
+                {
                     self.permission = None;
                     self.permission_detail_scroll = 0;
                     self.sync_wechat_state();
@@ -350,7 +364,8 @@ impl App {
                     // 【终端启动】【恢复失败】没有就绪事件时仍提供历史列表，方便重新选择会话
                     let failed_resume = self.connecting && self.pending_resume.take().is_some();
                     self.connecting = false;
-                    if failed_resume && self.primary_host.is_builtin
+                    if failed_resume
+                        && self.primary_host.is_builtin
                         && let Some(client) = &self.client
                     {
                         client.send(AcpCommand::ListSessions { cwd: None });
@@ -412,8 +427,13 @@ impl App {
 
     pub(super) fn handle_session_update(&mut self, update: SessionUpdate) {
         match update {
-            SessionUpdate::UserMessageChunk { text, images, sent_at_ms } => {
-                self.transcript.append_user_chunk_at(&text, images, sent_at_ms);
+            SessionUpdate::UserMessageChunk {
+                text,
+                images,
+                sent_at_ms,
+            } => {
+                self.transcript
+                    .append_user_chunk_at(&text, images, sent_at_ms);
             }
             SessionUpdate::AgentThoughtChunk(text) => {
                 if !text.is_empty() {
@@ -482,7 +502,9 @@ impl App {
                     diffs,
                 );
                 self.transcript.attach_tool_images(entry_id, images);
-                if let Some(snapshot) = self.transcript.tool_snapshot(&call_id) { self.subagents.update(snapshot); }
+                if let Some(snapshot) = self.transcript.tool_snapshot(&call_id) {
+                    self.subagents.update(snapshot);
+                }
                 if !self.connecting
                     && let Some(done) = self.background.on_tool_event(
                         &call_id,
@@ -531,9 +553,7 @@ impl App {
                     )
                 });
                 // 【任务清单】【拦截增量更新】处理延迟回传 `rawInput` 的 Todo 工具更新事件
-                let matched_todo = name
-                    .as_deref()
-                    .is_some_and(crate::todo::is_todo_tool)
+                let matched_todo = name.as_deref().is_some_and(crate::todo::is_todo_tool)
                     || (!call_id.is_empty() && self.todo_call_ids.contains(&call_id));
                 if matched_todo {
                     if !call_id.is_empty() {
@@ -571,7 +591,9 @@ impl App {
                     diffs,
                 );
                 self.transcript.attach_tool_images(entry_id, images);
-                if let Some(snapshot) = self.transcript.tool_snapshot(&call_id) { self.subagents.update(snapshot); }
+                if let Some(snapshot) = self.transcript.tool_snapshot(&call_id) {
+                    self.subagents.update(snapshot);
+                }
                 if !self.connecting
                     && let Some(done) = self.background.on_tool_event(
                         &call_id,
@@ -620,7 +642,9 @@ impl App {
                 }
             }
             SessionUpdate::CurrentMode(mode) => {
-                if let Some(opt) = self.config_options.iter_mut()
+                if let Some(opt) = self
+                    .config_options
+                    .iter_mut()
                     .find(|opt| opt.id == "mode" || opt.category == "mode")
                 {
                     opt.current_value = mode.clone();

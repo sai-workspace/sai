@@ -240,7 +240,10 @@ mod tests {
 
         // 先确保没有残留隔离态，再将 fd 2 接到测试管道写端
         restore_stderr();
-        assert_eq!(unsafe { libc::dup2(pipe_fds[1], libc::STDERR_FILENO) }, libc::STDERR_FILENO);
+        assert_eq!(
+            unsafe { libc::dup2(pipe_fds[1], libc::STDERR_FILENO) },
+            libc::STDERR_FILENO
+        );
         unsafe {
             let _ = libc::close(pipe_fds[1]);
         }
@@ -249,7 +252,8 @@ mod tests {
         {
             let _guard = silence_stderr_guard();
             silence_stderr();
-            let _ = io::stderr().write_all(b"[ratex-unicode-font] found via system-fonts: test.ttf\n");
+            let _ =
+                io::stderr().write_all(b"[ratex-unicode-font] found via system-fonts: test.ttf\n");
             let _ = io::stderr().flush();
         }
 

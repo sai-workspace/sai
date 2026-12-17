@@ -363,7 +363,10 @@ mod tests {
         let renamed = original.with_file_name("renamed.jsonl");
         std::fs::rename(original, &renamed).unwrap();
         assert_eq!(store.load("target", Some("/first")).unwrap().0, renamed);
-        assert_eq!(store.load("target-o", None).unwrap().1.header.id, "target-other");
+        assert_eq!(
+            store.load("target-o", None).unwrap().1.header.id,
+            "target-other"
+        );
         assert!(store.load("missing", None).is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -378,7 +381,8 @@ mod tests {
         let store = JsonlSessionStore::new(dir.clone());
 
         // 1. 创建带有 parent_session 的子会话与无父级的普通会话
-        let mut child_tree = SessionTree::new("/workspace/other-repo".into(), Some("bot_alpha".into()));
+        let mut child_tree =
+            SessionTree::new("/workspace/other-repo".into(), Some("bot_alpha".into()));
         let child_id = child_tree.header.id.clone();
         let path = store.create(&child_tree).expect("create child session");
         let entry = child_tree.append(SessionEntryKind::SessionInfo {
@@ -394,7 +398,9 @@ mod tests {
             title: "无关跨目录普通会话".into(),
             source: Some(SessionTitleSource::Manual),
         });
-        store.append(&normal_path, &normal_entry).expect("append title");
+        store
+            .append(&normal_path, &normal_entry)
+            .expect("append title");
 
         // 2. 列出摘要并校验 parent_session_id 完整透传
         let list = store.list(None);

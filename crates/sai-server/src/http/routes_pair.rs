@@ -102,10 +102,7 @@ pub async fn claim_pair(
 }
 
 /// 返回本机局域网重定位端口与私网 IPv4 候选列表（需已认证设备，`GET /api/v1/public-access/locator`）。
-pub async fn locator(
-    State(state): State<Arc<ServerAppState>>,
-    headers: HeaderMap,
-) -> Response {
+pub async fn locator(State(state): State<Arc<ServerAppState>>, headers: HeaderMap) -> Response {
     let caller = match authenticate_business_request(&state, &headers) {
         Ok(c) => c,
         Err(resp) => return resp,

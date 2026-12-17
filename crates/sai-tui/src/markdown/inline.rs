@@ -171,8 +171,7 @@ fn lay(out: &mut Vec<Folded>, para: &[(&str, usize)], pieces: &[Piece], width: u
     let total = ranges.len();
     for (k, range) in ranges.into_iter().enumerate() {
         let seg = &para[range];
-        let (wrap_core_width, wrap_trailing_ws) =
-            inline_soft_wrap_tail(seg, pieces, k + 1 < total);
+        let (wrap_core_width, wrap_trailing_ws) = inline_soft_wrap_tail(seg, pieces, k + 1 < total);
         let mut line = Folded {
             joined: k > 0,
             wrap_core_width,

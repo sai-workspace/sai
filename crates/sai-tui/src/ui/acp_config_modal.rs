@@ -189,7 +189,10 @@ fn draw_backend_list(
     } else {
         Line::styled(t(lang, "   ACP 后端列表", "   ACP Backends"), theme::dim())
     };
-    frame.render_widget(Paragraph::new(hdr), Rect::new(rect.x, rect.y, rect.width, 1));
+    frame.render_widget(
+        Paragraph::new(hdr),
+        Rect::new(rect.x, rect.y, rect.width, 1),
+    );
 
     let visible_rows = usize::from(rect.height.saturating_sub(1));
     if visible_rows == 0 {
@@ -255,9 +258,8 @@ fn draw_backend_list(
         } else {
             theme::dim()
         };
-        let pad = usize::from(rect.width).saturating_sub(
-            prefix.width() + clipped_name.width() + badge.width(),
-        );
+        let pad = usize::from(rect.width)
+            .saturating_sub(prefix.width() + clipped_name.width() + badge.width());
         let line = Line::from(vec![
             Span::styled(prefix, style),
             Span::styled(clipped_name, style),

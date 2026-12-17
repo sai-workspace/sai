@@ -2,8 +2,8 @@
 //! QuickJS 的隔离持久 Cell 运行时、`exec`/`wait` 元工具、TypeScript 声明生成与并发嵌套工具桥接。
 
 pub mod catalog;
-pub mod diffs;
 pub mod diagnostics;
+pub mod diffs;
 pub mod handlers;
 pub mod input_blocks;
 pub mod llm_helper;

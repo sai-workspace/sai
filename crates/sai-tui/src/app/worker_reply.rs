@@ -144,7 +144,10 @@ impl App {
         };
         let wait_resp = if let Some(err) = error_msg {
             WorkerRpcResponse::Err {
-                message: format!("Worker {} ({}) 执行失败: {err}", extracted.worker_id, extracted.name),
+                message: format!(
+                    "Worker {} ({}) 执行失败: {err}",
+                    extracted.worker_id, extracted.name
+                ),
             }
         } else {
             WorkerRpcResponse::Ok {
@@ -192,22 +195,39 @@ impl App {
     }
 
     /// 【子任务】【定位父会话】根据父会话键返回正在运行的内置后端和实际会话编号。
-    pub(super) fn busy_parent_target(&self, key: &str) -> Option<(&crate::backend::BackendHandle, &str)> {
+    pub(super) fn busy_parent_target(
+        &self,
+        key: &str,
+    ) -> Option<(&crate::backend::BackendHandle, &str)> {
         let (backend, sid, ready) = if self.active_slot_key().as_deref() == Some(key)
             || self.transcript.session_id.as_deref() == Some(key)
         {
-            (self.active_backend_id, self.transcript.session_id.as_deref()?,
-             self.is_generating() && !self.connecting && self.active_worker.as_ref().is_none_or(|w| !w.closed))
+            (
+                self.active_backend_id,
+                self.transcript.session_id.as_deref()?,
+                self.is_generating()
+                    && !self.connecting
+                    && self.active_worker.as_ref().is_none_or(|w| !w.closed),
+            )
         } else {
             let slot = self.parallel_sessions.get(key)?;
-            (slot.backend_id, slot.session_id.as_str(), slot.is_generating() && !slot.connecting
-                && slot.worker.as_ref().is_none_or(|w| !w.closed))
+            (
+                slot.backend_id,
+                slot.session_id.as_str(),
+                slot.is_generating()
+                    && !slot.connecting
+                    && slot.worker.as_ref().is_none_or(|w| !w.closed),
+            )
         };
         if !ready || sid.is_empty() {
             return None;
         }
         let client = self.client_for_backend(backend)?;
-        let builtin = if backend == 0 { self.primary_host.is_builtin } else { client.is_builtin() };
+        let builtin = if backend == 0 {
+            self.primary_host.is_builtin
+        } else {
+            client.is_builtin()
+        };
         builtin.then_some((client, sid))
     }
 
@@ -345,10 +365,17 @@ impl App {
     pub(super) fn running_workers(&self) -> usize {
         let active = self.active_worker.as_ref().is_some_and(|w| !w.closed)
             && (self.connecting || self.is_generating() || !self.queued_messages.is_empty());
-        usize::from(active) + self.parallel_sessions.values().filter(|slot| {
-            slot.worker.as_ref().is_some_and(|w| !w.closed)
-                && (slot.connecting || slot.is_generating() || !slot.queued_messages.is_empty())
-        }).count()
+        usize::from(active)
+            + self
+                .parallel_sessions
+                .values()
+                .filter(|slot| {
+                    slot.worker.as_ref().is_some_and(|w| !w.closed)
+                        && (slot.connecting
+                            || slot.is_generating()
+                            || !slot.queued_messages.is_empty())
+                })
+                .count()
     }
 
     pub(super) fn count_alive_workers(&self) -> usize {

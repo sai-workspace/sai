@@ -82,7 +82,10 @@ mod tests {
             let encoded = encode_base64(sample);
             assert_eq!(decode_base64(&encoded).as_deref(), Some(sample));
         }
-        assert_eq!(decode_base64("  YWJj \n").as_deref(), Some(b"abc".as_slice()));
+        assert_eq!(
+            decode_base64("  YWJj \n").as_deref(),
+            Some(b"abc".as_slice())
+        );
         assert!(decode_base64("!!!not_base64!!!").is_none());
     }
 }

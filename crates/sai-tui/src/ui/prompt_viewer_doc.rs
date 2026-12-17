@@ -54,11 +54,7 @@ pub fn render_prompt_document(
 ///
 /// 返回:
 /// - 渲染后的 `RenderedPromptDoc`
-pub fn render_markdown_document(
-    md: &str,
-    wrap_lines: bool,
-    text_width: u16,
-) -> RenderedPromptDoc {
+pub fn render_markdown_document(md: &str, wrap_lines: bool, text_width: u16) -> RenderedPromptDoc {
     let render_width = if wrap_lines {
         text_width.max(16)
     } else {
@@ -74,10 +70,7 @@ pub fn render_markdown_document(
         .into_iter()
         .enumerate()
         .map(|(idx, img)| BodyImageBlock {
-            slot_key: format!(
-                "offscreen-md-{}-{idx}-{}",
-                img.kind_label, img.content_hash
-            ),
+            slot_key: format!("offscreen-md-{}-{idx}-{}", img.kind_label, img.content_hash),
             row_index: img.row_index,
             col_offset: img.col_offset,
             cols: img.cols,
@@ -198,9 +191,7 @@ fn overlay_search_on_spans(
             }
             let rel_start = m_start.saturating_sub(span_start);
             let rel_end = m_end.min(span_end) - span_start;
-            if rel_start > local
-                && text.is_char_boundary(local)
-                && text.is_char_boundary(rel_start)
+            if rel_start > local && text.is_char_boundary(local) && text.is_char_boundary(rel_start)
             {
                 out.push(Span::styled(text[local..rel_start].to_string(), orig_style));
             }
@@ -208,7 +199,10 @@ fn overlay_search_on_spans(
                 && text.is_char_boundary(rel_start)
                 && text.is_char_boundary(rel_end)
             {
-                out.push(Span::styled(text[rel_start..rel_end].to_string(), hit_style));
+                out.push(Span::styled(
+                    text[rel_start..rel_end].to_string(),
+                    hit_style,
+                ));
                 local = rel_end;
             }
         }

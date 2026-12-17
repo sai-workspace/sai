@@ -149,7 +149,11 @@ fn is_svg_source(source: &ImageSource) -> bool {
             mime_type, path, ..
         } => {
             mime_type.to_ascii_lowercase().contains("svg")
-                || path.as_deref().and_then(|p| p.extension()).and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("svg"))
+                || path
+                    .as_deref()
+                    .and_then(|p| p.extension())
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("svg"))
         }
     }
 }
@@ -161,7 +165,10 @@ fn read_source_bytes(source: &ImageSource) -> Result<Vec<u8>> {
             let meta = std::fs::metadata(path)
                 .with_context(|| format!("inspect image {}", path.display()))?;
             ensure!(meta.is_file(), "image path is not a regular file");
-            ensure!(meta.len() <= MAX_SOURCE_BYTES as u64, "image file too large");
+            ensure!(
+                meta.len() <= MAX_SOURCE_BYTES as u64,
+                "image file too large"
+            );
             let file = std::fs::File::open(path)
                 .with_context(|| format!("open image {}", path.display()))?;
             let mut bytes = Vec::with_capacity((meta.len() as usize).min(MAX_SOURCE_BYTES));
@@ -173,12 +180,18 @@ fn read_source_bytes(source: &ImageSource) -> Result<Vec<u8>> {
         }
         ImageSource::Base64 { data, .. } => {
             let encoded_limit = MAX_SOURCE_BYTES.div_ceil(3) * 4 + 16;
-            ensure!(data.len() <= encoded_limit, "base64 image exceeds size limit");
+            ensure!(
+                data.len() <= encoded_limit,
+                "base64 image exceeds size limit"
+            );
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(data.trim())
                 .context("decode base64 image")?;
             ensure!(!bytes.is_empty(), "empty base64 image");
-            ensure!(bytes.len() <= MAX_SOURCE_BYTES, "decoded image exceeds limit");
+            ensure!(
+                bytes.len() <= MAX_SOURCE_BYTES,
+                "decoded image exceeds limit"
+            );
             Ok(bytes)
         }
     }
@@ -205,9 +218,8 @@ pub fn probe_dimensions(source: &ImageSource) -> Option<(u32, u32)> {
 /// - 成功返回 `Some((width, height))`
 pub fn probe_dimensions_with_key(source: &ImageSource, source_key: u64) -> Option<(u32, u32)> {
     static DIM_CACHE: OnceLock<Mutex<SplitPreviewCache<(u32, u32)>>> = OnceLock::new();
-    let cache = DIM_CACHE.get_or_init(|| {
-        Mutex::new(SplitPreviewCache::new(DIM_POS_CACHE_MAX, DIM_NEG_CACHE_MAX))
-    });
+    let cache = DIM_CACHE
+        .get_or_init(|| Mutex::new(SplitPreviewCache::new(DIM_POS_CACHE_MAX, DIM_NEG_CACHE_MAX)));
 
     if let Ok(mut guard) = cache.lock()
         && let Some(hit) = guard.get(source_key)
@@ -263,7 +275,9 @@ pub fn decode_image(source: &ImageSource) -> Result<DynamicImage> {
 
     let mut reader = ImageReader::new(Cursor::new(&bytes)).with_guessed_format()?;
     reader.limits(limits.clone());
-    let mut decoder = reader.into_decoder().context("open bounded image decoder")?;
+    let mut decoder = reader
+        .into_decoder()
+        .context("open bounded image decoder")?;
     let (w, h) = decoder.dimensions();
     ensure!(w > 0 && h > 0, "empty image dimensions");
     ensure!(
@@ -274,7 +288,9 @@ pub fn decode_image(source: &ImageSource) -> Result<DynamicImage> {
         .reserve(decoder.total_bytes())
         .context("image decoded memory exceeds limit")?;
     decoder.set_limits(limits)?;
-    let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+    let orientation = decoder
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
     let mut img = DynamicImage::from_decoder(decoder).context("decode image pixels")?;
     img.apply_orientation(orientation);
     Ok(img)
@@ -298,7 +314,12 @@ pub fn compose_composer_tile(
 ) -> RgbImage {
     let width = (cell_px.0.saturating_mul(COMPOSER_TILE_COLS)).clamp(12, MAX_TILE_SIDE) as u32;
     let height = (cell_px.1.saturating_mul(COMPOSER_TILE_ROWS)).clamp(12, MAX_TILE_SIDE) as u32;
-    let thumb = img.thumbnail(width.saturating_sub(2).max(1), height.saturating_sub(2).max(1)).to_rgba8();
+    let thumb = img
+        .thumbnail(
+            width.saturating_sub(2).max(1),
+            height.saturating_sub(2).max(1),
+        )
+        .to_rgba8();
     let bg = Rgb(bg_rgb);
     let border = Rgb(border_rgb);
     let mut canvas = RgbImage::from_pixel(width, height, bg);

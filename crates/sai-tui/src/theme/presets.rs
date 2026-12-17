@@ -139,7 +139,10 @@ impl ThemePreset {
 
     /// 判断内置主题是否属于深色基底（用于 MD3 自定义种子派生）。
     pub fn is_dark(self) -> bool {
-        !matches!(self, Self::CatppuccinLatte | Self::MiyuDay | Self::MiyuPaper)
+        !matches!(
+            self,
+            Self::CatppuccinLatte | Self::MiyuDay | Self::MiyuPaper
+        )
     }
 
     /// 解析内置主题 ID 或常见别名。

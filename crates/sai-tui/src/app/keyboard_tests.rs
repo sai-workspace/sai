@@ -1,5 +1,5 @@
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use crate::acp::AcpCommand;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::*;
 

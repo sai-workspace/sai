@@ -33,8 +33,7 @@ const MAX_BATCH_ENTRY_IDS: usize = 8;
 /// 单次 `queries[]` 批量检索上限。
 const MAX_SEARCH_QUERIES: usize = 4;
 
-const HISTORY_SNAPSHOT_WARNING: &str =
-    "[History Snapshot Note: archived messages/tool outputs are point-in-time historical snapshots; \
+const HISTORY_SNAPSHOT_WARNING: &str = "[History Snapshot Note: archived messages/tool outputs are point-in-time historical snapshots; \
      verify current workspace files on disk before editing or asserting current state.]";
 
 /// 回合级连续回查防死循环追踪器（纯内存，零落盘，非历史工具执行或新回合开始时自动重置）。
@@ -245,7 +244,9 @@ impl KernelTool for HistorySearchTool {
             for q in &queries {
                 let ranked = score_bm25(&docs, q, max_results);
                 if ranked.is_empty() {
-                    sections.push(format!("Query `{q}`: no matching entries in session history."));
+                    sections.push(format!(
+                        "Query `{q}`: no matching entries in session history."
+                    ));
                     continue;
                 }
                 let mut block = vec![format!("Query `{q}` ({} hit(s)):", ranked.len())];
@@ -497,7 +498,9 @@ impl KernelTool for HistoryReadTool {
                     let start_1 = parsed.line_start.unwrap_or(1).max(1);
                     let end_1 = parsed.line_end.unwrap_or(total_lines).min(total_lines);
                     if start_1 > end_1 || start_1 > lines.len() {
-                        format!("(requested range L{start_1}..L{end_1} is out of bounds; total lines = {total_lines})")
+                        format!(
+                            "(requested range L{start_1}..L{end_1} is out of bounds; total lines = {total_lines})"
+                        )
                     } else {
                         lines[start_1 - 1..end_1]
                             .iter()

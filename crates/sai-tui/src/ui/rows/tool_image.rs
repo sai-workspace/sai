@@ -59,7 +59,9 @@ fn push_unique_image(
     explicit_index: Option<usize>,
 ) {
     if let Some(p) = display_path.as_deref()
-        && out.iter().any(|item| item.display_path.as_deref() == Some(p))
+        && out
+            .iter()
+            .any(|item| item.display_path.as_deref() == Some(p))
     {
         return;
     }
@@ -329,9 +331,12 @@ pub(super) fn push_tool_image_rows(
         }
 
         // 2. 渲染有界缩略图（底层写入真彩半块行作为通用兜底/部分滚出过渡，同时注册高清锚点）
-        if let Some(preview) =
-            term_image::tool_image_preview_with_key(&item.source, item.cache_key, max_cols, max_rows)
-        {
+        if let Some(preview) = term_image::tool_image_preview_with_key(
+            &item.source,
+            item.cache_key,
+            max_cols,
+            max_rows,
+        ) {
             let start_row = out.len();
             let col_offset = 2u16;
             let cols = u16::try_from(preview.cols).unwrap_or(1);
@@ -347,7 +352,8 @@ pub(super) fn push_tool_image_rows(
                 spans.push(Span::raw("  "));
                 spans.extend(hb_spans.iter().cloned());
                 let click_idx = item.explicit_index.unwrap_or(idx);
-                let (links, buttons) = tool_image_click_target(&link_target, click_idx, col_offset, cols);
+                let (links, buttons) =
+                    tool_image_click_target(&link_target, click_idx, col_offset, cols);
                 out.push(RenderRow {
                     entry_id,
                     spans,
@@ -439,7 +445,11 @@ pub(super) fn push_tool_image_rows(
             out.push(RenderRow {
                 entry_id,
                 spans: vec![Span::styled(
-                    crate::i18n::t(tool_labels, "  (图片预览不可用)", "  (Image preview unavailable)"),
+                    crate::i18n::t(
+                        tool_labels,
+                        "  (图片预览不可用)",
+                        "  (Image preview unavailable)",
+                    ),
                     theme::faint(),
                 )],
                 links: Vec::new(),
@@ -487,10 +497,8 @@ mod tests {
         theme::init(ThemePreset::CatppuccinMocha, true);
         term_image::probe::test_override::set(Some(ImageProtocol::Halfblock));
 
-        let tmp = std::env::temp_dir().join(format!(
-            "agy-tui-read-img-test-{}.png",
-            std::process::id()
-        ));
+        let tmp =
+            std::env::temp_dir().join(format!("agy-tui-read-img-test-{}.png", std::process::id()));
         let png_bytes = base64::Engine::decode(
             &base64::engine::general_purpose::STANDARD,
             term_image::generate_demo_png_base64(),
@@ -527,10 +535,22 @@ mod tests {
         // 1. 默认态：read_file 读图工具直接展示紧凑小图，且去重为 1 张图
         term.draw(|f| app.render(f)).unwrap();
         let initial = read_screen(&term);
-        assert!(initial.contains("PNG 160×96"), "header should show single image badge:\n{initial}");
-        assert!(!initial.contains("2 张图片"), "base64 + read_path must deduplicate:\n{initial}");
-        assert!(initial.contains("▴ 收起小图"), "default read-image tool should show collapse button:\n{initial}");
-        assert!(initial.contains('▀'), "default read-image tool should render thumbnail:\n{initial}");
+        assert!(
+            initial.contains("PNG 160×96"),
+            "header should show single image badge:\n{initial}"
+        );
+        assert!(
+            !initial.contains("2 张图片"),
+            "base64 + read_path must deduplicate:\n{initial}"
+        );
+        assert!(
+            initial.contains("▴ 收起小图"),
+            "default read-image tool should show collapse button:\n{initial}"
+        );
+        assert!(
+            initial.contains('▀'),
+            "default read-image tool should render thumbnail:\n{initial}"
+        );
 
         // 2. Kitty 协议下产出高清放置
         term_image::probe::test_override::set(Some(ImageProtocol::Kitty));
@@ -571,8 +591,14 @@ mod tests {
         });
         term.draw(|f| app.render(f)).unwrap();
         let collapsed = read_screen(&term);
-        assert!(collapsed.contains("展开小图"), "collapsed header should show expand button:\n{collapsed}");
-        assert!(!collapsed.contains('▀'), "collapsed read-image tool must hide thumbnail:\n{collapsed}");
+        assert!(
+            collapsed.contains("展开小图"),
+            "collapsed header should show expand button:\n{collapsed}"
+        );
+        assert!(
+            !collapsed.contains('▀'),
+            "collapsed read-image tool must hide thumbnail:\n{collapsed}"
+        );
 
         // 4. 点击标题行「▸ 展开小图」重新展开小图
         let (&reopen_row, (_, reopen_btns)) = app
@@ -599,7 +625,10 @@ mod tests {
         });
         term.draw(|f| app.render(f)).unwrap();
         let reopened = read_screen(&term);
-        assert!(reopened.contains('▀'), "re-expanded read-image tool should render thumbnail:\n{reopened}");
+        assert!(
+            reopened.contains('▀'),
+            "re-expanded read-image tool should render thumbnail:\n{reopened}"
+        );
 
         let _ = std::fs::remove_file(tmp);
         term_image::probe::test_override::set(None);

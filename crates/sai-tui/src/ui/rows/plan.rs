@@ -10,7 +10,7 @@ use crate::linebreak;
 use crate::theme;
 use crate::todo::{self, TodoStatus};
 
-use super::{fold, RenderRow, RowAction, RowCopyMeta, ToolLabelStyle};
+use super::{RenderRow, RowAction, RowCopyMeta, ToolLabelStyle, fold};
 
 /// 【正文】【绘制任务卡片】将任务清单渲染为默认单行、可点击展开/折叠的紧凑进度摘要。
 ///
@@ -40,7 +40,13 @@ pub(super) fn build_plan(
     let counts = todo::count_items(items);
     let all_done = counts.all_done();
     let animate_in_progress = busy && counts.in_progress > 0;
-    let bar_w = if width >= 54 { 8 } else if width >= 38 { 5 } else { 0 };
+    let bar_w = if width >= 54 {
+        8
+    } else if width >= 38 {
+        5
+    } else {
+        0
+    };
     let (filled, empty) = todo::progress_bar(&counts, bar_w);
 
     // 1. 构造卡片标题行（支持点击折叠/展开，并展示完成计数与迷你进度条）
@@ -59,24 +65,34 @@ pub(super) fn build_plan(
     let mut header_spans = vec![
         Span::styled(lead_icon, lead_style),
         Span::styled(plan_title, lead_style),
-        Span::styled(count_text.clone(), if all_done { theme::good() } else { theme::dim() }),
+        Span::styled(
+            count_text.clone(),
+            if all_done {
+                theme::good()
+            } else {
+                theme::dim()
+            },
+        ),
     ];
-    let mut header_used = lead_icon.width() + plan_title.width() + count_text.width() + fold_mark.width();
+    let mut header_used =
+        lead_icon.width() + plan_title.width() + count_text.width() + fold_mark.width();
 
     if bar_w > 0 {
         header_spans.push(Span::raw("  "));
         header_spans.push(Span::styled(
             filled,
-            if all_done { theme::good() } else { theme::accent() },
+            if all_done {
+                theme::good()
+            } else {
+                theme::accent()
+            },
         ));
         header_spans.push(Span::styled(empty, theme::faint()));
         header_used += 2 + bar_w;
     }
 
     // 2. 折叠态且空间充足时，在标题尾部追加当前聚焦步骤摘要
-    if !expanded
-        && let Some(active) = todo::focus_item(items)
-    {
+    if !expanded && let Some(active) = todo::focus_item(items) {
         let room = usize::from(width).saturating_sub(header_used + 5);
         if room >= 8 {
             let st = todo::parse_status(&active.status);
@@ -140,12 +156,7 @@ pub(super) fn build_plan(
                 links: Vec::new(),
                 buttons: Vec::new(),
                 action: RowAction::Toggle,
-                copy_meta: RowCopyMeta::wrapped(
-                    4,
-                    wrap_idx > 0,
-                    wrap_core_width,
-                    wrap_trailing_ws,
-                ),
+                copy_meta: RowCopyMeta::wrapped(4, wrap_idx > 0, wrap_core_width, wrap_trailing_ws),
             });
         }
     }

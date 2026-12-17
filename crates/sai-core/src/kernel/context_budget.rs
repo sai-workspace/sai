@@ -116,9 +116,7 @@ pub fn parse_capacity_from_max_label(label: &str) -> Option<u64> {
 }
 
 /// Serde 反序列化辅助：兼容 JSON 数字（`300000`）、带单位字符串（`"300k"`/`"400k"`/`"1m"`）及空/零值。
-pub fn deserialize_optional_context_tokens<'de, D>(
-    deserializer: D,
-) -> Result<Option<u64>, D::Error>
+pub fn deserialize_optional_context_tokens<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
 where
     D: Deserializer<'de>,
 {

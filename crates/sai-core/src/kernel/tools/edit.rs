@@ -80,9 +80,18 @@ impl KernelTool for EditTool {
             .to_string()
     }
 
-    fn execute<'a>(&'a self, _call_id: &'a str, args: Value, ctx: ToolContext) -> BoxFuture<'a, ToolOutput> {
+    fn execute<'a>(
+        &'a self,
+        _call_id: &'a str,
+        args: Value,
+        ctx: ToolContext,
+    ) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
-            let Some(raw_path) = args["path"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            let Some(raw_path) = args["path"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
                 return ToolOutput::err_text("edit 参数缺失: path 不能为空");
             };
             let patches = match parse_edit_patches(&args) {
@@ -103,7 +112,9 @@ impl KernelTool for EditTool {
 
             let raw_content = match tokio::fs::read_to_string(&abs).await {
                 Ok(c) => c,
-                Err(err) => return ToolOutput::err_text(format!("无法读取待编辑文件 `{raw_path}`: {err}")),
+                Err(err) => {
+                    return ToolOutput::err_text(format!("无法读取待编辑文件 `{raw_path}`: {err}"));
+                }
             };
 
             // 2. 剥离 BOM 并记录原始行尾，在统一 LF 空间下应用全部非重叠替换
@@ -220,10 +231,7 @@ pub fn apply_edits_normalized(
     Ok(out)
 }
 
-fn find_unique_trimmed_line_match(
-    base_lf: &str,
-    old_lf: &str,
-) -> Result<(usize, usize), String> {
+fn find_unique_trimmed_line_match(base_lf: &str, old_lf: &str) -> Result<(usize, usize), String> {
     let base_lines = split_lines_with_offsets(base_lf);
     let needle: Vec<&str> = old_lf.split('\n').map(str::trim_end).collect();
     if needle.is_empty() || needle.len() > base_lines.len() {
@@ -231,9 +239,10 @@ fn find_unique_trimmed_line_match(
     }
     let mut hits = Vec::new();
     for start_line in 0..=base_lines.len() - needle.len() {
-        let matched = needle.iter().enumerate().all(|(i, n_line)| {
-            base_lines[start_line + i].text.trim_end() == *n_line
-        });
+        let matched = needle
+            .iter()
+            .enumerate()
+            .all(|(i, n_line)| base_lines[start_line + i].text.trim_end() == *n_line);
         if matched {
             let byte_start = base_lines[start_line].start;
             let byte_end = base_lines[start_line + needle.len() - 1].end;
@@ -339,6 +348,9 @@ fn render_compact_diff(old_lf: &str, new_lf: &str, max_lines: usize) -> String {
         return unified;
     }
     let mut clipped = lines[..max_lines].join("\n");
-    clipped.push_str(&format!("\n... ({} more diff lines)", lines.len() - max_lines));
+    clipped.push_str(&format!(
+        "\n... ({} more diff lines)",
+        lines.len() - max_lines
+    ));
     clipped
 }

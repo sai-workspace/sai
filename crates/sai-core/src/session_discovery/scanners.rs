@@ -80,7 +80,8 @@ pub(super) fn scan_agy_sessions(agy_root: &Path, limit: usize) -> Vec<SessionSum
             };
             let workspace = val["workspace"].as_str().unwrap_or("").trim();
             let display = val["display"].as_str().unwrap_or("").trim();
-            let is_slash = val["type"].as_str() == Some("slash_command") || display.starts_with('/');
+            let is_slash =
+                val["type"].as_str() == Some("slash_command") || display.starts_with('/');
             let entry = by_id.entry(cid.to_owned()).or_insert_with(|| {
                 (
                     ts_secs,
@@ -413,7 +414,10 @@ fn parse_claude_session(path: &Path, mtime: SystemTime) -> Option<SessionSummary
             break;
         }
         if session_id.is_empty()
-            && let Some(sid) = val["sessionId"].as_str().map(str::trim).filter(|s| !s.is_empty())
+            && let Some(sid) = val["sessionId"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
         {
             session_id = sid.to_owned();
         }
@@ -476,11 +480,7 @@ fn parse_claude_session(path: &Path, mtime: SystemTime) -> Option<SessionSummary
 }
 
 /// 在限定深度内递归收集目录中的 `*.jsonl` 文件及其修改时间。
-fn collect_jsonl_files_recursive(
-    dir: &Path,
-    depth: usize,
-    out: &mut Vec<(SystemTime, PathBuf)>,
-) {
+fn collect_jsonl_files_recursive(dir: &Path, depth: usize, out: &mut Vec<(SystemTime, PathBuf)>) {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
     };

@@ -22,10 +22,7 @@ pub enum PermissionReply {
 #[derive(Debug)]
 pub enum ElicitationReply {
     /// 全部必填题已完成并校验通过，可提交标准 ACP `accept` 响应
-    Submit {
-        content: Value,
-        summary: String,
-    },
+    Submit { content: Value, summary: String },
     /// 用户取消本次提问，提交标准 ACP `cancel` 响应
     Cancel,
     /// 多题逐题作答模式下已记录当前题，推进并向微信推送下一题提示
@@ -150,9 +147,11 @@ pub fn parse_permission_reply(req: &PermissionRequest, reply: &str) -> Permissio
     }
 
     // 4. 精确匹配 option_id 或选项名称（大小写不敏感）
-    if let Some(opt) = req.options.iter().find(|o| {
-        o.option_id.eq_ignore_ascii_case(trimmed) || o.name.eq_ignore_ascii_case(trimmed)
-    }) {
+    if let Some(opt) = req
+        .options
+        .iter()
+        .find(|o| o.option_id.eq_ignore_ascii_case(trimmed) || o.name.eq_ignore_ascii_case(trimmed))
+    {
         return PermissionReply::Answered {
             option_id: Some(opt.option_id.clone()),
             label: opt.name.clone(),
@@ -203,7 +202,11 @@ pub fn format_elicitation_card(state: &ElicitationState) -> String {
 
     // 3. 多题表单：列出全部题目，同时支持一次多行作答或逐题回复
     if !req.message.trim().is_empty() {
-        lines.push(format!("[提问（共 {} 题）] {}", req.fields.len(), req.message.trim()));
+        lines.push(format!(
+            "[提问（共 {} 题）] {}",
+            req.fields.len(),
+            req.message.trim()
+        ));
     } else {
         lines.push(format!("[提问（共 {} 题）]", req.fields.len()));
     }
@@ -236,7 +239,9 @@ pub fn format_elicitation_card(state: &ElicitationState) -> String {
 pub fn apply_elicitation_reply(state: &mut ElicitationState, reply: &str) -> ElicitationReply {
     let trimmed = reply.trim();
     if trimmed.is_empty() {
-        return ElicitationReply::Invalid("回复不能为空，请重新输入答案或回复 /cancel 取消。".into());
+        return ElicitationReply::Invalid(
+            "回复不能为空，请重新输入答案或回复 /cancel 取消。".into(),
+        );
     }
     if is_cancel_text(trimmed) {
         return ElicitationReply::Cancel;
@@ -245,7 +250,10 @@ pub fn apply_elicitation_reply(state: &mut ElicitationState, reply: &str) -> Eli
     // 1. URL / 无字段确认卡
     if state.req.mode == "url" || state.req.fields.is_empty() {
         let lower = trimmed.to_ascii_lowercase();
-        if matches!(lower.as_str(), "y" | "yes" | "ok" | "accept" | "确认" | "同意" | "继续") {
+        if matches!(
+            lower.as_str(),
+            "y" | "yes" | "ok" | "accept" | "确认" | "同意" | "继续"
+        ) {
             return ElicitationReply::Submit {
                 content: json!({}),
                 summary: "已确认".into(),
@@ -343,15 +351,17 @@ fn apply_single_field_reply(
                 } else if field.other_key.is_some()
                     && opts[picked_idx].value.eq_ignore_ascii_case("other")
                 {
-                    return Err("选择了自定义项，请直接回复你的自定义内容（或格式：序号: 自定义内容）。".into());
+                    return Err(
+                        "选择了自定义项，请直接回复你的自定义内容（或格式：序号: 自定义内容）。"
+                            .into(),
+                    );
                 }
                 return Ok(());
             }
             // 2. 精确匹配选项 value 或 label
-            if let Some(pos) = opts
-                .iter()
-                .position(|o| o.value.eq_ignore_ascii_case(trimmed) || o.label.eq_ignore_ascii_case(trimmed))
-            {
+            if let Some(pos) = opts.iter().position(|o| {
+                o.value.eq_ignore_ascii_case(trimmed) || o.label.eq_ignore_ascii_case(trimmed)
+            }) {
                 ans.selected_idx = Some(pos);
                 return Ok(());
             }
@@ -376,10 +386,9 @@ fn apply_single_field_reply(
                     && num <= options.len()
                 {
                     ans.checked[num - 1] = true;
-                } else if let Some(pos) = options
-                    .iter()
-                    .position(|o| o.value.eq_ignore_ascii_case(tok) || o.label.eq_ignore_ascii_case(tok))
-                {
+                } else if let Some(pos) = options.iter().position(|o| {
+                    o.value.eq_ignore_ascii_case(tok) || o.label.eq_ignore_ascii_case(tok)
+                }) {
                     ans.checked[pos] = true;
                 } else {
                     free_parts.push(tok);
@@ -448,7 +457,12 @@ fn append_field_body(lines: &mut Vec<String>, field: &ElicitationField) {
                 if opt.description.trim().is_empty() {
                     lines.push(format!("{}. {}", i + 1, opt.label));
                 } else {
-                    lines.push(format!("{}. {} - {}", i + 1, opt.label, opt.description.trim()));
+                    lines.push(format!(
+                        "{}. {} - {}",
+                        i + 1,
+                        opt.label,
+                        opt.description.trim()
+                    ));
                 }
             }
             if field.other_key.is_some()
@@ -493,7 +507,8 @@ fn field_reply_hint(field: &ElicitationField) -> String {
         }
         ElicitationFieldKind::MultiSelect { .. } => {
             if field.other_key.is_some() {
-                "多选请用逗号或空格分隔序号（如 1,3），也可附带自定义内容；回复 /cancel 取消。".into()
+                "多选请用逗号或空格分隔序号（如 1,3），也可附带自定义内容；回复 /cancel 取消。"
+                    .into()
             } else {
                 "多选请用逗号或空格分隔序号（如 1,3）；回复 /cancel 取消。".into()
             }
@@ -544,7 +559,7 @@ fn split_index_and_note(raw: &str) -> (&str, Option<&str>) {
     (raw, None)
 }
 
-fn strip_question_prefix<'a>(line: &'a str, q_num: usize) -> &'a str {
+fn strip_question_prefix(line: &str, q_num: usize) -> &str {
     let prefixes = [
         format!("Q{q_num}:"),
         format!("Q{q_num}："),

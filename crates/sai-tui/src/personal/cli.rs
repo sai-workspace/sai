@@ -69,10 +69,7 @@ pub enum BotCliAction {
     /// 停用指定 Bot
     Disable { id: String },
     /// 修改指定 Bot 权限模式（ask / allow-edits / full-access）
-    Mode {
-        id: String,
-        mode: String,
-    },
+    Mode { id: String, mode: String },
     /// 从 OpenClaw / Hermes / Markdown 目录安全导入（自动跳过凭据并脱敏）
     Import {
         /// 源目录路径
@@ -213,7 +210,9 @@ pub async fn run_bot_cli(args: BotCliArgs) -> Result<()> {
                     }
                 }
                 Err(_) => {
-                    println!("sai daemon 当前未运行。运行 `sai daemon` 或 `sai bot start <id>` 可立即上线。");
+                    println!(
+                        "sai daemon 当前未运行。运行 `sai daemon` 或 `sai bot start <id>` 可立即上线。"
+                    );
                 }
             }
             return Ok(());
@@ -279,7 +278,9 @@ pub async fn run_bot_cli(args: BotCliArgs) -> Result<()> {
 /// - 格式化后的输出文本
 pub fn execute_bot_cli(scheduler: &BotRuntimeScheduler, args: BotCliArgs) -> Result<String> {
     match args.action {
-        BotCliAction::List => execute_channel_action(scheduler, ChannelInboundAction::ListBots, "cli"),
+        BotCliAction::List => {
+            execute_channel_action(scheduler, ChannelInboundAction::ListBots, "cli")
+        }
         BotCliAction::Start { .. }
         | BotCliAction::Stop { .. }
         | BotCliAction::Status
@@ -308,12 +309,24 @@ pub fn execute_bot_cli(scheduler: &BotRuntimeScheduler, args: BotCliArgs) -> Res
                 "Bot: {} ({})\n状态: {} | 权限: {:?}\n目录: {}\nLookAround: {} (每 {}h) | MemoryUpkeep: {}\n自动化任务数: {} | 记忆可回滚快照: {}\n--- SOUL.md ---\n{}\n--- MEMORY.md ---\n{}",
                 profile.config.name,
                 profile.config.id,
-                if profile.config.enabled { "启用" } else { "停用" },
+                if profile.config.enabled {
+                    "启用"
+                } else {
+                    "停用"
+                },
                 profile.config.permission_mode,
                 profile.dir.display(),
-                if profile.config.look_around.enabled { "开" } else { "关" },
+                if profile.config.look_around.enabled {
+                    "开"
+                } else {
+                    "关"
+                },
                 profile.config.look_around.interval_hours,
-                if profile.config.memory_upkeep.enabled { "开" } else { "关" },
+                if profile.config.memory_upkeep.enabled {
+                    "开"
+                } else {
+                    "关"
+                },
                 profile.config.automations.len(),
                 backups.len(),
                 profile.soul.trim(),
@@ -546,7 +559,11 @@ pub fn execute_schedule_cli(
     }
     let mut lines = vec![format!("Up Next ({} 项):", items.len())];
     for item in items {
-        let tag = if item.catch_up_due { " [待补跑]" } else { "" };
+        let tag = if item.catch_up_due {
+            " [待补跑]"
+        } else {
+            ""
+        };
         lines.push(format!(
             "- [{}] {} ({:?}) @ {}{}",
             item.bot_name,

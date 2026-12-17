@@ -51,8 +51,13 @@ pub enum WechatBridgeState {
     Disabled,
     NotLoggedIn,
     Starting,
-    Running { instance_id: u32, account_id: String },
-    SessionExpired { account_id: String },
+    Running {
+        instance_id: u32,
+        account_id: String,
+    },
+    SessionExpired {
+        account_id: String,
+    },
     Error(String),
 }
 

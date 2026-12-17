@@ -19,7 +19,9 @@ use crate::protocol::auth::{
 use crate::protocol::dto::HostOriginAnnouncement;
 use crate::protocol::{BROWSER_SESSION_COOKIE, NATIVE_TOKEN_PREFIX};
 
-use self::mac::{ct_eq, device_mac, locate_mac_message, origin_update_mac_message, random_secret, sha256_hex};
+use self::mac::{
+    ct_eq, device_mac, locate_mac_message, origin_update_mac_message, random_secret, sha256_hex,
+};
 use self::pairing::{ClaimOutcome, PairingError, PairingStateMachine};
 use self::store::{DeviceStore, StoredDevice};
 
@@ -196,7 +198,9 @@ impl AuthManager {
     pub fn claim_pair(&self, req: &PairClaimRequest) -> Result<ClaimOutcome, PairingError> {
         let now = now_ms();
         let mut guard = self.inner.lock().expect("AuthManager 锁中毒");
-        let outcome = guard.pairing.claim(req.id.trim(), req.claim_secret.trim(), now)?;
+        let outcome = guard
+            .pairing
+            .claim(req.id.trim(), req.claim_secret.trim(), now)?;
         if let Some(device) = &outcome.new_device {
             guard
                 .store
@@ -394,9 +398,7 @@ impl AuthManager {
         let digest = sha256_hex(token);
         let guard = self.inner.lock().expect("AuthManager 锁中毒");
         let device = guard.store.devices().iter().find(|d| {
-            d.expires_at > now
-                && d.client_type == expected_client
-                && ct_eq(&d.token_hash, &digest)
+            d.expires_at > now && d.client_type == expected_client && ct_eq(&d.token_hash, &digest)
         })?;
         Some(AuthenticatedCaller {
             device_id: device.id.clone(),

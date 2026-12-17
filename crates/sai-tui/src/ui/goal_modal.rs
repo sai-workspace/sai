@@ -9,9 +9,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::goal::{
-    GoalModalMode, GoalModalState, GoalViewState, format_goal_elapsed_seconds,
-};
+use crate::app::goal::{GoalModalMode, GoalModalState, GoalViewState, format_goal_elapsed_seconds};
 use crate::kernel::context_budget::format_context_tokens;
 use crate::linebreak;
 use crate::theme;
@@ -63,9 +61,11 @@ pub fn draw(
         GoalModalMode::EditForm { is_new: true, .. } => {
             t(lang, " 新建长程目标 (/goal) ", " New Goal (/goal) ")
         }
-        GoalModalMode::EditForm { is_new: false, .. } => {
-            t(lang, " 编辑长程目标 (/goal edit) ", " Edit Goal (/goal edit) ")
-        }
+        GoalModalMode::EditForm { is_new: false, .. } => t(
+            lang,
+            " 编辑长程目标 (/goal edit) ",
+            " Edit Goal (/goal edit) ",
+        ),
         GoalModalMode::ResumePrompt { .. } => {
             t(lang, " 恢复已暂停目标？ ", " Resume Paused Goal? ")
         }
@@ -77,9 +77,15 @@ pub fn draw(
             bottom_y,
             &[
                 (t(lang, "Tab 切换字段 · ", "Tab Switch Field · "), None),
-                (t(lang, "Enter 提交", "Enter Submit"), Some(OverlayFooterAction::Confirm)),
+                (
+                    t(lang, "Enter 提交", "Enter Submit"),
+                    Some(OverlayFooterAction::Confirm),
+                ),
                 (" · ", None),
-                (t(lang, "Esc 取消", "Esc Cancel"), Some(OverlayFooterAction::Close)),
+                (
+                    t(lang, "Esc 取消", "Esc Cancel"),
+                    Some(OverlayFooterAction::Close),
+                ),
             ],
             hover,
         ),
@@ -88,9 +94,15 @@ pub fn draw(
             bottom_y,
             &[
                 (t(lang, "↑↓/点击 选择 · ", "↑↓/Click Select · "), None),
-                (t(lang, "Enter 确认", "Enter Confirm"), Some(OverlayFooterAction::Confirm)),
+                (
+                    t(lang, "Enter 确认", "Enter Confirm"),
+                    Some(OverlayFooterAction::Confirm),
+                ),
                 (" · ", None),
-                (t(lang, "Esc 关闭", "Esc Close"), Some(OverlayFooterAction::Close)),
+                (
+                    t(lang, "Esc 关闭", "Esc Close"),
+                    Some(OverlayFooterAction::Close),
+                ),
             ],
             hover,
         ),
@@ -202,10 +214,8 @@ pub fn draw(
             selected,
             objective,
         } => {
-            let preview = linebreak::clip(
-                &objective.replace('\n', " "),
-                inner.width.saturating_sub(9),
-            );
+            let preview =
+                linebreak::clip(&objective.replace('\n', " "), inner.width.saturating_sub(9));
             frame.render_widget(
                 Paragraph::new(Line::from(vec![
                     Span::styled(t(lang, " 目标：", " Goal: "), theme::dim()),
@@ -253,7 +263,8 @@ pub fn draw(
             // 字段 0：目标正文
             let f0_hdr = Rect::new(inner.x, inner.y, inner.width, 1);
             let f0_val = Rect::new(inner.x, inner.y + 1, inner.width, 1);
-            hits.items.push((Rect::new(inner.x, inner.y, inner.width, 2), 0));
+            hits.items
+                .push((Rect::new(inner.x, inner.y, inner.width, 2), 0));
             frame.render_widget(
                 Paragraph::new(Line::styled(
                     if *focused == 0 {
@@ -324,7 +335,8 @@ pub fn draw(
                 let f1_hdr = Rect::new(inner.x, f1_y, inner.width, 1);
                 let f1_val = Rect::new(inner.x, f1_y + 1, inner.width, 1);
                 last_field_y = f1_val.y;
-                hits.items.push((Rect::new(inner.x, f1_y, inner.width, 2), 1));
+                hits.items
+                    .push((Rect::new(inner.x, f1_y, inner.width, 2), 1));
                 frame.render_widget(
                     Paragraph::new(Line::styled(
                         if *focused == 1 {

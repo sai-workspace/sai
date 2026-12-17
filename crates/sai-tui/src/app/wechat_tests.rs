@@ -466,7 +466,11 @@ fn wechat_text_conversation_supports_model_workspace_new_resume_and_controls() {
         }
     )));
     let texts = direct_texts(&cmds);
-    assert!(texts.iter().any(|t| t.contains("[切换模型]") && t.contains("2. Claude Sonnet 4")));
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.contains("[切换模型]") && t.contains("2. Claude Sonnet 4"))
+    );
 
     send_wx(&mut app, "2");
     match acp_rx.try_recv().unwrap() {
@@ -484,7 +488,11 @@ fn wechat_text_conversation_supports_model_workspace_new_resume_and_controls() {
     app.handle_acp_event(AcpEvent::SessionsListed(Vec::new()));
     app.handle_acp_event(AcpEvent::ConfigUpdated(updated_opts));
     let after_model = drain_cmds(&mut broker_rx);
-    assert!(direct_texts(&after_model).iter().any(|t| t.contains("已切换模型：Claude Sonnet 4")));
+    assert!(
+        direct_texts(&after_model)
+            .iter()
+            .any(|t| t.contains("已切换模型：Claude Sonnet 4"))
+    );
     assert!(after_model.iter().any(|c| matches!(
         c,
         ClientToBroker::UpdateState {
@@ -508,7 +516,11 @@ fn wechat_text_conversation_supports_model_workspace_new_resume_and_controls() {
         AcpCommand::SetMode { mode_id, .. } if mode_id == "plan"
     ));
     let mode_cmds = drain_cmds(&mut broker_rx);
-    assert!(direct_texts(&mode_cmds).iter().any(|t| t.contains("已切换执行模式：Plan")));
+    assert!(
+        direct_texts(&mode_cmds)
+            .iter()
+            .any(|t| t.contains("已切换执行模式：Plan"))
+    );
 
     // 3. 指定工作区创建新会话（/new <ws_b>）并校验 cwd 同步给 Broker 与异步回执
     send_wx(&mut app, &format!("/new {ws_b_str}"));
@@ -536,9 +548,11 @@ fn wechat_text_conversation_supports_model_workspace_new_resume_and_controls() {
     // 清空 SessionReady 自动发出的 ListSessions
     let _ = acp_rx.try_recv();
     let ready_cmds = drain_cmds(&mut broker_rx);
-    assert!(direct_texts(&ready_cmds)
-        .iter()
-        .any(|t| t.contains("已创建新会话") && t.contains(&ws_b_str)));
+    assert!(
+        direct_texts(&ready_cmds)
+            .iter()
+            .any(|t| t.contains("已创建新会话") && t.contains(&ws_b_str))
+    );
 
     // 4. 文本交互切换历史会话（/resume -> SessionsListed -> 回复 all -> 回复 2 -> LoadSession -> SessionReady）
     send_wx(&mut app, "/resume");
@@ -567,11 +581,19 @@ fn wechat_text_conversation_supports_model_workspace_new_resume_and_controls() {
         },
     ]));
     let list_cmds = drain_cmds(&mut broker_rx);
-    assert!(direct_texts(&list_cmds).iter().any(|t| t.contains("[切换会话]") && t.contains("当前B目录会话")));
+    assert!(
+        direct_texts(&list_cmds)
+            .iter()
+            .any(|t| t.contains("[切换会话]") && t.contains("当前B目录会话"))
+    );
 
     send_wx(&mut app, "all");
     let all_cmds = drain_cmds(&mut broker_rx);
-    assert!(direct_texts(&all_cmds).iter().any(|t| t.contains("历史A目录调试")));
+    assert!(
+        direct_texts(&all_cmds)
+            .iter()
+            .any(|t| t.contains("历史A目录调试"))
+    );
 
     send_wx(&mut app, "2");
     match acp_rx.try_recv().unwrap() {
@@ -593,9 +615,11 @@ fn wechat_text_conversation_supports_model_workspace_new_resume_and_controls() {
     });
     let _ = acp_rx.try_recv();
     let loaded_cmds = drain_cmds(&mut broker_rx);
-    assert!(direct_texts(&loaded_cmds)
-        .iter()
-        .any(|t| t.contains("已切换会话") && t.contains(&ws_a_str)));
+    assert!(
+        direct_texts(&loaded_cmds)
+            .iter()
+            .any(|t| t.contains("已切换会话") && t.contains(&ws_a_str))
+    );
 
     // 5. 状态 / 任务 / 队列 / 帮助 / 中断指令
     app.transcript.update_plan(vec![PlanItem {
@@ -608,10 +632,22 @@ fn wechat_text_conversation_supports_model_workspace_new_resume_and_controls() {
     send_wx(&mut app, "/help");
     let info_cmds = drain_cmds(&mut broker_rx);
     let info_texts = direct_texts(&info_cmds);
-    assert!(info_texts.iter().any(|t| t.contains("[会话状态]") && t.contains("Claude Sonnet 4")));
-    assert!(info_texts.iter().any(|t| t.contains("[任务清单]") && t.contains("[x] 完善微信指令")));
+    assert!(
+        info_texts
+            .iter()
+            .any(|t| t.contains("[会话状态]") && t.contains("Claude Sonnet 4"))
+    );
+    assert!(
+        info_texts
+            .iter()
+            .any(|t| t.contains("[任务清单]") && t.contains("[x] 完善微信指令"))
+    );
     assert!(info_texts.iter().any(|t| t.contains("队列策略已切换为")));
-    assert!(info_texts.iter().any(|t| t.contains("[微信指令帮助]") && t.contains("/new")));
+    assert!(
+        info_texts
+            .iter()
+            .any(|t| t.contains("[微信指令帮助]") && t.contains("/new"))
+    );
 
     app.busy = true;
     send_wx(&mut app, "/stop");

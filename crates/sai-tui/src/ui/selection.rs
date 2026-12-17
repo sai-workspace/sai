@@ -54,8 +54,16 @@ impl TextSelection {
         }
         let z_left = self.zone.x;
         let z_right = self.zone.right().saturating_sub(1);
-        let from = if y == sy { sx.clamp(z_left, z_right) } else { z_left };
-        let to = if y == ey { ex.clamp(z_left, z_right) } else { z_right };
+        let from = if y == sy {
+            sx.clamp(z_left, z_right)
+        } else {
+            z_left
+        };
+        let to = if y == ey {
+            ex.clamp(z_left, z_right)
+        } else {
+            z_right
+        };
         (from <= to).then_some((from, to))
     }
 }
@@ -188,11 +196,7 @@ pub fn extract_selection(
         let Some((raw_from, to)) = sel.row_col_range(y) else {
             continue;
         };
-        let meta = if in_body {
-            row_copy_meta.get(&y)
-        } else {
-            None
-        };
+        let meta = if in_body { row_copy_meta.get(&y) } else { None };
         // 1. 多行框选时自动跳过代码块语言标签、空竖线等纯装饰行
         if multi_row && meta.is_some_and(|m| m.decorative) {
             continue;
@@ -268,11 +272,7 @@ pub fn apply_selection_highlight(
     let in_body = body_text.width > 0 && sel.zone == body_text;
     let max_y = full.bottom().saturating_sub(1);
     for y in sy.max(full.y)..=ey.min(max_y) {
-        let meta = if in_body {
-            row_copy_meta.get(&y)
-        } else {
-            None
-        };
+        let meta = if in_body { row_copy_meta.get(&y) } else { None };
         if multi_row && meta.is_some_and(|m| m.decorative) {
             continue;
         }

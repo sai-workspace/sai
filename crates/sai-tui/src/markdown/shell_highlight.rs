@@ -80,7 +80,13 @@ pub fn highlight_shell_line(line: &str, _lang_name: Option<&str>) -> Vec<Piece> 
         }
 
         // 2. 行尾注释（`# ...`，位于行首或空白后）
-        if ch == '#' && (i == 0 || line[..i].chars().next_back().is_some_and(char::is_whitespace)) {
+        if ch == '#'
+            && (i == 0
+                || line[..i]
+                    .chars()
+                    .next_back()
+                    .is_some_and(char::is_whitespace))
+        {
             push_merged(&mut out, &line[i..], theme::code_comment());
             break;
         }
@@ -113,7 +119,10 @@ pub fn highlight_shell_line(line: &str, _lang_name: Option<&str>) -> Vec<Piece> 
         while i < bytes.len() {
             let c = line[i..].chars().next().unwrap();
             if c.is_whitespace()
-                || matches!(c, '|' | '&' | ';' | '(' | ')' | '<' | '>' | '"' | '\'' | '`')
+                || matches!(
+                    c,
+                    '|' | '&' | ';' | '(' | ')' | '<' | '>' | '"' | '\'' | '`'
+                )
             {
                 break;
             }
@@ -161,7 +170,8 @@ fn emit_shell_token(token: &str, expect_cmd: &mut bool, out: &mut Vec<Piece>) {
     }
 
     // 4. 命令行标志（`--release`、`-m`、`-Filter`、`--path=D:\foo\bar`）
-    if token.starts_with('-') && token.len() >= 2 && !token.chars().nth(1).unwrap().is_ascii_digit() {
+    if token.starts_with('-') && token.len() >= 2 && !token.chars().nth(1).unwrap().is_ascii_digit()
+    {
         if let Some((flag, val)) = token.split_once('=') {
             push_merged(out, flag, theme::code_parameter());
             push_merged(out, "=", theme::code_operator());
@@ -202,7 +212,9 @@ fn emit_value_token(val: &str, out: &mut Vec<Piece>) {
         for p in path_style::style_path_pieces(val, None) {
             push_merged(out, &p.text, p.style);
         }
-    } else if val.chars().all(|c| c.is_ascii_digit() || c == '.') && val.chars().any(|c| c.is_ascii_digit()) {
+    } else if val.chars().all(|c| c.is_ascii_digit() || c == '.')
+        && val.chars().any(|c| c.is_ascii_digit())
+    {
         push_merged(out, val, theme::code_number());
     } else if matches!(val, "true" | "false" | "null" | "none" | "True" | "False") {
         push_merged(out, val, theme::code_constant());
@@ -218,7 +230,11 @@ fn scan_shell_operator(line: &str, i: usize) -> Option<(usize, bool)> {
     if b.len() >= 2
         && b[0].is_ascii_digit()
         && (b[1] == b'>' || b[1] == b'<')
-        && (i == 0 || line[..i].chars().next_back().is_some_and(char::is_whitespace))
+        && (i == 0
+            || line[..i]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_whitespace))
     {
         let mut len = 2;
         if rest.as_bytes().get(len) == Some(&b'>') || rest.as_bytes().get(len) == Some(&b'&') {
@@ -339,17 +355,45 @@ mod tests {
             "rg --line-number foo /home/snemc/workspace/src/main.rs 2>&1",
             Some("bash"),
         );
-        assert!(linux_cmd.iter().any(|p| p.text == "rg" && p.style == theme::code_function()));
-        assert!(linux_cmd.iter().any(|p| p.text == "--line-number" && p.style == theme::code_parameter()));
-        assert!(linux_cmd.iter().any(|p| p.text == "main.rs" && p.style == theme::md_url()));
-        assert!(linux_cmd.iter().any(|p| p.text == "2>&1" && p.style == theme::code_operator()));
+        assert!(
+            linux_cmd
+                .iter()
+                .any(|p| p.text == "rg" && p.style == theme::code_function())
+        );
+        assert!(
+            linux_cmd
+                .iter()
+                .any(|p| p.text == "--line-number" && p.style == theme::code_parameter())
+        );
+        assert!(
+            linux_cmd
+                .iter()
+                .any(|p| p.text == "main.rs" && p.style == theme::md_url())
+        );
+        assert!(
+            linux_cmd
+                .iter()
+                .any(|p| p.text == "2>&1" && p.style == theme::code_operator())
+        );
 
         let win_cmd = highlight_shell_line(
             r"Get-Content -Path D:\Code\Systemui-dev\Foo.kt",
             Some("powershell"),
         );
-        assert!(win_cmd.iter().any(|p| p.text == "Get-Content" && p.style == theme::code_function()));
-        assert!(win_cmd.iter().any(|p| p.text == "D:" && p.style == theme::md_url()));
-        assert!(win_cmd.iter().any(|p| p.text == "Foo.kt" && p.style == theme::md_url()));
+        assert!(
+            win_cmd
+                .iter()
+                .any(|p| p.text == "Get-Content" && p.style == theme::code_function())
+        );
+        assert!(
+            win_cmd
+                .iter()
+                .any(|p| p.text == "D:" && p.style == theme::md_url())
+        );
+        assert!(
+            win_cmd
+                .iter()
+                .any(|p| p.text == "Foo.kt" && p.style == theme::md_url())
+        );
     }
 }

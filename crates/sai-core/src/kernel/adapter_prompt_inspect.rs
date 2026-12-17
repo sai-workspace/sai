@@ -364,11 +364,12 @@ pub(super) fn apply_session_title_option(
             if is_follow_current_keyword(value) {
                 next.model = None;
             } else {
-                let found = runtime.config.with_registry(|reg| reg.find_or_derive(value));
+                let found = runtime
+                    .config
+                    .with_registry(|reg| reg.find_or_derive(value));
                 let Some(spec) = found else {
-                    let _ = event_tx.send(AcpEvent::Error(format!(
-                        "内置内核未找到标题模型: {value}"
-                    )));
+                    let _ =
+                        event_tx.send(AcpEvent::Error(format!("内置内核未找到标题模型: {value}")));
                     return true;
                 };
                 next.model = Some(spec.full_key());
@@ -407,17 +408,17 @@ pub(super) fn format_session_slash_summary(
     };
     let instr_path = runtime.instruction_file();
     let instr = match instr_path.as_deref() {
-        Some(cfg_path) => {
-            match load_configured_instruction_file(cfg_path, Path::new(&guard.cwd)) {
-                Some((resolved, text)) => {
-                    format!("`{}`（{} 字符）", resolved.display(), text.chars().count())
-                }
-                None => format!("`{}`（文件不存在或为空）", cfg_path.display()),
+        Some(cfg_path) => match load_configured_instruction_file(cfg_path, Path::new(&guard.cwd)) {
+            Some((resolved, text)) => {
+                format!("`{}`（{} 字符）", resolved.display(), text.chars().count())
             }
-        }
+            None => format!("`{}`（文件不存在或为空）", cfg_path.display()),
+        },
         None => "未配置".to_string(),
     };
-    let bg_summary = runtime.background_tasks.running_summary_for_session(session_id);
+    let bg_summary = runtime
+        .background_tasks
+        .running_summary_for_session(session_id);
     let goal_summary = match guard.tree.build_context().goal {
         Some(g) => {
             let budget_s = g

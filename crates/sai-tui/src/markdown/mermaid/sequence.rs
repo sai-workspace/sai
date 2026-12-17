@@ -155,7 +155,12 @@ pub fn render(source: &str, width: usize) -> Option<Vec<Folded>> {
                     canvas.put_char(right_x, y + 1, '│', theme::dim());
                     canvas.draw_hline(y + 2, cx1 + 1, right_x, dashed, theme::dim());
                     canvas.put_char(right_x, y + 2, '┘', theme::dim());
-                    canvas.put_char(cx1 + 1, y + 2, if cross { '×' } else { '◀' }, theme::accent());
+                    canvas.put_char(
+                        cx1 + 1,
+                        y + 2,
+                        if cross { '×' } else { '◀' },
+                        theme::accent(),
+                    );
                     y += 4;
                 } else {
                     let (lo, hi, to_right) = if cx1 < cx2 {
@@ -277,10 +282,7 @@ fn parse(source: &str) -> Option<SequenceDiagram> {
             continue;
         }
         if let Some((kw, title)) = parse_block_header(line) {
-            events.push(SeqEvent::BlockHeader {
-                keyword: kw,
-                title,
-            });
+            events.push(SeqEvent::BlockHeader { keyword: kw, title });
             continue;
         }
         if lower.starts_with("note ") {
@@ -329,7 +331,9 @@ fn parse_participant_decl(rest: &str) -> (&str, Option<String>) {
 }
 
 fn parse_block_header(line: &str) -> Option<(String, String)> {
-    const KEYWORDS: &[&str] = &["alt", "else", "opt", "loop", "par", "and", "critical", "break"];
+    const KEYWORDS: &[&str] = &[
+        "alt", "else", "opt", "loop", "par", "and", "critical", "break",
+    ];
     for &kw in KEYWORDS {
         if line.eq_ignore_ascii_case(kw) {
             return Some((kw.to_string(), String::new()));

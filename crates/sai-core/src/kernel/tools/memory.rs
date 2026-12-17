@@ -55,7 +55,15 @@ impl KernelTool for MemoryListTool {
     fn search_meta(&self) -> ToolSearchMeta {
         ToolSearchMeta {
             namespace: "memory",
-            keywords: &["memory", "notes", "preferences", "recall", "记忆", "偏好", "笔记"],
+            keywords: &[
+                "memory",
+                "notes",
+                "preferences",
+                "recall",
+                "记忆",
+                "偏好",
+                "笔记",
+            ],
         }
     }
 
@@ -140,7 +148,14 @@ impl KernelTool for MemorySearchTool {
     fn search_meta(&self) -> ToolSearchMeta {
         ToolSearchMeta {
             namespace: "memory",
-            keywords: &["memory", "search", "recall", "preferences", "记忆搜索", "查记忆"],
+            keywords: &[
+                "memory",
+                "search",
+                "recall",
+                "preferences",
+                "记忆搜索",
+                "查记忆",
+            ],
         }
     }
 
@@ -151,7 +166,11 @@ impl KernelTool for MemorySearchTool {
         ctx: ToolContext,
     ) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
-            let Some(query) = args["query"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            let Some(query) = args["query"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
                 return ToolOutput::err_text("memory_search 参数缺失: query 不能为空");
             };
             let limit = args["limit"].as_u64().unwrap_or(5).clamp(1, 20) as usize;
@@ -245,7 +264,11 @@ impl KernelTool for MemoryReadTool {
         ctx: ToolContext,
     ) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
-            let Some(name) = args["name"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            let Some(name) = args["name"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
                 return ToolOutput::err_text("memory_read 参数缺失: name 不能为空");
             };
             let root = resolve_memories_dir(&ctx);
@@ -309,7 +332,15 @@ impl KernelTool for MemoryWriteTool {
     fn search_meta(&self) -> ToolSearchMeta {
         ToolSearchMeta {
             namespace: "memory",
-            keywords: &["memory", "save", "remember", "note", "写入记忆", "记住", "保存偏好"],
+            keywords: &[
+                "memory",
+                "save",
+                "remember",
+                "note",
+                "写入记忆",
+                "记住",
+                "保存偏好",
+            ],
         }
     }
 
@@ -329,7 +360,11 @@ impl KernelTool for MemoryWriteTool {
         ctx: ToolContext,
     ) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
-            let Some(raw_name) = args["name"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            let Some(raw_name) = args["name"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
                 return ToolOutput::err_text("memory_write 参数缺失: name 不能为空");
             };
             let (prefix_scope, pure_name) = split_scoped_name(raw_name);

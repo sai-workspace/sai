@@ -151,7 +151,12 @@ impl App {
 
         // 3. 按目标卡片类型输出紧凑综合概览或完整状态报告
         if compact_overview {
-            format_now_card(&snap, &extras, &self.transcript.entries, self.is_generating())
+            format_now_card(
+                &snap,
+                &extras,
+                &self.transcript.entries,
+                self.is_generating(),
+            )
         } else {
             format_status_card_with_extras(&snap, &extras)
         }

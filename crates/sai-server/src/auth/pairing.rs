@@ -352,7 +352,13 @@ mod tests {
         assert!(code.pair_url.ends_with(&format!("/m/#pair={secret}")));
 
         let submitted = sm
-            .submit(&secret, Some("Pixel 9"), PairClientType::Native, 0, now + 1000)
+            .submit(
+                &secret,
+                Some("Pixel 9"),
+                PairClientType::Native,
+                0,
+                now + 1000,
+            )
             .expect("首次提交应成功");
         // 第二次复用同一个一次性配对码必须失败
         assert_eq!(
@@ -369,7 +375,8 @@ mod tests {
         assert!(before.new_device.is_none());
 
         // 桌面端批准后，手机换取 30 天 Bearer Token
-        sm.decide(&submitted.id, true, now + 4000).expect("审批应成功");
+        sm.decide(&submitted.id, true, now + 4000)
+            .expect("审批应成功");
         let claimed = sm
             .claim(&submitted.id, &submitted.claim_secret, now + 5000)
             .expect("认领应成功");

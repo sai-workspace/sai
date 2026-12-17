@@ -142,8 +142,10 @@ pub(super) async fn execute_tool_batch(
 
     // 2. 构建本批次共享控制面桥接与分段读写屏障锁
     let exec_gate = Arc::new(RwLock::new(()));
-    let batch_steer_signal =
-        UserSteerSignal::new(queues.subscribe_user_steer(), queues.has_pending_user_steer());
+    let batch_steer_signal = UserSteerSignal::new(
+        queues.subscribe_user_steer(),
+        queues.has_pending_user_steer(),
+    );
     let runtime_bridge: Arc<dyn KernelRuntimeBridge> = Arc::new(SessionRuntimeBridge {
         runtime: runtime.clone(),
         session: Arc::clone(session),
@@ -354,7 +356,8 @@ async fn execute_parallel_segment(
     for call in calls {
         // 1. 【个人助手】【并行工具】所有 Bot 工具都需要检查目录和出站权限，仅串行化前置判断
         let prefetched_read = prefetched.take(&call.call_id);
-        let needs_approval_chain = prefetched_read.is_none() && (is_bot || call.tool.risk().is_mutating());
+        let needs_approval_chain =
+            prefetched_read.is_none() && (is_bot || call.tool.risk().is_mutating());
         let (wait_rx, next_tx) = if needs_approval_chain {
             let wait = prev_approval_rx.take();
             let (tx, rx) = oneshot::channel::<()>();
@@ -395,12 +398,24 @@ async fn execute_parallel_segment(
                 let _read_guard = gate_c.clone().read_owned().await;
                 let output = if pre.is_search() {
                     // 【后台托管】【预读认领】只等待已有任务，异常或取消时不重新执行检索
-                    Some(rt.background_tasks.wait_search(
-                        &sid, &call_id, tool.as_ref(), args.clone(), cwd_s.clone().into(),
-                        cancel_c.clone(), steer_c.clone(), Box::pin(async move {
-                            pre.await_output().await.unwrap_or_else(|| ToolOutput::err_text("检索预执行中止"))
-                        }),
-                    ).await)
+                    Some(
+                        rt.background_tasks
+                            .wait_search(
+                                &sid,
+                                &call_id,
+                                tool.as_ref(),
+                                args.clone(),
+                                cwd_s.clone().into(),
+                                cancel_c.clone(),
+                                steer_c.clone(),
+                                Box::pin(async move {
+                                    pre.await_output()
+                                        .await
+                                        .unwrap_or_else(|| ToolOutput::err_text("检索预执行中止"))
+                                }),
+                            )
+                            .await,
+                    )
                 } else {
                     pre.await_output().await
                 };
@@ -538,7 +553,8 @@ async fn execute_sequential_call(
         return (idx, call_id, wire_name, exec_name, cancelled);
     }
     if batch_steer_signal.has_new_steer() {
-        let skipped = ToolOutput::err_text("Skipped because the user sent a live steering message.");
+        let skipped =
+            ToolOutput::err_text("Skipped because the user sent a live steering message.");
         emit_tool_finish(&runtime.event_tx, session_id, &call_id, &skipped);
         return (idx, call_id, wire_name, exec_name, skipped);
     }

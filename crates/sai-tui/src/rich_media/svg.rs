@@ -109,8 +109,8 @@ pub fn rasterize_svg_to_png(source: &str) -> Result<Vec<u8>> {
     let pixel_width = (width * scale).round().max(1.0) as u32;
     let pixel_height = (height * scale).round().max(1.0) as u32;
 
-    let mut pixmap = resvg::tiny_skia::Pixmap::new(pixel_width, pixel_height)
-        .context("allocate svg pixmap")?;
+    let mut pixmap =
+        resvg::tiny_skia::Pixmap::new(pixel_width, pixel_height).context("allocate svg pixmap")?;
     let transform = resvg::tiny_skia::Transform::from_scale(
         pixel_width as f32 / width,
         pixel_height as f32 / height,

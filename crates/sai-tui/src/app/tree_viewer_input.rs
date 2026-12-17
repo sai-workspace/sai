@@ -195,14 +195,13 @@ impl App {
         let tv = self.last_hits.overlay.tree_viewer.clone();
 
         // 1. 优先处理双滚动条拖拽释放与连续拖动
-        if matches!(mouse.kind, MouseEventKind::Up(MouseButton::Left)) {
-            if let Some(v) = &mut self.tree_viewer
-                && (v.dragging_list_scrollbar || v.dragging_preview_scrollbar)
-            {
-                v.dragging_list_scrollbar = false;
-                v.dragging_preview_scrollbar = false;
-                return true;
-            }
+        if matches!(mouse.kind, MouseEventKind::Up(MouseButton::Left))
+            && let Some(v) = &mut self.tree_viewer
+            && (v.dragging_list_scrollbar || v.dragging_preview_scrollbar)
+        {
+            v.dragging_list_scrollbar = false;
+            v.dragging_preview_scrollbar = false;
+            return true;
         }
         if matches!(mouse.kind, MouseEventKind::Drag(MouseButton::Left)) {
             if let Some(v) = &mut self.tree_viewer {
@@ -260,19 +259,19 @@ impl App {
         }
 
         // 3. 左键点击滚动条进入拖拽定位态
-        if rect_contains(tv.list_scrollbar, col, row) {
-            if let Some(v) = &mut self.tree_viewer {
-                v.dragging_list_scrollbar = true;
-                v.scroll_list_to_bar_row(tv.list_scrollbar, row);
-                return true;
-            }
+        if rect_contains(tv.list_scrollbar, col, row)
+            && let Some(v) = &mut self.tree_viewer
+        {
+            v.dragging_list_scrollbar = true;
+            v.scroll_list_to_bar_row(tv.list_scrollbar, row);
+            return true;
         }
-        if rect_contains(tv.preview_scrollbar, col, row) {
-            if let Some(v) = &mut self.tree_viewer {
-                v.dragging_preview_scrollbar = true;
-                v.scroll_preview_to_bar_row(tv.preview_scrollbar, row);
-                return true;
-            }
+        if rect_contains(tv.preview_scrollbar, col, row)
+            && let Some(v) = &mut self.tree_viewer
+        {
+            v.dragging_preview_scrollbar = true;
+            v.scroll_preview_to_bar_row(tv.preview_scrollbar, row);
+            return true;
         }
 
         // 4. 左键点击顶栏/工具栏/详情栏可交互按钮

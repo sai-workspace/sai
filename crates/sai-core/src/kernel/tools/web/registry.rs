@@ -99,7 +99,8 @@ impl WebProviderRegistry {
                     if id == DEEPSEEK_PROVIDER_ID {
                         saw_deepseek = true;
                     }
-                    let api_key = resolve_deepseek_api_key(Some(entry), deepseek_fallback_key.as_deref());
+                    let api_key =
+                        resolve_deepseek_api_key(Some(entry), deepseek_fallback_key.as_deref());
                     let provider = Arc::new(DeepSeekWebProvider::new(
                         id.clone(),
                         entry.base_url.as_deref(),
@@ -223,7 +224,11 @@ impl WebProviderRegistry {
                         error: Some(err.to_string()),
                     });
                     if !allow_next {
-                        return Err(format_attempt_errors("web_search", &attempts, &self.search_provider_ids()));
+                        return Err(format_attempt_errors(
+                            "web_search",
+                            &attempts,
+                            &self.search_provider_ids(),
+                        ));
                     }
                 }
             }
@@ -284,7 +289,11 @@ impl WebProviderRegistry {
                         error: Some(err.to_string()),
                     });
                     if !allow_next {
-                        return Err(format_attempt_errors("web_fetch", &attempts, &self.fetch_provider_ids()));
+                        return Err(format_attempt_errors(
+                            "web_fetch",
+                            &attempts,
+                            &self.fetch_provider_ids(),
+                        ));
                     }
                 }
             }
@@ -309,9 +318,12 @@ impl WebProviderRegistry {
         }
         let mut list = Vec::new();
         let mut seen = HashSet::new();
-        for id in std::iter::once(self.config.search_provider.as_str())
-            .chain(self.config.fallback_search_providers.iter().map(String::as_str))
-        {
+        for id in std::iter::once(self.config.search_provider.as_str()).chain(
+            self.config
+                .fallback_search_providers
+                .iter()
+                .map(String::as_str),
+        ) {
             let clean = id.trim();
             if !clean.is_empty() && seen.insert(clean.to_string()) {
                 list.push(clean.to_string());
@@ -335,9 +347,12 @@ impl WebProviderRegistry {
         }
         let mut list = Vec::new();
         let mut seen = HashSet::new();
-        for id in std::iter::once(self.config.fetch_provider.as_str())
-            .chain(self.config.fallback_fetch_providers.iter().map(String::as_str))
-        {
+        for id in std::iter::once(self.config.fetch_provider.as_str()).chain(
+            self.config
+                .fallback_fetch_providers
+                .iter()
+                .map(String::as_str),
+        ) {
             let clean = id.trim();
             if !clean.is_empty() && seen.insert(clean.to_string()) {
                 list.push(clean.to_string());

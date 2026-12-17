@@ -110,13 +110,22 @@ pub fn emit_jev_route_finish(
     } else {
         let mut parts = Vec::new();
         if !detailed.selection.tools.is_empty() {
-            parts.push(format!("工具 {}", compact_names(&detailed.selection.tools, 2)));
+            parts.push(format!(
+                "工具 {}",
+                compact_names(&detailed.selection.tools, 2)
+            ));
         }
         if !detailed.selection.skills.is_empty() {
-            parts.push(format!("技能 {}", compact_names(&detailed.selection.skills, 2)));
+            parts.push(format!(
+                "技能 {}",
+                compact_names(&detailed.selection.skills, 2)
+            ));
         }
         if !detailed.selection.memories.is_empty() {
-            parts.push(format!("记忆 {}", compact_names(&detailed.selection.memories, 2)));
+            parts.push(format!(
+                "记忆 {}",
+                compact_names(&detailed.selection.memories, 2)
+            ));
         }
         format!("{} ({elapsed_ms}ms)", parts.join(" · "))
     };
@@ -276,7 +285,9 @@ pub fn emit_jev_audit_finish(
             } else {
                 format!("自动放行 {tool_name} ({metrics} · {elapsed_ms}ms)")
             };
-            let out = format!("裁决: 自动放行\n工具: {tool_name}\n操作: {brief}\n耗时: {elapsed_ms}ms\n详情: {summary}");
+            let out = format!(
+                "裁决: 自动放行\n工具: {tool_name}\n操作: {brief}\n耗时: {elapsed_ms}ms\n详情: {summary}"
+            );
             ("completed", title, out)
         }
         AuditOutcome::Deny(reason) => {
@@ -286,7 +297,9 @@ pub fn emit_jev_audit_finish(
             } else {
                 format!("自动拦截 {tool_name} ({metrics} · {elapsed_ms}ms)")
             };
-            let out = format!("裁决: 自动拦截\n工具: {tool_name}\n操作: {brief}\n耗时: {elapsed_ms}ms\n详情: {reason}");
+            let out = format!(
+                "裁决: 自动拦截\n工具: {tool_name}\n操作: {brief}\n耗时: {elapsed_ms}ms\n详情: {reason}"
+            );
             ("failed", title, out)
         }
         AuditOutcome::Escalate(esc) => {

@@ -102,7 +102,10 @@ fn stacked(head: &[Cell], rows: &[Vec<Cell>], width: u16) -> Vec<Folded> {
                     .last()
                     .is_some_and(|ch| ch.width().unwrap_or(1) > 1);
                 let colon = if wide { "：" } else { ": " };
-                pieces.push(Piece::new(format!("{title}{colon}"), theme::md_table_head()));
+                pieces.push(Piece::new(
+                    format!("{title}{colon}"),
+                    theme::md_table_head(),
+                ));
             }
             pieces.extend(cell.iter().cloned());
             let folded = fold(&pieces, width.saturating_sub(2).max(1));
@@ -301,7 +304,10 @@ mod tests {
     fn table_has_perfectly_aligned_box_borders() {
         let head = vec![cell("字段"), cell("说明")];
         let rows = vec![
-            vec![cell("方案属性"), cell("从源头补齐 OFF -> LOCKSCREEN 终态输出")],
+            vec![
+                cell("方案属性"),
+                cell("从源头补齐 OFF -> LOCKSCREEN 终态输出"),
+            ],
             vec![cell("影响范围"), cell("LSSI/Malibu 共性修复")],
         ];
         let lines: Vec<String> = render(&head, &rows, &[Alignment::Left, Alignment::Left], 48)

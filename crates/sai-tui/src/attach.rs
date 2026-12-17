@@ -66,7 +66,9 @@ pub async fn run_attach(
 
     // 3. 建立实时 WebSocket 双向通道并监听键盘输入
     let (cmd_tx, mut ev_rx) = client.connect_session_ws(&session_id).await?;
-    println!("输入消息回车发送；快捷命令: /allow <req_id> [opt_id] | /deny <req_id> | /cancel | /quit");
+    println!(
+        "输入消息回车发送；快捷命令: /allow <req_id> [opt_id] | /deny <req_id> | /cancel | /quit"
+    );
 
     let mut stdin_lines = BufReader::new(tokio::io::stdin()).lines();
     let mut last_permission: Option<(String, Option<String>)> = None;
@@ -162,9 +164,7 @@ fn render_event(
             print!("{text}");
             let _ = io::stdout().flush();
         }
-        ServerSessionEvent::ToolCall {
-            title, status, ..
-        } => {
+        ServerSessionEvent::ToolCall { title, status, .. } => {
             println!("\n[工具] {title} ({status})");
         }
         ServerSessionEvent::PermissionRequested { request } => {
@@ -176,7 +176,10 @@ fn render_event(
             );
         }
         ServerSessionEvent::ElicitationRequested { request } => {
-            println!("\n[Agent 提问] {} (id: {})", request.message, request.request_id);
+            println!(
+                "\n[Agent 提问] {} (id: {})",
+                request.message, request.request_id
+            );
         }
         ServerSessionEvent::PromptFinished { stop_reason, .. } => {
             println!("\n--- 回合结束 ({stop_reason}) ---");

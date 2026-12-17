@@ -49,10 +49,8 @@ pub(super) fn normalize_tool_title(
             }
         }
         "move" => {
-            let stripped = strip_leading_prefixes(
-                &cleaned_raw,
-                &["Move ", "Moving ", "Rename ", "Renaming "],
-            );
+            let stripped =
+                strip_leading_prefixes(&cleaned_raw, &["Move ", "Moving ", "Rename ", "Renaming "]);
             if is_vague_title(stripped, name) {
                 first_path(raw_input, locations, diffs).unwrap_or_else(|| name.to_string())
             } else {
@@ -90,9 +88,7 @@ fn normalize_read_title(raw: &str, raw_input: Option<&Value>, locations: &[Strin
         stripped.to_ascii_lowercase().as_str(),
         "" | "file" | "read" | "read file" | "view" | "view file" | "tool" | "read_file"
     );
-    if generic
-        && let Some(p) = first_path(raw_input, locations, &[])
-    {
+    if generic && let Some(p) = first_path(raw_input, locations, &[]) {
         return p;
     }
     let decoded = decode_windows_drive_if_needed(stripped);
@@ -273,9 +269,10 @@ fn normalize_mcp_title(raw: &str, name: &str, raw_input: Option<&Value>) -> Stri
     // 2. 若 `rawInput.arguments`（Codex）或顶层参数包含简短语义提示字段，可附带简短摘要
     if let Some(inp) = raw_input {
         let args = inp.get("arguments").unwrap_or(inp);
-        if let Some(hint) =
-            first_nonempty_str(args, &["query", "path", "file_path", "url", "name", "symbol"])
-        {
+        if let Some(hint) = first_nonempty_str(
+            args,
+            &["query", "path", "file_path", "url", "name", "symbol"],
+        ) {
             let short_hint: String = hint.chars().take(48).collect();
             if !base.contains(&short_hint) {
                 return format!("{base} · {short_hint}");
@@ -322,7 +319,11 @@ fn normalize_question_title(raw: &str, name: &str, raw_input: Option<&Value>) ->
     if !is_vague_title(raw, name)
         && !matches!(
             raw.to_ascii_lowercase().as_str(),
-            "ask_user" | "askuserquestion" | "ask_user_question" | "ask_question" | "ask user question"
+            "ask_user"
+                | "askuserquestion"
+                | "ask_user_question"
+                | "ask_question"
+                | "ask user question"
         )
     {
         return raw.to_string();

@@ -395,7 +395,11 @@ fn print_status_and_qr(handle: &SaiServerHandle, issue_new_qr: bool) {
         println!(
             "公网地址: {} ({})",
             pub_url,
-            if st.public_url_verified { "已校验可达" } else { "等待 DNS/连通性验证" }
+            if st.public_url_verified {
+                "已校验可达"
+            } else {
+                "等待 DNS/连通性验证"
+            }
         );
     }
     if let Some(err) = &st.tunnel_error {
@@ -413,7 +417,10 @@ fn print_status_and_qr(handle: &SaiServerHandle, issue_new_qr: bool) {
         st.pending.len()
     );
     for dev in &st.devices {
-        println!("  - [已配对] {} (id: {}, 类型: {:?})", dev.name, dev.id, dev.client_type);
+        println!(
+            "  - [已配对] {} (id: {}, 类型: {:?})",
+            dev.name, dev.id, dev.client_type
+        );
     }
     if issue_new_qr {
         let issued = handle.issue_pairing();
@@ -432,5 +439,7 @@ fn print_status_and_qr(handle: &SaiServerHandle, issue_new_qr: bool) {
 }
 
 fn print_help() {
-    println!("可用命令: pair(刷新二维码) | approve [id] | reject [id] | revoke <id> | status | quit");
+    println!(
+        "可用命令: pair(刷新二维码) | approve [id] | reject [id] | revoke <id> | status | quit"
+    );
 }

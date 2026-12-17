@@ -43,7 +43,10 @@ pub enum HeadlessBotRunOutcome {
         summary: String,
     },
     /// 零工具夜间记忆整理完毕（已脱敏、保留旧快照供 Undo 并写回 `MEMORY.md`）
-    MemoryUpkeepCompleted { backed_up: bool, memory_chars: usize },
+    MemoryUpkeepCompleted {
+        backed_up: bool,
+        memory_chars: usize,
+    },
     /// 常规例行任务执行完毕
     RoutineCompleted { summary: String },
 }
@@ -87,11 +90,7 @@ pub async fn run_headless_bot_automation(
             source: format!("schedule:{}", due.automation_id),
             summary: format!("{} | {}", due.title, task_prompt),
             previous_fingerprint: None,
-            current_fingerprint: format!(
-                "{}:{}",
-                due.automation_id,
-                due.next_fire_at.timestamp()
-            ),
+            current_fingerprint: format!("{}:{}", due.automation_id, due.next_fire_at.timestamp()),
         };
         let decision = evaluate_wake_gate(&gate_input, jev).await;
         match &decision {

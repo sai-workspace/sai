@@ -205,8 +205,8 @@ impl WeightedBm25Doc {
         let desc_tokens = tokenize_with_stems(description);
         let param_tokens = tokenize_with_stems(param_keys);
 
-        let full_text_lower = format!("{name} {namespace} {kw_text} {description} {param_keys}")
-            .to_ascii_lowercase();
+        let full_text_lower =
+            format!("{name} {namespace} {kw_text} {description} {param_keys}").to_ascii_lowercase();
 
         Self {
             name_lower: name.to_ascii_lowercase(),
@@ -418,7 +418,9 @@ mod tests {
     #[test]
     fn splits_compound_tool_names_and_ranks_cjk_and_english_queries() {
         let docs = vec![
-            Bm25Doc::new("memory_search: Search cross-session persistent memory notes 跨会话记忆检索"),
+            Bm25Doc::new(
+                "memory_search: Search cross-session persistent memory notes 跨会话记忆检索",
+            ),
             Bm25Doc::new("clock_now: Return current local and UTC timestamp 查询当前时间"),
             Bm25Doc::new("skills_read: Read full SKILL.md instructions 读取技能文档"),
         ];

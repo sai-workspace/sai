@@ -59,10 +59,8 @@ impl App {
             && let Ok(bytes) =
                 base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data.trim())
         {
-            let tmp = std::env::temp_dir().join(format!(
-                "agy-tui-preview-{}.png",
-                hit.source.cache_key()
-            ));
+            let tmp = std::env::temp_dir()
+                .join(format!("agy-tui-preview-{}.png", hit.source.cache_key()));
             if std::fs::write(&tmp, bytes).is_ok() {
                 clipboard::open_target(&tmp.to_string_lossy());
                 let msg = if crate::i18n::is_en(self.tool_labels) {
@@ -87,7 +85,11 @@ impl App {
 
     /// 打开指定用户消息中的图片（优先打开本地原路径，仅有内存 Base64 时自动落盘临时文件再交由系统打开）。
     pub(super) fn open_user_image_entry(&mut self, entry_id: u64, image_index: usize) {
-        let Some(chip) = self.transcript.user_image_chip(entry_id, image_index).cloned() else {
+        let Some(chip) = self
+            .transcript
+            .user_image_chip(entry_id, image_index)
+            .cloned()
+        else {
             return;
         };
         if let Some(path) = chip.path.as_deref() {
@@ -113,8 +115,8 @@ impl App {
                 data: std::sync::Arc::from(data),
                 path: None,
             };
-            let tmp = std::env::temp_dir()
-                .join(format!("agy-tui-user-{}.{ext}", source.cache_key()));
+            let tmp =
+                std::env::temp_dir().join(format!("agy-tui-user-{}.{ext}", source.cache_key()));
             if std::fs::write(&tmp, bytes).is_ok() {
                 clipboard::open_target(&tmp.to_string_lossy());
                 let msg = if crate::i18n::is_en(self.tool_labels) {
@@ -138,7 +140,11 @@ impl App {
 
     /// 打开指定工具条目中的图片（优先打开本地路径，仅有内存 Base64 时落盘临时文件交由系统打开）。
     pub(super) fn open_tool_image_entry(&mut self, entry_id: u64, image_index: usize) {
-        let Some(img) = self.transcript.tool_image_item(entry_id, image_index).cloned() else {
+        let Some(img) = self
+            .transcript
+            .tool_image_item(entry_id, image_index)
+            .cloned()
+        else {
             return;
         };
         if let Some(path) = img.path.as_deref() {
@@ -164,8 +170,8 @@ impl App {
                 data: std::sync::Arc::from(data),
                 path: None,
             };
-            let tmp = std::env::temp_dir()
-                .join(format!("agy-tui-tool-{}.{ext}", source.cache_key()));
+            let tmp =
+                std::env::temp_dir().join(format!("agy-tui-tool-{}.{ext}", source.cache_key()));
             if std::fs::write(&tmp, bytes).is_ok() {
                 clipboard::open_target(&tmp.to_string_lossy());
                 self.toast(

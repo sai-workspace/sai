@@ -57,9 +57,7 @@ impl OverlayMask {
         let has_completion = view.permission.is_none()
             && view.elicitation.is_none()
             && !has_blocking_modal
-            && view
-                .completion_menu
-                .is_some_and(|m| !m.items.is_empty());
+            && view.completion_menu.is_some_and(|m| !m.items.is_empty());
         let has_drawer = view.permission.is_some() || view.elicitation.is_some();
         let native_proto = term_image::detect_protocol().uses_native_graphics();
         Self {
@@ -175,11 +173,10 @@ pub(super) fn apply_hover_and_selection(
             for x in col_start.max(body_text.x)..col_end.min(max_x) {
                 let cell = &mut buf[(x, row)];
                 let style = if transparent_hover {
-                    cell.style().add_modifier(Modifier::UNDERLINED | Modifier::BOLD)
-                } else {
                     cell.style()
-                        .bg(hover_bg)
-                        .add_modifier(Modifier::UNDERLINED)
+                        .add_modifier(Modifier::UNDERLINED | Modifier::BOLD)
+                } else {
+                    cell.style().bg(hover_bg).add_modifier(Modifier::UNDERLINED)
                 };
                 cell.set_style(style);
             }

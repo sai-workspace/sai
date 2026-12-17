@@ -19,9 +19,9 @@ use tokio::task::JoinHandle;
 use crate::acp::AcpEvent;
 use lifecycle::TaskSpec;
 
+use super::UserSteerSignal;
 #[cfg(test)]
 pub use super::manage_task::ManageTaskTool;
-use super::UserSteerSignal;
 use super::shell::{decode_shell_output, kill_process_tree};
 use super::truncate::{DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, RollingOutputCapture, format_size};
 
@@ -190,7 +190,13 @@ impl BackgroundTaskManager {
     /// 【后台托管】【独立回执】无参数，返回共享任务表的句柄和仅接收该句柄启动任务的结果通道。
     pub fn with_receipts(&self) -> (Self, mpsc::UnboundedReceiver<BackgroundTaskCompleted>) {
         let (completion_tx, rx) = mpsc::unbounded_channel();
-        (Self { completion_tx, ..self.clone() }, rx)
+        (
+            Self {
+                completion_tx,
+                ..self.clone()
+            },
+            rx,
+        )
     }
 
     /// 【后台托管】【接管运行中子进程】将前台 `bash` 子进程转入后台异步监管并立即返回 `task_id`。
@@ -200,21 +206,28 @@ impl BackgroundTaskManager {
     }
 
     /// 【后台托管】【命令移交】接收在途命令和原始参数，返回已发布运行状态的任务句柄。
-    pub(super) fn adopt_shell(&self, req: AdoptRunningCommand, args: serde_json::Value) -> AdoptedTaskInfo {
+    pub(super) fn adopt_shell(
+        &self,
+        req: AdoptRunningCommand,
+        args: serde_json::Value,
+    ) -> AdoptedTaskInfo {
         let started_at = req.started_at;
-        let (task, mut stop_rx) = self.register(TaskSpec {
-            session_id: req.session_id,
-            call_id: req.call_id,
-            name: "bash",
-            kind: "execute",
-            command: req.command,
-            title: req.title,
-            cwd: req.cwd,
-            is_daemon: req.is_daemon,
-            started_at,
-            pid: req.pid,
-            capture: req.capture,
-        }, args);
+        let (task, mut stop_rx) = self.register(
+            TaskSpec {
+                session_id: req.session_id,
+                call_id: req.call_id,
+                name: "bash",
+                kind: "execute",
+                command: req.command,
+                title: req.title,
+                cwd: req.cwd,
+                is_daemon: req.is_daemon,
+                started_at,
+                pid: req.pid,
+                capture: req.capture,
+            },
+            args,
+        );
         let info = task.info.clone();
         let mut child = req.child;
         let pid = req.pid;
@@ -614,19 +627,14 @@ fn prune_finished_history(inner: &mut ManagerInner) {
     let finished_count = inner
         .order
         .iter()
-        .filter(|id| {
-            inner
-                .tasks.get(*id).is_some_and(|e| e.status.is_terminal())
-        })
+        .filter(|id| inner.tasks.get(*id).is_some_and(|e| e.status.is_terminal()))
         .count();
     if finished_count <= MAX_FINISHED_HISTORY {
         return;
     }
     let mut to_remove = finished_count - MAX_FINISHED_HISTORY;
     inner.order.retain(|id| {
-        if to_remove > 0
-            && inner.tasks.get(id).is_some_and(|e| e.status.is_terminal())
-        {
+        if to_remove > 0 && inner.tasks.get(id).is_some_and(|e| e.status.is_terminal()) {
             inner.tasks.remove(id);
             to_remove -= 1;
             false

@@ -173,7 +173,11 @@ impl ContextDraft {
             CONTEXT_CUSTOM_INDEX => format!(
                 "{}{}",
                 t(lang, "输入: ", "Input: "),
-                if self.input.is_empty() { "_" } else { self.input.as_str() }
+                if self.input.is_empty() {
+                    "_"
+                } else {
+                    self.input.as_str()
+                }
             ),
             CONTEXT_MAXIMUM_INDEX => {
                 if self.capacity > 0 {
@@ -190,7 +194,11 @@ impl ContextDraft {
                 Some(preset) => {
                     let base = format_context_tokens(preset);
                     if matches!(preset, 300_000 | 400_000) && self.capacity > preset {
-                        if is_en(lang) { format!("{base} · recommended") } else { format!("{base} · 甜点") }
+                        if is_en(lang) {
+                            format!("{base} · recommended")
+                        } else {
+                            format!("{base} · 甜点")
+                        }
                     } else {
                         base
                     }
@@ -270,7 +278,11 @@ impl ModelConfigModalState {
     /// 按当前界面语言返回弹窗标题。
     pub fn title_styled(&self, lang: crate::i18n::UiLang) -> String {
         if self.has_thinking() {
-            format!("{} · {}", crate::i18n::t(lang, "模型配置", "Model Config"), self.model_label)
+            format!(
+                "{} · {}",
+                crate::i18n::t(lang, "模型配置", "Model Config"),
+                self.model_label
+            )
         } else {
             format!(
                 "{} · {}",
@@ -299,7 +311,11 @@ impl ModelConfigModalState {
         }
         if let Some(th) = self.selected_thinking() {
             (
-                format!("{}{} · {ctx_status}", crate::i18n::t(lang, "思考: ", "Effort: "), th.name),
+                format!(
+                    "{}{} · {ctx_status}",
+                    crate::i18n::t(lang, "思考: ", "Effort: "),
+                    th.name
+                ),
                 false,
             )
         } else {
@@ -352,9 +368,7 @@ impl App {
         }
         match parse_context_tokens(trimmed) {
             Ok(limit) => {
-                let wire = limit
-                    .map(|v| v.to_string())
-                    .unwrap_or_else(|| "max".into());
+                let wire = limit.map(|v| v.to_string()).unwrap_or_else(|| "max".into());
                 self.set_config_option(&config_id, &wire);
                 let eff = effective_context_tokens(limit, capacity);
                 let msg = match limit {
@@ -588,9 +602,7 @@ impl App {
         }
         let modal = self.model_config_modal.take().unwrap();
         let limit = modal.context.selected_limit().ok().flatten();
-        let ctx_wire = limit
-            .map(|v| v.to_string())
-            .unwrap_or_else(|| "max".into());
+        let ctx_wire = limit.map(|v| v.to_string()).unwrap_or_else(|| "max".into());
         let eff_ctx = effective_context_tokens(limit, modal.context.capacity);
         let ctx_label = if eff_ctx > 0 {
             format_context_tokens(eff_ctx)
@@ -655,15 +667,14 @@ impl App {
                 self.hover = HoverTarget::None;
                 let up = matches!(mouse.kind, MouseEventKind::ScrollUp);
                 if let Some(modal) = &mut self.model_config_modal {
-                    let target_col = if modal.has_thinking()
-                        && rect_contains(hits.thinking_col, col, row)
-                    {
-                        ModelConfigColumn::Thinking
-                    } else if rect_contains(hits.context_col, col, row) {
-                        ModelConfigColumn::Context
-                    } else {
-                        modal.focused
-                    };
+                    let target_col =
+                        if modal.has_thinking() && rect_contains(hits.thinking_col, col, row) {
+                            ModelConfigColumn::Thinking
+                        } else if rect_contains(hits.context_col, col, row) {
+                            ModelConfigColumn::Context
+                        } else {
+                            modal.focused
+                        };
                     modal.focused = target_col;
                     match target_col {
                         ModelConfigColumn::Thinking => {

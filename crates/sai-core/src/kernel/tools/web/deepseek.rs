@@ -71,7 +71,9 @@ impl DeepSeekWebProvider {
         Self {
             id: id.into(),
             base_url: normalized_base,
-            api_key: api_key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty()),
+            api_key: api_key
+                .map(|k| k.trim().to_string())
+                .filter(|k| !k.is_empty()),
             extra_headers,
             timeout,
             client,
@@ -221,7 +223,12 @@ pub fn compose_deepseek_query(req: &WebSearchRequest) -> Result<String, String> 
     let inc: Vec<String> = req
         .include_domains
         .iter()
-        .map(|d| d.trim().trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/'))
+        .map(|d| {
+            d.trim()
+                .trim_start_matches("https://")
+                .trim_start_matches("http://")
+                .trim_end_matches('/')
+        })
         .filter(|d| !d.is_empty())
         .map(|d| format!("site:{d}"))
         .collect();
@@ -252,10 +259,20 @@ pub fn compose_deepseek_query(req: &WebSearchRequest) -> Result<String, String> 
     if !langs.is_empty() {
         parts.push(format!("lang:{}", langs.join(",")));
     }
-    if let Some(after) = req.after.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(after) = req
+        .after
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         parts.push(format!("after:{after}"));
     }
-    if let Some(before) = req.before.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(before) = req
+        .before
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         parts.push(format!("before:{before}"));
     }
 
@@ -430,14 +447,20 @@ fn classify_deepseek_http_error(provider: &str, status: u16, raw_body: &str) -> 
     let (kind, fallback_hint) = match status {
         400 | 413 => (WebErrorKind::InvalidRequest, "请求参数无效或请求体过大"),
         401 => (WebErrorKind::Auth, "DeepSeek API Key 无效或缺失"),
-        402 => (WebErrorKind::InsufficientBalance, "DeepSeek 账户余额不足，请先充值"),
+        402 => (
+            WebErrorKind::InsufficientBalance,
+            "DeepSeek 账户余额不足，请先充值",
+        ),
         403 => (WebErrorKind::Forbidden, "目标网页被安全策略拒绝抓取"),
         404 => (
             WebErrorKind::NotFound,
             "无法提取该网页有效 Markdown 正文（页面不可达、站点限制或不支持的内容类型）",
         ),
         408 => (WebErrorKind::Timeout, "服务端读取请求超时"),
-        429 => (WebErrorKind::RateLimited, "触发 DeepSeek QPS 限流，请稍后重试"),
+        429 => (
+            WebErrorKind::RateLimited,
+            "触发 DeepSeek QPS 限流，请稍后重试",
+        ),
         500..=599 => (WebErrorKind::Upstream, "DeepSeek 服务端暂时不可用"),
         _ => (WebErrorKind::Upstream, "DeepSeek 接口返回未知错误"),
     };
@@ -480,7 +503,10 @@ async fn wait_cancelled(cancel: &mut watch::Receiver<bool>) {
     }
 }
 
-async fn sleep_backoff(attempt: usize, cancel: &mut watch::Receiver<bool>) -> Result<(), WebProviderError> {
+async fn sleep_backoff(
+    attempt: usize,
+    cancel: &mut watch::Receiver<bool>,
+) -> Result<(), WebProviderError> {
     let delay = Duration::from_millis(350 * (1u64 << attempt));
     tokio::select! {
         biased;

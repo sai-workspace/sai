@@ -87,8 +87,7 @@ pub fn code_mode_llm_parameters() -> Value {
 }
 
 /// 构造 `tools.llm` 的简明说明文本。
-pub const CODE_MODE_LLM_DESCRIPTION: &str =
-    "Run a fast zero-tool single-shot LLM call for summarization, extraction, or classification (supports optional JSON `schema` validation and `Promise.all` parallelism).";
+pub const CODE_MODE_LLM_DESCRIPTION: &str = "Run a fast zero-tool single-shot LLM call for summarization, extraction, or classification (supports optional JSON `schema` validation and `Promise.all` parallelism).";
 
 /// 【内置内核】【执行沙箱 `tools.llm` 调用】校验配额、解析目标模型并执行无工具单轮补全（含可选 JSON Schema 校验与单次纠错重试）。
 ///
@@ -152,7 +151,9 @@ where
     {
         None => session_model.clone(),
         Some("fast" | "title") => fast_model.cloned().unwrap_or_else(|| session_model.clone()),
-        Some(key) => registry_lookup(key).ok_or_else(|| format!("tools.llm 未找到目标模型: `{key}`"))?,
+        Some(key) => {
+            registry_lookup(key).ok_or_else(|| format!("tools.llm 未找到目标模型: `{key}`"))?
+        }
     };
 
     let _permit = budget
@@ -183,9 +184,15 @@ where
         if *cancel.borrow() {
             return Err("tools.llm 调用已取消".into());
         }
-        let reply_text =
-            run_single_shot_llm(&llm, &target_model, &system_prompt, &messages, max_tokens, cancel.clone())
-                .await?;
+        let reply_text = run_single_shot_llm(
+            &llm,
+            &target_model,
+            &system_prompt,
+            &messages,
+            max_tokens,
+            cancel.clone(),
+        )
+        .await?;
 
         let Some(expected_schema) = schema else {
             return Ok(Value::String(reply_text));
@@ -245,7 +252,12 @@ async fn run_single_shot_llm(
         llm.stream(model, &ctx, &opts, None, cancel),
     )
     .await
-    .map_err(|_| format!("tools.llm 请求超时（超过 {} 秒）", CODE_MODE_LLM_TIMEOUT.as_secs()))?;
+    .map_err(|_| {
+        format!(
+            "tools.llm 请求超时（超过 {} 秒）",
+            CODE_MODE_LLM_TIMEOUT.as_secs()
+        )
+    })?;
 
     if matches!(msg.stop_reason, StopReason::Error | StopReason::Aborted) {
         return Err(msg
@@ -277,10 +289,7 @@ pub(crate) fn parse_and_validate_json(raw: &str, schema: &Value) -> Result<Value
 fn strip_json_fence(text: &str) -> &str {
     let trimmed = text.trim();
     if let Some(rest) = trimmed.strip_prefix("```") {
-        let after_lang = rest
-            .find('\n')
-            .map(|idx| &rest[idx + 1..])
-            .unwrap_or(rest);
+        let after_lang = rest.find('\n').map(|idx| &rest[idx + 1..]).unwrap_or(rest);
         if let Some(body) = after_lang.strip_suffix("```") {
             return body.trim();
         }

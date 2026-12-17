@@ -91,7 +91,10 @@ impl App {
                 // 1. 若旧主后端会话不再停泊于 parallel_sessions 中，通知 daemon 摘除陈旧镜像
                 if let Some(prev) = self.personal_live.last_mirrored_primary_sid.as_deref()
                     && prev != session_id.as_str()
-                    && !self.parallel_sessions.values().any(|s| s.session_id == prev)
+                    && !self
+                        .parallel_sessions
+                        .values()
+                        .any(|s| s.session_id == prev)
                 {
                     bridge.close_session(prev);
                 }

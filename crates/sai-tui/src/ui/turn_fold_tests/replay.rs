@@ -71,7 +71,11 @@ fn session_resume_replay_folds_completed_turns_and_sidebar_jump_expands_hidden_e
 
     // 2. 第 1 轮已完成最终答复应自动收起（英文 Semantic 文案），第 2 轮无最终正文保持展开可见
     let folds = app.transcript.active_turn_folds();
-    assert_eq!(folds.len(), 1, "only completed turn with final assistant body should fold");
+    assert_eq!(
+        folds.len(),
+        1,
+        "only completed turn with final assistant body should fold"
+    );
     assert!(folds[0].collapsed);
     let plan_entry_id = app.transcript.latest_plan_entry_id.expect("plan entry id");
 

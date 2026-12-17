@@ -195,7 +195,10 @@ impl App {
         }
         for (key, slot) in &self.parallel_sessions {
             let sid_match = !slot.session_id.is_empty()
-                && slot.session_id.to_ascii_lowercase().starts_with(&clean_lower);
+                && slot
+                    .session_id
+                    .to_ascii_lowercase()
+                    .starts_with(&clean_lower);
             if (sid_match || key.to_ascii_lowercase().starts_with(&clean_lower))
                 && !matches.iter().any(|m| m == key)
             {
@@ -214,10 +217,7 @@ impl App {
         }
         // 4. 若仅存在于历史冷会话列表，提示用户先加载恢复
         if let Some(cold) = self.recent_sessions.iter().find(|s| {
-            s.session_id == clean
-                || s.session_id
-                    .to_ascii_lowercase()
-                    .starts_with(&clean_lower)
+            s.session_id == clean || s.session_id.to_ascii_lowercase().starts_with(&clean_lower)
         }) {
             return Err(format!(
                 "会话 #{} 当前未加载到内存中，请先在侧栏打开或通过 /resume 恢复后再纳管",
@@ -283,14 +283,18 @@ impl App {
     /// - `new_key`: 目标稳定槽位键
     /// - `backend_id`: 该槽位绑定的后端编号
     /// - `is_fg`: 是否当前位于前台
-    pub(super) fn rekey_slot(&mut self, old_key: &str, new_key: &str, backend_id: u64, is_fg: bool) {
+    pub(super) fn rekey_slot(
+        &mut self,
+        old_key: &str,
+        new_key: &str,
+        backend_id: u64,
+        is_fg: bool,
+    ) {
         if old_key == new_key {
             return;
         }
         // 1. 迁移后台槽位键
-        if !is_fg
-            && let Some(slot) = self.parallel_sessions.remove(old_key)
-        {
+        if !is_fg && let Some(slot) = self.parallel_sessions.remove(old_key) {
             self.parallel_sessions.insert(new_key.to_string(), slot);
         }
         // 2. 更新独立后端反向索引

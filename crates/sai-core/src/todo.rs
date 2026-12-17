@@ -103,16 +103,27 @@ pub fn extract_plan_items_from_tool(
             break;
         }
     }
-    let array = matched_arr
-        .or_else(|| owned_parsed.as_ref().and_then(Value::as_array).map(Vec::as_slice))?;
+    let array = matched_arr.or_else(|| {
+        owned_parsed
+            .as_ref()
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+    })?;
 
     let mut items = Vec::with_capacity(array.len());
     for entry in array {
-        let content = ["title", "content", "step", "task", "description", "activeForm"]
-            .iter()
-            .find_map(|k| entry.get(*k).and_then(Value::as_str))
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
+        let content = [
+            "title",
+            "content",
+            "step",
+            "task",
+            "description",
+            "activeForm",
+        ]
+        .iter()
+        .find_map(|k| entry.get(*k).and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
         let Some(content) = content else {
             continue;
         };
@@ -200,12 +211,7 @@ pub fn progress_bar(counts: &TodoCounts, width: usize) -> (String, String) {
         return (String::new(), String::new());
     }
     let raw = (counts.progress_ratio() * width as f64).round() as usize;
-    let filled = if counts.finished() > 0 {
-        raw.max(1)
-    } else {
-        0
-    }
-    .min(width);
+    let filled = if counts.finished() > 0 { raw.max(1) } else { 0 }.min(width);
     let empty = width.saturating_sub(filled);
     ("▰".repeat(filled), "▱".repeat(empty))
 }

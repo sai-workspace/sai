@@ -135,8 +135,12 @@ impl Transcript {
         if resolve_turn_process_start(&self.entries, &self.turn_process_folds, anchor_idx).is_some()
         {
             // 2. 【对话记录】【默认展示】常驻 Bot 保留工具过程，手动折叠优先
-            let bot = self.session_id.as_deref().is_some_and(|sid| sid.starts_with("bot_"));
-            self.turn_process_folds.insert(anchor_id, prev_state.unwrap_or(!bot));
+            let bot = self
+                .session_id
+                .as_deref()
+                .is_some_and(|sid| sid.starts_with("bot_"));
+            self.turn_process_folds
+                .insert(anchor_id, prev_state.unwrap_or(!bot));
         }
     }
 
@@ -148,12 +152,7 @@ impl Transcript {
     ///    则将该段全部未闭合过程（含中间回复、思考、工具）折叠至 `entries[seg_end]` 边界前；
     /// 3. 若为当前回合末段（`allow_boundary_anchor == false`），仅当段内存在非空 `Assistant` 正文时折叠该正文前置过程，
     ///    纯工具结尾且无最终正文的回合保持展开可见。
-    fn collapse_segment(
-        &mut self,
-        seg_start: usize,
-        seg_end: usize,
-        allow_boundary_anchor: bool,
-    ) {
+    fn collapse_segment(&mut self, seg_start: usize, seg_end: usize, allow_boundary_anchor: bool) {
         if seg_start >= seg_end || seg_end > self.entries.len() {
             return;
         }
@@ -240,7 +239,8 @@ impl Transcript {
                 seg_end += 1;
             }
 
-            let has_following_boundary = seg_end < len && self.entries[seg_end].kind.is_turn_start();
+            let has_following_boundary =
+                seg_end < len && self.entries[seg_end].kind.is_turn_start();
             self.collapse_segment(seg_start, seg_end, has_following_boundary);
 
             seg_start = seg_end;
@@ -305,7 +305,10 @@ impl Transcript {
     /// 返回:
     /// - 已登记且处于收起态时返回 `true`
     pub fn is_turn_fold_collapsed(&self, anchor_id: u64) -> bool {
-        self.turn_process_folds.get(&anchor_id).copied().unwrap_or(false)
+        self.turn_process_folds
+            .get(&anchor_id)
+            .copied()
+            .unwrap_or(false)
     }
 
     /// 将当前会话所有已登记的回合过程折叠块统一设为展开态（保留可再次点击收起的控制条）。
@@ -332,7 +335,9 @@ impl Transcript {
         let target_anchor = self
             .active_turn_folds()
             .into_iter()
-            .find(|fold| fold.collapsed && target_idx >= fold.start_idx && target_idx < fold.anchor_idx)
+            .find(|fold| {
+                fold.collapsed && target_idx >= fold.start_idx && target_idx < fold.anchor_idx
+            })
             .map(|fold| fold.anchor_id);
         if let Some(anchor_id) = target_anchor
             && let Some(collapsed) = self.turn_process_folds.get_mut(&anchor_id)

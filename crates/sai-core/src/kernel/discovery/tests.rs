@@ -131,8 +131,8 @@ fn catalog_lookup_prefers_official_vendor_and_respects_whole_set_override() {
         }
     });
 
-    let patch = find_models_dev_model(&models_dev, "claude-sonnet-4-5")
-        .expect("应命中 anthropic 官方条目");
+    let patch =
+        find_models_dev_model(&models_dev, "claude-sonnet-4-5").expect("应命中 anthropic 官方条目");
     assert_eq!(patch.provider_family, "anthropic");
     assert_eq!(patch.context_window, Some(200_000));
     assert_eq!(patch.max_tokens, Some(64_000));
@@ -179,7 +179,8 @@ fn openrouter_and_litellm_catalog_parsers_extract_metadata() {
             "pricing": { "prompt": "0.0000011", "completion": "0.0000044" }
         }]
     });
-    let or_patch = find_openrouter_model(&openrouter, "o3-mini").expect("OpenRouter 应匹配去前缀模型");
+    let or_patch =
+        find_openrouter_model(&openrouter, "o3-mini").expect("OpenRouter 应匹配去前缀模型");
     assert_eq!(or_patch.context_window, Some(200_000));
     assert_eq!(or_patch.max_tokens, Some(100_000));
     assert_eq!(or_patch.reasoning, Some(true));
@@ -229,12 +230,19 @@ fn heuristics_url_normalization_and_badges_work_offline() {
     assert!(is_non_chat_model("whisper-1"));
     assert!(!is_non_chat_model("gpt-5.2-codex"));
 
-    assert_eq!(map_catalog_thinking_level("xhigh"), Some(ThinkingLevel::XHigh));
+    assert_eq!(
+        map_catalog_thinking_level("xhigh"),
+        Some(ThinkingLevel::XHigh)
+    );
     assert_eq!(
         thinking_levels_from_reasoning_options(&json!([
             { "type": "effort", "values": ["high", "low", "xhigh"] }
         ])),
-        vec![ThinkingLevel::Low, ThinkingLevel::High, ThinkingLevel::XHigh]
+        vec![
+            ThinkingLevel::Low,
+            ThinkingLevel::High,
+            ThinkingLevel::XHigh
+        ]
     );
 
     let r1 = infer_heuristic_metadata("deepseek-r1-0528");
@@ -327,9 +335,18 @@ fn parses_magpie_reasoning_levels_supported_levels_and_modalities() {
     assert_eq!(hy4.supports_images, Some(true));
 
     // 验证扩展后的中转站命名启发式（claude-4-sonnet / openai-gpt-5 / deepseek-v4）
-    assert_eq!(infer_heuristic_metadata("claude-4.5-sonnet").reasoning, Some(true));
-    assert_eq!(infer_heuristic_metadata("openai-gpt-5").reasoning, Some(true));
-    assert_eq!(infer_heuristic_metadata("workbuddy/deepseek-v4.1-flash").reasoning, Some(true));
+    assert_eq!(
+        infer_heuristic_metadata("claude-4.5-sonnet").reasoning,
+        Some(true)
+    );
+    assert_eq!(
+        infer_heuristic_metadata("openai-gpt-5").reasoning,
+        Some(true)
+    );
+    assert_eq!(
+        infer_heuristic_metadata("workbuddy/deepseek-v4.1-flash").reasoning,
+        Some(true)
+    );
 }
 
 #[test]
@@ -410,7 +427,8 @@ fn parses_opencode_go_object_capabilities_multi_protocol_and_cost() {
     })
     .to_string();
 
-    let parsed = parse_models_response(&body, "opencode-go").expect("应成功解析 OpenCode Go 模型列表");
+    let parsed =
+        parse_models_response(&body, "opencode-go").expect("应成功解析 OpenCode Go 模型列表");
     assert_eq!(parsed.ids.len(), 5);
 
     let ds = parsed.metadata.get("deepseek-v4.1-flash").unwrap();

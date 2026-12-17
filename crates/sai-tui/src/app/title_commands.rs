@@ -98,7 +98,9 @@ impl App {
                     .as_deref()
                     .unwrap_or_else(|| t(lang, "跟随当前会话模型", "Follow current session model"));
                 let msg = if en {
-                    format!("Session auto-naming: {switch} · Title model: {model} (built-in kernel)")
+                    format!(
+                        "Session auto-naming: {switch} · Title model: {model} (built-in kernel)"
+                    )
                 } else {
                     format!("会话自动命名：{switch} · 标题模型：{model}（内置内核生效）")
                 };
@@ -263,7 +265,11 @@ impl App {
         ];
         self.picker = Some(PickerState::new(
             PickerKind::TitleConfig,
-            t(lang, "会话标题配置 (/title)", "Session Title Config (/title)"),
+            t(
+                lang,
+                "会话标题配置 (/title)",
+                "Session Title Config (/title)",
+            ),
             items,
             0,
         ));
@@ -304,8 +310,8 @@ impl App {
 
         if let Some(choices) = builtin_choices {
             for choice in choices {
-                let active = current_override
-                    .is_some_and(|cur| cur.eq_ignore_ascii_case(&choice.value));
+                let active =
+                    current_override.is_some_and(|cur| cur.eq_ignore_ascii_case(&choice.value));
                 let desc = localize_builtin_choice_desc(&choice.description, lang);
                 items.push(PickerItem::simple(choice.value, choice.name, desc, active));
             }
@@ -336,7 +342,11 @@ impl App {
                 PickerItem::simple(
                     cur.to_string(),
                     cur.to_string(),
-                    t(lang, "当前自定义标题模型覆盖", "Current custom title model override"),
+                    t(
+                        lang,
+                        "当前自定义标题模型覆盖",
+                        "Current custom title model override",
+                    ),
                     true,
                 ),
             );
@@ -424,7 +434,11 @@ impl App {
         let en = is_en(lang);
         let Some(path) = self.effective_models_path() else {
             self.toast(
-                t(lang, "无法定位 agent.json 配置路径", "Unable to locate agent.json"),
+                t(
+                    lang,
+                    "无法定位 agent.json 配置路径",
+                    "Unable to locate agent.json",
+                ),
                 true,
             );
             return;

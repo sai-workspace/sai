@@ -71,12 +71,9 @@ impl SessionHub {
         cmd_tx: mpsc::UnboundedSender<ClientSessionCommand>,
     ) {
         let mut guard = self.inner.lock().expect("SessionHub 锁中毒");
-        let entry = guard
-            .sessions
-            .entry(session_id.clone())
-            .or_insert_with(|| {
-                LiveSessionState::new(session_id.clone(), "builtin".into(), cwd.clone(), false)
-            });
+        let entry = guard.sessions.entry(session_id.clone()).or_insert_with(|| {
+            LiveSessionState::new(session_id.clone(), "builtin".into(), cwd.clone(), false)
+        });
         entry.title = format!("Bot: {bot_name}");
         entry.cwd = cwd;
         if model.is_some() {
@@ -364,10 +361,7 @@ impl SessionHub {
     ) -> Option<LiveSessionTranscriptSnapshot> {
         let guard = self.inner.lock().expect("SessionHub 锁中毒");
         let sess = guard.sessions.get(session_id)?;
-        let pending_permission = sess
-            .pending_permissions
-            .last()
-            .map(|(_, req)| req.clone());
+        let pending_permission = sess.pending_permissions.last().map(|(_, req)| req.clone());
         let pending_permission_id = sess
             .pending_permissions
             .last()
@@ -400,6 +394,9 @@ impl SessionHub {
         session_id: &str,
     ) -> Option<tokio::sync::broadcast::Receiver<crate::protocol::stream::ServerSessionEvent>> {
         let guard = self.inner.lock().expect("SessionHub 锁中毒");
-        guard.sessions.get(session_id).map(LiveSessionState::subscribe)
+        guard
+            .sessions
+            .get(session_id)
+            .map(LiveSessionState::subscribe)
     }
 }

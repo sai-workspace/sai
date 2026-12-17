@@ -114,7 +114,9 @@ pub fn read_clipboard(prefer_image_only: bool) -> ClipboardContent {
         }
 
         // 2. 尝试读取 Windows 剪贴板 CF_DIB 位图（Win+Shift+S / 画图 / 截图工具）
-        if let Ok(bmp_bytes) = clipboard_win::get_clipboard::<Vec<u8>, _>(clipboard_win::formats::Bitmap) {
+        if let Ok(bmp_bytes) =
+            clipboard_win::get_clipboard::<Vec<u8>, _>(clipboard_win::formats::Bitmap)
+        {
             if let Ok(png_bytes) = bmp_to_png(&bmp_bytes) {
                 if let Ok(img) = from_png_bytes(&png_bytes) {
                     return ClipboardContent::Images(vec![img]);
@@ -127,7 +129,9 @@ pub fn read_clipboard(prefer_image_only: bool) -> ClipboardContent {
         }
 
         // 3. 尝试读取资源管理器 Ctrl+C 复制的文件列表（CF_HDROP）
-        if let Ok(files) = clipboard_win::get_clipboard::<Vec<String>, _>(clipboard_win::formats::FileList) {
+        if let Ok(files) =
+            clipboard_win::get_clipboard::<Vec<String>, _>(clipboard_win::formats::FileList)
+        {
             let imgs: Vec<LoadedImage> = files
                 .iter()
                 .filter_map(|p| load_image_file(Path::new(p)).ok())
@@ -265,10 +269,7 @@ fn decode_file_uri_to_path(raw: &str) -> String {
     // Windows 下形如 `/D:/foo/bar.png` 需去掉前导 `/`，Unix 下 `/home/foo.png` 必须保留前导 `/`
     #[cfg(windows)]
     {
-        if decoded.starts_with('/')
-            && decoded.len() >= 3
-            && decoded.as_bytes()[2] == b':'
-        {
+        if decoded.starts_with('/') && decoded.len() >= 3 && decoded.as_bytes()[2] == b':' {
             return decoded[1..].to_string();
         }
     }
@@ -415,7 +416,9 @@ pub fn bmp_to_png(bmp: &[u8]) -> Result<Vec<u8>, String> {
 
     // BI_RGB (0) 或 BI_BITFIELDS (3) 常见于 Windows 剪贴板 24/32-bit 截图
     if (bit_count != 24 && bit_count != 32) || (compression != 0 && compression != 3) {
-        return Err(format!("非常规 BMP 格式: {bit_count}bpp comp={compression}"));
+        return Err(format!(
+            "非常规 BMP 格式: {bit_count}bpp comp={compression}"
+        ));
     }
 
     let bytes_per_pixel = (bit_count / 8) as usize;
@@ -443,7 +446,11 @@ pub fn bmp_to_png(bmp: &[u8]) -> Result<Vec<u8>, String> {
 
     let mut rgba = vec![0u8; (width as usize) * (height as usize) * 4];
     for y in 0..height as usize {
-        let src_y = if top_down { y } else { (height as usize) - 1 - y };
+        let src_y = if top_down {
+            y
+        } else {
+            (height as usize) - 1 - y
+        };
         let src_row = &bmp[pixel_offset + src_y * row_stride..];
         let dst_row = &mut rgba[y * (width as usize) * 4..];
         for x in 0..width as usize {
@@ -504,8 +511,7 @@ fn read_clipboard_image_powershell() -> Option<LoadedImage> {
 fn strip_quotes(s: &str) -> &str {
     let s = s.trim();
     if s.len() >= 2
-        && ((s.starts_with('"') && s.ends_with('"'))
-            || (s.starts_with('\'') && s.ends_with('\'')))
+        && ((s.starts_with('"') && s.ends_with('"')) || (s.starts_with('\'') && s.ends_with('\'')))
     {
         &s[1..s.len() - 1]
     } else {
@@ -577,10 +583,8 @@ mod tests {
 
     #[test]
     fn prunes_clip_cache_to_max_keep_and_preserves_other_files() {
-        let dir = std::env::temp_dir().join(format!(
-            "agy_tui_clip_prune_test_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("agy_tui_clip_prune_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create temp dir");
         for i in 0..5 {

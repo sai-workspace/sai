@@ -101,11 +101,8 @@ pub fn maybe_spawn_compaction_memory_distill(
             cwd_opt,
             Some(MemoryScope::Project),
         );
-        let existing_global = list_scoped_memory_summaries(
-            &runtime.memories_dir,
-            cwd_opt,
-            Some(MemoryScope::Global),
-        );
+        let existing_global =
+            list_scoped_memory_summaries(&runtime.memories_dir, cwd_opt, Some(MemoryScope::Global));
 
         let prompt_text = build_memory_distill_prompt(
             &summary,
@@ -177,7 +174,10 @@ async fn run_distill_llm_request(
     .await
     .map_err(|_| "记忆提炼模型请求超时（25s）".to_string())?;
 
-    if matches!(response.stop_reason, StopReason::Aborted | StopReason::Error) {
+    if matches!(
+        response.stop_reason,
+        StopReason::Aborted | StopReason::Error
+    ) {
         return Err(response
             .error_message
             .unwrap_or_else(|| "记忆提炼模型返回错误".into()));

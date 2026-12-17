@@ -232,11 +232,12 @@ fn extract_diff_outline(lines: &[&str], limit: usize) -> Vec<String> {
         return out;
     }
     for (idx, line) in lines.iter().enumerate() {
-        if line.starts_with("diff --git ")
-            || line.starts_with("+++ ")
-            || line.starts_with("@@ ")
-        {
-            out.push(format!("  [L{}] {}", idx + 1, clip_inline(line.trim(), 140)));
+        if line.starts_with("diff --git ") || line.starts_with("+++ ") || line.starts_with("@@ ") {
+            out.push(format!(
+                "  [L{}] {}",
+                idx + 1,
+                clip_inline(line.trim(), 140)
+            ));
             if out.len() >= limit {
                 break;
             }

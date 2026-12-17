@@ -11,11 +11,11 @@ use serde_json::Value;
 
 use crate::kernel::ai::{ContentBlock, LlmMessage};
 
+use super::snip::join_text_blocks;
 pub use super::snip::{
     archived_range_metadata, build_emergency_snip_compaction, collect_verbatim_user_anchors,
     extract_deterministic_tool_evidence,
 };
-use super::snip::join_text_blocks;
 use super::tool_preview::{
     build_structural_tool_card, looks_like_tool_failure, plan_image_offload,
 };
@@ -567,9 +567,7 @@ fn is_safe_readonly_shell_cmd(cmd: &str) -> bool {
         "get-location",
     ];
     prefixes.iter().any(|p| {
-        lower == p.trim()
-            || lower.starts_with(&format!("{} ", p.trim()))
-            || lower.starts_with(p)
+        lower == p.trim() || lower.starts_with(&format!("{} ", p.trim())) || lower.starts_with(p)
     })
 }
 

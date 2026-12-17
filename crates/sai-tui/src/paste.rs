@@ -85,8 +85,7 @@ struct PasteControl {
 
 impl PasteControl {
     fn record_newline(&mut self, key: PasteKey, crlf: bool, now: Instant) {
-        self.pending_lf_until =
-            (key == PasteKey::Enter && crlf).then_some(now + CRLF_PAIR_WINDOW);
+        self.pending_lf_until = (key == PasteKey::Enter && crlf).then_some(now + CRLF_PAIR_WINDOW);
     }
 
     fn consume_paired_lf(&mut self, key: PasteKey, now: Instant) -> bool {
@@ -210,9 +209,9 @@ impl WindowsPasteState {
             return false;
         }
         let finished = self.replay_confirmed && self.replay_offset == self.replay.len();
-        let Some(bytes) =
-            self.control
-                .matching_bytes(&self.replay[self.replay_offset..], key, now)
+        let Some(bytes) = self
+            .control
+            .matching_bytes(&self.replay[self.replay_offset..], key, now)
         else {
             if finished {
                 self.burst = PasteBurst::default();
@@ -323,14 +322,14 @@ impl WindowsPasteState {
                     || has_more_queued_keys
                     || self.burst.should_protect_control(now))
                 && let Some(clip) = read_clipboard()
-                    && let Some((prefix_bytes, full_text)) =
-                        self.begin_multiline_from_text(text_before_cursor, &clip, pk, now)
-                    {
-                        return WindowsPasteOutcome::ReplacePrefixWithPaste {
-                            prefix_bytes,
-                            full_text,
-                        };
-                    }
+                && let Some((prefix_bytes, full_text)) =
+                    self.begin_multiline_from_text(text_before_cursor, &clip, pk, now)
+            {
+                return WindowsPasteOutcome::ReplacePrefixWithPaste {
+                    prefix_bytes,
+                    full_text,
+                };
+            }
 
             // 剪贴板未命中（或首行为空 / 剪贴板不可用），但处于突发输入或队列紧跟后续按键：插入换行而非提交！
             if has_more_queued_keys || self.burst.consume_control(now) {
@@ -485,7 +484,12 @@ mod native {
             }
             let mut available = 0u32;
             if unsafe {
-                PeekConsoleInputW(handle, records.as_mut_ptr(), BATCH_RECORDS as u32, &mut available)
+                PeekConsoleInputW(
+                    handle,
+                    records.as_mut_ptr(),
+                    BATCH_RECORDS as u32,
+                    &mut available,
+                )
             } == 0
             {
                 return Err(io::Error::last_os_error());
@@ -579,7 +583,11 @@ mod tests {
     use super::*;
     use crate::input::InputEditor;
 
-    fn replay_conpty_into_editor(text: &str, lf_code: KeyCode, clipboard_available: bool) -> Vec<String> {
+    fn replay_conpty_into_editor(
+        text: &str,
+        lf_code: KeyCode,
+        clipboard_available: bool,
+    ) -> Vec<String> {
         let t0 = Instant::now();
         let mut st = WindowsPasteState::default();
         let mut ed = InputEditor::new();

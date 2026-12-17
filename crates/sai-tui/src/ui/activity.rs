@@ -340,7 +340,10 @@ mod tests {
             seen.insert(face);
         }
         assert!(saw_blink, "companion must blink within 800 frames");
-        assert!(seen.contains(DEFAULT_FACE), "companion must show default face");
+        assert!(
+            seen.contains(DEFAULT_FACE),
+            "companion must show default face"
+        );
         assert!(
             seen.len() >= 3,
             "companion should cycle through multiple expressions: {seen:?}"

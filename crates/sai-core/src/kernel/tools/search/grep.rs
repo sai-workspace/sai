@@ -14,7 +14,9 @@ use serde_json::{Value, json};
 
 use super::{build_glob_override, build_walker, cancel::ScanCancel, format_display_path};
 use crate::kernel::tools::truncate::{DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, truncate_head};
-use crate::kernel::tools::{BoxFuture, KernelTool, ToolContext, ToolOutput, ToolRisk, resolve_tool_path};
+use crate::kernel::tools::{
+    BoxFuture, KernelTool, ToolContext, ToolOutput, ToolRisk, resolve_tool_path,
+};
 
 /// 单行文本允许分配的堆缓冲上限（32 MiB）；正常按行分段的数百 MB 文本文件仅占用约 64 KiB 缓冲流式扫过。
 const MAX_GREP_LINE_HEAP_BYTES: usize = 32 * 1024 * 1024;
@@ -250,7 +252,10 @@ fn run_grep(
             local_hits: &mut local_hits,
             detected_binary: false,
         };
-        if let Err(err) = cancel.open(target).and_then(|file| searcher.search_reader(&*matcher, file, &mut sink)) {
+        if let Err(err) = cancel
+            .open(target)
+            .and_then(|file| searcher.search_reader(&*matcher, file, &mut sink))
+        {
             return Err(format!("grep 扫描文件 `{display}` 失败: {err}"));
         }
         cancel.check()?;
@@ -469,9 +474,9 @@ impl ParallelVisitor for GrepVisitor {
         };
 
         if let Err(err) = self.shared.cancel.open(path).and_then(|file| {
-            self.searcher.search_reader(&*self.shared.matcher, file, &mut sink)
-        })
-            && self.local_errors.len() < 32
+            self.searcher
+                .search_reader(&*self.shared.matcher, file, &mut sink)
+        }) && self.local_errors.len() < 32
         {
             self.local_errors.push(format!("{display} ({err})"));
         }

@@ -141,14 +141,14 @@ impl SessionTree {
                         }
                         continue;
                     }
-                    if images.is_empty() && let Some(meta) = parse_continuation_turn_meta(&text) {
+                    if images.is_empty()
+                        && let Some(meta) = parse_continuation_turn_meta(&text)
+                    {
                         goal_round = goal_round.saturating_add(1);
                         let objective = if !meta.objective.is_empty() {
                             meta.objective
                         } else {
-                            active_goal
-                                .map(|g| g.objective.clone())
-                                .unwrap_or_default()
+                            active_goal.map(|g| g.objective.clone()).unwrap_or_default()
                         };
                         let token_budget = meta
                             .token_budget
@@ -503,8 +503,9 @@ fn render_branch_nodes(
 /// 判断会话树节点是否属于对用户隐藏的内部快照或运行期上下文注入消息（父指针应透明穿透）。
 pub(crate) fn is_tree_internal_entry(entry: &SessionEntry) -> bool {
     match &entry.kind {
-        SessionEntryKind::SystemPromptSnapshot { .. }
-        | SessionEntryKind::ToolVisibility { .. } => true,
+        SessionEntryKind::SystemPromptSnapshot { .. } | SessionEntryKind::ToolVisibility { .. } => {
+            true
+        }
         SessionEntryKind::Message {
             message: LlmMessage::User { content, .. },
         } => {

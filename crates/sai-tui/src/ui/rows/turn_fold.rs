@@ -152,7 +152,11 @@ impl TurnProcessStats {
 }
 
 /// 依据统计结果聚合前导状态图标与样式（全部成功绿勾，部分失败使用黄色对勾 `✓` 而非警告三角，全失败标红，运行中展示动效）。
-fn aggregate_status(stats: &TurnProcessStats, busy: bool, elapsed_ms: u64) -> (&'static str, Style) {
+fn aggregate_status(
+    stats: &TurnProcessStats,
+    busy: bool,
+    elapsed_ms: u64,
+) -> (&'static str, Style) {
     if stats.running_tools > 0 {
         let cell = if busy {
             crate::ui::motion::tool_indicator(elapsed_ms)
@@ -227,10 +231,7 @@ fn build_turn_fold_bar(
     let fold_mark = if collapsed { " ▸" } else { " ▾" };
 
     // 2. 按正文可用宽度裁剪主文案，确保窄终端下尾缀与折展箭头不被挤出视野
-    let reserved = 2
-        + failed_suffix.width()
-        + running_suffix.width()
-        + fold_mark.width();
+    let reserved = 2 + failed_suffix.width() + running_suffix.width() + fold_mark.width();
     let budget = usize::from(width).saturating_sub(reserved).max(6) as u16;
     let clipped = linebreak::clip(&summary_body, budget);
 

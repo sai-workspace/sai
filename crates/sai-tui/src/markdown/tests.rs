@@ -33,13 +33,13 @@ fn complex_report_table_and_code_render_cleanly() {
     let table_lines: Vec<&String> = texts
         .iter()
         .filter(|l| {
-            l.starts_with('┌')
-                || l.starts_with('│')
-                || l.starts_with('├')
-                || l.starts_with('└')
+            l.starts_with('┌') || l.starts_with('│') || l.starts_with('├') || l.starts_with('└')
         })
         .collect();
-    assert!(table_lines.len() >= 5, "should render full boxed table: {texts:#?}");
+    assert!(
+        table_lines.len() >= 5,
+        "should render full boxed table: {texts:#?}"
+    );
     let w0 = table_lines[0].width();
     assert!(
         table_lines.iter().all(|l| l.width() == w0),
@@ -47,10 +47,16 @@ fn complex_report_table_and_code_render_cleanly() {
     );
     assert!(!texts.iter().any(|l| l.contains("file:///")));
     assert!(
-        lines.iter().any(|l| l.decorative && l.to_spans().iter().any(|s| s.content.contains("kotlin"))),
+        lines
+            .iter()
+            .any(|l| l.decorative && l.to_spans().iter().any(|s| s.content.contains("kotlin"))),
         "missing decorative kotlin header: {texts:#?}"
     );
-    assert!(!texts.iter().any(|l| l.contains("╭─ code") || l.contains('▎')));
+    assert!(
+        !texts
+            .iter()
+            .any(|l| l.contains("╭─ code") || l.contains('▎'))
+    );
 }
 
 #[test]
@@ -59,7 +65,8 @@ fn mermaid_prefers_unicode_box_and_falls_back_to_image_for_unsupported_charts() 
     term_image::probe::test_override::set(Some(ImageProtocol::Kitty));
 
     // 1. 即便在 Kitty 原生图形终端下，flowchart 依然优先走原有清晰 Unicode 框线绘制
-    let flow = "```mermaid\nflowchart LR\n    A[用户输入] --> B[ACP Client]\n    B --> C{响应类型}\n```\n";
+    let flow =
+        "```mermaid\nflowchart LR\n    A[用户输入] --> B[ACP Client]\n    B --> C{响应类型}\n```\n";
     let flow_rich = render_rich(flow, 80);
     assert!(
         flow_rich.images.is_empty(),
@@ -68,7 +75,12 @@ fn mermaid_prefers_unicode_box_and_falls_back_to_image_for_unsupported_charts() 
     let joined: String = flow_rich
         .lines
         .iter()
-        .map(|l| l.to_spans().iter().map(|s| s.content.as_ref()).collect::<String>())
+        .map(|l| {
+            l.to_spans()
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect::<String>()
+        })
         .collect::<Vec<_>>()
         .join("\n");
     assert!(joined.contains("用户输入"));
@@ -79,17 +91,29 @@ fn mermaid_prefers_unicode_box_and_falls_back_to_image_for_unsupported_charts() 
     // 2. Unicode 框线不支持的图表（如 pie）自动转为透明高清图片渲染
     let pie = "```mermaid\npie title Share\n    \"A\" : 60\n    \"B\" : 40\n```\n";
     let pie_rich = render_rich(pie, 80);
-    assert_eq!(pie_rich.images.len(), 1, "pie chart should render via mermaid-rs-renderer");
+    assert_eq!(
+        pie_rich.images.len(),
+        1,
+        "pie chart should render via mermaid-rs-renderer"
+    );
     assert_eq!(pie_rich.images[0].kind_label, "mermaid");
 
     // 3. 非法 Mermaid 语法平滑回退高亮源码
     let invalid = "```mermaid\nnot_a_diagram_kind ::: ???\n```\n";
     let invalid_rich = render_rich(invalid, 80);
-    assert!(invalid_rich.images.is_empty(), "invalid mermaid should fall back to code");
+    assert!(
+        invalid_rich.images.is_empty(),
+        "invalid mermaid should fall back to code"
+    );
     let invalid_text: String = invalid_rich
         .lines
         .iter()
-        .map(|l| l.to_spans().iter().map(|s| s.content.as_ref()).collect::<String>())
+        .map(|l| {
+            l.to_spans()
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect::<String>()
+        })
         .collect::<Vec<_>>()
         .join("\n");
     assert!(invalid_text.contains("not_a_diagram_kind"));
@@ -121,7 +145,8 @@ fn assistant_markdown_renders_math_mermaid_and_svg_end_to_end() {
 
     let mut app = App::new(None, "/tmp/agy-tui".into(), None, false, false);
     app.connecting = false;
-    app.transcript.push_user("展示公式、图表和 SVG".into(), Vec::new());
+    app.transcript
+        .push_user("展示公式、图表和 SVG".into(), Vec::new());
     app.transcript.append_assistant(markdown);
 
     let mut term = Terminal::new(TestBackend::new(100, 48)).unwrap();
@@ -154,16 +179,25 @@ fn assistant_markdown_renders_math_mermaid_and_svg_end_to_end() {
     let _ = std::fs::remove_file(svg_tmp);
 
     // 验证正文图形保持原生高分辨率与透明背景（不降采样到 8x16 且边缘 Alpha=0）
-    let sample_rgba = image::DynamicImage::ImageRgba8(image::RgbaImage::from_fn(400, 100, |x, y| {
-        if x > 40 && x < 360 && y > 20 && y < 80 {
-            image::Rgba([220, 230, 255, 255])
-        } else {
-            image::Rgba([0, 0, 0, 0])
-        }
-    }));
+    let sample_rgba =
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_fn(400, 100, |x, y| {
+            if x > 40 && x < 360 && y > 20 && y < 80 {
+                image::Rgba([220, 230, 255, 255])
+            } else {
+                image::Rgba([0, 0, 0, 0])
+            }
+        }));
     let canvas = term_image::encode::rasterize_inline_rgba(&sample_rgba, 20, 3, (8, 16), false);
-    assert!(canvas.width() >= 400, "should preserve native crisp width, got {}", canvas.width());
-    assert_eq!(canvas.get_pixel(0, 0)[3], 0, "corner pixel must stay transparent");
+    assert!(
+        canvas.width() >= 400,
+        "should preserve native crisp width, got {}",
+        canvas.width()
+    );
+    assert_eq!(
+        canvas.get_pixel(0, 0)[3],
+        0,
+        "corner pixel must stay transparent"
+    );
 
     term_image::probe::test_override::set(None);
 }
@@ -189,19 +223,29 @@ fn inline_math_and_table_math_render_without_breaking_prose_or_table_borders() {
         rich.images.len()
     );
     assert!(
-        rich.images.iter().all(|b| !b.clear_halfblocks && b.placement_kind == PlacementKind::InlineGraphic),
+        rich.images
+            .iter()
+            .all(|b| !b.clear_halfblocks && b.placement_kind == PlacementKind::InlineGraphic),
         "inline & table math blocks must never wipe surrounding text or borders"
     );
 
     let table_lines: Vec<String> = rich
         .lines
         .iter()
-        .map(|l| l.to_spans().iter().map(|s| s.content.as_ref()).collect::<String>())
+        .map(|l| {
+            l.to_spans()
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect::<String>()
+        })
         .filter(|s| {
             s.starts_with('┌') || s.starts_with('│') || s.starts_with('├') || s.starts_with('└')
         })
         .collect();
-    assert!(table_lines.len() >= 6, "table should render boxed lines: {table_lines:#?}");
+    assert!(
+        table_lines.len() >= 6,
+        "table should render boxed lines: {table_lines:#?}"
+    );
     let w0 = table_lines[0].width();
     assert!(
         table_lines.iter().all(|l| l.width() == w0),
@@ -211,7 +255,8 @@ fn inline_math_and_table_math_render_without_breaking_prose_or_table_borders() {
     // 2. App 端到端渲染：验证所有公式放置均独立生成，且同行文字与表格右侧竖线未被清掉
     let mut app = App::new(None, "/tmp/agy-tui".into(), None, false, false);
     app.connecting = false;
-    app.transcript.push_user("测试行内公式和表格公式".into(), Vec::new());
+    app.transcript
+        .push_user("测试行内公式和表格公式".into(), Vec::new());
     app.transcript.append_assistant(sample);
 
     let mut term = Terminal::new(TestBackend::new(100, 40)).unwrap();
@@ -227,10 +272,22 @@ fn inline_math_and_table_math_render_without_breaking_prose_or_table_borders() {
         }
         screen.push('\n');
     }
-    assert!(screen.contains("设 "), "prose before inline math missing:\n{screen}");
-    assert!(screen.contains("再看一次"), "prose between inline math missing:\n{screen}");
-    assert!(screen.contains("纯公式多行单元格"), "right-hand table cell missing:\n{screen}");
-    assert!(screen.contains("图文混排单元格"), "mixed table cell text missing:\n{screen}");
+    assert!(
+        screen.contains("设 "),
+        "prose before inline math missing:\n{screen}"
+    );
+    assert!(
+        screen.contains("再看一次"),
+        "prose between inline math missing:\n{screen}"
+    );
+    assert!(
+        screen.contains("纯公式多行单元格"),
+        "right-hand table cell missing:\n{screen}"
+    );
+    assert!(
+        screen.contains("图文混排单元格"),
+        "mixed table cell text missing:\n{screen}"
+    );
 
     let inline_placements: Vec<_> = app
         .last_hits
@@ -238,16 +295,28 @@ fn inline_math_and_table_math_render_without_breaking_prose_or_table_borders() {
         .iter()
         .filter(|p| p.kind == PlacementKind::InlineGraphic)
         .collect();
-    assert_eq!(inline_placements.len(), 6, "expected 6 distinct Kitty inline/table placements");
+    assert_eq!(
+        inline_placements.len(),
+        6,
+        "expected 6 distinct Kitty inline/table placements"
+    );
 
     // 3. Halfblock 降级环境：保留可读 `$...$` 公式源码而非模糊 2 像素半块
     term_image::probe::test_override::set(Some(ImageProtocol::Halfblock));
     let fallback = render_rich(sample, 84);
-    assert!(fallback.images.is_empty(), "halfblock mode should keep readable math source");
+    assert!(
+        fallback.images.is_empty(),
+        "halfblock mode should keep readable math source"
+    );
     let fb_text: String = fallback
         .lines
         .iter()
-        .map(|l| l.to_spans().iter().map(|s| s.content.as_ref()).collect::<String>())
+        .map(|l| {
+            l.to_spans()
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect::<String>()
+        })
         .collect::<Vec<_>>()
         .join("\n");
     assert!(fb_text.contains("$E = mc^2$"));
@@ -275,7 +344,8 @@ fn partially_scrolled_image_stays_native_cropped_without_halfblock_fallback() {
     let mut app = App::new(None, "/tmp/agy-tui".into(), None, false, false);
     app.connecting = false;
     app.auto_follow = false;
-    app.transcript.push_user("测试视口边缘滚动裁切".into(), Vec::new());
+    app.transcript
+        .push_user("测试视口边缘滚动裁切".into(), Vec::new());
     app.transcript.append_assistant(&md);
 
     let mut term = Terminal::new(TestBackend::new(90, 24)).unwrap();
@@ -329,8 +399,14 @@ fn partially_scrolled_image_stays_native_cropped_without_halfblock_fallback() {
             }
         }
     }
-    assert!(saw_bottom_clipped, "expected to exercise bottom-edge cropped HD placement");
-    assert!(saw_top_clipped, "expected to exercise top-edge cropped HD placement");
+    assert!(
+        saw_bottom_clipped,
+        "expected to exercise bottom-edge cropped HD placement"
+    );
+    assert!(
+        saw_top_clipped,
+        "expected to exercise top-edge cropped HD placement"
+    );
 
     term_image::probe::test_override::set(None);
 }
@@ -391,7 +467,9 @@ fn path_style_rejects_slash_separated_acronyms() {
     assert!(!super::path_style::looks_like_file_path("TCP/UDP/HTTP"));
     assert!(!super::path_style::looks_like_file_path("GET/POST/PUT"));
     assert!(super::path_style::looks_like_file_path("src/ui/mod.rs"));
-    assert!(super::path_style::looks_like_file_path("./scripts/build.sh"));
+    assert!(super::path_style::looks_like_file_path(
+        "./scripts/build.sh"
+    ));
 }
 
 #[test]
@@ -431,8 +509,16 @@ fn cjk_bold_with_adjacent_punctuation_renders_bold_instead_of_literal_asterisks(
         ("在**「核心模块」**里", "在「核心模块」里", "「核心模块」"),
         ("按**“默认”**走", "按“默认”走", "“默认”"),
         ("达到**50%**的概率", "达到50%的概率", "50%"),
-        ("当**`ACTION_CANCEL`**被吞掉时", "当ACTION_CANCEL被吞掉时", "ACTION_CANCEL"),
-        ("看**[设计文档](https://example.com)**后", "看设计文档后", "设计文档"),
+        (
+            "当**`ACTION_CANCEL`**被吞掉时",
+            "当ACTION_CANCEL被吞掉时",
+            "ACTION_CANCEL",
+        ),
+        (
+            "看**[设计文档](https://example.com)**后",
+            "看设计文档后",
+            "设计文档",
+        ),
         ("**重点**（补充说明）", "重点（补充说明）", "重点"),
         ("（说明）**重点**", "（说明）重点", "重点"),
     ];
@@ -462,8 +548,7 @@ fn cjk_bold_with_adjacent_punctuation_renders_bold_instead_of_literal_asterisks(
     assert_eq!(strike_plain, "把（旧方案）新方案替换掉");
     assert!(strike_lines.iter().any(|l| {
         l.folded.spans.iter().any(|s| {
-            s.style.add_modifier.contains(Modifier::CROSSED_OUT)
-                && s.content.contains("（旧方案）")
+            s.style.add_modifier.contains(Modifier::CROSSED_OUT) && s.content.contains("（旧方案）")
         })
     }));
 
@@ -475,7 +560,10 @@ fn cjk_bold_with_adjacent_punctuation_renders_bold_instead_of_literal_asterisks(
         .map(|l| super::inline::plain(&l.folded))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(!table_text.contains("**"), "表格单元格内不得残留原文 **:\n{table_text}");
+    assert!(
+        !table_text.contains("**"),
+        "表格单元格内不得残留原文 **:\n{table_text}"
+    );
     assert!(table_text.contains("（方案一）推荐"));
     assert!(table_text.contains("50%概率"));
 

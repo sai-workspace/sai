@@ -54,7 +54,10 @@ pub struct LiveExtras<'a> {
 ///
 /// 返回:
 /// - 微信纯文本状态报告
-pub fn format_status_card_with_extras(snap: &StatusSnapshot<'_>, extras: &LiveExtras<'_>) -> String {
+pub fn format_status_card_with_extras(
+    snap: &StatusSnapshot<'_>,
+    extras: &LiveExtras<'_>,
+) -> String {
     let sid = snap
         .session_id
         .map(short_id)
@@ -98,7 +101,11 @@ pub fn format_status_card_with_extras(snap: &StatusSnapshot<'_>, extras: &LiveEx
             snap.queue_mode_label, snap.queued_count, snap.background_count
         ),
     ];
-    if let Some(action) = extras.active_action.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(action) = extras
+        .active_action
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         lines.push(format!("当前进度: {}", clip_inline(action, 90)));
     }
     if let Some(perm) = extras
@@ -106,7 +113,10 @@ pub fn format_status_card_with_extras(snap: &StatusSnapshot<'_>, extras: &LiveEx
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        lines.push(format!("待审批: {}（发送 /pending 重看卡片）", clip_inline(perm, 80)));
+        lines.push(format!(
+            "待审批: {}（发送 /pending 重看卡片）",
+            clip_inline(perm, 80)
+        ));
     }
     if let Some(goal) = extras.goal {
         let budget = goal
@@ -232,7 +242,11 @@ pub fn format_now_card(
             snap.activity_label, snap.model, snap.mode, pct
         ),
     ];
-    if let Some(action) = extras.active_action.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(action) = extras
+        .active_action
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         lines.push(format!("进行中: {}", clip_inline(action, 80)));
     }
     if let Some(perm) = extras
@@ -240,7 +254,10 @@ pub fn format_now_card(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        lines.push(format!("待审批: {}（发 /pending 处理）", clip_inline(perm, 70)));
+        lines.push(format!(
+            "待审批: {}（发 /pending 处理）",
+            clip_inline(perm, 70)
+        ));
     }
     if let Some(goal) = extras.goal {
         lines.push(format!(

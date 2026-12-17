@@ -59,7 +59,14 @@ pub(super) async fn save(
         let item = items::save(&scheduler.bots, &id, req.edit, None, &scheduler.secrets)?;
         // 1. 【个人助手】【投递事项】仅在主人明确要求时唤起 Bot，投递失败保留已保存的内容
         let mut sent = false;
-        if req.notify && scheduler.bots.load_bot(&id).ok().flatten().is_some_and(|p| p.config.enabled) {
+        if req.notify
+            && scheduler
+                .bots
+                .load_bot(&id)
+                .ok()
+                .flatten()
+                .is_some_and(|p| p.config.enabled)
+        {
             let text = format!("请跟进事项 #{}，查看最新留言并更新进度。", item.id);
             let message = BotInboundMessage {
                 channel: "attach".into(),
@@ -72,7 +79,8 @@ pub(super) async fn save(
             sent = state.bot_supervisor.deliver_inbound(&id, message).is_ok();
         }
         Ok(json!({"item": item, "sent": sent}))
-    }).await;
+    })
+    .await;
     match result {
         Ok(Ok(row)) => Json(row).into_response(),
         Ok(Err(err))

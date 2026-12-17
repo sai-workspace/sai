@@ -3,9 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::dto::{
-    PlanItemDto, SessionActivityState, TimelineItemDto, ToolDiffDto,
-};
+use super::dto::{PlanItemDto, SessionActivityState, TimelineItemDto, ToolDiffDto};
 
 /// 【远程网关】【本机图文】容纳终端允许的 20 MiB 原图、Base64 编码开销及消息正文
 pub(crate) const LOCAL_PROMPT_BYTES: usize = 32 * 1024 * 1024;
@@ -218,7 +216,10 @@ pub enum ServerSessionEvent {
     /// 初始完整快照
     Snapshot { snapshot: SessionSnapshotDto },
     /// 用户消息增量或新用户消息
-    UserMessage { text: String, image_labels: Vec<String> },
+    UserMessage {
+        text: String,
+        image_labels: Vec<String>,
+    },
     /// 助手正文增量片段
     AgentMessageChunk { text: String },
     /// 模型思考增量片段

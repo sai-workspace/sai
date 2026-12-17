@@ -312,7 +312,10 @@ pub fn split_command_tokens(cmd: &str) -> Vec<String> {
         if let Some(q) = quote {
             if ch == q {
                 quote = None;
-            } else if ch == '\\' && q == '"' && let Some(&next) = chars.peek() {
+            } else if ch == '\\'
+                && q == '"'
+                && let Some(&next) = chars.peek()
+            {
                 cur.push(next);
                 chars.next();
             } else {

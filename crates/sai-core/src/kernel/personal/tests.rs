@@ -80,7 +80,11 @@ fn bot_import_skips_sensitive_files_and_redacts_inline_secrets() {
     )
     .unwrap();
     std::fs::write(src.join(".env"), "OPENAI_API_KEY=sk-proj-secret1234567890").unwrap();
-    std::fs::write(src.join("credentials.json"), "{\"token\":\"xoxb-1234567890123456\"}").unwrap();
+    std::fs::write(
+        src.join("credentials.json"),
+        "{\"token\":\"xoxb-1234567890123456\"}",
+    )
+    .unwrap();
     std::fs::write(src.join("id_ed25519"), "PRIVATE KEY").unwrap();
     std::fs::write(
         src.join("skills").join("triage.md"),
@@ -267,15 +271,26 @@ fn secrets_broker_isolates_scopes_and_redacts_registered_values() {
     let root = temp_test_dir("secrets");
     let broker = SecretsBroker::new(root.join("secrets.vault.json"));
 
-    broker.set_secret("global", "SHARED_KEY", "super-secret-value-9988").unwrap();
-    broker.set_secret("bot:scout", "BOT_KEY", "scout-only-token-7766").unwrap();
+    broker
+        .set_secret("global", "SHARED_KEY", "super-secret-value-9988")
+        .unwrap();
+    broker
+        .set_secret("bot:scout", "BOT_KEY", "scout-only-token-7766")
+        .unwrap();
 
     let resolved = broker.resolve_for_bot("scout").unwrap();
-    assert_eq!(resolved.get("SHARED_KEY").map(String::as_str), Some("super-secret-value-9988"));
-    assert_eq!(resolved.get("BOT_KEY").map(String::as_str), Some("scout-only-token-7766"));
+    assert_eq!(
+        resolved.get("SHARED_KEY").map(String::as_str),
+        Some("super-secret-value-9988")
+    );
+    assert_eq!(
+        resolved.get("BOT_KEY").map(String::as_str),
+        Some("scout-only-token-7766")
+    );
     assert_eq!(broker.list_keys("bot:scout").unwrap(), vec!["BOT_KEY"]);
 
-    let clean = broker.redact_output("curl -H 'Auth: scout-only-token-7766' && key=sk-proj-1234567890abcdef");
+    let clean = broker
+        .redact_output("curl -H 'Auth: scout-only-token-7766' && key=sk-proj-1234567890abcdef");
     assert!(!clean.contains("scout-only-token-7766"));
     assert!(!clean.contains("sk-proj-123456"));
     assert_eq!(clean.matches(secrets::REDACTED_MARKER).count(), 2);

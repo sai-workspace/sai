@@ -2,9 +2,9 @@
 //! Worker 生命周期指令（`spawn`/`send`/`wait`/`backends`/`merge`/`list`/`status`/`cancel`/`close`），
 //! 并统一收敛多后端事件流与超时巡检。
 
+use crate::worker::bridge::SessionPermissions;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use crate::worker::bridge::SessionPermissions;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -17,11 +17,7 @@ use crate::worker::artifacts::new_run_id;
 use crate::worker::backends::inspect_capabilities;
 use crate::worker::bridge::WorkerHostBridge;
 
-
-use crate::worker::{
-    WorkerRpcRequest,
-    WorkerRpcResponse, WorkerSummary,
-};
+use crate::worker::{WorkerRpcRequest, WorkerRpcResponse, WorkerSummary};
 
 use super::session_convert::{DetachedWorkerTransfer, SessionRegistryBridge};
 use super::state::{ManagedWorker, PendingWaiter, WorkerDetailSnapshot};
@@ -225,14 +221,30 @@ impl WorkerActorState {
     }
 
     /// 分发标准化 `WorkerRpcRequest`。
-    fn handle_rpc(&mut self, request: WorkerRpcRequest, guard: Option<Arc<crate::kernel::personal::BotExecutionGuard>>, permissions: Option<SessionPermissions>, reply: oneshot::Sender<WorkerRpcResponse>) {
+    fn handle_rpc(
+        &mut self,
+        request: WorkerRpcRequest,
+        guard: Option<Arc<crate::kernel::personal::BotExecutionGuard>>,
+        permissions: Option<SessionPermissions>,
+        reply: oneshot::Sender<WorkerRpcResponse>,
+    ) {
         // 1. 【子代理】【并行限制】在同一轮事件处理中完成计数与派发，避免并发请求抢占同一名额
         let path = self.base_launch.models_path.clone().or_else(|| {
-            if cfg!(any(test, feature = "test-support")) { None } else { crate::paths::kernel_models_path() }
+            if cfg!(any(test, feature = "test-support")) {
+                None
+            } else {
+                crate::paths::kernel_models_path()
+            }
         });
         if let Some(error) = crate::worker::parallel::rejection(&request, path.as_deref(), || {
-            self.workers.values().filter(|w| w.is_alive() && w.is_in_flight()).count()
-                + self.session_bridge.as_ref().map_or(0, |bridge| bridge.running_adopted())
+            self.workers
+                .values()
+                .filter(|w| w.is_alive() && w.is_in_flight())
+                .count()
+                + self
+                    .session_bridge
+                    .as_ref()
+                    .map_or(0, |bridge| bridge.running_adopted())
         }) {
             let _ = reply.send(error);
             return;
@@ -290,7 +302,11 @@ impl WorkerActorState {
                 timeout_secs,
                 wait,
             } => {
-                if let Some(result) = self.session_bridge.as_ref().and_then(|bridge| bridge.send_adopted(&target, &prompt)) {
+                if let Some(result) = self
+                    .session_bridge
+                    .as_ref()
+                    .and_then(|bridge| bridge.send_adopted(&target, &prompt))
+                {
                     let _ = reply.send(result);
                 } else {
                     self.handle_send(&target, prompt, timeout_secs, wait, reply);
@@ -464,7 +480,10 @@ impl WorkerActorState {
         };
         if existing.connecting {
             return WorkerRpcResponse::Err {
-                message: format!("Worker `{}` ({wid}) 尚在握手连接中，请稍后再执行 detach", existing.name),
+                message: format!(
+                    "Worker `{}` ({wid}) 尚在握手连接中，请稍后再执行 detach",
+                    existing.name
+                ),
             };
         }
         // 2. 从编排池移除并保留后端与 Worktree（严禁销毁隔离分支），移交给宿主会话池
@@ -511,5 +530,4 @@ impl WorkerActorState {
             Err(err) => WorkerRpcResponse::Err { message: err },
         }
     }
-
 }

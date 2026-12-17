@@ -133,9 +133,7 @@ fn collect_images_from_json(val: &Value, push: &mut impl FnMut(ToolImage)) {
                 .as_str()
                 .or_else(|| item["mime_type"].as_str())
                 .map(String::from);
-            if data.is_some()
-                || path.as_deref().is_some_and(is_supported_image_path)
-            {
+            if data.is_some() || path.as_deref().is_some_and(is_supported_image_path) {
                 push(ToolImage {
                     path,
                     mime_type: mime,

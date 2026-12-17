@@ -442,12 +442,15 @@ async fn code_mode_only_blocks_direct_business_tool_and_slash_switches_live() {
             is_error: false,
             content,
             ..
-        } if tool_name == "exec" => content.iter().any(|b| {
-            matches!(b, ContentBlock::Text { text } if text.contains("HELLO_ONLY"))
-        }),
+        } if tool_name == "exec" => content
+            .iter()
+            .any(|b| matches!(b, ContentBlock::Text { text } if text.contains("HELLO_ONLY"))),
         _ => false,
     });
-    assert!(exec_succeeded, "CodeModeOnly 通过 exec 调用 tools.read 必须成功");
+    assert!(
+        exec_succeeded,
+        "CodeModeOnly 通过 exec 调用 tools.read 必须成功"
+    );
 
     // 3. 验证 /tools 与 /codemode off 斜杠指令实时生效
     backend.send(AcpCommand::Prompt {

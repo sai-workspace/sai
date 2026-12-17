@@ -163,7 +163,8 @@ pub fn render_lines_with_cap(
     expanded: bool,
     expanded_visual_cap: usize,
 ) -> (Vec<Vec<Span<'static>>>, usize) {
-    let (lines, omitted) = render_lines_meta_with_cap(diff, path, width, expanded, expanded_visual_cap);
+    let (lines, omitted) =
+        render_lines_meta_with_cap(diff, path, width, expanded, expanded_visual_cap);
     (lines.into_iter().map(|l| l.spans).collect(), omitted)
 }
 
@@ -227,18 +228,19 @@ pub fn render_lines_meta_with_cap(
         usize::MAX
     };
 
-    let lift_comment = |pieces: Vec<crate::markdown::inline::Piece>| -> Vec<crate::markdown::inline::Piece> {
-        let lifted = Style::new().fg(p.dim);
-        pieces
-            .into_iter()
-            .map(|mut piece| {
-                if piece.style.fg == Some(p.code_comment) {
-                    piece.style = piece.style.patch(lifted);
-                }
-                piece
-            })
-            .collect()
-    };
+    let lift_comment =
+        |pieces: Vec<crate::markdown::inline::Piece>| -> Vec<crate::markdown::inline::Piece> {
+            let lifted = Style::new().fg(p.dim);
+            pieces
+                .into_iter()
+                .map(|mut piece| {
+                    if piece.style.fg == Some(p.code_comment) {
+                        piece.style = piece.style.patch(lifted);
+                    }
+                    piece
+                })
+                .collect()
+        };
 
     let emit_row_index = |idx: usize,
                           hl: &mut Highlighter,
@@ -466,17 +468,19 @@ fn emit_highlighted_diff_row(
                 run_text.push_str(g);
             } else {
                 if let Some(prev_st) = run_style.take()
-                    && !run_text.is_empty() {
-                        spans.push(Span::styled(std::mem::take(&mut run_text), prev_st));
-                    }
+                    && !run_text.is_empty()
+                {
+                    spans.push(Span::styled(std::mem::take(&mut run_text), prev_st));
+                }
                 run_text.push_str(g);
                 run_style = Some(st);
             }
         }
         if let Some(prev_st) = run_style
-            && !run_text.is_empty() {
-                spans.push(Span::styled(run_text, prev_st));
-            }
+            && !run_text.is_empty()
+        {
+            spans.push(Span::styled(run_text, prev_st));
+        }
 
         // 增删行右侧补齐底色至块右边界，形成规整矩形高亮条
         if let Some(bg) = row_bg {
@@ -672,26 +676,33 @@ mod tests {
         assert_eq!(old_seg, "old_value");
         assert_eq!(new_seg, "new_value");
 
-        let d = compute("let total = old_value + 1;\n", "let total = new_value + 1;\n");
+        let d = compute(
+            "let total = old_value + 1;\n",
+            "let total = new_value + 1;\n",
+        );
         let (lines, _) = render_lines(&d, "main.rs", 80, true);
         // 无论并发测试切到哪套主题，行内变化词都应与同行未变部分拥有不同的强调背景色
-        let removed_bgs: std::collections::HashSet<_> = lines[0]
-            .iter()
-            .filter_map(|s| s.style.bg)
-            .collect();
-        let added_bgs: std::collections::HashSet<_> = lines[1]
-            .iter()
-            .filter_map(|s| s.style.bg)
-            .collect();
-        assert!(removed_bgs.len() >= 2, "expected distinct removed intraline emphasis bg: {removed_bgs:?}");
-        assert!(added_bgs.len() >= 2, "expected distinct added intraline emphasis bg: {added_bgs:?}");
+        let removed_bgs: std::collections::HashSet<_> =
+            lines[0].iter().filter_map(|s| s.style.bg).collect();
+        let added_bgs: std::collections::HashSet<_> =
+            lines[1].iter().filter_map(|s| s.style.bg).collect();
+        assert!(
+            removed_bgs.len() >= 2,
+            "expected distinct removed intraline emphasis bg: {removed_bgs:?}"
+        );
+        assert!(
+            added_bgs.len() >= 2,
+            "expected distinct added intraline emphasis bg: {added_bgs:?}"
+        );
     }
 
     #[test]
     fn long_diff_folds_head_and_tail_until_expanded() {
         theme::init(ThemePreset::MiyuLavender, true);
         let old: String = (1..=30).map(|i| format!("let x{i} = {i};\n")).collect();
-        let new: String = (1..=30).map(|i| format!("let x{i} = {};\n", i + 100)).collect();
+        let new: String = (1..=30)
+            .map(|i| format!("let x{i} = {};\n", i + 100))
+            .collect();
         let d = compute(&old, &new);
         assert!(d.is_foldable());
 
@@ -701,7 +712,10 @@ mod tests {
             .map(|r| r.iter().map(|s| s.content.as_ref()).collect::<String>())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(folded_txt.contains("已省略"), "expected fold notice:\n{folded_txt}");
+        assert!(
+            folded_txt.contains("已省略"),
+            "expected fold notice:\n{folded_txt}"
+        );
         assert!(folded_txt.contains("Ctrl+O"));
 
         let (expanded, _) = render_lines(&d, "big.rs", 80, true);

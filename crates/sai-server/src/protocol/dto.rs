@@ -1,9 +1,9 @@
 //! 【远程网关】【业务 REST DTO】定义健康探针、网关总览状态、工作区、后端清单、
 //! 会话摘要、历史时间线、文件改动 Diff、只读文件预览与免 FCM 推送轮询结构。
 
+use sai_core::acp::TurnMetrics;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sai_core::acp::TurnMetrics;
 
 use super::auth::{PairedDeviceView, PendingPairView};
 
@@ -242,10 +242,7 @@ pub enum TimelineItemDto {
         metrics: Option<TurnMetrics>,
     },
     /// 待办计划步骤列表
-    Plan {
-        id: u64,
-        items: Vec<PlanItemDto>,
-    },
+    Plan { id: u64, items: Vec<PlanItemDto> },
     /// 系统提示或报错条目
     Notice {
         id: u64,

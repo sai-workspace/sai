@@ -459,8 +459,14 @@ async fn mutating_tools_serialize_approvals_in_order_and_propagate_allow_always(
         ],
         "e1 勾选 allow_always 后同批 e2 应直接免弹窗放行，且审批严格按原序执行"
     );
-    assert_eq!(std::fs::read_to_string(ws.join("a.txt")).unwrap(), "new_a\n");
-    assert_eq!(std::fs::read_to_string(ws.join("b.txt")).unwrap(), "new_b\n");
+    assert_eq!(
+        std::fs::read_to_string(ws.join("a.txt")).unwrap(),
+        "new_a\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws.join("b.txt")).unwrap(),
+        "new_b\n"
+    );
 
     let seen = llm.seen.lock().unwrap().clone();
     assert_eq!(seen.len(), 2);

@@ -89,7 +89,10 @@ fn two_single_selects_with_first_custom_answer_submits_without_false_unanswered_
     app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     assert_eq!(app.elicitation.as_ref().unwrap().active_field, 1);
     assert!(app.elicitation.as_ref().unwrap().is_field_answered(0));
-    assert_eq!(app.elicitation.as_ref().unwrap().answers[0].selected_idx, None);
+    assert_eq!(
+        app.elicitation.as_ref().unwrap().answers[0].selected_idx,
+        None
+    );
 
     // 2. 第 2 题按 Enter 选中第 1 项并自动提交整份表单，不应报错提示第 1 题未回答
     app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));

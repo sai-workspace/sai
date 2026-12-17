@@ -134,4 +134,3 @@ pub(super) async fn recv_event(rx: &mut mpsc::UnboundedReceiver<AcpEvent>) -> Ac
         .expect("timed out waiting for AcpEvent")
         .expect("event channel closed")
 }
-

@@ -286,9 +286,7 @@ pub async fn run_cli(args: WorkerCliArgs) -> Result<()> {
                 None => None,
             };
             let prompt_text = read_optional_prompt(prompt, prompt_file)?;
-            if wait
-                && prompt_text.as_deref().is_none_or(|p| p.trim().is_empty())
-                && role.is_none()
+            if wait && prompt_text.as_deref().is_none_or(|p| p.trim().is_empty()) && role.is_none()
             {
                 bail!("使用 --wait 时必须通过 --prompt 或 --prompt-file 提供初始任务");
             }
@@ -327,7 +325,9 @@ pub async fn run_cli(args: WorkerCliArgs) -> Result<()> {
         } => {
             let text = read_optional_prompt(prompt.or(prompt_pos), prompt_file)?
                 .filter(|s| !s.trim().is_empty())
-                .context("请提供要发送给 Worker 的消息内容（位置参数、--prompt 或 --prompt-file）")?;
+                .context(
+                    "请提供要发送给 Worker 的消息内容（位置参数、--prompt 或 --prompt-file）",
+                )?;
             (
                 WorkerRpcRequest::Send {
                     target,
@@ -655,7 +655,10 @@ fn print_capabilities(cap: &WorkerCapabilitiesSnapshot) {
     for b in &cap.backends {
         let status = if b.available { "可用" } else { "未安装" };
         let def = if b.is_host_default { " [默认]" } else { "" };
-        println!("  - {:8} [{}]{}  cmd=`{}`  {}", b.alias, status, def, b.command, b.note);
+        println!(
+            "  - {:8} [{}]{}  cmd=`{}`  {}",
+            b.alias, status, def, b.command, b.note
+        );
     }
     if !cap.roles.is_empty() {
         println!("角色模板 (--role):");

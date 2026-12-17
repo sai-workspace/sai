@@ -43,7 +43,8 @@ fn answering_elicitation_renders_expanded_qa_details_in_transcript_without_trunc
     app.connecting = false;
     app.busy = true;
     app.transcript.session_id = Some("sess-qa".into());
-    app.transcript.push_user("帮我规划发布方案".into(), Vec::new());
+    app.transcript
+        .push_user("帮我规划发布方案".into(), Vec::new());
 
     // 1. 收到 ask_question 工具调用与 elicitation/create 请求
     app.handle_acp_event(AcpEvent::Update {
@@ -206,7 +207,8 @@ fn single_question_expanded_card_never_duplicates_question_or_intro_message() {
     app.connecting = false;
     app.busy = true;
     app.transcript.session_id = Some("sess-dedup".into());
-    app.transcript.push_user("发一道单选测试题".into(), Vec::new());
+    app.transcript
+        .push_user("发一道单选测试题".into(), Vec::new());
 
     // 1. 复现单题带顶层说明场景：message="这是一个测试提问"，题干="这是一道测试单选题，请选择任意选项。"
     app.handle_acp_event(AcpEvent::Update {

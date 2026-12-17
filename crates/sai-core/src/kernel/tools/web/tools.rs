@@ -146,7 +146,11 @@ impl KernelTool for WebSearchTool {
         ctx: ToolContext,
     ) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
-            let Some(query) = args["query"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            let Some(query) = args["query"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
                 return ToolOutput::err_text("web_search 参数缺失: query 不能为空");
             };
             let count = args["count"]
@@ -332,7 +336,11 @@ impl KernelTool for WebFetchTool {
         ctx: ToolContext,
     ) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
-            let Some(url) = args["url"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            let Some(url) = args["url"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
                 return ToolOutput::err_text("web_fetch 参数缺失: url 不能为空");
             };
             let max_chars = args["max_chars"]
@@ -365,9 +373,7 @@ impl KernelTool for WebFetchTool {
                     out.push('\n');
                     out.push_str(&res.content);
                     if res.truncated {
-                        out.push_str(&format!(
-                            "\n\n...(content truncated at {max_chars} chars)"
-                        ));
+                        out.push_str(&format!("\n\n...(content truncated at {max_chars} chars)"));
                     }
                     ToolOutput::ok_text(out)
                 }

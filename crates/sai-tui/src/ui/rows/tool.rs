@@ -19,8 +19,7 @@ use super::tool_image::{
     header_image_badge, push_tool_image_rows, resolve_tool_images, should_auto_preview_tool,
 };
 use super::tool_meta::{
-    clip_highlighted_shell, extract_command_text, push_detail_lines,
-    push_highlighted_command_lines,
+    clip_highlighted_shell, extract_command_text, push_detail_lines, push_highlighted_command_lines,
 };
 use super::{BodyImageBlock, MdCache, RenderRow, RowAction, RowCopyMeta, ToolLabelStyle};
 
@@ -193,7 +192,8 @@ pub(super) fn build_tool(
     let total_added: usize = computed_diffs.iter().map(|(_, c)| c.added).sum();
     let total_removed: usize = computed_diffs.iter().map(|(_, c)| c.removed).sum();
 
-    let resolved_images = resolve_tool_images(explicit_images, read_path.as_deref(), output, raw_input);
+    let resolved_images =
+        resolve_tool_images(explicit_images, read_path.as_deref(), output, raw_input);
     let image_badge = header_image_badge(&resolved_images, tool_labels);
     let can_auto_preview_images = should_auto_preview_tool(status, &resolved_images);
     let auto_show_images = can_auto_preview_images && !image_collapsed;
@@ -235,11 +235,13 @@ pub(super) fn build_tool(
         stat_spans.push(Span::styled(" · ", theme::faint()));
         stat_spans.push(Span::styled(badge.clone(), theme::md_image()));
     } else if let Some(range) = &read_range_badge
-        && status != "failed" && status != "error" {
-            stat_w = 3 + range.width();
-            stat_spans.push(Span::styled(" · ", theme::faint()));
-            stat_spans.push(Span::styled(range.clone(), theme::faint()));
-        }
+        && status != "failed"
+        && status != "error"
+    {
+        stat_w = 3 + range.width();
+        stat_spans.push(Span::styled(" · ", theme::faint()));
+        stat_spans.push(Span::styled(range.clone(), theme::faint()));
+    }
 
     let expand_img_extra = if show_header_expand_img { 14 } else { 0 };
     let summary_room = usize::from(width)
@@ -342,7 +344,11 @@ pub(super) fn build_tool(
         spans: header_spans,
         links: Vec::new(),
         buttons: header_buttons,
-        action: if has_detail { RowAction::Toggle } else { RowAction::None },
+        action: if has_detail {
+            RowAction::Toggle
+        } else {
+            RowAction::None
+        },
         copy_meta: RowCopyMeta::default(),
     });
 
@@ -364,8 +370,17 @@ pub(super) fn build_tool(
     }
 
     let inner_w = usize::from(width.saturating_sub(2)).max(1);
-    let limit = |section, base| transcript.fold_reveal(entry_id, section).effective_limit(base);
-    let output_limit = |base| (FoldSection::ToolOutput, limit(FoldSection::ToolOutput, base));
+    let limit = |section, base| {
+        transcript
+            .fold_reveal(entry_id, section)
+            .effective_limit(base)
+    };
+    let output_limit = |base| {
+        (
+            FoldSection::ToolOutput,
+            limit(FoldSection::ToolOutput, base),
+        )
+    };
 
     // 1. 若有结构化 Diff，展开后展示语法高亮 + 行内差异强调，正文行只读，底部统一提供收起条
     if !computed_diffs.is_empty() {
@@ -393,7 +408,10 @@ pub(super) fn build_tool(
                     sub.push(Span::styled(" (", theme::faint()));
                     sub.push(Span::styled(format!("+{}", computed.added), theme::added()));
                     sub.push(Span::raw(" "));
-                    sub.push(Span::styled(format!("-{}", computed.removed), theme::removed()));
+                    sub.push(Span::styled(
+                        format!("-{}", computed.removed),
+                        theme::removed(),
+                    ));
                     sub.push(Span::styled(")", theme::faint()));
                 }
                 out.push(RenderRow {

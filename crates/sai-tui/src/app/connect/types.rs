@@ -23,13 +23,9 @@ pub enum ConnectEvent {
         models: Option<Vec<DiscoveredModel>>,
     },
     /// 本机推理服务（Ollama / LM Studio / vLLM / llama.cpp）探测完成
-    LocalDetected {
-        services: Vec<DetectedLocalService>,
-    },
+    LocalDetected { services: Vec<DetectedLocalService> },
     /// `models.dev` 完整供应商目录拉取完成
-    CatalogLoaded {
-        entries: Vec<CatalogProviderEntry>,
-    },
+    CatalogLoaded { entries: Vec<CatalogProviderEntry> },
     /// 供应商 `/models` 拉取与公开目录元数据补全完成
     Fetched {
         request_id: u64,

@@ -25,9 +25,10 @@ pub fn parse_timestamp_secs(raw: &str) -> Option<i64> {
     }
     for fmt in ["%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"] {
         if let Ok(naive) = NaiveDateTime::parse_from_str(s, fmt)
-            && let Some(dt) = Local.from_local_datetime(&naive).earliest() {
-                return Some(dt.timestamp());
-            }
+            && let Some(dt) = Local.from_local_datetime(&naive).earliest()
+        {
+            return Some(dt.timestamp());
+        }
     }
     None
 }
@@ -64,14 +65,33 @@ pub fn format_relative_time_styled(raw: &str, style: crate::ui::rows::ToolLabelS
         if is_en { "just now" } else { "刚刚" }.to_string()
     } else if diff < 3600 {
         let m = diff / 60;
-        if is_en { format!("{m}m ago") } else { format!("{m}分钟前") }
+        if is_en {
+            format!("{m}m ago")
+        } else {
+            format!("{m}分钟前")
+        }
     } else if diff < 6 * 3600 {
         let h = diff / 3600;
-        if is_en { format!("{h}h ago") } else { format!("{h}小时前") }
+        if is_en {
+            format!("{h}h ago")
+        } else {
+            format!("{h}小时前")
+        }
     } else if dt.date_naive() == now.date_naive() {
-        dt.format(if is_en { "Today %H:%M" } else { "今天 %H:%M" }).to_string()
-    } else if now.date_naive().signed_duration_since(dt.date_naive()).num_days() == 1 {
-        dt.format(if is_en { "Yesterday %H:%M" } else { "昨天 %H:%M" }).to_string()
+        dt.format(if is_en { "Today %H:%M" } else { "今天 %H:%M" })
+            .to_string()
+    } else if now
+        .date_naive()
+        .signed_duration_since(dt.date_naive())
+        .num_days()
+        == 1
+    {
+        dt.format(if is_en {
+            "Yesterday %H:%M"
+        } else {
+            "昨天 %H:%M"
+        })
+        .to_string()
     } else if dt.year() == now.year() {
         dt.format("%m-%d %H:%M").to_string()
     } else {
@@ -107,19 +127,38 @@ pub fn format_compact_time_styled(raw: &str, style: crate::ui::rows::ToolLabelSt
         if is_en { "now" } else { "刚刚" }.to_string()
     } else if diff < 3600 {
         let mins = diff / 60;
-        if is_en { format!("{mins}m") } else { format!("{mins}分") }
+        if is_en {
+            format!("{mins}m")
+        } else {
+            format!("{mins}分")
+        }
     } else if diff < 24 * 3600 && dt.date_naive() == now.date_naive() {
         let hrs = diff / 3600;
-        if is_en { format!("{hrs}h") } else { format!("{hrs}时") }
+        if is_en {
+            format!("{hrs}h")
+        } else {
+            format!("{hrs}时")
+        }
     } else {
-        let days = now.date_naive().signed_duration_since(dt.date_naive()).num_days();
+        let days = now
+            .date_naive()
+            .signed_duration_since(dt.date_naive())
+            .num_days();
         if days <= 0 {
             let hrs = (diff / 3600).max(1);
-            if is_en { format!("{hrs}h") } else { format!("{hrs}时") }
+            if is_en {
+                format!("{hrs}h")
+            } else {
+                format!("{hrs}时")
+            }
         } else if days == 1 {
             if is_en { "1d" } else { "昨天" }.to_string()
         } else if days < 30 {
-            if is_en { format!("{days}d") } else { format!("{days}天") }
+            if is_en {
+                format!("{days}d")
+            } else {
+                format!("{days}天")
+            }
         } else if dt.year() == now.year() {
             dt.format("%m-%d").to_string()
         } else {
@@ -237,6 +276,9 @@ mod tests {
         assert!(short.starts_with('…'));
         // 中文目录在 byte 11 恰好落在多字节 UTF-8 字符内部，绝不能 panic
         let cjk = shorten_path_left(r"D:\work\11月\11.23-DEPLOYC-18352-无限", 20);
-        assert!(cjk.ends_with("无限"), "should handle CJK path safely: {cjk}");
+        assert!(
+            cjk.ends_with("无限"),
+            "should handle CJK path safely: {cjk}"
+        );
     }
 }

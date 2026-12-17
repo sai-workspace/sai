@@ -148,9 +148,7 @@ impl App {
                 missing_count += 1;
             }
         }
-        let group_note = group
-            .map(|g| format!("（分组 {g}）"))
-            .unwrap_or_default();
+        let group_note = group.map(|g| format!("（分组 {g}）")).unwrap_or_default();
         let detached_note = if missing_count > 0 {
             format!("（其中 {missing_count} 个已脱离或关闭）")
         } else {
@@ -242,10 +240,17 @@ impl App {
 
         // 【子任务】【回合内回报】忙碌父会话直接接收已完成的条目，不等待其他子任务或去抖计时
         if self.busy_parent_target(parent_key).is_some() {
-            let batch = self.workers.pending_batches.entry(key.clone()).or_insert_with(|| {
-                PendingCallbackBatch { entries: Vec::new(), flush_at: Instant::now() }
-            });
-            batch.entries.retain(|e| e.worker_id != entry.worker_id || e.turn != entry.turn);
+            let batch = self
+                .workers
+                .pending_batches
+                .entry(key.clone())
+                .or_insert_with(|| PendingCallbackBatch {
+                    entries: Vec::new(),
+                    flush_at: Instant::now(),
+                });
+            batch
+                .entries
+                .retain(|e| e.worker_id != entry.worker_id || e.turn != entry.turn);
             batch.entries.push(entry);
             self.flush_callback_batch(&key);
             return;
@@ -477,9 +482,9 @@ impl App {
             .iter()
             .filter(|(k, batch)| {
                 now >= batch.flush_at
-                    || k.group
-                        .as_deref()
-                        .is_some_and(|g| !self.has_other_running_workers_in_group(&k.parent_session_id, g))
+                    || k.group.as_deref().is_some_and(|g| {
+                        !self.has_other_running_workers_in_group(&k.parent_session_id, g)
+                    })
             })
             .map(|(k, _)| k.clone())
             .collect();
@@ -594,13 +599,17 @@ impl App {
     fn worker_ids_in_group(&self, group: &str) -> Vec<String> {
         let mut ids = Vec::new();
         if let Some(w) = &self.active_worker
-            && w.group.as_deref().is_some_and(|g| g.eq_ignore_ascii_case(group))
+            && w.group
+                .as_deref()
+                .is_some_and(|g| g.eq_ignore_ascii_case(group))
         {
             ids.push(w.worker_id.clone());
         }
         for slot in self.parallel_sessions.values() {
             if let Some(w) = &slot.worker
-                && w.group.as_deref().is_some_and(|g| g.eq_ignore_ascii_case(group))
+                && w.group
+                    .as_deref()
+                    .is_some_and(|g| g.eq_ignore_ascii_case(group))
             {
                 ids.push(w.worker_id.clone());
             }

@@ -3,8 +3,8 @@
 
 use serde_json::Value;
 
-use crate::acp::{ToolDiff, ToolImage};
 use crate::acp::tool_norm::{is_placeholder_name, refine_merged_tool};
+use crate::acp::{ToolDiff, ToolImage};
 
 use super::question::is_question_tool;
 use super::{Entry, EntryKind, ToolSnapshot, Transcript};
@@ -38,9 +38,9 @@ impl Transcript {
     ) -> u64 {
         self.finish_open_thoughts();
         // 1. 优先命中已有同 call_id 的工具条目，安全合并非占位字段并重归一化标题
-        if let Some(e) = self.entries.iter_mut().rev().find(|entry| {
-            matches!(&entry.kind, EntryKind::Tool { call_id: cid, .. } if *cid == call_id)
-        }) {
+        if let Some(e) = self.entries.iter_mut().rev().find(
+            |entry| matches!(&entry.kind, EntryKind::Tool { call_id: cid, .. } if *cid == call_id),
+        ) {
             let matched_id = e.id;
             let mut touch_changes = false;
             if let EntryKind::Tool {
@@ -119,7 +119,8 @@ impl Transcript {
         let raw_name = name.unwrap_or_else(|| "tool".into());
         let raw_kind = kind.unwrap_or_else(|| "other".into());
         let raw_title = title.unwrap_or_else(|| raw_name.clone());
-        let refined = refine_merged_tool(&raw_name, &raw_kind, &raw_title, raw_input.as_ref(), &diffs);
+        let refined =
+            refine_merged_tool(&raw_name, &raw_kind, &raw_title, raw_input.as_ref(), &diffs);
         let default_expanded = is_question_tool(&refined.name, &refined.kind);
         let has_diffs = !diffs.is_empty();
         self.entries.push(Entry {
@@ -195,7 +196,10 @@ impl Transcript {
     pub fn toggle_tool_images_collapsed(&mut self, entry_id: u64) -> bool {
         for e in &mut self.entries {
             if e.id == entry_id {
-                if let EntryKind::Tool { image_collapsed, .. } = &mut e.kind {
+                if let EntryKind::Tool {
+                    image_collapsed, ..
+                } = &mut e.kind
+                {
                     *image_collapsed = !*image_collapsed;
                     return true;
                 }

@@ -191,7 +191,12 @@ pub(super) fn append_context_section(
     let pct = (used as f64 / win.max(1) as f64) * 100.0;
     lines.push(pad_hover_line(
         vec![Span::styled(
-            format!("  {} / {} · {:.1}%", format_short(used), format_short(win), pct),
+            format!(
+                "  {} / {} · {:.1}%",
+                format_short(used),
+                format_short(win),
+                pct
+            ),
             ctx_meta_style,
         )],
         w,
@@ -230,11 +235,7 @@ pub(super) fn append_context_section(
 /// - `lines`: 侧边栏行缓冲
 /// - `data`: 侧边栏只读状态快照
 /// - `w`: 侧边栏内容净宽
-pub(super) fn append_usage_section(
-    lines: &mut Vec<Line<'static>>,
-    data: &SidebarData<'_>,
-    w: u16,
-) {
+pub(super) fn append_usage_section(lines: &mut Vec<Line<'static>>, data: &SidebarData<'_>, w: u16) {
     let total_io = data.transcript.total_input + data.transcript.total_output;
     if total_io == 0 {
         return;
@@ -245,7 +246,11 @@ pub(super) fn append_usage_section(
     let total_all = format_compact_tokens(total_io + data.transcript.total_cached_read);
     let right_header = if denom > 0 && data.transcript.total_cached_read > 0 {
         let hit = (data.transcript.total_cached_read * 100) / denom;
-        let hit_style = if hit >= 50 { theme::good() } else { theme::dim() };
+        let hit_style = if hit >= 50 {
+            theme::good()
+        } else {
+            theme::dim()
+        };
         vec![Span::styled(
             data.tool_labels.cache_hit_label(hit, false),
             hit_style,
@@ -331,10 +336,7 @@ pub(super) fn append_goal_section(
         hover_bg,
     ));
 
-    let preview = linebreak::clip(
-        &g.objective.replace('\n', " "),
-        w.saturating_sub(2).max(4),
-    );
+    let preview = linebreak::clip(&g.objective.replace('\n', " "), w.saturating_sub(2).max(4));
     lines.push(pad_hover_line(
         vec![
             Span::styled("  ", row_bg),

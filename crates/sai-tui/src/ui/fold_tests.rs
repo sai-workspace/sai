@@ -33,7 +33,11 @@ fn click(app: &mut App, col: u16, row: u16) {
     send_mouse(app, MouseEventKind::Up(MouseButton::Left), col, row);
 }
 
-fn find_button(app: &App, target_entry: u64, pred: impl Fn(InlineAction) -> bool) -> Option<(u16, u16)> {
+fn find_button(
+    app: &App,
+    target_entry: u64,
+    pred: impl Fn(InlineAction) -> bool,
+) -> Option<(u16, u16)> {
     let base_x = app.last_hits.body.x;
     for (&row, (entry_id, btns)) in &app.last_hits.inline_buttons {
         if *entry_id != target_entry {
@@ -49,10 +53,8 @@ fn find_button(app: &App, target_entry: u64, pred: impl Fn(InlineAction) -> bool
 /// 验证局部读取默认展示 24 行、精准剩余文案、点击正文可收起、切换查看完整文件以及无背景前景高亮。
 #[test]
 fn read_tool_defaults_to_24_lines_supports_full_file_and_body_click_collapses() {
-    let tmp_path = std::env::temp_dir().join(format!(
-        "agy_tui_read_test_{}.rs",
-        std::process::id()
-    ));
+    let tmp_path =
+        std::env::temp_dir().join(format!("agy_tui_read_test_{}.rs", std::process::id()));
     let content: String = (1..=220)
         .map(|i| format!("let line_{i:03} = {i};"))
         .collect::<Vec<_>>()
@@ -82,9 +84,18 @@ fn read_tool_defaults_to_24_lines_supports_full_file_and_body_click_collapses() 
         .map(|r| app.last_hits.screen_snapshot.slice_row_text(r, 0, 110))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(screen1.contains("let line_050 = 50;"), "missing start line:\n{screen1}");
-    assert!(screen1.contains("let line_073 = 73;"), "missing 24th preview line:\n{screen1}");
-    assert!(!screen1.contains("let line_074 = 74;"), "should cap initial read preview at 24 lines");
+    assert!(
+        screen1.contains("let line_050 = 50;"),
+        "missing start line:\n{screen1}"
+    );
+    assert!(
+        screen1.contains("let line_073 = 73;"),
+        "missing 24th preview line:\n{screen1}"
+    );
+    assert!(
+        !screen1.contains("let line_074 = 74;"),
+        "should cap initial read preview at 24 lines"
+    );
     assert!(
         screen1.contains("剩余 22 行")
             && screen1.contains("展开剩余 22 行")
@@ -108,7 +119,10 @@ fn read_tool_defaults_to_24_lines_supports_full_file_and_body_click_collapses() 
     assert!(
         matches!(
             app.transcript.entries[0].kind,
-            crate::transcript::EntryKind::Tool { expanded: false, .. }
+            crate::transcript::EntryKind::Tool {
+                expanded: false,
+                ..
+            }
         ),
         "clicking code body row should collapse expanded entry"
     );
@@ -117,7 +131,12 @@ fn read_tool_defaults_to_24_lines_supports_full_file_and_body_click_collapses() 
 
     // 3. 点击「展开剩余 22 行」后看到 L95，底部仍提供「查看完整文件」与「▴ 收起」
     let (all_x, all_y) = find_button(&app, entry_id, |a| {
-        matches!(a, InlineAction::RevealAll { section: FoldSection::ToolReadPreview })
+        matches!(
+            a,
+            InlineAction::RevealAll {
+                section: FoldSection::ToolReadPreview
+            }
+        )
     })
     .expect("exact remainder expand button");
     click(&mut app, all_x, all_y);
@@ -127,7 +146,10 @@ fn read_tool_defaults_to_24_lines_supports_full_file_and_body_click_collapses() 
         .map(|r| app.last_hits.screen_snapshot.slice_row_text(r, 0, 110))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(screen2.contains("let line_095 = 95;"), "should reveal up to end of partial read:\n{screen2}");
+    assert!(
+        screen2.contains("let line_095 = 95;"),
+        "should reveal up to end of partial read:\n{screen2}"
+    );
     assert!(screen2.contains("查看完整文件") && screen2.contains("▴ 收起"));
 
     // 4. 点击「查看完整文件」切换为整份 220 行文件（自动重置分区折叠上限，不瞬时刷屏，且不再显示「查看完整文件」）
@@ -141,7 +163,10 @@ fn read_tool_defaults_to_24_lines_supports_full_file_and_body_click_collapses() 
         .map(|r| app.last_hits.screen_snapshot.slice_row_text(r, 0, 110))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(screen3.contains("let line_001 = 1;"), "full file view should start from line 1:\n{screen3}");
+    assert!(
+        screen3.contains("let line_001 = 1;"),
+        "full file view should start from line 1:\n{screen3}"
+    );
     assert!(
         screen3.contains("剩余 196 行")
             && screen3.contains("+40 行")
@@ -152,7 +177,13 @@ fn read_tool_defaults_to_24_lines_supports_full_file_and_body_click_collapses() 
 
     // 5. 悬停「+40 行」仅高亮前景、绝不铺背景色
     let (step_x, step_y) = find_button(&app, entry_id, |a| {
-        matches!(a, InlineAction::RevealStep { section: FoldSection::ToolReadPreview, step: 40 })
+        matches!(
+            a,
+            InlineAction::RevealStep {
+                section: FoldSection::ToolReadPreview,
+                step: 40
+            }
+        )
     })
     .expect("+40 step button");
     let prev_bg = term.backend().buffer()[(step_x, step_y)].bg;
@@ -171,7 +202,10 @@ fn read_tool_defaults_to_24_lines_supports_full_file_and_body_click_collapses() 
     click(&mut app, col_x, col_y);
     assert!(matches!(
         app.transcript.entries[0].kind,
-        crate::transcript::EntryKind::Tool { expanded: false, .. }
+        crate::transcript::EntryKind::Tool {
+            expanded: false,
+            ..
+        }
     ));
     assert!(!app.transcript.is_read_full_file(entry_id));
 
@@ -188,7 +222,8 @@ fn picker_footer_hint_buttons_align_hover_without_bg_and_trigger_actions() {
     app.transcript.session_id = Some("121fe1e7-7919-4e98-983d-03aa2520051e".into());
     app.transcript.context_used = 319_500;
     app.transcript.context_window = 1_000_000;
-    app.transcript.push_user("测试底栏提示按钮".into(), Vec::new());
+    app.transcript
+        .push_user("测试底栏提示按钮".into(), Vec::new());
 
     // 1. 通过底栏用量格进入详情，按 s 打开「上下文与会话状态」弹窗
     term.draw(|f| app.render(f)).unwrap();
@@ -196,7 +231,11 @@ fn picker_footer_hint_buttons_align_hover_without_bg_and_trigger_actions() {
     click(&mut app, usage.x + 1, usage.y);
     assert!(app.context_inspector.is_some());
     app.handle_key(crossterm::event::KeyCode::Char('s').into());
-    assert!(app.picker.as_ref().is_some_and(|p| p.kind == PickerKind::Status));
+    assert!(
+        app.picker
+            .as_ref()
+            .is_some_and(|p| p.kind == PickerKind::Status)
+    );
     term.draw(|f| app.render(f)).unwrap();
 
     let confirm_rect = app
@@ -237,17 +276,21 @@ fn picker_footer_hint_buttons_align_hover_without_bg_and_trigger_actions() {
     );
     term.draw(|f| app.render(f)).unwrap();
     let after_cell = &term.backend().buffer()[(close_rect.x, close_rect.y)];
-    assert_eq!(after_cell.bg, before_bg, "footer button hover must not paint background");
+    assert_eq!(
+        after_cell.bg, before_bg,
+        "footer button hover must not paint background"
+    );
     assert_eq!(
         after_cell.fg,
-        theme::accent_bold()
-            .fg
-            .unwrap_or(theme::palette().accent)
+        theme::accent_bold().fg.unwrap_or(theme::palette().accent)
     );
 
     // 4. 点击「Esc/点外部 关闭」直接关闭弹窗
     click(&mut app, close_rect.x + 1, close_rect.y);
-    assert!(app.picker.is_none(), "clicking Close hint button should dismiss picker");
+    assert!(
+        app.picker.is_none(),
+        "clicking Close hint button should dismiss picker"
+    );
 
     // 5. 再次打开并选中第 3 项，点击「Enter 确认」直接执行复制会话 ID
     click(&mut app, usage.x + 1, usage.y);
@@ -340,7 +383,12 @@ fn execute_tool_expanded_never_duplicates_command_first_line() {
     let rendered: String = built
         .rows
         .iter()
-        .map(|r| r.spans.iter().map(|s| s.content.as_ref()).collect::<String>())
+        .map(|r| {
+            r.spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect::<String>()
+        })
         .collect::<Vec<_>>()
         .join("\n");
 
@@ -364,10 +412,8 @@ fn execute_tool_expanded_never_duplicates_command_first_line() {
 #[test]
 fn sticky_top_user_prompt_appears_when_scrolled_past_and_jumps_on_click() {
     let (mut app, mut term) = make_app(100, 24);
-    app.transcript.push_user(
-        "第一行用户提问摘要\n第二行详细补充说明".into(),
-        Vec::new(),
-    );
+    app.transcript
+        .push_user("第一行用户提问摘要\n第二行详细补充说明".into(), Vec::new());
     let prompt_id = app.transcript.entries[0].id;
     let long_reply: String = (1..=40)
         .map(|i| format!("回答正文第 {i:02} 行内容"))
@@ -389,12 +435,16 @@ fn sticky_top_user_prompt_appears_when_scrolled_past_and_jumps_on_click() {
     term.draw(|f| app.render(f)).unwrap();
     assert_eq!(app.last_hits.sticky_prompt.entry_id, Some(prompt_id));
     let sticky_area = app.last_hits.sticky_prompt.area;
-    assert_eq!(sticky_area.y, 1, "sticky prompt should keep 1 row top margin");
+    assert_eq!(
+        sticky_area.y, 1,
+        "sticky prompt should keep 1 row top margin"
+    );
     assert!(sticky_area.width > 0 && sticky_area.height == 1);
-    let sticky_row = app
-        .last_hits
-        .screen_snapshot
-        .slice_row_text(sticky_area.y, sticky_area.x, sticky_area.right());
+    let sticky_row = app.last_hits.screen_snapshot.slice_row_text(
+        sticky_area.y,
+        sticky_area.x,
+        sticky_area.right(),
+    );
     assert!(
         sticky_row.contains("第一行用户提问摘要") && sticky_row.contains("↑ 跳转"),
         "unexpected sticky prompt row: {sticky_row:?}"
@@ -429,7 +479,8 @@ fn sticky_top_user_prompt_appears_when_scrolled_past_and_jumps_on_click() {
     );
 
     // 4. 追加第二轮对话，从第 1 行逐行滚动至最底部（含跨回合分隔空行），黏性条全程绝不闪烁消失
-    app.transcript.push_user("第二轮用户问题".into(), Vec::new());
+    app.transcript
+        .push_user("第二轮用户问题".into(), Vec::new());
     let prompt2_id = app.transcript.entries.last().unwrap().id;
     let long_reply2: String = (1..=25)
         .map(|i| format!("第二轮回答第 {i:02} 行"))
@@ -490,30 +541,59 @@ fn user_message_folds_after_8_visual_lines_and_toggles_expand_collapse() {
             .join("\n")
     };
     let folded = view(&app);
-    assert!(folded.contains("长消息第 08 行内容"), "line 8 should be visible:\n{folded}");
-    assert!(!folded.contains("长消息第 09 行内容"), "line 9 must be folded by default:\n{folded}");
-    assert!(folded.contains("剩余 24 行"), "fold bar must report 24 remaining lines:\n{folded}");
+    assert!(
+        folded.contains("长消息第 08 行内容"),
+        "line 8 should be visible:\n{folded}"
+    );
+    assert!(
+        !folded.contains("长消息第 09 行内容"),
+        "line 9 must be folded by default:\n{folded}"
+    );
+    assert!(
+        folded.contains("剩余 24 行"),
+        "fold bar must report 24 remaining lines:\n{folded}"
+    );
 
     // 3. 点击 +20 行按钮后展示至第 28 行并同步出现「收起」按钮
     let step_btn = find_button(&app, long_id, |a| {
-        matches!(a, InlineAction::RevealStep { section: FoldSection::UserText, step: 20 })
+        matches!(
+            a,
+            InlineAction::RevealStep {
+                section: FoldSection::UserText,
+                step: 20
+            }
+        )
     })
     .expect("RevealStep(+20) button must exist on folded user message");
     click(&mut app, step_btn.0, step_btn.1);
     term.draw(|f| app.render(f)).unwrap();
     let stepped = view(&app);
-    assert!(stepped.contains("长消息第 28 行内容"), "line 28 should be visible after +20:\n{stepped}");
-    assert!(!stepped.contains("长消息第 29 行内容"), "line 29 should still be folded:\n{stepped}");
+    assert!(
+        stepped.contains("长消息第 28 行内容"),
+        "line 28 should be visible after +20:\n{stepped}"
+    );
+    assert!(
+        !stepped.contains("长消息第 29 行内容"),
+        "line 29 should still be folded:\n{stepped}"
+    );
 
     // 4. 点击「展开全部」展示全部 32 行并仅保留「收起」按钮
     let all_btn = find_button(&app, long_id, |a| {
-        matches!(a, InlineAction::RevealAll { section: FoldSection::UserText })
+        matches!(
+            a,
+            InlineAction::RevealAll {
+                section: FoldSection::UserText
+            }
+        )
     })
     .expect("RevealAll button must exist");
     click(&mut app, all_btn.0, all_btn.1);
     term.draw(|f| app.render(f)).unwrap();
     let expanded = view(&app);
-    assert!(expanded.contains("长消息第 32 行内容"), "all 32 lines should be visible:\n{expanded}");
+    assert!(
+        expanded.contains("长消息第 32 行内容"),
+        "all 32 lines should be visible:\n{expanded}"
+    );
 
     // 5. 点击「收起」按钮折回默认 8 行状态
     let collapse_btn = find_button(&app, long_id, |a| matches!(a, InlineAction::CollapseEntry))

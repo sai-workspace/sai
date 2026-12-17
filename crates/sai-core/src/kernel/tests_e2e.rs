@@ -415,12 +415,14 @@ async fn yolo_mode_auto_approves_tools_and_only_injects_configured_instruction_f
         assert!(!sys.contains("SHOULD_NOT_BE_AUTO_LOADED"));
         assert!(!sys.contains("ALSO_NOT_AUTO_LOADED"));
         let has_yolo_runtime_ctx = contexts[0].messages.iter().any(|m| match m {
-            crate::kernel::ai::LlmMessage::User { content, .. } => content.iter().any(|b| match b {
-                ContentBlock::Text { text } => {
-                    text.contains("<runtime-context") && text.contains("Execution Mode: YOLO")
-                }
-                _ => false,
-            }),
+            crate::kernel::ai::LlmMessage::User { content, .. } => {
+                content.iter().any(|b| match b {
+                    ContentBlock::Text { text } => {
+                        text.contains("<runtime-context") && text.contains("Execution Mode: YOLO")
+                    }
+                    _ => false,
+                })
+            }
             _ => false,
         });
         assert!(
@@ -537,4 +539,3 @@ async fn new_session_clamps_fixed_thinking_model_and_reports_wire_preview_in_ses
     let _ = std::fs::remove_dir_all(&ws);
     let _ = std::fs::remove_dir_all(&sessions_dir);
 }
-

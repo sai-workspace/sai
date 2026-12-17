@@ -104,14 +104,8 @@ pub fn normalize_tool_call(
     is_mcp_meta: bool,
 ) -> NormalizedTool {
     // 1. 归一化工具名称与语义类别（拆解 `mcp__acp__*`、Codex MCP 与 Claude 内置工具）
-    let (mut name, mut kind) = normalize_name_and_kind(
-        raw_name,
-        raw_kind,
-        raw_title,
-        raw_input,
-        diffs,
-        is_mcp_meta,
-    );
+    let (mut name, mut kind) =
+        normalize_name_and_kind(raw_name, raw_kind, raw_title, raw_input, diffs, is_mcp_meta);
 
     // 2. 当类别仍为 `other` 时结合 `rawInput` 字段做语义兜底推断
     if kind == "other"
@@ -259,8 +253,10 @@ pub fn unwrap_shell_argv(parts: &[&str]) -> String {
     if parts.len() >= 3 {
         let exe = file_basename(parts[0]).to_ascii_lowercase();
         let flag = parts[1].to_ascii_lowercase();
-        let is_unix_shell = matches!(exe.as_str(), "sh" | "bash" | "zsh" | "fish" | "dash" | "ash")
-            && matches!(flag.as_str(), "-c" | "-lc" | "-ic" | "-cl");
+        let is_unix_shell = matches!(
+            exe.as_str(),
+            "sh" | "bash" | "zsh" | "fish" | "dash" | "ash"
+        ) && matches!(flag.as_str(), "-c" | "-lc" | "-ic" | "-cl");
         let is_ps_shell = matches!(
             exe.as_str(),
             "powershell" | "powershell.exe" | "pwsh" | "pwsh.exe"
@@ -357,13 +353,19 @@ fn normalize_name_and_kind(
     // 2.5 优先识别 Code Mode 沙箱编排工具（`exec` 含 `code` 入参，或 `wait` 含 `cell_id` 入参，避免与 Shell 命令混淆）
     if name.eq_ignore_ascii_case("exec")
         && (incoming_kind == "code_mode"
-            || raw_input.and_then(|v| v.get("code")).and_then(Value::as_str).is_some())
+            || raw_input
+                .and_then(|v| v.get("code"))
+                .and_then(Value::as_str)
+                .is_some())
     {
         return ("exec".to_string(), "code_mode".to_string());
     }
     if name.eq_ignore_ascii_case("wait")
         && (incoming_kind == "code_mode"
-            || raw_input.and_then(|v| v.get("cell_id")).and_then(Value::as_str).is_some())
+            || raw_input
+                .and_then(|v| v.get("cell_id"))
+                .and_then(Value::as_str)
+                .is_some())
     {
         return ("wait".to_string(), "code_mode".to_string());
     }
@@ -449,11 +451,11 @@ fn map_known_tool_name(raw: &str) -> Option<(&'static str, &'static str)> {
         "search_code" | "search_graph" | "codebase_search" | "toolsearch" | "tool_search" => {
             Some(("search", "search"))
         }
-        "webfetch" | "web_fetch" | "fetch_url" | "read_url_content" => {
-            Some(("web_fetch", "fetch"))
-        }
+        "webfetch" | "web_fetch" | "fetch_url" | "read_url_content" => Some(("web_fetch", "fetch")),
         "bash" | "shell" | "run_command" | "exec_command" | "local_shell" | "terminal"
-        | "powershell" | "command_execution" | "commandexecution" => Some(("run_command", "execute")),
+        | "powershell" | "command_execution" | "commandexecution" => {
+            Some(("run_command", "execute"))
+        }
         "killshell" | "kill_shell" | "taskstop" | "task_stop" | "stop_process" => {
             Some(("kill_shell", "other"))
         }
@@ -573,7 +575,8 @@ fn parse_mcp_double_underscore(name: &str) -> Option<(&str, &str)> {
 
 pub(super) fn strip_prefix_ignore_ascii_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
     let head = s.get(..prefix.len())?;
-    head.eq_ignore_ascii_case(prefix).then_some(&s[prefix.len()..])
+    head.eq_ignore_ascii_case(prefix)
+        .then_some(&s[prefix.len()..])
 }
 
 pub(super) fn strip_surrounding_backticks(s: &str) -> &str {
@@ -623,4 +626,3 @@ pub(super) fn file_basename(path: &str) -> &str {
     let trimmed = path.trim().trim_end_matches(['\\', '/']);
     trimmed.rsplit(['\\', '/']).next().unwrap_or(trimmed)
 }
-

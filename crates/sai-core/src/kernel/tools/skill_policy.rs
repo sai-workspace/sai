@@ -21,7 +21,12 @@ pub enum SkillExposure {
     #[serde(alias = "name-only", alias = "name")]
     NameOnly,
     /// 交给 Jev / 延迟发现路由：不占静态前缀，由 Jev 预选或 `tool_search`/`skills_list` 按需发现
-    #[serde(alias = "jev-route", alias = "jev", alias = "deferred", alias = "on_demand")]
+    #[serde(
+        alias = "jev-route",
+        alias = "jev",
+        alias = "deferred",
+        alias = "on_demand"
+    )]
     JevRoute,
     /// 策略禁用/隐藏：不出现在系统提示词、Jev 路由、`tool_search`、`skills_list` 与 `skills_read` 中
     #[serde(alias = "disabled", alias = "deny", alias = "off")]
@@ -99,10 +104,18 @@ impl SkillExposure {
 #[serde(default, rename_all = "camelCase")]
 pub struct SkillPolicyConfig {
     /// `sai` 内置技能默认暴露面（留空时默认 `index`，即名称 + 描述）
-    #[serde(default, alias = "builtin_default", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        alias = "builtin_default",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub builtin_default: Option<SkillExposure>,
     /// 外部工作区/用户目录技能默认暴露面（留空时默认 `index`，即名称 + 描述）
-    #[serde(default, alias = "external_default", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        alias = "external_default",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub external_default: Option<SkillExposure>,
     /// 允许启用的技能白名单（为空表示允许全部已发现技能）
     #[serde(default, alias = "allow_skills", skip_serializing_if = "Vec::is_empty")]
@@ -251,10 +264,7 @@ impl SkillPolicyConfig {
     /// - 存在显式配置覆盖时返回 `true`
     pub fn has_explicit_override(&self, name: &str) -> bool {
         contains_ignore_case(&self.deny_skills, name)
-            || self
-                .overrides
-                .keys()
-                .any(|k| k.eq_ignore_ascii_case(name))
+            || self.overrides.keys().any(|k| k.eq_ignore_ascii_case(name))
             || contains_ignore_case(&self.force_index, name)
             || contains_ignore_case(&self.force_name_only, name)
             || contains_ignore_case(&self.force_jev_route, name)
@@ -296,9 +306,12 @@ impl SkillPolicyConfig {
             + self.force_index.len()
             + self.force_name_only.len()
             + self.force_jev_route.len();
-        self.overrides.retain(|k, _| !k.eq_ignore_ascii_case(trimmed));
-        self.deny_skills.retain(|k| !k.eq_ignore_ascii_case(trimmed));
-        self.force_index.retain(|k| !k.eq_ignore_ascii_case(trimmed));
+        self.overrides
+            .retain(|k, _| !k.eq_ignore_ascii_case(trimmed));
+        self.deny_skills
+            .retain(|k| !k.eq_ignore_ascii_case(trimmed));
+        self.force_index
+            .retain(|k| !k.eq_ignore_ascii_case(trimmed));
         self.force_name_only
             .retain(|k| !k.eq_ignore_ascii_case(trimmed));
         self.force_jev_route

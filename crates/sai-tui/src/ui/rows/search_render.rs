@@ -351,14 +351,14 @@ pub(super) fn append_path_rows(
     scope: Option<&str>,
     inner_w: usize,
 ) {
-    if parsed.paths.is_empty() {
-        if let Some(empty) = &parsed.empty_notice {
-            let pieces = [
-                Piece::new("• ", theme::faint()),
-                Piece::new(empty.clone(), theme::dim()),
-            ];
-            push_folded_pieces(rows, entry_id, &pieces, inner_w);
-        }
+    if parsed.paths.is_empty()
+        && let Some(empty) = &parsed.empty_notice
+    {
+        let pieces = [
+            Piece::new("• ", theme::faint()),
+            Piece::new(empty.clone(), theme::dim()),
+        ];
+        push_folded_pieces(rows, entry_id, &pieces, inner_w);
     }
     for path in &parsed.paths {
         let mut pieces = vec![Piece::new("• ", theme::faint())];

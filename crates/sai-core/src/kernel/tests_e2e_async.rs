@@ -137,7 +137,10 @@ async fn auto_background_long_bash_notifies_ui_and_wakes_idle_session_on_complet
         }
     }
 
-    assert!(saw_bg_completed_update, "后台任务结束后必须向前端推送终态 ToolCallUpdate");
+    assert!(
+        saw_bg_completed_update,
+        "后台任务结束后必须向前端推送终态 ToolCallUpdate"
+    );
     assert!(
         wakeup_reply.contains("BG_AUTO_DONE_42"),
         "空闲会话应被自动唤醒并回复结果，实际收到: {wakeup_reply}"
@@ -149,18 +152,27 @@ async fn auto_background_long_bash_notifies_ui_and_wakes_idle_session_on_complet
 
     {
         let contexts = llm.seen_contexts.lock().unwrap();
-        assert_eq!(contexts.len(), 3, "应包含初始、转后台后回复、完成后唤醒共 3 次 LLM 调用");
+        assert_eq!(
+            contexts.len(),
+            3,
+            "应包含初始、转后台后回复、完成后唤醒共 3 次 LLM 调用"
+        );
         let last_ctx = contexts.last().unwrap();
         let has_notice = last_ctx.messages.iter().any(|m| match m {
-            crate::kernel::ai::LlmMessage::User { content, .. } => content.iter().any(|b| match b {
-                ContentBlock::Text { text } => {
-                    text.contains("[后台任务完成通知]") && text.contains("BG_AUTO_DONE_42")
-                }
-                _ => false,
-            }),
+            crate::kernel::ai::LlmMessage::User { content, .. } => {
+                content.iter().any(|b| match b {
+                    ContentBlock::Text { text } => {
+                        text.contains("[后台任务完成通知]") && text.contains("BG_AUTO_DONE_42")
+                    }
+                    _ => false,
+                })
+            }
             _ => false,
         });
-        assert!(has_notice, "唤醒回合上下文必须包含 [后台任务完成通知] 与输出内容");
+        assert!(
+            has_notice,
+            "唤醒回合上下文必须包含 [后台任务完成通知] 与输出内容"
+        );
     }
 
     backend.shutdown().await;
@@ -415,7 +427,11 @@ async fn goal_idle_continuation_budget_steering_tools_and_precedence_e2e() {
 
     let g2 = last_goal_2.expect("场景二应发出 BudgetLimited GoalUpdated");
     assert_eq!(g2.status, ThreadGoalStatus::BudgetLimited);
-    assert!(g2.tokens_used >= 1_200, "实际消耗应 >= 1200: {}", g2.tokens_used);
+    assert!(
+        g2.tokens_used >= 1_200,
+        "实际消耗应 >= 1200: {}",
+        g2.tokens_used
+    );
     assert!(
         pause_tool_output.contains("\"status\": \"budget_limited\""),
         "BudgetLimited 优先级必须高于 Paused: {pause_tool_output}"
@@ -427,12 +443,14 @@ async fn goal_idle_continuation_budget_steering_tools_and_precedence_e2e() {
         assert_eq!(contexts.len(), 7, "两场景合计应精确执行 7 次 LLM 调用");
         let after_ls_ctx = &contexts[5];
         let saw_budget_steering = after_ls_ctx.messages.iter().any(|m| match m {
-            crate::kernel::ai::LlmMessage::User { content, .. } => content.iter().any(|b| match b {
-                ContentBlock::Text { text } => {
-                    text.contains("<goal-context") && text.contains("token budget")
-                }
-                _ => false,
-            }),
+            crate::kernel::ai::LlmMessage::User { content, .. } => {
+                content.iter().any(|b| match b {
+                    ContentBlock::Text { text } => {
+                        text.contains("<goal-context") && text.contains("token budget")
+                    }
+                    _ => false,
+                })
+            }
             _ => false,
         });
         assert!(
@@ -444,7 +462,9 @@ async fn goal_idle_continuation_budget_steering_tools_and_precedence_e2e() {
     // 4. 校验 JSONL 持久化与回放过滤内部 `<goal-context>` 墙
     backend.shutdown().await;
     let store = JsonlSessionStore::new(sessions_dir.clone());
-    let (_path, reloaded) = store.load(&sid, None).expect("应成功从磁盘恢复带 Goal 的会话");
+    let (_path, reloaded) = store
+        .load(&sid, None)
+        .expect("应成功从磁盘恢复带 Goal 的会话");
     let persisted_goal = reloaded
         .build_context()
         .goal

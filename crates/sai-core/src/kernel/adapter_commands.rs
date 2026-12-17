@@ -8,9 +8,7 @@ use tokio::sync::{Mutex as AsyncMutex, watch};
 use crate::acp::{AcpEvent, GoalCommandOp, SessionUpdate, SlashCommandInfo, ThreadGoalStatus};
 
 use super::agent::BuiltinSession;
-use super::agent::compaction_driver::{
-    current_fixed_prefix_tokens, ensure_frozen_system_prompt,
-};
+use super::agent::compaction_driver::{current_fixed_prefix_tokens, ensure_frozen_system_prompt};
 use super::agent::jev_bridge::persist_tool_visibility;
 use super::agent::loop_runner::{LoopRuntime, persist_entry_best_effort};
 use super::agent::memory_distill_driver::maybe_spawn_compaction_memory_distill;
@@ -138,7 +136,12 @@ pub(super) async fn handle_kernel_slash_command(
         "/goal" => {
             let goal_rt = { session.lock().await.goal_runtime.clone() };
             let Some(gr) = goal_rt else {
-                finish_kernel_slash(&runtime, prompt_id, session_id, "当前会话未启用 Goal 运行时".into());
+                finish_kernel_slash(
+                    &runtime,
+                    prompt_id,
+                    session_id,
+                    "当前会话未启用 Goal 运行时".into(),
+                );
                 return;
             };
             handle_kernel_goal_slash(&gr, arg).await
@@ -164,7 +167,9 @@ pub(super) async fn handle_kernel_slash_command(
                                 size: nav.context_window,
                             },
                         });
-                        let _ = runtime.event_tx.send(AcpEvent::SessionTreeNavigated(nav.clone()));
+                        let _ = runtime
+                            .event_tx
+                            .send(AcpEvent::SessionTreeNavigated(nav.clone()));
                         format!(
                             "已切换当前激活分支至节点 `{target_label}`。\n\n{}",
                             guard.tree.render_tree_outline()
@@ -182,10 +187,7 @@ pub(super) async fn handle_kernel_slash_command(
                     let forked_id = forked.header.id.clone();
                     match store.as_ref().map(|s| s.create(&forked)) {
                         Some(Ok(path)) => {
-                            let list = store
-                                .as_ref()
-                                .map(|s| s.list(None))
-                                .unwrap_or_default();
+                            let list = store.as_ref().map(|s| s.list(None)).unwrap_or_default();
                             let _ = runtime.event_tx.send(AcpEvent::SessionsListed(list));
                             format!(
                                 "已分叉生成新会话 `{forked_id}`（已落盘至 {}）。\n可执行 `/resume` 切换进入该分叉会话。",
@@ -200,7 +202,16 @@ pub(super) async fn handle_kernel_slash_command(
             }
         }
         "/compact" => {
-            let (model, thinking, frozen_sp, tools, fixed_prefix_tokens, snapshot, active_goal, active_plan) = {
+            let (
+                model,
+                thinking,
+                frozen_sp,
+                tools,
+                fixed_prefix_tokens,
+                snapshot,
+                active_goal,
+                active_plan,
+            ) = {
                 let mut guard = session.lock().await;
                 ensure_frozen_system_prompt(&mut guard, &runtime);
                 let direct_tools = guard.tool_router.direct_schemas();
@@ -327,12 +338,7 @@ pub(super) async fn handle_kernel_slash_command(
     finish_kernel_slash(&runtime, prompt_id, session_id, reply);
 }
 
-fn finish_kernel_slash(
-    runtime: &LoopRuntime,
-    prompt_id: u64,
-    session_id: String,
-    reply: String,
-) {
+fn finish_kernel_slash(runtime: &LoopRuntime, prompt_id: u64, session_id: String, reply: String) {
     if !reply.is_empty() {
         let _ = runtime.event_tx.send(AcpEvent::Update {
             session_id,
@@ -373,7 +379,10 @@ async fn handle_kernel_goal_slash(
             .apply_external_goal_op(GoalCommandOp::UpdateStatus(ThreadGoalStatus::Active))
             .await
         {
-            Ok(Some(g)) => format!("目标已恢复并继续推进。\n\n{}", format_goal_summary_markdown(&g)),
+            Ok(Some(g)) => format!(
+                "目标已恢复并继续推进。\n\n{}",
+                format_goal_summary_markdown(&g)
+            ),
             Ok(None) => "当前会话暂无目标".into(),
             Err(err) => format!("恢复目标失败：{err}"),
         },
@@ -453,9 +462,7 @@ fn format_goal_summary_markdown(g: &crate::acp::ThreadGoal) -> String {
         ThreadGoalStatus::Sleeping
         | ThreadGoalStatus::Paused
         | ThreadGoalStatus::Blocked
-        | ThreadGoalStatus::UsageLimited => {
-            "Commands: `/goal edit`, `/goal resume`, `/goal clear`"
-        }
+        | ThreadGoalStatus::UsageLimited => "Commands: `/goal edit`, `/goal resume`, `/goal clear`",
         ThreadGoalStatus::BudgetLimited | ThreadGoalStatus::Complete => {
             "Commands: `/goal edit`, `/goal clear`"
         }
@@ -610,7 +617,9 @@ async fn handle_jev_slash(
             let persist_note = persist_kernel_jev_config(runtime, &next_cfg);
             let mut guard = session.lock().await;
             guard.jev_audit_enabled = enabled;
-            format!("已将当前会话 Jev 权限自动审计设为 `{enabled}`（连接：{conn_label}）{persist_note}。")
+            format!(
+                "已将当前会话 Jev 权限自动审计设为 `{enabled}`（连接：{conn_label}）{persist_note}。"
+            )
         }
         _ => "用法：`/jev [status|routing on|routing off|audit on|audit off]`".into(),
     }
@@ -625,17 +634,17 @@ fn resolve_kernel_models_save_path(runtime: &LoopRuntime) -> Option<std::path::P
     })
 }
 
-fn persist_kernel_jev_config(
-    runtime: &LoopRuntime,
-    cfg: &crate::kernel::jev::JevConfig,
-) -> String {
+fn persist_kernel_jev_config(runtime: &LoopRuntime, cfg: &crate::kernel::jev::JevConfig) -> String {
     let Some(path) = resolve_kernel_models_save_path(runtime) else {
         return String::new();
     };
     match crate::kernel::config_store::save_jev_config(&path, cfg) {
         Ok(()) => {
             let _ = runtime.config.reload_from_disk(false);
-            format!("，已持久化至 `{}`", crate::kernel::config_store::agent_config_path(&path).display())
+            format!(
+                "，已持久化至 `{}`",
+                crate::kernel::config_store::agent_config_path(&path).display()
+            )
         }
         Err(err) => format!("（仅当前会话生效，写盘失败：{err}）"),
     }
@@ -717,7 +726,10 @@ fn persist_kernel_tool_policy(
     match crate::kernel::config_store::save_tool_policy(&path, policy) {
         Ok(_) => {
             let _ = runtime.config.reload_from_disk(false);
-            format!("，已持久化至 `{}`", crate::kernel::config_store::agent_config_path(&path).display())
+            format!(
+                "，已持久化至 `{}`",
+                crate::kernel::config_store::agent_config_path(&path).display()
+            )
         }
         Err(err) => format!("（仅当前会话生效，写盘失败：{err}）"),
     }

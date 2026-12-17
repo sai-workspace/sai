@@ -1,7 +1,7 @@
 //! 【微信接入】【CLI 子命令】提供 `agy-tui wechat <login|send-file|send-text|status>`，
 //! 供用户终端扫码以及 `agy-cli` 结合 skills 通过命令行直接向微信用户发送文件或消息。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 use clap::{Args, Subcommand};
@@ -81,10 +81,16 @@ pub async fn run_cli(args: WechatCliArgs) -> Result<()> {
             bot_type,
             timeout,
         } => {
-            let _account =
-                run_cli_login(&state_dir, base_url.as_deref(), bot_type.as_deref(), timeout)
-                    .await?;
-            println!("登录凭证已保存。可在启动时传 `--wechat` 或在会话内运行 `/wechat on` 接入微信守护。");
+            let _account = run_cli_login(
+                &state_dir,
+                base_url.as_deref(),
+                bot_type.as_deref(),
+                timeout,
+            )
+            .await?;
+            println!(
+                "登录凭证已保存。可在启动时传 `--wechat` 或在会话内运行 `/wechat on` 接入微信守护。"
+            );
             Ok(())
         }
         WechatCliAction::SendFile {
@@ -127,7 +133,11 @@ pub async fn run_cli(args: WechatCliArgs) -> Result<()> {
             let health = load_daemon_health(&state_dir).ok().flatten();
             println!(
                 "启动时默认自动接入：{}",
-                if prefs.wechat_enabled { "是" } else { "否（需传 --wechat 或会话内 /wechat on）" }
+                if prefs.wechat_enabled {
+                    "是"
+                } else {
+                    "否（需传 --wechat 或会话内 /wechat on）"
+                }
             );
             match endpoint {
                 Some(ep) => println!("本地共享守护端点：127.0.0.1:{} (pid={})", ep.port, ep.pid),
@@ -155,18 +165,26 @@ pub async fn run_cli(args: WechatCliArgs) -> Result<()> {
                         println!("绑定用户：{uid}");
                     }
                 }
-                None => println!("已登录账号：未登录（运行 `agy-tui wechat login` 或在 TUI 中输入 `/wechat login`）"),
+                None => println!(
+                    "已登录账号：未登录（运行 `agy-tui wechat login` 或在 TUI 中输入 `/wechat login`）"
+                ),
             }
             match context {
                 Some(ctx) => {
                     println!(
                         "最近会话目标：{}（context_token: {}，更新于 {}）",
                         ctx.to_user_id,
-                        if ctx.context_token.is_some() { "有效" } else { "缺失" },
+                        if ctx.context_token.is_some() {
+                            "有效"
+                        } else {
+                            "缺失"
+                        },
                         ctx.updated_at
                     );
                 }
-                None => println!("最近会话目标：暂无（请在微信中先给机器人发一条消息建立会话上下文）"),
+                None => {
+                    println!("最近会话目标：暂无（请在微信中先给机器人发一条消息建立会话上下文）")
+                }
             }
             Ok(())
         }
@@ -175,11 +193,13 @@ pub async fn run_cli(args: WechatCliArgs) -> Result<()> {
 
 /// 加载本地账号凭证并解析出站接收人与上下文 token。
 fn resolve_outbound_client(
-    state_dir: &PathBuf,
+    state_dir: &Path,
     explicit_to: Option<String>,
 ) -> Result<(WechatClient, String, Option<String>)> {
     let account = load_account(state_dir)?.ok_or_else(|| {
-        anyhow::anyhow!("尚未登录微信账号，请先运行 `agy-tui wechat login` 或在 TUI 中输入 `/wechat login`")
+        anyhow::anyhow!(
+            "尚未登录微信账号，请先运行 `agy-tui wechat login` 或在 TUI 中输入 `/wechat login`"
+        )
     })?;
     let ctx = load_context(state_dir)?;
     let to_user_id = explicit_to
@@ -193,6 +213,6 @@ fn resolve_outbound_client(
     let context_token = ctx
         .filter(|c| c.to_user_id == to_user_id)
         .and_then(|c| c.context_token);
-    let client = WechatClient::from_account(&account, Some(state_dir.clone()));
+    let client = WechatClient::from_account(&account, Some(state_dir.to_path_buf()));
     Ok((client, to_user_id, context_token))
 }

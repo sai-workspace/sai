@@ -195,7 +195,12 @@ impl ToolRouter {
         let include_invoke_gateway = has_deferred && mode != ToolMode::CodeModeOnly;
 
         if include_tool_search {
-            push_gateway_entry(&mut entries, &mut by_name, Arc::new(ToolSearchTool), ToolExposure::Direct);
+            push_gateway_entry(
+                &mut entries,
+                &mut by_name,
+                Arc::new(ToolSearchTool),
+                ToolExposure::Direct,
+            );
         }
         if include_request_capability {
             push_gateway_entry(
@@ -249,7 +254,10 @@ impl ToolRouter {
             }
 
             // 3.1 注入沙箱专属轻量 LLM 助手 `tools.llm`（不被策略显式禁用且无重名时生效）
-            if !policy.deny_tools.iter().any(|d| d == CODE_MODE_LLM_TOOL_NAME)
+            if !policy
+                .deny_tools
+                .iter()
+                .any(|d| d == CODE_MODE_LLM_TOOL_NAME)
                 && !code_mode_by_js_name.contains_key(CODE_MODE_LLM_TOOL_NAME)
             {
                 let llm_schema = ToolSchema {
@@ -289,8 +297,18 @@ impl ToolRouter {
             );
             let exec_tool: Arc<dyn KernelTool> = Arc::new(CodeModeExecTool::new(exec_desc));
             let wait_tool: Arc<dyn KernelTool> = Arc::new(CodeModeWaitTool::default());
-            prepend_gateway_entry(&mut entries, &mut by_name, wait_tool, ToolExposure::DirectModelOnly);
-            prepend_gateway_entry(&mut entries, &mut by_name, exec_tool, ToolExposure::DirectModelOnly);
+            prepend_gateway_entry(
+                &mut entries,
+                &mut by_name,
+                wait_tool,
+                ToolExposure::DirectModelOnly,
+            );
+            prepend_gateway_entry(
+                &mut entries,
+                &mut by_name,
+                exec_tool,
+                ToolExposure::DirectModelOnly,
+            );
         }
         let code_mode_catalog_snapshot =
             CodeModeCatalogSnapshot::from_items(mode.uses_code_mode(), code_mode_catalog_items);

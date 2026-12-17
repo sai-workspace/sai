@@ -32,7 +32,12 @@ const MAX_BRANCH_DISPLAY_WIDTH: usize = 20;
 ///
 /// 返回:
 /// - 包含各可点击热区的 `FooterHits`
-pub(super) fn draw(frame: &mut Frame, area: Rect, view: &ViewState<'_>, show_cwd: bool) -> FooterHits {
+pub(super) fn draw(
+    frame: &mut Frame,
+    area: Rect,
+    view: &ViewState<'_>,
+    show_cwd: bool,
+) -> FooterHits {
     let mut hits = FooterHits::default();
     if area.width == 0 || area.height == 0 {
         return hits;
@@ -40,7 +45,11 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, view: &ViewState<'_>, show_cwd
 
     // 1. 先预留右侧核心上下文预警的最小预算，再裁剪绘制左侧可点击芯片，防止模型名过长挤没上下文告警
     let has_ctx = view.transcript.context_window > 0 && view.transcript.context_used > 0;
-    let min_right_reserve = if has_ctx && area.width >= 32 { 8usize } else { 0 };
+    let min_right_reserve = if has_ctx && area.width >= 32 {
+        8usize
+    } else {
+        0
+    };
     let left_budget = usize::from(area.width).saturating_sub(min_right_reserve);
     let (left_spans, left_w) = build_left_spans(area, view, left_budget, &mut hits);
     frame.render_widget(Paragraph::new(Line::from(left_spans)), area);
@@ -61,9 +70,7 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, view: &ViewState<'_>, show_cwd
         .map(str::trim)
         .filter(|b| !b.is_empty())
         .map(|b| linebreak::clip(b, MAX_BRANCH_DISPLAY_WIDTH as u16));
-    let branch_w = branch_label
-        .as_ref()
-        .map_or(0, |b| b.width() + 3); // " (" + branch + ")"
+    let branch_w = branch_label.as_ref().map_or(0, |b| b.width() + 3); // " (" + branch + ")"
 
     let sep_w = if show_usage { 3 } else { 0 };
     let tail_avail = if show_usage {
@@ -111,9 +118,7 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, view: &ViewState<'_>, show_cwd
             tail_w_used += cwd_text.width();
             right_spans.push(Span::styled(cwd_text.clone(), theme::md_url()));
         }
-        if show_branch
-            && let Some(branch) = branch_label
-        {
+        if show_branch && let Some(branch) = branch_label {
             let p = theme::palette();
             let prefix = if cwd_text.is_empty() { "(" } else { " (" };
             tail_w_used += prefix.width() + branch.width() + 1;
@@ -164,7 +169,10 @@ fn build_left_spans(
             return;
         }
         let shown = if text.width() > avail {
-            if matches!(chip, Some(FooterChip::Model | FooterChip::PersonalInbox | FooterChip::PersonalBots)) {
+            if matches!(
+                chip,
+                Some(FooterChip::Model | FooterChip::PersonalInbox | FooterChip::PersonalBots)
+            ) {
                 linebreak::clip(text, avail as u16)
             } else {
                 return;
@@ -177,7 +185,8 @@ fn build_left_spans(
             used += sep_w;
         }
         let w = shown.width();
-        let hovered = chip.is_some_and(|c| matches!(view.hover, HoverTarget::FooterChip(h) if *h == c));
+        let hovered =
+            chip.is_some_and(|c| matches!(view.hover, HoverTarget::FooterChip(h) if *h == c));
         let style = if hovered {
             base.bg(hover_bg).add_modifier(Modifier::UNDERLINED)
         } else {
@@ -370,35 +379,30 @@ fn build_usage_spans(
     let build = |include_ratio: bool, include_cache: bool| {
         let mut spans: Vec<Span<'static>> = Vec::new();
         let mut width = 0usize;
-        let push = |spans: &mut Vec<Span<'static>>, width: &mut usize, text: String, style: Style| {
-            *width += text.width();
-            spans.push(Span::styled(text, style_with_hover(style)));
-        };
+        let push =
+            |spans: &mut Vec<Span<'static>>, width: &mut usize, text: String, style: Style| {
+                *width += text.width();
+                spans.push(Span::styled(text, style_with_hover(style)));
+            };
 
         if let Some((ratio, pct_text, ratio_style, pct_style)) = &ctx_part {
             if include_ratio {
                 push(&mut spans, &mut width, ratio.clone(), *ratio_style);
                 push(&mut spans, &mut width, "(".to_string(), theme::faint());
                 push(&mut spans, &mut width, pct_text.clone(), *pct_style);
-                if include_cache
-                    && let Some((hit_text, hit_style)) = &cache_part
-                {
+                if include_cache && let Some((hit_text, hit_style)) = &cache_part {
                     push(&mut spans, &mut width, ",".to_string(), theme::faint());
                     push(&mut spans, &mut width, hit_text.clone(), *hit_style);
                 }
                 push(&mut spans, &mut width, ")".to_string(), theme::faint());
             } else {
                 push(&mut spans, &mut width, pct_text.clone(), *pct_style);
-                if include_cache
-                    && let Some((hit_text, hit_style)) = &cache_part
-                {
+                if include_cache && let Some((hit_text, hit_style)) = &cache_part {
                     push(&mut spans, &mut width, ",".to_string(), theme::faint());
                     push(&mut spans, &mut width, hit_text.clone(), *hit_style);
                 }
             }
-        } else if include_cache
-            && let Some((hit_text, hit_style)) = &cache_part
-        {
+        } else if include_cache && let Some((hit_text, hit_style)) = &cache_part {
             push(&mut spans, &mut width, hit_text.clone(), *hit_style);
         }
         (spans, width)
@@ -411,6 +415,18 @@ fn build_usage_spans(
         }
     }
     (Vec::new(), 0)
+}
+
+/// 【终端界面】【收件箱入口】按待处理数 count 返回底栏标签与强调样式
+pub(super) fn inbox_label(count: usize) -> (String, Style) {
+    if count == 0 {
+        ("Needs You".into(), theme::dim())
+    } else {
+        (
+            format!("Needs You ({count})"),
+            theme::warn().add_modifier(Modifier::BOLD),
+        )
+    }
 }
 
 #[cfg(test)]
@@ -458,7 +474,10 @@ mod tests {
             row_text.contains("414k/1M(41.4%,Σ95%)"),
             "expected unified compact usage: {row_text:?}"
         );
-        assert!(row_text.contains("(main)"), "missing git branch: {row_text:?}");
+        assert!(
+            row_text.contains("(main)"),
+            "missing git branch: {row_text:?}"
+        );
 
         // 2. 验证各段采用不同的语义前景色
         let find_col = |needle: &str| -> u16 {
@@ -480,7 +499,10 @@ mod tests {
         assert_eq!(hit.y, footer_y);
         assert_eq!(hit.x, ratio_col);
         assert!(hit.right() <= find_col("(main)"));
-        assert!(app.last_hits.footer.model.width > 0, "footer model chip should be clickable");
+        assert!(
+            app.last_hits.footer.model.width > 0,
+            "footer model chip should be clickable"
+        );
 
         // 4. 英文语义风格下同样统一保持 `414k/1M(41.4%,Σ95%)`
         app.tool_labels = ToolLabelStyle::Semantic;
@@ -499,14 +521,5 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
-    }
-}
-
-/// 【终端界面】【收件箱入口】按待处理数 count 返回底栏标签与强调样式
-pub(super) fn inbox_label(count: usize) -> (String, Style) {
-    if count == 0 {
-        ("Needs You".into(), theme::dim())
-    } else {
-        (format!("Needs You ({count})"), theme::warn().add_modifier(Modifier::BOLD))
     }
 }

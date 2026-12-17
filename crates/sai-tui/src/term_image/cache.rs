@@ -14,6 +14,8 @@ const STAT_CACHE_TTL: Duration = Duration::from_millis(500);
 /// 本地图片元数据缓存最大路径容量。
 const STAT_CACHE_MAX: usize = 2048;
 
+type FileStatCache = HashMap<PathBuf, (Instant, Option<CachedFileMeta>)>;
+
 /// 正/负结果隔离存储的有界 LRU 缓存。
 pub(crate) struct SplitPreviewCache<V> {
     clock: u64,
@@ -132,8 +134,7 @@ pub(crate) struct CachedFileMeta {
 /// 返回:
 /// - 路径可读时返回 `Some(CachedFileMeta)`，不存在或不可访问返回 `None`
 pub(crate) fn cached_local_file_stat(path: &Path) -> Option<CachedFileMeta> {
-    static STAT_CACHE: OnceLock<Mutex<HashMap<PathBuf, (Instant, Option<CachedFileMeta>)>>> =
-        OnceLock::new();
+    static STAT_CACHE: OnceLock<Mutex<FileStatCache>> = OnceLock::new();
     let lock = STAT_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let now = Instant::now();
 
@@ -155,10 +156,8 @@ pub(crate) fn cached_local_file_stat(path: &Path) -> Option<CachedFileMeta> {
         if guard.len() >= STAT_CACHE_MAX && !guard.contains_key(path) {
             guard.retain(|_, (at, _)| now.duration_since(*at) < STAT_CACHE_TTL);
             if guard.len() >= STAT_CACHE_MAX {
-                let mut oldest: Vec<(Instant, PathBuf)> = guard
-                    .iter()
-                    .map(|(k, (at, _))| (*at, k.clone()))
-                    .collect();
+                let mut oldest: Vec<(Instant, PathBuf)> =
+                    guard.iter().map(|(k, (at, _))| (*at, k.clone())).collect();
                 oldest.sort_unstable_by_key(|(at, _)| *at);
                 for (_, k) in oldest.into_iter().take(STAT_CACHE_MAX / 4) {
                     guard.remove(&k);

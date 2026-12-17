@@ -215,7 +215,12 @@ impl App {
             st.error = Some(err);
         } else if cancelled && st.answer.trim().is_empty() {
             st.error = Some(
-                t(self.tool_labels, "已中止本次旁路追问", "Side question cancelled").to_owned(),
+                t(
+                    self.tool_labels,
+                    "已中止本次旁路追问",
+                    "Side question cancelled",
+                )
+                .to_owned(),
             );
         }
     }
@@ -458,7 +463,11 @@ impl App {
             .filter(|s| !s.is_empty())
         else {
             self.toast(
-                t(self.tool_labels, "暂无可复制的旁路回答", "No side answer to copy yet"),
+                t(
+                    self.tool_labels,
+                    "暂无可复制的旁路回答",
+                    "No side answer to copy yet",
+                ),
                 false,
             );
             return;

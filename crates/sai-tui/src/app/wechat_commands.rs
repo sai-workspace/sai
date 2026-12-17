@@ -217,7 +217,9 @@ impl App {
             reply_to,
             filter,
             show_all,
-        }) = self.wechat.pending_action
+        }) = self
+            .wechat
+            .pending_action
             .take_if(|action| matches!(action, PendingWechatAction::ListSessions { .. }))
         else {
             return;
@@ -231,7 +233,9 @@ impl App {
             reply_to,
             kind_label,
             requested_name,
-        }) = self.wechat.pending_action
+        }) = self
+            .wechat
+            .pending_action
             .take_if(|action| matches!(action, PendingWechatAction::SwitchConfig { .. }))
         else {
             return;
@@ -572,10 +576,6 @@ impl App {
     }
 
     pub(super) fn reply_wechat_target(&self, target: &WechatReplyTarget, text: String) {
-        self.send_wechat_direct(
-            &target.to_user_id,
-            target.context_token.as_deref(),
-            text,
-        );
+        self.send_wechat_direct(&target.to_user_id, target.context_token.as_deref(), text);
     }
 }

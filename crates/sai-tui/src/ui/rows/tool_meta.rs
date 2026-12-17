@@ -221,8 +221,6 @@ fn style_detail_line(line: &str, base: Style) -> Vec<markdown::inline::Piece> {
         theme::error()
     } else if trimmed.starts_with("warning:") || trimmed.starts_with("WARN") {
         theme::warn()
-    } else if trimmed.starts_with("test result: ok") || trimmed.ends_with("... ok") {
-        base
     } else {
         base
     };

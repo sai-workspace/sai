@@ -137,7 +137,10 @@ impl GoalTurnAccounting {
     }
 
     fn token_delta_since_last_accounting(&self) -> u64 {
-        token_delta_since_last_accounting(&self.last_accounted_token_usage, &self.current_token_usage)
+        token_delta_since_last_accounting(
+            &self.last_accounted_token_usage,
+            &self.current_token_usage,
+        )
     }
 
     fn reset_baseline_to_current(&mut self) {
@@ -286,7 +289,10 @@ impl GoalAccountingState {
         inner.current_turn_id = Some(turn_id.clone());
         inner.turns.insert(
             turn_id,
-            GoalTurnAccounting::new(token_usage_at_turn_start.clone(), mode != ExecutionMode::Plan),
+            GoalTurnAccounting::new(
+                token_usage_at_turn_start.clone(),
+                mode != ExecutionMode::Plan,
+            ),
         );
     }
 
@@ -459,7 +465,12 @@ impl GoalAccountingState {
     }
 
     /// 记录本回合存在非空正文/思考输出或空终态响应（供空回复熔断器判定）。
-    pub fn record_assistant_step(&self, turn_id: &str, has_non_empty_content: bool, has_tools: bool) {
+    pub fn record_assistant_step(
+        &self,
+        turn_id: &str,
+        has_non_empty_content: bool,
+        has_tools: bool,
+    ) {
         let mut inner = self.inner();
         let Some(turn) = inner.turns.get_mut(turn_id) else {
             return;
@@ -540,13 +551,12 @@ impl GoalAccountingState {
         let current_descendant = self.descendant_token_usage.load(Ordering::Relaxed);
         let descendant_delta =
             current_descendant.saturating_sub(inner.last_accounted_descendant_token_usage);
-        let time_delta_seconds = if inner.wall_clock.active_goal_id.as_deref()
-            == Some(expected_goal_id.as_str())
-        {
-            inner.wall_clock.time_delta_since_last_accounting()
-        } else {
-            0
-        };
+        let time_delta_seconds =
+            if inner.wall_clock.active_goal_id.as_deref() == Some(expected_goal_id.as_str()) {
+                inner.wall_clock.time_delta_since_last_accounting()
+            } else {
+                0
+            };
         Some(GoalProgressSnapshot {
             current_token_usage: turn.current_token_usage.clone(),
             current_descendant_token_usage: current_descendant,

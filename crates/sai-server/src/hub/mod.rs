@@ -31,9 +31,7 @@ use crate::protocol::dto::{
     BackendInfoDto, CreateSessionRequest, FileReadResponse, SessionActivityState,
     SessionChangesResponse, SessionOverviewDto, WorkspacesResponse,
 };
-use crate::protocol::stream::{
-    ClientSessionCommand, ServerSessionEvent, SessionSnapshotDto,
-};
+use crate::protocol::stream::{ClientSessionCommand, ServerSessionEvent, SessionSnapshotDto};
 use crate::push::PushQueueManager;
 
 use self::bridge::HostBridgeSink;
@@ -392,7 +390,12 @@ impl SessionHub {
     }
 
     /// 由嵌入式桌面宿主同步桌面侧已解决的权限审批或 `ask_user`，避免手机端残留过期卡片。
-    pub fn mark_desktop_decision_resolved(&self, session_id: &str, request_id: &str, is_elicitation: bool) {
+    pub fn mark_desktop_decision_resolved(
+        &self,
+        session_id: &str,
+        request_id: &str,
+        is_elicitation: bool,
+    ) {
         let mut guard = self.inner.lock().expect("SessionHub 锁中毒");
         if let Some(session) = guard.sessions.get_mut(session_id) {
             if is_elicitation {
@@ -426,7 +429,10 @@ impl SessionHub {
             Some(dir) => browse_subdirectories(Path::new(dir), &roots)?,
             None => Vec::new(),
         };
-        Ok(WorkspacesResponse { workspaces, entries })
+        Ok(WorkspacesResponse {
+            workspaces,
+            entries,
+        })
     }
 
     /// 在已登记工作区边界内只读读取指定文件。
@@ -580,7 +586,12 @@ impl SessionHub {
             .context("后端创建会话通道已关闭")??;
 
         // 若附带初始模型或提示词，立即下发
-        if let Some(model) = req.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(model) = req
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             let _ = self.dispatch_command(
                 &session_id,
                 ClientSessionCommand::SetConfigOption {
@@ -667,19 +678,28 @@ impl SessionHub {
     /// 获取活跃会话快照（不触发磁盘懒加载）。
     pub fn session_snapshot(&self, session_id: &str) -> Option<SessionSnapshotDto> {
         let guard = self.inner.lock().expect("SessionHub 锁中毒");
-        guard.sessions.get(session_id).map(LiveSessionState::to_snapshot)
+        guard
+            .sessions
+            .get(session_id)
+            .map(LiveSessionState::to_snapshot)
     }
 
     /// 获取单个会话概览。
     pub fn session_overview(&self, session_id: &str) -> Option<SessionOverviewDto> {
         let guard = self.inner.lock().expect("SessionHub 锁中毒");
-        guard.sessions.get(session_id).map(LiveSessionState::to_overview)
+        guard
+            .sessions
+            .get(session_id)
+            .map(LiveSessionState::to_overview)
     }
 
     /// 获取指定会话的文件改动 Diff 汇总。
     pub fn session_changes(&self, session_id: &str) -> Option<SessionChangesResponse> {
         let guard = self.inner.lock().expect("SessionHub 锁中毒");
-        guard.sessions.get(session_id).map(LiveSessionState::to_changes)
+        guard
+            .sessions
+            .get(session_id)
+            .map(LiveSessionState::to_changes)
     }
 
     /// 订阅指定会话的实时广播通道（若会话尚未在内存则先创建空实时壳）。

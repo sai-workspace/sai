@@ -196,7 +196,10 @@ pub(crate) fn supports_openrouter_cache_control(model: &ModelSpec) -> bool {
 }
 
 /// 合并 Anthropic 扩展缓存 TTL beta 头与用户自定义 `anthropic-beta` 头（自动去重，避免重复 Header）。
-pub fn merged_anthropic_beta_header(model: &ModelSpec, retention: CacheRetention) -> Option<String> {
+pub fn merged_anthropic_beta_header(
+    model: &ModelSpec,
+    retention: CacheRetention,
+) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
     for (k, v) in &model.headers {
         if k.eq_ignore_ascii_case("anthropic-beta") {

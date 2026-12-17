@@ -10,11 +10,11 @@ use tokio::io::AsyncBufReadExt;
 use tokio::sync::mpsc;
 
 use super::PendingKind;
-use super::quota::{self, QuotaClient, QuotaError};
 use super::incoming::handle_incoming;
 use super::process::{
     send_json, spawn_child, terminate_process_group, terminate_process_tree_async,
 };
+use super::quota::{self, QuotaClient, QuotaError};
 use super::types::*;
 
 /// 基于 stdio JSON-RPC 2.0 传输的外部 ACP v1 客户端。
@@ -182,7 +182,11 @@ impl AcpClient {
             }
         });
 
-        Ok(Self { cmd_tx, child_pid, quota })
+        Ok(Self {
+            cmd_tx,
+            child_pid,
+            quota,
+        })
     }
 
     /// 投递协议命令给外部 ACP 子进程。
@@ -382,7 +386,10 @@ async fn dispatch_command(
                 btw_id,
                 session_id,
                 usage: None,
-                error: Some("当前外部 ACP 后端暂不支持 /btw 旁路追问，请切换至内置内核 (builtin) 使用".into()),
+                error: Some(
+                    "当前外部 ACP 后端暂不支持 /btw 旁路追问，请切换至内置内核 (builtin) 使用"
+                        .into(),
+                ),
                 cancelled: false,
             });
         }

@@ -147,7 +147,10 @@ pub fn draw_completion_menu(
     };
     let narrow_hdr = usize::from(area.width) < title.width() + 46;
     let hint_segs: &[(&str, Option<OverlayFooterAction>)] = if loading_empty {
-        &[(t(lang, "Esc 关闭", "Esc Close"), Some(OverlayFooterAction::Close))]
+        &[(
+            t(lang, "Esc 关闭", "Esc Close"),
+            Some(OverlayFooterAction::Close),
+        )]
     } else if menu.kind == CompletionKind::Command {
         if usize::from(area.width) < title.width() + 34 {
             &[
@@ -159,14 +162,20 @@ pub fn draw_completion_menu(
             &[
                 (accept_label, Some(OverlayFooterAction::AcceptCompletion)),
                 (" · Enter · ", None),
-                (t(lang, "Esc 关闭", "Esc Close"), Some(OverlayFooterAction::Close)),
+                (
+                    t(lang, "Esc 关闭", "Esc Close"),
+                    Some(OverlayFooterAction::Close),
+                ),
             ]
         } else {
             &[
                 (t(lang, "↑↓/点击 选择 · ", "↑↓/Click Select · "), None),
                 (accept_label, Some(OverlayFooterAction::AcceptCompletion)),
                 (t(lang, " · Enter 确认 · ", " · Enter Confirm · "), None),
-                (t(lang, "Esc 关闭", "Esc Close"), Some(OverlayFooterAction::Close)),
+                (
+                    t(lang, "Esc 关闭", "Esc Close"),
+                    Some(OverlayFooterAction::Close),
+                ),
             ]
         }
     } else if narrow_hdr {
@@ -180,7 +189,10 @@ pub fn draw_completion_menu(
             (t(lang, "↑↓/点击 选择 · ", "↑↓/Click Select · "), None),
             (accept_label, Some(OverlayFooterAction::AcceptCompletion)),
             (" · ", None),
-            (t(lang, "Esc 关闭", "Esc Close"), Some(OverlayFooterAction::Close)),
+            (
+                t(lang, "Esc 关闭", "Esc Close"),
+                Some(OverlayFooterAction::Close),
+            ),
         ]
     };
     let (hint_line, footer_actions) = build_right_hint_line(area, area.y, hint_segs, hover);
@@ -283,9 +295,7 @@ pub fn draw_completion_menu(
                     " ".repeat(badge_pad),
                 )
             } else {
-                effective_badge
-                    .map(|b| format!("{b} "))
-                    .unwrap_or_default()
+                effective_badge.map(|b| format!("{b} ")).unwrap_or_default()
             };
             let row_text = format!(
                 " {}{}  {badge_segment}{desc}",

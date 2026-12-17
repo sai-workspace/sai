@@ -29,7 +29,13 @@ pub(super) fn is_read_tool_call(name: &str, kind: &str) -> bool {
     kind == "read"
         || matches!(
             name.to_ascii_lowercase().as_str(),
-            "read_file" | "read" | "view_file" | "cat" | "read_resource" | "view_image" | "inspect_image"
+            "read_file"
+                | "read"
+                | "view_file"
+                | "cat"
+                | "read_resource"
+                | "view_image"
+                | "inspect_image"
         )
 }
 
@@ -117,7 +123,11 @@ fn split_read_numbered_line(line: &str) -> Option<(usize, &str)> {
     Some((no, rest))
 }
 
-fn parse_read_output_only(output: &str, path: &str, raw_input: Option<&Value>) -> Option<ReadPreview> {
+fn parse_read_output_only(
+    output: &str,
+    path: &str,
+    raw_input: Option<&Value>,
+) -> Option<ReadPreview> {
     let normalized = crate::sanitize::normalize_line_endings(output);
     let trimmed = normalized.trim();
     if trimmed.is_empty() {
@@ -264,9 +274,7 @@ pub(super) fn build_read_preview(
     };
 
     // 1. 用户主动点击「查看完整文件」时，直接加载本地文件全部行
-    if full_file
-        && let Some(all_lines) = local_lines.as_ref()
-    {
+    if full_file && let Some(all_lines) = local_lines.as_ref() {
         if all_lines.is_empty() {
             return Some(ReadPreview {
                 path: path.to_string(),
@@ -348,12 +356,7 @@ pub(super) fn push_read_preview_rows(
     tool_labels: super::ToolLabelStyle,
     out: &mut Vec<RenderRow>,
 ) {
-    let max_no = preview
-        .lines
-        .iter()
-        .map(|l| l.line_no)
-        .max()
-        .unwrap_or(1);
+    let max_no = preview.lines.iter().map(|l| l.line_no).max().unwrap_or(1);
     let num_w = max_no.to_string().len().max(3);
     let prefix_w = 1 + num_w + 2;
     let code_w = usize::from(width).saturating_sub(prefix_w + 1).max(8);
@@ -391,11 +394,8 @@ pub(super) fn push_read_preview_rows(
             } else {
                 " ".repeat(prefix_w)
             };
-            let copy_meta = RowCopyMeta::from_folded(
-                u16::try_from(prefix_w).unwrap_or(u16::MAX),
-                false,
-                &fl,
-            );
+            let copy_meta =
+                RowCopyMeta::from_folded(u16::try_from(prefix_w).unwrap_or(u16::MAX), false, &fl);
             let mut spans = Vec::with_capacity(1 + fl.spans.len());
             spans.push(Span::styled(gutter, theme::faint()));
             spans.extend(fl.spans);
@@ -425,7 +425,10 @@ pub(super) fn push_read_preview_rows(
             entry_id,
             spans: vec![
                 Span::raw(" "),
-                Span::styled(linebreak::clip(&shown, width.saturating_sub(2)), theme::faint()),
+                Span::styled(
+                    linebreak::clip(&shown, width.saturating_sub(2)),
+                    theme::faint(),
+                ),
             ],
             links: Vec::new(),
             buttons: Vec::new(),
@@ -455,5 +458,9 @@ fn read_path_handles_multibyte_prefix() {
         assert_eq!(extract_read_path("", Some(&input)).as_deref(), Some(path));
     }
     let input = serde_json::json!({ "uri": "FiLe://localhost/tmp/%E5%B1%8F.txt" });
-    assert!(extract_read_path("", Some(&input)).unwrap().ends_with("屏.txt"));
+    assert!(
+        extract_read_path("", Some(&input))
+            .unwrap()
+            .ends_with("屏.txt")
+    );
 }

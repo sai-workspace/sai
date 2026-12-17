@@ -371,16 +371,16 @@ fn decode_windows_acp(bytes: &[u8]) -> Option<String> {
     let len = i32::try_from(bytes.len()).ok()?;
     #[allow(unsafe_code)]
     // SAFETY: bytes 指针与 len 在当前作用域完全有效，目标缓冲传入 null 仅查询长度。
-    let needed = unsafe { MultiByteToWideChar(CP_ACP, 0, bytes.as_ptr(), len, std::ptr::null_mut(), 0) };
+    let needed =
+        unsafe { MultiByteToWideChar(CP_ACP, 0, bytes.as_ptr(), len, std::ptr::null_mut(), 0) };
     if needed <= 0 {
         return None;
     }
     let mut wide = vec![0u16; needed as usize];
     #[allow(unsafe_code)]
     // SAFETY: wide 已精确按 needed 分配，写入长度严格小于等于容量。
-    let written = unsafe {
-        MultiByteToWideChar(CP_ACP, 0, bytes.as_ptr(), len, wide.as_mut_ptr(), needed)
-    };
+    let written =
+        unsafe { MultiByteToWideChar(CP_ACP, 0, bytes.as_ptr(), len, wide.as_mut_ptr(), needed) };
     if written <= 0 {
         return None;
     }

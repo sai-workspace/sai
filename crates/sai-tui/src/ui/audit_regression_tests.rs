@@ -181,7 +181,10 @@ fn narrow_and_short_modals_keep_cursor_within_terminal_bounds() {
         let mut term = Terminal::new(TestBackend::new(50, 10)).unwrap();
         term.draw(|f| app.render(f)).unwrap();
         if let Some((cx, cy)) = app.last_hits.cursor_pos {
-            assert!(cx < 50 && cy < 10, "connect cursor out of bounds: ({cx}, {cy})");
+            assert!(
+                cx < 50 && cy < 10,
+                "connect cursor out of bounds: ({cx}, {cy})"
+            );
         }
     }
 
@@ -200,7 +203,10 @@ fn narrow_and_short_modals_keep_cursor_within_terminal_bounds() {
         let mut term = Terminal::new(TestBackend::new(50, 7)).unwrap();
         term.draw(|f| app.render(f)).unwrap();
         let text = screen_text(&term);
-        assert!(text.contains("500k"), "budget field must not be overwritten:\n{text}");
+        assert!(
+            text.contains("500k"),
+            "budget field must not be overwritten:\n{text}"
+        );
         if let Some((cx, cy)) = app.last_hits.cursor_pos {
             assert!(cx < 50 && cy < 7, "goal cursor out of bounds: ({cx}, {cy})");
         }
@@ -273,7 +279,10 @@ fn completion_hover_clears_and_requests_redraw_when_leaving_menu() {
         row: 2,
         modifiers: KeyModifiers::NONE,
     });
-    assert!(moved_out, "leaving completion header to blank space must request redraw");
+    assert!(
+        moved_out,
+        "leaving completion header to blank space must request redraw"
+    );
     assert_eq!(app.hover, HoverTarget::None);
 }
 
@@ -308,6 +317,12 @@ fn todo_bar_degraded_to_single_row_shows_collapsed_hint_and_geometric_icon() {
     let mut term = Terminal::new(TestBackend::new(80, 14)).unwrap();
     term.draw(|f| app.render(f)).unwrap();
     let text = screen_text(&term);
-    assert!(text.contains("□ "), "todo bar should use geometric □ icon:\n{text}");
-    assert!(!text.contains("▫ "), "todo bar must not contain Extended_Pictographic ▫:\n{text}");
+    assert!(
+        text.contains("□ "),
+        "todo bar should use geometric □ icon:\n{text}"
+    );
+    assert!(
+        !text.contains("▫ "),
+        "todo bar must not contain Extended_Pictographic ▫:\n{text}"
+    );
 }

@@ -104,7 +104,10 @@ fn space_clipped_at_exact_viewport_right_boundary_is_still_restored() {
     let mut probe_term = Terminal::new(TestBackend::new(40, 20)).unwrap();
     probe_term.draw(|f| probe.render(f)).unwrap();
     let room = usize::from(probe.last_hits.body_text.width);
-    assert!(room >= 16, "chat view body_text width should be >= 16, got {room}");
+    assert!(
+        room >= 16,
+        "chat view body_text width should be >= 16, got {room}"
+    );
 
     let left = "a".repeat(room);
     let right = "/mnt/scratch/ZuiSystemUI.apk";
@@ -146,7 +149,10 @@ fn partial_selection_across_wrap_preserves_space_and_ignores_right_margin_start(
     let rm_col = bz.x + u16::try_from(row0_text.find("rm").expect("rm offset")).unwrap();
     let row1 = row0 + 1;
     let row1_meta = app.last_hits.row_copy_meta.get(&row1).expect("row1 meta");
-    assert!(row1_meta.join_previous, "row1 must be a soft-wrap continuation");
+    assert!(
+        row1_meta.join_previous,
+        "row1 must be a soft-wrap continuation"
+    );
 
     // 2. 从 `rm` 起选拖到下一行 `/mnt/scratch`：必须保留 `rm` 与 `/mnt/scratch` 之间的空格
     let row1_start_col = bz.x + row1_meta.content_left;
@@ -166,16 +172,12 @@ fn partial_selection_across_wrap_preserves_space_and_ignores_right_margin_start(
         head: (row1_start_col + 11, row1),
         zone: bz,
     };
-    assert_eq!(
-        app.last_hits.extract_selection(margin_sel),
-        "/mnt/scratch"
-    );
+    assert_eq!(app.last_hits.extract_selection(margin_sel), "/mnt/scratch");
 }
 
 #[test]
 fn user_bubble_tool_command_output_diff_thought_and_stacked_table_copy_losslessly() {
-    let long_cmd =
-        "adb shell rm /mnt/scratch/overlay/system/upper/system_ext/priv-app/ZuiSystemUI/ZuiSystemUI.apk";
+    let long_cmd = "adb shell rm /mnt/scratch/overlay/system/upper/system_ext/priv-app/ZuiSystemUI/ZuiSystemUI.apk";
 
     // 1. 用户气泡软折行
     let mut app_user = make_test_app();
@@ -279,11 +281,8 @@ fn screenshot_powershell_transparent_card_and_cjk_english_paragraph_copy_exact()
     app.connecting = false;
     app.auto_follow = true;
     let cmd = "adb shell rm /mnt/scratch/overlay/system/upper/system_ext/priv-app/ZuiSystemUI/ZuiSystemUI.apk";
-    let note_with_space =
-        "注意：不要从 /system/system_ext/priv-app/ZuiSystemUI/ 路径去 rm（overlay 合并视图删除会产生 whiteout，把 lower 原版永久遮住，反而看不到原版）。";
-    let md = format!(
-        "```powershell\nadb root\n{cmd}\nadb reboot\n```\n\n{note_with_space}\n"
-    );
+    let note_with_space = "注意：不要从 /system/system_ext/priv-app/ZuiSystemUI/ 路径去 rm（overlay 合并视图删除会产生 whiteout，把 lower 原版永久遮住，反而看不到原版）。";
+    let md = format!("```powershell\nadb root\n{cmd}\nadb reboot\n```\n\n{note_with_space}\n");
     app.transcript.append_assistant(&md);
 
     // 宽度 92 时 `adb shell rm` 与 `/mnt/scratch/...` 恰好分为两行，且 `会产生 ` 与 `whiteout` 软折行

@@ -181,14 +181,15 @@ pub fn offline_provider_catalog() -> Vec<CatalogProviderEntry> {
         ),
     ];
     for &(id, name, base_url, protocol, env_var) in EXTRAS {
-        map.entry(id.to_string()).or_insert_with(|| CatalogProviderEntry {
-            id: id.to_string(),
-            name: name.to_string(),
-            base_url: base_url.to_string(),
-            protocol,
-            env_var: env_var.map(ToOwned::to_owned),
-            model_count: 0,
-        });
+        map.entry(id.to_string())
+            .or_insert_with(|| CatalogProviderEntry {
+                id: id.to_string(),
+                name: name.to_string(),
+                base_url: base_url.to_string(),
+                protocol,
+                env_var: env_var.map(ToOwned::to_owned),
+                model_count: 0,
+            });
     }
     let mut list: Vec<CatalogProviderEntry> = map.into_values().collect();
     list.sort_by(|a, b| {

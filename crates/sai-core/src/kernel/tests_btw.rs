@@ -68,7 +68,10 @@ async fn btw_reuses_cache_prefix_without_mutating_main_session_history() {
         images: Vec::new(),
     });
     loop {
-        if matches!(recv_event(&mut rx).await, AcpEvent::PromptFinished { prompt_id: 1, .. }) {
+        if matches!(
+            recv_event(&mut rx).await,
+            AcpEvent::PromptFinished { prompt_id: 1, .. }
+        ) {
             break;
         }
     }
@@ -113,7 +116,10 @@ async fn btw_reuses_cache_prefix_without_mutating_main_session_history() {
         images: Vec::new(),
     });
     loop {
-        if matches!(recv_event(&mut rx).await, AcpEvent::PromptFinished { prompt_id: 2, .. }) {
+        if matches!(
+            recv_event(&mut rx).await,
+            AcpEvent::PromptFinished { prompt_id: 2, .. }
+        ) {
             break;
         }
     }
@@ -121,7 +127,11 @@ async fn btw_reuses_cache_prefix_without_mutating_main_session_history() {
     {
         let contexts = llm.seen_contexts.lock().unwrap();
         let options = llm.seen_options.lock().unwrap();
-        assert_eq!(contexts.len(), 3, "应精确发起 3 次 LLM 调用（主1 + 旁路 + 主2）");
+        assert_eq!(
+            contexts.len(),
+            3,
+            "应精确发起 3 次 LLM 调用（主1 + 旁路 + 主2）"
+        );
 
         // 3.1 旁路调用与第 1 轮主调用共享相同冻结系统提示词、工具列表与 session_id 缓存键
         assert_eq!(contexts[0].system_prompt, contexts[1].system_prompt);
@@ -157,7 +167,10 @@ async fn btw_falls_back_to_tool_free_plain_reply_when_model_tries_tool_call() {
         images: Vec::new(),
     });
     loop {
-        if matches!(recv_event(&mut rx).await, AcpEvent::PromptFinished { prompt_id: 1, .. }) {
+        if matches!(
+            recv_event(&mut rx).await,
+            AcpEvent::PromptFinished { prompt_id: 1, .. }
+        ) {
             break;
         }
     }

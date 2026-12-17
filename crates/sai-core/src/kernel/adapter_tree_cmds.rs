@@ -6,8 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use crate::acp::{
-    SessionSummary, SessionTreeNavigated, SessionTreeNode, SessionTreeNodeKind,
-    SessionTreeSnapshot,
+    SessionSummary, SessionTreeNavigated, SessionTreeNode, SessionTreeNodeKind, SessionTreeSnapshot,
 };
 
 use super::agent::BuiltinSession;
@@ -51,14 +50,13 @@ pub(super) fn build_session_tree_snapshot(guard: &BuiltinSession) -> SessionTree
         if skipped_parent.contains_key(entry.id.as_str()) {
             continue;
         }
-        let parent =
-            resolve_visible_parent(&skipped_parent, max_hops, entry.parent_id.as_deref());
+        let parent = resolve_visible_parent(&skipped_parent, max_hops, entry.parent_id.as_deref());
         children.entry(parent).or_default().push(entry);
         visible_ids.push(entry.id.as_str());
     }
 
-    let active_leaf =
-        resolve_visible_parent(&skipped_parent, max_hops, tree.leaf_id.as_deref()).map(String::from);
+    let active_leaf = resolve_visible_parent(&skipped_parent, max_hops, tree.leaf_id.as_deref())
+        .map(String::from);
     let mut active_path_ids: HashSet<String> = HashSet::new();
     for entry in tree.path_to_leaf() {
         if !skipped_parent.contains_key(entry.id.as_str()) {
@@ -253,8 +251,14 @@ fn collect_tree_nodes_dfs(
         let child_count = children.get(&Some(entry.id.as_str())).map_or(0, Vec::len);
         let is_active_leaf = active_leaf == Some(entry.id.as_str());
         let on_active_path = active_path_ids.contains(&entry.id);
-        let (kind, summary, detail_markdown, user_text) =
-            describe_entry(entry, &short_id, depth, child_count, is_active_leaf, on_active_path);
+        let (kind, summary, detail_markdown, user_text) = describe_entry(
+            entry,
+            &short_id,
+            depth,
+            child_count,
+            is_active_leaf,
+            on_active_path,
+        );
         out.push(SessionTreeNode {
             id: entry.id.clone(),
             short_id,
@@ -334,12 +338,7 @@ fn describe_entry(
                     clip_markdown_body(&full_text, 4000)
                 };
                 let detail = format!("## 用户消息\n\n{header_meta}\n---\n\n{body}");
-                (
-                    SessionTreeNodeKind::User,
-                    summary,
-                    detail,
-                    Some(full_text),
-                )
+                (SessionTreeNodeKind::User, summary, detail, Some(full_text))
             }
             LlmMessage::Assistant(asst) => {
                 let text = asst.joined_text();
@@ -347,7 +346,8 @@ fn describe_entry(
                 let summary = if calls.is_empty() {
                     preview_inline(&text, 56)
                 } else if text.trim().is_empty() {
-                    let names: Vec<&str> = calls.iter().take(3).map(|(_, n, _)| n.as_str()).collect();
+                    let names: Vec<&str> =
+                        calls.iter().take(3).map(|(_, n, _)| n.as_str()).collect();
                     let extra = calls.len().saturating_sub(3);
                     if extra > 0 {
                         format!("调用工具: {}, … (+{extra})", names.join(", "))
@@ -420,7 +420,9 @@ fn describe_entry(
                 "L2 全量压缩"
             };
             let line = format!("{tag}（压缩前 ~{tokens_before} tokens）");
-            let mut detail = format!("## 上下文压缩检查点\n\n{header_meta}- **类型**: {tag}\n- **压缩前占用**: ~{tokens_before} tokens\n");
+            let mut detail = format!(
+                "## 上下文压缩检查点\n\n{header_meta}- **类型**: {tag}\n- **压缩前占用**: ~{tokens_before} tokens\n"
+            );
             if !read_files.is_empty() {
                 detail.push_str(&format!("- **读取文件**: {} 个\n", read_files.len()));
             }
@@ -473,7 +475,9 @@ fn describe_entry(
                 "## 回合统计\n\n{header_meta}- **模型**: `{}`\n- **耗时**: {} ms\n- **TTFT**: {}",
                 metrics.model_label,
                 metrics.elapsed_ms,
-                metrics.ttft_ms.map_or_else(|| "N/A".into(), |ms| format!("{ms} ms")),
+                metrics
+                    .ttft_ms
+                    .map_or_else(|| "N/A".into(), |ms| format!("{ms} ms")),
             );
             (SessionTreeNodeKind::Root, line, detail, None)
         }
@@ -484,7 +488,10 @@ fn describe_entry(
         }
         SessionEntryKind::ThinkingLevelChange { level } => {
             let line = format!("思考等级 -> {}", level.as_str());
-            let detail = format!("## 思考等级切换\n\n{header_meta}\n目标等级：`{}`", level.as_str());
+            let detail = format!(
+                "## 思考等级切换\n\n{header_meta}\n目标等级：`{}`",
+                level.as_str()
+            );
             (SessionTreeNodeKind::ThinkingChange, line, detail, None)
         }
         SessionEntryKind::SessionInfo { title, .. } => (
@@ -552,7 +559,10 @@ fn clip_markdown_body(text: &str, max_chars: usize) -> String {
 ///
 /// 返回:
 /// - 解析后的目标节点 ID 或 `"root"`
-pub(super) fn resolve_navigation_target(tree: &SessionTree, target: &str) -> Result<String, String> {
+pub(super) fn resolve_navigation_target(
+    tree: &SessionTree,
+    target: &str,
+) -> Result<String, String> {
     let trimmed = target.trim();
     let Some(raw_idx) = trimmed.strip_prefix("__before_user_turn__:") else {
         return Ok(trimmed.to_owned());

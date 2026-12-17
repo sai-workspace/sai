@@ -144,9 +144,7 @@ impl Transcript {
         let mut turn_start = 0usize;
         while turn_start < self.entries.len() {
             let mut turn_end = turn_start + 1;
-            while turn_end < self.entries.len()
-                && !self.entries[turn_end].kind.is_turn_start()
-            {
+            while turn_end < self.entries.len() && !self.entries[turn_end].kind.is_turn_start() {
                 turn_end += 1;
             }
             let slice = &self.entries[turn_start..turn_end];
@@ -188,21 +186,37 @@ impl Transcript {
         }
 
         // 2. 工具以调用标识对齐，避免插入新条目后展开错误的输出
-        let tools: std::collections::HashMap<_, _> = previous.entries.iter().filter_map(|entry| {
-            if let EntryKind::Tool { call_id, expanded, image_collapsed, .. } = &entry.kind {
-                Some((call_id, (*expanded, *image_collapsed)))
-            } else {
-                None
-            }
-        }).collect();
+        let tools: std::collections::HashMap<_, _> = previous
+            .entries
+            .iter()
+            .filter_map(|entry| {
+                if let EntryKind::Tool {
+                    call_id,
+                    expanded,
+                    image_collapsed,
+                    ..
+                } = &entry.kind
+                {
+                    Some((call_id, (*expanded, *image_collapsed)))
+                } else {
+                    None
+                }
+            })
+            .collect();
         for entry in &mut self.entries {
-            if let EntryKind::Tool { call_id, expanded, image_collapsed, .. } = &mut entry.kind
+            if let EntryKind::Tool {
+                call_id,
+                expanded,
+                image_collapsed,
+                ..
+            } = &mut entry.kind
                 && let Some(&state) = tools.get(call_id)
             {
                 (*expanded, *image_collapsed) = state;
             }
         }
-        self.expanded_read_groups.clone_from(&previous.expanded_read_groups);
+        self.expanded_read_groups
+            .clone_from(&previous.expanded_read_groups);
         self.fold_reveals.clone_from(&previous.fold_reveals);
         self.full_file_reads.clone_from(&previous.full_file_reads);
     }

@@ -11,9 +11,7 @@ pub enum BufferAction {
         images: Vec<LoadedImage>,
     },
     /// 已暂存图片或补充文本，向微信用户回复状态提示，暂不提交给 `agy-cli`
-    Buffered {
-        ack: String,
-    },
+    Buffered { ack: String },
     /// 收到 `/end`：清空缓冲并将暂存图片与全部后续文本一并原样提交给 `agy-cli`
     Flush {
         text: String,
@@ -111,7 +109,9 @@ impl WechatMediaBuffer {
                 format!("已暂存第 {img_n} 张图片")
             };
             return BufferAction::Buffered {
-                ack: format!("{detail}，可继续发图或输入说明，发送 /end 一并提交（/cancel 清空）。"),
+                ack: format!(
+                    "{detail}，可继续发图或输入说明，发送 /end 一并提交（/cancel 清空）。"
+                ),
             };
         }
 

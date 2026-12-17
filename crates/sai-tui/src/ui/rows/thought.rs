@@ -69,7 +69,8 @@ pub(super) fn build_thought(
     let icon_w = icon_prefix.width();
     let max_header_w = usize::from(width).saturating_sub(hint_w + 1).max(6);
     let rest_budget = max_header_w.saturating_sub(icon_w).max(4);
-    let rest_clipped = linebreak::clip(&rest_header, u16::try_from(rest_budget).unwrap_or(u16::MAX));
+    let rest_clipped =
+        linebreak::clip(&rest_header, u16::try_from(rest_budget).unwrap_or(u16::MAX));
     let mut header_spans = vec![
         Span::styled(icon_prefix, icon_style),
         Span::styled(rest_clipped.clone(), header_style),
@@ -80,8 +81,10 @@ pub(super) fn build_thought(
         if preview_room >= 8
             && let Some(preview_line) = extract_thought_inline_preview(trimmed, busy)
         {
-            let clean_preview =
-                linebreak::clip(&preview_line, u16::try_from(preview_room).unwrap_or(u16::MAX));
+            let clean_preview = linebreak::clip(
+                &preview_line,
+                u16::try_from(preview_room).unwrap_or(u16::MAX),
+            );
             if !clean_preview.is_empty() {
                 header_spans.push(Span::styled(" · ", theme::faint()));
                 header_spans.push(Span::styled(clean_preview, theme::thought()));
@@ -97,7 +100,11 @@ pub(super) fn build_thought(
         spans: header_spans,
         links: Vec::new(),
         buttons: Vec::new(),
-        action: if has_body { RowAction::Toggle } else { RowAction::None },
+        action: if has_body {
+            RowAction::Toggle
+        } else {
+            RowAction::None
+        },
         copy_meta: RowCopyMeta::default(),
     });
 

@@ -12,8 +12,8 @@ use crate::linebreak;
 use crate::theme;
 use crate::todo::{self, TodoStatus};
 
-use super::rows::ToolLabelStyle;
 use super::HoverTarget;
+use super::rows::ToolLabelStyle;
 
 /// 展开态停靠清单最多展示的步骤行数。
 const MAX_EXPANDED_ITEMS: usize = 6;

@@ -298,7 +298,11 @@ async fn goal_sleeping_and_schedule_wake_tool_transition_cleanly() {
             ctx,
         )
         .await;
-    assert!(!out.is_error, "schedule_wake 应成功: {}", out.display_output);
+    assert!(
+        !out.is_error,
+        "schedule_wake 应成功: {}",
+        out.display_output
+    );
 
     let sleeping = runtime.current_goal().await.unwrap();
     assert_eq!(sleeping.status, ThreadGoalStatus::Sleeping);
@@ -401,15 +405,15 @@ async fn background_runner_emits_due_automation_and_inbox_updates_once() {
     let mut saw_inbox = false;
     let deadline = tokio::time::Instant::now() + StdDuration::from_secs(2);
     while (!saw_due || !saw_inbox) && tokio::time::Instant::now() < deadline {
-        if let Ok(Some(ev)) =
-            tokio::time::timeout(StdDuration::from_millis(200), rx.recv()).await
-        {
+        if let Ok(Some(ev)) = tokio::time::timeout(StdDuration::from_millis(200), rx.recv()).await {
             match ev {
                 super::runner::PersonalRuntimeEvent::DueAutomation(item) => {
                     assert_eq!(item.bot_id, "tick-bot");
                     saw_due = true;
                 }
-                super::runner::PersonalRuntimeEvent::InboxPendingUpdated { pending_count, .. } => {
+                super::runner::PersonalRuntimeEvent::InboxPendingUpdated {
+                    pending_count, ..
+                } => {
                     assert_eq!(pending_count, 1);
                     saw_inbox = true;
                 }

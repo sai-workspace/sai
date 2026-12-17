@@ -56,7 +56,10 @@ fn resolve_acp_spec_with_config_applies_overrides_custom_entries_and_default_bac
                 label: None,
                 entry_command: Some("npx".into()),
                 launch_command: Some("-y @agentclientprotocol/codex-acp".into()),
-                env: BTreeMap::from([("OPENAI_BASE_URL".into(), "https://proxy.example/v1".into())]),
+                env: BTreeMap::from([(
+                    "OPENAI_BASE_URL".into(),
+                    "https://proxy.example/v1".into(),
+                )]),
             },
             AcpBackendEntry {
                 id: "kimi".into(),
@@ -135,10 +138,7 @@ fn resolve_acp_spec_with_config_applies_overrides_custom_entries_and_default_bac
 
 #[test]
 fn save_and_load_acp_config_preserves_other_models_json_fields() {
-    let tmp = std::env::temp_dir().join(format!(
-        "sai-acp-config-test-{}.json",
-        std::process::id()
-    ));
+    let tmp = std::env::temp_dir().join(format!("sai-acp-config-test-{}.json", std::process::id()));
     let _ = std::fs::remove_file(&tmp);
 
     // 1. 预先写入含 defaultProvider 与 providers 的基础 models.json

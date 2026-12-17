@@ -3,9 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::acp::{
-    AcpCommand, ElicitationRequest, PermissionRequest, SessionUpdate, TurnUsage,
-};
+use crate::acp::{AcpCommand, ElicitationRequest, PermissionRequest, SessionUpdate, TurnUsage};
 use crate::background::BackgroundTracker;
 use crate::input::InputEditor;
 use crate::transcript::Transcript;
@@ -411,7 +409,11 @@ impl App {
             if let Some(w) = &mut slot.worker {
                 w.waiting_approval_since = Some(Instant::now());
                 w.approval_alerted = false;
-                w.current_action = Some(if en { "Waiting for answer".into() } else { "等待提问回复".into() });
+                w.current_action = Some(if en {
+                    "Waiting for answer".into()
+                } else {
+                    "等待提问回复".into()
+                });
                 let msg = if en {
                     format!("Worker [{title}] is waiting for input (click sidebar)")
                 } else {

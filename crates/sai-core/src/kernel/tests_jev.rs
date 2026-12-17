@@ -210,7 +210,11 @@ async fn request_capability_uses_jev_and_falls_back_to_bm25_on_error() {
     let ws = temp_ws("jev-req-cap");
     let mem_dir = ws.join("memories");
     std::fs::create_dir_all(&mem_dir).unwrap();
-    std::fs::write(mem_dir.join("db-migration.md"), "# DB Migration Guide\nUse sqlx.").unwrap();
+    std::fs::write(
+        mem_dir.join("db-migration.md"),
+        "# DB Migration Guide\nUse sqlx.",
+    )
+    .unwrap();
 
     let jev = Arc::new(MockJevEvaluator::new(vec![
         // 1. 回合前导预选返回低分，留给运行中 request_capability 测试
@@ -333,4 +337,3 @@ async fn request_capability_uses_jev_and_falls_back_to_bm25_on_error() {
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&ws);
 }
-

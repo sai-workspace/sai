@@ -235,7 +235,11 @@ impl App {
             if rect_contains(side.todo_area, col, row) {
                 return HoverTarget::SidebarTodo;
             }
-            if let Some((_, entry)) = side.subagent_rows.iter().find(|(screen_y, _)| *screen_y == row) {
+            if let Some((_, entry)) = side
+                .subagent_rows
+                .iter()
+                .find(|(screen_y, _)| *screen_y == row)
+            {
                 return HoverTarget::SidebarSubagent(*entry);
             }
             if let Some((_, eid)) = side.bg_rows.iter().find(|(y, _)| *y == row) {
@@ -289,9 +293,8 @@ impl App {
                 .body_rows
                 .iter()
                 .find(|(y, _, _, _)| *y == row)
-                && let Some((a, b, _)) = links
-                    .iter()
-                    .find(|(a, b, _)| rel_col >= *a && rel_col < *b)
+                && let Some((a, b, _)) =
+                    links.iter().find(|(a, b, _)| rel_col >= *a && rel_col < *b)
             {
                 return HoverTarget::BodyLink {
                     row,
@@ -301,7 +304,11 @@ impl App {
             }
         }
         if rect_contains(self.last_hits.body_text, col, row)
-            && self.last_hits.previews.iter().any(|p| p.visible.contains(&row))
+            && self
+                .last_hits
+                .previews
+                .iter()
+                .any(|p| p.visible.contains(&row))
         {
             return HoverTarget::PreviewRow(row);
         }
@@ -362,13 +369,16 @@ impl App {
             .copied()
         {
             match action {
-                HomeAction::PersonalInbox => self.show_personal_tab(crate::personal::PersonalTab::Inbox),
+                HomeAction::PersonalInbox => {
+                    self.show_personal_tab(crate::personal::PersonalTab::Inbox)
+                }
                 HomeAction::Model => {
                     let title = crate::i18n::t(self.tool_labels, "选择模型", "Select Model");
                     self.open_config_picker("model", title, PickerKind::Model);
                 }
                 HomeAction::Effort => {
-                    let title = crate::i18n::t(self.tool_labels, "选择思考等级", "Select Reasoning Effort");
+                    let title =
+                        crate::i18n::t(self.tool_labels, "选择思考等级", "Select Reasoning Effort");
                     self.open_config_picker("thought_level", title, PickerKind::Effort);
                 }
                 HomeAction::Mode => self.open_mode_picker(),
@@ -479,15 +489,20 @@ impl App {
                     self.open_config_picker("model", title, PickerKind::Model);
                 }
                 crate::ui::FooterChip::Effort => {
-                    let title = crate::i18n::t(self.tool_labels, "选择思考等级", "Select Reasoning Effort");
+                    let title =
+                        crate::i18n::t(self.tool_labels, "选择思考等级", "Select Reasoning Effort");
                     self.open_config_picker("thought_level", title, PickerKind::Effort);
                 }
                 crate::ui::FooterChip::Mode => self.open_mode_picker(),
                 crate::ui::FooterChip::QueueMode | crate::ui::FooterChip::Queue => {
                     self.open_queue_picker()
                 }
-                crate::ui::FooterChip::PersonalInbox => self.show_personal_tab(crate::personal::PersonalTab::Inbox),
-                crate::ui::FooterChip::PersonalBots => self.show_personal_tab(crate::personal::PersonalTab::Bots),
+                crate::ui::FooterChip::PersonalInbox => {
+                    self.show_personal_tab(crate::personal::PersonalTab::Inbox)
+                }
+                crate::ui::FooterChip::PersonalBots => {
+                    self.show_personal_tab(crate::personal::PersonalTab::Bots)
+                }
                 crate::ui::FooterChip::Goal => self.open_goal_panel(),
             }
             return;
@@ -592,9 +607,8 @@ impl App {
                 .find(|(y, _, _, _)| *y == row)
                 .cloned()
             {
-                if let Some((_, _, url)) = links
-                    .iter()
-                    .find(|(a, b, _)| rel_col >= *a && rel_col < *b)
+                if let Some((_, _, url)) =
+                    links.iter().find(|(a, b, _)| rel_col >= *a && rel_col < *b)
                 {
                     clipboard::open_target(url);
                     let msg = if crate::i18n::is_en(self.tool_labels) {
@@ -651,7 +665,6 @@ impl App {
         self.auto_follow = self.scroll >= max_scroll;
     }
 
-
     pub(super) fn scroll_up(&mut self, lines: usize) {
         self.auto_follow = false;
         self.scroll = self.scroll.saturating_sub(lines);
@@ -667,7 +680,6 @@ impl App {
             self.auto_follow = true;
         }
     }
-
 }
 
 pub(super) fn rect_contains(rect: ratatui::layout::Rect, col: u16, row: u16) -> bool {
@@ -678,4 +690,3 @@ pub(super) fn rect_contains(rect: ratatui::layout::Rect, col: u16, row: u16) -> 
         && row >= rect.y
         && row < rect.bottom()
 }
-

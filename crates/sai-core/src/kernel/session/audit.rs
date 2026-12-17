@@ -159,7 +159,19 @@ pub fn extract_constraint_ledger(entries: &[&SessionEntry]) -> DeterministicCons
                 c.is_whitespace()
                     || matches!(
                         c,
-                        ',' | '，' | '。' | ';' | '；' | '、' | '(' | ')' | '（' | '）' | '[' | ']' | '{' | '}'
+                        ',' | '，'
+                            | '。'
+                            | ';'
+                            | '；'
+                            | '、'
+                            | '('
+                            | ')'
+                            | '（'
+                            | '）'
+                            | '['
+                            | ']'
+                            | '{'
+                            | '}'
                     )
             });
 
@@ -168,9 +180,9 @@ pub fn extract_constraint_ledger(entries: &[&SessionEntry]) -> DeterministicCons
                 let cleaned_tok = tok.trim_matches(|c: char| matches!(c, '`' | '\'' | '"' | '.'));
                 if let Some(rest) = cleaned_tok.strip_prefix("--")
                     && rest.len() >= 2
-                    && rest
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '=' | '.' | '/'))
+                    && rest.chars().all(|c| {
+                        c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '=' | '.' | '/')
+                    })
                 {
                     let base = rest
                         .strip_prefix("no-")
@@ -180,10 +192,9 @@ pub fn extract_constraint_ledger(entries: &[&SessionEntry]) -> DeterministicCons
                         .unwrap_or(rest)
                         .to_ascii_lowercase();
                     if base.len() >= 2 {
-                        ledger.cli_flags.insert(
-                            base,
-                            (cleaned_tok.to_string(), clip_rule_line(clean, 180)),
-                        );
+                        ledger
+                            .cli_flags
+                            .insert(base, (cleaned_tok.to_string(), clip_rule_line(clean, 180)));
                     }
                 }
             }
@@ -360,7 +371,10 @@ fn is_valid_machine_scalar(v: &str) -> bool {
         return false;
     }
     let lower = v.to_ascii_lowercase();
-    if matches!(lower.as_str(), "true" | "false" | "on" | "off" | "enabled" | "disabled") {
+    if matches!(
+        lower.as_str(),
+        "true" | "false" | "on" | "off" | "enabled" | "disabled"
+    ) {
         return true;
     }
     // 精确数字或带单位标量（如 `30s`, `500k`, `8080`, `0.85`）
@@ -452,8 +466,7 @@ fn contains_whole_flag(haystack_lower: &str, flag_lower: &str) -> bool {
     while let Some(pos) = haystack_lower[start..].find(flag_lower) {
         let abs = start + pos;
         let end = abs + flag_lower.len();
-        let before_ok = abs == 0
-            || !haystack_lower.as_bytes()[abs - 1].is_ascii_alphanumeric();
+        let before_ok = abs == 0 || !haystack_lower.as_bytes()[abs - 1].is_ascii_alphanumeric();
         let after_ok = end == haystack_lower.len()
             || !matches!(
                 haystack_lower.as_bytes()[end],

@@ -51,12 +51,9 @@ impl ProbeResponse {
     /// 返回:
     /// - 命中完整协议应答时返回 `Some(ProbeReply)`，否则返回 `None`
     pub(super) fn push(&mut self, event: Event) -> Option<ProbeReply> {
-        let fragment = event_fragment(&event);
         let index = self.input.len();
         self.input.push(Some(event));
-        let Some(fragment) = fragment else {
-            return None;
-        };
+        let fragment = event_fragment(self.input[index].as_ref()?)?;
 
         // 1. 新的 ESC 前导若不属于当前 Kitty APC 结尾 ST，则重置之前的半截匹配并归还普通输入
         if fragment.starts_with('\x1b')

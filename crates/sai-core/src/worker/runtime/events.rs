@@ -125,7 +125,9 @@ impl WorkerActorState {
             }
             AcpEvent::PermissionResolved { session_id, rpc_id } => {
                 if let Some(w) = self.workers.get_mut(worker_id)
-                    && w.pending_permission.as_ref().is_some_and(|p|p.rpc_id == rpc_id && p.session_id == session_id)
+                    && w.pending_permission
+                        .as_ref()
+                        .is_some_and(|p| p.rpc_id == rpc_id && p.session_id == session_id)
                 {
                     w.pending_permission = None;
                 }
@@ -149,7 +151,8 @@ impl WorkerActorState {
                     }
                     PermissionDecision::Deny(reason) => {
                         if let Some(w) = self.workers.get_mut(worker_id) {
-                            w.transcript.push_notice(format!("权限已拒绝: {reason}"), true);
+                            w.transcript
+                                .push_notice(format!("权限已拒绝: {reason}"), true);
                             if let Some(handle) = &w.handle {
                                 handle.send(AcpCommand::AnswerPermission {
                                     rpc_id: req.rpc_id,
@@ -162,10 +165,8 @@ impl WorkerActorState {
                         if let Some(w) = self.workers.get_mut(worker_id) {
                             w.status = "waiting_permission".into();
                             w.pending_permission = Some(req.clone());
-                            w.transcript.push_notice(
-                                format!("等待人工审批: {}", req.title),
-                                false,
-                            );
+                            w.transcript
+                                .push_notice(format!("等待人工审批: {}", req.title), false);
                         }
                         self.emit_event(WorkerRuntimeEvent::PermissionRequested {
                             worker_id: worker_id.to_string(),
@@ -177,8 +178,10 @@ impl WorkerActorState {
             AcpEvent::ElicitationRequested(req) => {
                 // Worker 后台运行不允许无限阻塞等待交互表单，直接优雅取消并告知模型
                 if let Some(w) = self.workers.get_mut(worker_id) {
-                    w.transcript
-                        .push_notice(format!("后台 Worker 自动取消交互提问: {}", req.message), false);
+                    w.transcript.push_notice(
+                        format!("后台 Worker 自动取消交互提问: {}", req.message),
+                        false,
+                    );
                     if let Some(handle) = &w.handle {
                         handle.send(AcpCommand::AnswerElicitation {
                             rpc_id: req.rpc_id,
@@ -189,8 +192,15 @@ impl WorkerActorState {
                 }
             }
             // 【子代理】【回合匹配】旧回合的结束事件不能释放新任务占用的名额
-            AcpEvent::PromptFinished { prompt_id, .. } | AcpEvent::PromptRejected { prompt_id, .. }
-                if self.workers.get(worker_id).is_none_or(|w| w.active_prompt_id != Some(prompt_id)) => return,
+            AcpEvent::PromptFinished { prompt_id, .. }
+            | AcpEvent::PromptRejected { prompt_id, .. }
+                if self
+                    .workers
+                    .get(worker_id)
+                    .is_none_or(|w| w.active_prompt_id != Some(prompt_id)) =>
+            {
+                return;
+            }
             AcpEvent::PromptFinished {
                 stop_reason, usage, ..
             } => {
@@ -235,17 +245,39 @@ impl WorkerActorState {
     /// 【子任务】【回报父会话】按完成事件中的父会话编号发送一次结果，保留原有界面通知。
     fn deliver_parent_reply(&self, event: &WorkerRuntimeEvent) {
         let WorkerRuntimeEvent::TurnFinished {
-            worker_id, parent_session_id, name, status, summary, error,
-            changed_files, diff_stat, artifact_path, recent_user_messages,
-        } = event else { return };
-        let Some(route) = self.parent_routes.get(parent_session_id) else { return };
+            worker_id,
+            parent_session_id,
+            name,
+            status,
+            summary,
+            error,
+            changed_files,
+            diff_stat,
+            artifact_path,
+            recent_user_messages,
+        } = event
+        else {
+            return;
+        };
+        let Some(route) = self.parent_routes.get(parent_session_id) else {
+            return;
+        };
         if status == "cancelled" {
             return;
         }
         let text = crate::kernel::personal::format_worker_event_wakeup(
-            worker_id, name, if status == "idle" { "completed" } else { status },
-            error.as_deref().unwrap_or(summary), changed_files, diff_stat.as_deref(),
-            artifact_path.as_deref(), recent_user_messages,
+            worker_id,
+            name,
+            if status == "idle" {
+                "completed"
+            } else {
+                status
+            },
+            error.as_deref().unwrap_or(summary),
+            changed_files,
+            diff_stat.as_deref(),
+            artifact_path.as_deref(),
+            recent_user_messages,
         );
         let _ = route.send((parent_session_id.clone(), text));
     }
@@ -297,9 +329,8 @@ impl WorkerActorState {
                 if w.seen_tool_calls.insert(call_id.clone()) {
                     w.tool_calls_count += 1;
                 }
-                w.transcript.upsert_tool(
-                    call_id, name, title, kind, status, raw_input, output, diffs,
-                );
+                w.transcript
+                    .upsert_tool(call_id, name, title, kind, status, raw_input, output, diffs);
             }
             SessionUpdate::ToolCallOutputDelta { call_id, chunk } => {
                 w.transcript.append_tool_output_delta(&call_id, &chunk);
@@ -354,7 +385,10 @@ impl WorkerActorState {
         let runs_root = self.runs_root.clone();
         let run_id = self.run_id.clone();
         // 【子任务】【回报去重】同步等待者直接收到结果，超时后迟到的完成事件不再向父会话投递
-        let notify_parent = self.workers.get(worker_id).is_some_and(|w| w.is_in_flight())
+        let notify_parent = self
+            .workers
+            .get(worker_id)
+            .is_some_and(|w| w.is_in_flight())
             && !self.waiters.iter().any(|waiter| {
                 !waiter.reply.is_closed() && waiter.targets.iter().any(|id| id == worker_id)
             });
@@ -542,11 +576,10 @@ impl WorkerActorState {
     fn flush_waiters_at(&mut self, now: Instant) {
         let mut remaining = Vec::with_capacity(self.waiters.len());
         for waiter in std::mem::take(&mut self.waiters) {
-            let all_done = waiter.targets.iter().all(|id| {
-                self.workers
-                    .get(id)
-                    .is_none_or(|w| !w.is_in_flight())
-            });
+            let all_done = waiter
+                .targets
+                .iter()
+                .all(|id| self.workers.get(id).is_none_or(|w| !w.is_in_flight()));
             let expired = now >= waiter.deadline;
             if !all_done && !expired {
                 remaining.push(waiter);
@@ -592,7 +625,10 @@ impl WorkerActorState {
                         .cloned()
                         .collect();
                     WorkerRpcResponse::Err {
-                        message: format!("等待 Worker 组完成超时，仍在运行: {}", pending.join(", ")),
+                        message: format!(
+                            "等待 Worker 组完成超时，仍在运行: {}",
+                            pending.join(", ")
+                        ),
                     }
                 } else {
                     WorkerRpcResponse::Ok {

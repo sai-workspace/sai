@@ -61,18 +61,18 @@ pub const fn cloudflared_binary_name() -> &'static str {
 /// 返回当前平台对应的官方 GitHub Release 直链（Linux / Windows 单文件，macOS 需通过 Homebrew 安装或手动指定）。
 pub fn official_download_url() -> Option<&'static str> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("linux", "x86_64") => {
-            Some("https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64")
-        }
-        ("linux", "aarch64") => {
-            Some("https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64")
-        }
-        ("windows", "x86_64") => {
-            Some("https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe")
-        }
-        ("windows", "aarch64") => {
-            Some("https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-arm64.exe")
-        }
+        ("linux", "x86_64") => Some(
+            "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64",
+        ),
+        ("linux", "aarch64") => Some(
+            "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64",
+        ),
+        ("windows", "x86_64") => Some(
+            "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe",
+        ),
+        ("windows", "aarch64") => Some(
+            "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-arm64.exe",
+        ),
         _ => None,
     }
 }
@@ -96,7 +96,9 @@ pub async fn ensure_cloudflared(
         anyhow::bail!("未找到 cloudflared，请安装后加入 PATH 或通过 --cloudflared 指定路径");
     }
     let Some(url) = official_download_url() else {
-        anyhow::bail!("当前平台暂不支持自动下载 cloudflared，请手动安装（如 brew install cloudflared）");
+        anyhow::bail!(
+            "当前平台暂不支持自动下载 cloudflared，请手动安装（如 brew install cloudflared）"
+        );
     };
 
     // 1. 准备缓存目录与临时目标文件

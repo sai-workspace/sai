@@ -143,8 +143,8 @@ pub fn capture_frozen_system_prompt_with_options(
     let base_prompt_hash = normalized_base.as_deref().map(stable_fingerprint);
 
     // 2. 按需加载显式配置的单个指令文件并计算稳定内容指纹
-    let loaded_instr = instruction_file
-        .and_then(|cfg| load_configured_instruction_file(cfg, Path::new(cwd)));
+    let loaded_instr =
+        instruction_file.and_then(|cfg| load_configured_instruction_file(cfg, Path::new(cwd)));
     let instruction_hash = loaded_instr
         .as_ref()
         .map(|(p, c)| stable_fingerprint(&format!("{}\n{c}", p.display())));
@@ -159,7 +159,9 @@ pub fn capture_frozen_system_prompt_with_options(
         cwd,
         tool_names,
         normalized_base.as_deref(),
-        loaded_instr.as_ref().map(|(p, c)| (p.as_path(), c.as_str())),
+        loaded_instr
+            .as_ref()
+            .map(|(p, c)| (p.as_path(), c.as_str())),
         &skills_xml,
     );
 
@@ -300,9 +302,10 @@ pub fn diff_runtime_context_message_with_options(
         baseline.goal_tools_announced = true;
         updates.push(GOAL_TOOLS_GUIDELINE.to_string());
     }
-    if let Some(catalog_delta) =
-        diff_catalog_instruction(baseline.code_mode_catalog.as_ref(), &tool_guides.code_mode_catalog)
-    {
+    if let Some(catalog_delta) = diff_catalog_instruction(
+        baseline.code_mode_catalog.as_ref(),
+        &tool_guides.code_mode_catalog,
+    ) {
         updates.push(catalog_delta);
         baseline.code_mode_catalog = if tool_guides.code_mode_catalog.active {
             Some(tool_guides.code_mode_catalog)

@@ -51,7 +51,11 @@ impl SessionHub {
         let host_sink = host_id
             .as_deref()
             .and_then(|hid| guard.host_sinks.get(hid))
-            .or_else(|| is_desktop.then(|| guard.host_sinks.get("desktop")).flatten())
+            .or_else(|| {
+                is_desktop
+                    .then(|| guard.host_sinks.get("desktop"))
+                    .flatten()
+            })
             .cloned();
 
         match cmd {
@@ -77,7 +81,9 @@ impl SessionHub {
                     })
                     .map_err(|_| anyhow::anyhow!("外部宿主已断开"))?;
                 } else {
-                    let handle = guard.detached_backends.get(session_id)
+                    let handle = guard
+                        .detached_backends
+                        .get(session_id)
                         .or_else(|| guard.backends.get(&backend_id).map(|slot| &slot.handle))
                         .ok_or_else(|| anyhow::anyhow!("托管后端 {backend_id} 未运行"))?;
                     handle.send(AcpCommand::Prompt {
@@ -257,7 +263,11 @@ impl SessionHub {
     }
 
     /// 按需惰性启动指定规范标识的托管后端并拉起事件泵任务。
-    pub(super) fn ensure_managed_backend(self: &Arc<Self>, backend_id: &str, cwd: &str) -> Result<()> {
+    pub(super) fn ensure_managed_backend(
+        self: &Arc<Self>,
+        backend_id: &str,
+        cwd: &str,
+    ) -> Result<()> {
         let launch = {
             let guard = self.inner.lock().expect("SessionHub 锁中毒");
             if guard.backends.contains_key(backend_id) {
@@ -318,7 +328,9 @@ impl SessionHub {
             let mut guard = self.inner.lock().expect("SessionHub 锁中毒");
             match &event {
                 AcpEvent::SessionReady {
-                    session_id, is_load, ..
+                    session_id,
+                    is_load,
+                    ..
                 } => {
                     *active_sid = Some(session_id.clone());
                     let waiter = if !*is_load {
@@ -336,17 +348,9 @@ impl SessionHub {
                         .as_ref()
                         .map(|w| w.cwd.clone())
                         .unwrap_or_else(|| fallback_cwd.to_owned());
-                    let session = guard
-                        .sessions
-                        .entry(session_id.clone())
-                        .or_insert_with(|| {
-                            LiveSessionState::new(
-                                session_id.clone(),
-                                backend_id.to_owned(),
-                                cwd,
-                                false,
-                            )
-                        });
+                    let session = guard.sessions.entry(session_id.clone()).or_insert_with(|| {
+                        LiveSessionState::new(session_id.clone(), backend_id.to_owned(), cwd, false)
+                    });
                     let p = session.apply_acp_event(&event);
                     if let Some(w) = waiter {
                         let _ = w.reply.send(Ok(session_id.clone()));

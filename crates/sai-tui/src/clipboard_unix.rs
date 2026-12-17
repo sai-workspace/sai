@@ -63,9 +63,7 @@ fn read_wayland(prefer_image_only: bool) -> Option<ClipboardContent> {
     }
 
     // 3. 按需回退到纯文本（若文本本身为图片路径则自动转为图片附件）
-    if !prefer_image_only
-        && let Some(bytes) = run_with_timeout("wl-paste", &["--no-newline"])
-    {
+    if !prefer_image_only && let Some(bytes) = run_with_timeout("wl-paste", &["--no-newline"]) {
         let text = String::from_utf8_lossy(&bytes).into_owned();
         if let Some(imgs) = try_load_pasted_image_paths(&text) {
             return Some(ClipboardContent::Images(imgs));
@@ -177,7 +175,10 @@ fn run_with_timeout(program: &str, args: &[&str]) -> Option<Vec<u8>> {
 }
 
 fn parse_mime_list(raw: &str) -> Vec<&str> {
-    raw.lines().map(str::trim).filter(|l| !l.is_empty()).collect()
+    raw.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect()
 }
 
 fn has_mime(types: &[&str], target: &str) -> bool {

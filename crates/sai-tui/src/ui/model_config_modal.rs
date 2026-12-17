@@ -72,10 +72,23 @@ pub fn draw(
             popup,
             bottom_y,
             &[
-                (t(lang, "←→/Tab 切列 · ↑↓ 选择 · ", "←→/Tab Col · ↑↓ Select · "), None),
-                (t(lang, "Enter 确认", "Enter Confirm"), Some(OverlayFooterAction::Confirm)),
+                (
+                    t(
+                        lang,
+                        "←→/Tab 切列 · ↑↓ 选择 · ",
+                        "←→/Tab Col · ↑↓ Select · ",
+                    ),
+                    None,
+                ),
+                (
+                    t(lang, "Enter 确认", "Enter Confirm"),
+                    Some(OverlayFooterAction::Confirm),
+                ),
                 (" · ", None),
-                (t(lang, "Esc 跳过", "Esc Skip"), Some(OverlayFooterAction::Close)),
+                (
+                    t(lang, "Esc 跳过", "Esc Skip"),
+                    Some(OverlayFooterAction::Close),
+                ),
             ],
             hover,
         )
@@ -84,10 +97,23 @@ pub fn draw(
             popup,
             bottom_y,
             &[
-                (t(lang, "↑↓ 选择 · 键入数值自定义 · ", "↑↓ Select · Type custom · "), None),
-                (t(lang, "Enter 确认", "Enter Confirm"), Some(OverlayFooterAction::Confirm)),
+                (
+                    t(
+                        lang,
+                        "↑↓ 选择 · 键入数值自定义 · ",
+                        "↑↓ Select · Type custom · ",
+                    ),
+                    None,
+                ),
+                (
+                    t(lang, "Enter 确认", "Enter Confirm"),
+                    Some(OverlayFooterAction::Confirm),
+                ),
                 (" · ", None),
-                (t(lang, "Esc 关闭", "Esc Close"), Some(OverlayFooterAction::Close)),
+                (
+                    t(lang, "Esc 关闭", "Esc Close"),
+                    Some(OverlayFooterAction::Close),
+                ),
             ],
             hover,
         )
@@ -129,8 +155,8 @@ pub fn draw(
     // 窄终端宽度不足 26 列时自动降级为单栏，防止左右两栏挤出右边框或光标越界
     let render_two_col = two_col && inner.width >= 26;
     let cursor_pos = if render_two_col {
-        let left_w = ((inner.width.saturating_sub(3)) * 45 / 100)
-            .clamp(11, inner.width.saturating_sub(14));
+        let left_w =
+            ((inner.width.saturating_sub(3)) * 45 / 100).clamp(11, inner.width.saturating_sub(14));
         let sep_x = inner.x + left_w + 1;
         let right_x = sep_x + 2;
         let right_w = inner.right().saturating_sub(right_x);
@@ -142,12 +168,18 @@ pub fn draw(
         let th_focused = modal.focused == ModelConfigColumn::Thinking;
         let ctx_focused = modal.focused == ModelConfigColumn::Context;
         let left_hdr = if th_focused {
-            Line::styled(t(lang, " ▸ 思考等级", " ▸ Reasoning Effort"), theme::accent_bold())
+            Line::styled(
+                t(lang, " ▸ 思考等级", " ▸ Reasoning Effort"),
+                theme::accent_bold(),
+            )
         } else {
             Line::styled(t(lang, "   思考等级", "   Reasoning Effort"), theme::dim())
         };
         let right_hdr = if ctx_focused {
-            Line::styled(t(lang, " ▸ 上下文窗口", " ▸ Context Window"), theme::accent_bold())
+            Line::styled(
+                t(lang, " ▸ 上下文窗口", " ▸ Context Window"),
+                theme::accent_bold(),
+            )
         } else {
             Line::styled(t(lang, "   上下文窗口", "   Context Window"), theme::dim())
         };
@@ -278,7 +310,8 @@ fn draw_context_column(
         let line = style_option_line(marker, &label, area.width, selected, focused);
         frame.render_widget(Paragraph::new(line), row_rect);
 
-        if focused && selected && modal.context.is_custom_selected() && idx == CONTEXT_CUSTOM_INDEX {
+        if focused && selected && modal.context.is_custom_selected() && idx == CONTEXT_CUSTOM_INDEX
+        {
             let prefix_w = crate::i18n::t(lang, " ❯ 输入: ", " ❯ Input: ").width();
             let input_w = modal.context.input.width();
             let cx = area
@@ -311,14 +344,20 @@ fn style_option_line(
         Line::from(vec![
             Span::styled(
                 marker.to_string(),
-                Style::new().fg(p.accent).bg(bg).add_modifier(Modifier::BOLD),
+                Style::new()
+                    .fg(p.accent)
+                    .bg(bg)
+                    .add_modifier(Modifier::BOLD),
             ),
             Span::styled(format!("{label}{pad}"), text_style),
         ])
     } else if selected {
         Line::from(vec![
             Span::styled(marker.to_string(), theme::accent()),
-            Span::styled(format!("{label}{pad}"), theme::text().add_modifier(Modifier::BOLD)),
+            Span::styled(
+                format!("{label}{pad}"),
+                theme::text().add_modifier(Modifier::BOLD),
+            ),
         ])
     } else {
         Line::from(vec![

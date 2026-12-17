@@ -21,7 +21,9 @@ use sai_core::kernel::personal::{
 };
 use sai_core::worker::bridge::WorkerHostBridge;
 use sai_core::worker::runtime::WorkerRuntimeEvent;
-use sai_core::worker::{WorkerPermissionPolicy, WorkerRpcRequest, WorkerRpcResponse, WorkerSummary};
+use sai_core::worker::{
+    WorkerPermissionPolicy, WorkerRpcRequest, WorkerRpcResponse, WorkerSummary,
+};
 
 struct RecordingStubLlm {
     replies: Mutex<VecDeque<String>>,
@@ -130,7 +132,9 @@ fn mailbox_dedup_delivery_ledger_breaker_and_natural_approval_work() {
         })
         .unwrap();
     assert_eq!(ledger.pending_records().len(), 1);
-    ledger.mark_state("dlv-1", DeliveryState::Committed).unwrap();
+    ledger
+        .mark_state("dlv-1", DeliveryState::Committed)
+        .unwrap();
 
     let reloaded = DeliveryLedger::load(ledger_path);
     assert!(reloaded.pending_records().is_empty());
@@ -240,9 +244,7 @@ async fn bot_actor_persists_single_session_across_restarts_and_deduplicates() {
     sup1.shutdown_all();
 
     // 2. 模拟守护进程重启：新建 Supervisor 加载同一 Bot，验证第二轮 LLM 请求包含首轮历史
-    let llm2 = Arc::new(RecordingStubLlm::new(vec![
-        "记得，上次代号是 ALPHA-7。",
-    ]));
+    let llm2 = Arc::new(RecordingStubLlm::new(vec!["记得，上次代号是 ALPHA-7。"]));
     let hub2 = SessionHub::new(
         dir.clone(),
         Vec::new(),
@@ -343,7 +345,11 @@ async fn bot_supervisor_reconciles_crash_orphans_and_switches_session_worker() {
             }
         ]
     });
-    std::fs::write(&manifest_path, serde_json::to_string(&dirty_manifest).unwrap()).unwrap();
+    std::fs::write(
+        &manifest_path,
+        serde_json::to_string(&dirty_manifest).unwrap(),
+    )
+    .unwrap();
 
     let launch = BuiltinLaunchConfig {
         ephemeral: false,
@@ -507,7 +513,12 @@ async fn bot_supervisor_reconciles_crash_orphans_and_switches_session_worker() {
     )
     .ok();
     // 注入权限请求卡片并验证收到 ApprovalCard
-    if let Some(actor_st) = sup.list_runtime_statuses().await.into_iter().find(|b| b.bot_id == "ops") {
+    if let Some(actor_st) = sup
+        .list_runtime_statuses()
+        .await
+        .into_iter()
+        .find(|b| b.bot_id == "ops")
+    {
         assert!(actor_st.online);
     }
     let _ = perm_ev;
@@ -536,9 +547,9 @@ impl LlmClient for AskUserStubLlm {
         *guard += 1;
         drop(guard);
         let saw_answer = context.messages.iter().any(|m| match m {
-            sai_core::kernel::ai::LlmMessage::ToolResult { content, .. } => content.iter().any(|b| {
-                matches!(b, ContentBlock::Text { text } if text.contains("重新接管"))
-            }),
+            sai_core::kernel::ai::LlmMessage::ToolResult { content, .. } => content
+                .iter()
+                .any(|b| matches!(b, ContentBlock::Text { text } if text.contains("重新接管"))),
             _ => false,
         });
         Box::pin(async move {
@@ -660,8 +671,14 @@ async fn bot_ask_user_roundtrip_via_ws_attach_client_succeeds() {
             }
         }
     }
-    assert!(answered, "附着客户端必须收到常驻 Bot 发起的 ElicitationRequested");
-    assert!(got_final_reply, "提交 Elicitation 回答后 Bot 应收到选项并继续完成回复");
+    assert!(
+        answered,
+        "附着客户端必须收到常驻 Bot 发起的 ElicitationRequested"
+    );
+    assert!(
+        got_final_reply,
+        "提交 Elicitation 回答后 Bot 应收到选项并继续完成回复"
+    );
 
     server.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);

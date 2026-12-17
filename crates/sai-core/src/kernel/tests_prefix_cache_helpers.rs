@@ -171,4 +171,3 @@ pub(super) async fn wait_prompt_done(rx: &mut mpsc::UnboundedReceiver<AcpEvent>,
         }
     }
 }
-

@@ -17,10 +17,10 @@ use crate::theme;
 
 use super::HoverTarget;
 use super::overlay_hits::{PromptViewerAction, PromptViewerHits};
+use super::prompt_viewer_doc::md_line_to_ratatui_line;
 pub use super::prompt_viewer_doc::{
     RenderedPromptDoc, build_tab_markdown, render_markdown_document, render_prompt_document,
 };
-use super::prompt_viewer_doc::md_line_to_ratatui_line;
 use super::pulse_line::draw_scrollbar_styled;
 
 /// 计算全屏离屏阅读器正文区的纯文本可用列宽（供渲染前提前命中缓存与绘制严格对齐）。
@@ -91,7 +91,10 @@ pub fn draw(
 
     // 4. 顶栏底部分割细线
     let rule = "─".repeat(usize::from(divider_row.width));
-    frame.render_widget(Paragraph::new(Line::styled(rule, theme::faint())), divider_row);
+    frame.render_widget(
+        Paragraph::new(Line::styled(rule, theme::faint())),
+        divider_row,
+    );
 
     // 5. 正文视口：复用已缓存的 Markdown + JSON/XML 语法着色行，O(visible_rows) 零重算切片绘制
     let pad_x: u16 = if body_area.width >= 60 { 2 } else { 1 };
@@ -150,8 +153,7 @@ pub fn draw(
     let mut scrollbar_hit = Rect::default();
     if total_lines > visible_rows && body_area.width >= 4 && body_area.height >= 2 {
         let bar_x = body_area.right().saturating_sub(1);
-        let sb_highlighted =
-            matches!(hover, HoverTarget::Scrollbar) || viewer.dragging_scrollbar;
+        let sb_highlighted = matches!(hover, HoverTarget::Scrollbar) || viewer.dragging_scrollbar;
         draw_scrollbar_styled(
             frame,
             Rect::new(bar_x, body_area.y, 1, body_area.height),
@@ -210,7 +212,10 @@ fn draw_header_row(
     let status_badge = if snap.frozen {
         (t(lang, " [已冻结]", " [Frozen]"), theme::good())
     } else {
-        (t(lang, " [首轮前预览]", " [Pre-turn Preview]"), theme::warn())
+        (
+            t(lang, " [首轮前预览]", " [Pre-turn Preview]"),
+            theme::warn(),
+        )
     };
     let left_title = t(
         lang,
@@ -261,7 +266,10 @@ fn draw_tab_and_controls_row(
 
     let snap = &viewer.snapshot;
     let tab_specs = [
-        (PromptViewerTab::All, t(lang, "[1] 全部", "[1] All").to_string()),
+        (
+            PromptViewerTab::All,
+            t(lang, "[1] 全部", "[1] All").to_string(),
+        ),
         (
             PromptViewerTab::SystemPrompt,
             t(lang, "[2] 系统提示词", "[2] System Prompt").to_string(),
@@ -326,7 +334,10 @@ fn draw_tab_and_controls_row(
     let right_buttons = [
         (schema_label, PromptViewerAction::ToggleSchemas),
         (wrap_label, PromptViewerAction::ToggleWrap),
-        (t(lang, "[r] 刷新", "[r] Refresh"), PromptViewerAction::Refresh),
+        (
+            t(lang, "[r] 刷新", "[r] Refresh"),
+            PromptViewerAction::Refresh,
+        ),
         (t(lang, "[y] 复制", "[y] Copy"), PromptViewerAction::Copy),
         (t(lang, "[q] 返回", "[q] Back"), PromptViewerAction::Close),
     ];
@@ -389,7 +400,12 @@ fn draw_footer_row(
     if viewer.search_mode {
         let prefix = t(lang, " 搜索 /", " Search /");
         let match_info = if viewer.search_query.trim().is_empty() {
-            t(lang, "  (输入关键词，Enter 确认，Esc 取消)", "  (Type keyword, Enter confirm, Esc cancel)").to_string()
+            t(
+                lang,
+                "  (输入关键词，Enter 确认，Esc 取消)",
+                "  (Type keyword, Enter confirm, Esc cancel)",
+            )
+            .to_string()
         } else if viewer.match_lines.is_empty() {
             t(lang, "  [无匹配]", "  [No match]").to_string()
         } else {
@@ -433,9 +449,15 @@ fn draw_footer_row(
         };
         Span::styled(
             if is_en(lang) {
-                format!(" Search \"{}\" [{counter}] · n/N Next/Prev · Esc Clear", viewer.search_query.trim())
+                format!(
+                    " Search \"{}\" [{counter}] · n/N Next/Prev · Esc Clear",
+                    viewer.search_query.trim()
+                )
             } else {
-                format!(" 搜索 \"{}\" [{counter}] · n/N 跳转 · Esc 清除", viewer.search_query.trim())
+                format!(
+                    " 搜索 \"{}\" [{counter}] · n/N 跳转 · Esc 清除",
+                    viewer.search_query.trim()
+                )
             },
             theme::accent(),
         )
@@ -450,9 +472,15 @@ fn draw_footer_row(
         let skills_meta = crate::i18n::localize_prompt_meta(&viewer.snapshot.skills_summary, lang);
         Span::styled(
             if is_en(lang) {
-                format!(" Line {line_no}/{total_lines} ({pct}%) · Tools:{} · {skills_meta}", viewer.snapshot.tool_mode)
+                format!(
+                    " Line {line_no}/{total_lines} ({pct}%) · Tools:{} · {skills_meta}",
+                    viewer.snapshot.tool_mode
+                )
             } else {
-                format!(" 行 {line_no}/{total_lines} ({pct}%) · 工具模式:{} · {skills_meta}", viewer.snapshot.tool_mode)
+                format!(
+                    " 行 {line_no}/{total_lines} ({pct}%) · 工具模式:{} · {skills_meta}",
+                    viewer.snapshot.tool_mode
+                )
             },
             theme::dim(),
         )

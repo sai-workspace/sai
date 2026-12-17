@@ -165,7 +165,10 @@ pub(super) fn draw(
         } else {
             theme::dim().patch(base_bg)
         };
-        let clipped = linebreak::clip(override_text, u16::try_from(title_budget.saturating_sub(2).max(2)).unwrap_or(u16::MAX));
+        let clipped = linebreak::clip(
+            override_text,
+            u16::try_from(title_budget.saturating_sub(2).max(2)).unwrap_or(u16::MAX),
+        );
         vec![
             Span::styled("┃ ", lead_style),
             Span::styled(clipped, text_style),
@@ -262,7 +265,10 @@ fn extract_header_spans(
             cleaned.pop();
             continue;
         }
-        if let Some(stripped) = trimmed_end.strip_suffix(" ▾").or_else(|| trimmed_end.strip_suffix(" ▸")) {
+        if let Some(stripped) = trimmed_end
+            .strip_suffix(" ▾")
+            .or_else(|| trimmed_end.strip_suffix(" ▸"))
+        {
             *last = stripped.to_owned();
         }
         break;
@@ -303,12 +309,7 @@ fn extract_header_spans(
 mod tests {
     use super::*;
 
-    fn mk_span(
-        action: StickyFoldAction,
-        start: usize,
-        end: usize,
-        depth: u8,
-    ) -> StickyFoldSpan {
+    fn mk_span(action: StickyFoldAction, start: usize, end: usize, depth: u8) -> StickyFoldSpan {
         StickyFoldSpan {
             action,
             header_row: start,
@@ -323,7 +324,7 @@ mod tests {
     #[test]
     fn resolve_suppresses_short_blocks_exits_near_bottom_and_prefers_innermost() {
         let spans = vec![
-            mk_span(StickyFoldAction::Entry(1), 2, 9, 1),      // 仅 7 行，低于阈值
+            mk_span(StickyFoldAction::Entry(1), 2, 9, 1), // 仅 7 行，低于阈值
             mk_span(StickyFoldAction::TurnFold(10), 10, 60, 0),
             mk_span(StickyFoldAction::ReadGroup(20), 20, 48, 1),
             mk_span(StickyFoldAction::Entry(21), 22, 38, 2),

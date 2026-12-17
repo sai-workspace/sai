@@ -166,8 +166,12 @@ pub(super) fn draw_input_box(
         Some((badge, theme::md_image()))
     } else if status.queued_count > 1 && area.width >= 58 {
         Some((
-            crate::i18n::t(lang, " Ctrl+S 立即插话 · ↑ 撤回 ", " Ctrl+S Steer · ↑ Recall ")
-                .to_string(),
+            crate::i18n::t(
+                lang,
+                " Ctrl+S 立即插话 · ↑ 撤回 ",
+                " Ctrl+S Steer · ↑ Recall ",
+            )
+            .to_string(),
             theme::dim(),
         ))
     } else {
@@ -264,8 +268,7 @@ pub(super) fn draw_input_box(
                     draw_fallback_tile_box(frame, tile_rect);
                 }
             } else if let Some(hb_rows) = term_image::composer_tile_halfblocks(&source) {
-                let lines: Vec<Line<'static>> =
-                    hb_rows.iter().cloned().map(Line::from).collect();
+                let lines: Vec<Line<'static>> = hb_rows.iter().cloned().map(Line::from).collect();
                 frame.render_widget(Paragraph::new(lines), tile_rect);
             } else {
                 draw_fallback_tile_box(frame, tile_rect);
@@ -277,7 +280,12 @@ pub(super) fn draw_input_box(
             if badge_x < inner.right() {
                 frame.render_widget(
                     Paragraph::new(Line::styled(format!("+{hidden}"), theme::md_image())),
-                    Rect::new(badge_x, inner.y + 1, inner.right().saturating_sub(badge_x), 1),
+                    Rect::new(
+                        badge_x,
+                        inner.y + 1,
+                        inner.right().saturating_sub(badge_x),
+                        1,
+                    ),
                 );
             }
         }
@@ -356,16 +364,14 @@ pub(super) fn draw_input_box(
     let p = theme::palette();
     let transparent = p.surface == ratatui::style::Color::Reset;
     let image_chip_style = if transparent {
-        theme::md_image().add_modifier(
-            ratatui::style::Modifier::BOLD | ratatui::style::Modifier::UNDERLINED,
-        )
+        theme::md_image()
+            .add_modifier(ratatui::style::Modifier::BOLD | ratatui::style::Modifier::UNDERLINED)
     } else {
         theme::md_image().bg(p.surface)
     };
     let paste_chip_style = if transparent {
-        theme::accent().add_modifier(
-            ratatui::style::Modifier::BOLD | ratatui::style::Modifier::UNDERLINED,
-        )
+        theme::accent()
+            .add_modifier(ratatui::style::Modifier::BOLD | ratatui::style::Modifier::UNDERLINED)
     } else {
         theme::accent().bg(p.surface)
     };

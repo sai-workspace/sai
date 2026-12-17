@@ -4,9 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crossterm::event::{
-    KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
-};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use tokio::sync::{mpsc, watch};
@@ -199,7 +197,12 @@ async fn kernel_inspect_system_prompt_is_non_mutating_before_turn_one_and_frozen
     assert!(snap1.system_prompt.contains("sai-help"));
     assert!(snap1.direct_tools.iter().any(|t| t.name == "read"));
     assert!(snap1.direct_tools.iter().any(|t| t.name == "bash"));
-    assert!(snap1.deferred_tools.iter().any(|t| t.name == "reload_config"));
+    assert!(
+        snap1
+            .deferred_tools
+            .iter()
+            .any(|t| t.name == "reload_config")
+    );
     assert!(!snap1.runtime_contexts.is_empty());
 
     // 3. 切换执行模式为 plan 后再次预览，证明首次检视未提前冻结上下文
@@ -322,7 +325,8 @@ fn offscreen_reader_renders_fullscreen_supports_tabs_fold_search_keyboard_and_mo
     );
     app.connecting = false;
     app.transcript.session_id = Some("sess-sp-01".into());
-    app.transcript.push_user("这条聊天记录不应泄漏到离屏阅读器".into(), Vec::new());
+    app.transcript
+        .push_user("这条聊天记录不应泄漏到离屏阅读器".into(), Vec::new());
 
     // 1. 接收快照并渲染全屏离屏阅读器：确认独立接管整屏、走 Markdown 表格/标题渲染且聊天正文未穿透
     app.handle_acp_event(AcpEvent::SystemPromptSnapshot(make_sample_snapshot(true)));
@@ -426,7 +430,10 @@ fn offscreen_reader_renders_fullscreen_supports_tabs_fold_search_keyboard_and_mo
 
     // 4.5 测试滚动条悬停、按下跳转底部、拖拽回顶部并松开释放
     let sb = app.last_hits.overlay.prompt_viewer.scrollbar;
-    assert!(sb.width > 0 && sb.height >= 2, "scrollbar hit rect should be active");
+    assert!(
+        sb.width > 0 && sb.height >= 2,
+        "scrollbar hit rect should be active"
+    );
     let _ = app.handle_mouse(MouseEvent {
         kind: MouseEventKind::Moved,
         column: sb.x,

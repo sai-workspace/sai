@@ -182,7 +182,9 @@ impl AcpConfig {
                 return Err(format!("ACP 后端 ID `{id}` 不能包含空白字符"));
             }
             if is_builtin_kernel_alias(id) {
-                return Err(format!("`{id}` 为内置内核保留名称，不能作为外部 ACP 后端 ID"));
+                return Err(format!(
+                    "`{id}` 为内置内核保留名称，不能作为外部 ACP 后端 ID"
+                ));
             }
             let has_cmd = normalize_opt_str(entry.entry_command.as_deref()).is_some()
                 || normalize_opt_str(entry.launch_command.as_deref()).is_some();
@@ -311,8 +313,16 @@ impl AcpConfig {
             rows.push(build_effective_row(
                 "custom".into(),
                 "Custom ACP".into(),
-                self.entry_command.clone().unwrap_or_default().trim().to_string(),
-                self.launch_command.clone().unwrap_or_default().trim().to_string(),
+                self.entry_command
+                    .clone()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string(),
+                self.launch_command
+                    .clone()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string(),
                 normalize_acp_env_map(&self.env),
                 false,
                 true,
@@ -332,8 +342,18 @@ impl AcpConfig {
             rows.push(build_effective_row(
                 id,
                 label,
-                entry.entry_command.clone().unwrap_or_default().trim().to_string(),
-                entry.launch_command.clone().unwrap_or_default().trim().to_string(),
+                entry
+                    .entry_command
+                    .clone()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string(),
+                entry
+                    .launch_command
+                    .clone()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string(),
                 normalize_acp_env_map(&entry.env),
                 false,
                 true,
@@ -397,7 +417,8 @@ impl AcpConfig {
     pub fn remove_or_reset_backend(&mut self, id: &str) -> bool {
         let key = normalize_backend_key(id);
         let before = self.backends.len();
-        self.backends.retain(|b| normalize_backend_key(&b.id) != key);
+        self.backends
+            .retain(|b| normalize_backend_key(&b.id) != key);
         let mut changed = self.backends.len() != before;
         if key == "custom"
             && (self.entry_command.is_some()
@@ -492,11 +513,7 @@ pub fn combine_entry_and_launch(
             let (program, mut args) = parse_command_line(e);
             let mut launch_tokens = split_command_tokens(l);
             // 1. 容错去重：当入口仅指定程序名且启动命令以同一程序名开头时（如 entry=`agy`, launch=`agy acp`）避免重复拼接
-            if args.is_empty()
-                && launch_tokens
-                    .first()
-                    .is_some_and(|first| first == &program)
-            {
+            if args.is_empty() && launch_tokens.first().is_some_and(|first| first == &program) {
                 launch_tokens.remove(0);
             }
             args.extend(launch_tokens);

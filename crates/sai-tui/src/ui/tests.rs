@@ -35,16 +35,24 @@ fn demo_screen_renders_cleanly_at_wide_and_narrow_sizes() {
         let mut terminal = Terminal::new(backend).unwrap();
         terminal.draw(|f| app.render(f)).unwrap();
         let top_view = buffer_to_text(terminal.backend().buffer(), w, h);
-        assert!(top_view.contains("修复方案输出"), "missing heading at {w}x{h}");
+        assert!(
+            top_view.contains("修复方案输出"),
+            "missing heading at {w}x{h}"
+        );
         assert!(top_view.contains("┌"), "missing boxed table at {w}x{h}");
         if w >= 115 {
             assert!(
                 top_view.contains("上下文") && top_view.contains("最近会话"),
                 "missing sidebar at {w}x{h}"
             );
-            assert!(top_view.contains("▰"), "missing context bar fill at {w}x{h}");
             assert!(
-                top_view.contains("3分") && !top_view.contains("3分前") && top_view.contains("昨天"),
+                top_view.contains("▰"),
+                "missing context bar fill at {w}x{h}"
+            );
+            assert!(
+                top_view.contains("3分")
+                    && !top_view.contains("3分前")
+                    && top_view.contains("昨天"),
                 "sidebar recent sessions should show compact relative time at {w}x{h}:\n{top_view}"
             );
         }
@@ -53,12 +61,18 @@ fn demo_screen_renders_cleanly_at_wide_and_narrow_sizes() {
         app.auto_follow = true;
         terminal.draw(|f| app.render(f)).unwrap();
         let bottom_view = buffer_to_text(terminal.backend().buffer(), w, h);
-        assert!(bottom_view.contains("kotlin"), "missing code language tag at {w}x{h}:\n{bottom_view}");
+        assert!(
+            bottom_view.contains("kotlin"),
+            "missing code language tag at {w}x{h}:\n{bottom_view}"
+        );
         assert!(
             !bottom_view.contains("╭─ code") && !bottom_view.contains('▎'),
             "code block should have no decorative borders/rails"
         );
-        assert!(bottom_view.contains("▣"), "missing done meta row at {w}x{h}");
+        assert!(
+            bottom_view.contains("▣"),
+            "missing done meta row at {w}x{h}"
+        );
         let footer_row = bottom_view.lines().last().unwrap_or("");
         assert!(
             footer_row.contains("agy-tui"),
@@ -113,7 +127,10 @@ fn demo_screen_renders_cleanly_at_wide_and_narrow_sizes() {
             };
             let picked = app.last_hits.extract_selection(sel);
             assert!(!picked.is_empty(), "selection should not be empty");
-            assert!(!picked.contains("工作区"), "body selection must not bleed into sidebar: {picked}");
+            assert!(
+                !picked.contains("工作区"),
+                "body selection must not bleed into sidebar: {picked}"
+            );
 
             // 验证点击滚动条、回到底部按钮与上下文进度条
             app.auto_follow = false;
@@ -122,9 +139,18 @@ fn demo_screen_renders_cleanly_at_wide_and_narrow_sizes() {
             let bar = app.last_hits.scrollbar;
             let btn = app.last_hits.bottom_button;
             let ctx = app.last_hits.sidebar.context_area;
-            assert!(bar.width > 0 && bar.height > 0, "scrollbar hitbox should exist");
-            assert!(btn.width > 0, "bottom button hitbox should exist when scrolled up");
-            assert!(ctx.width > 0 && ctx.height > 0, "context bar hitbox should exist");
+            assert!(
+                bar.width > 0 && bar.height > 0,
+                "scrollbar hitbox should exist"
+            );
+            assert!(
+                btn.width > 0,
+                "bottom button hitbox should exist when scrolled up"
+            );
+            assert!(
+                ctx.width > 0 && ctx.height > 0,
+                "context bar hitbox should exist"
+            );
 
             // 1) 点击滚动条中段
             let mid_y = bar.y + bar.height / 2;
@@ -140,7 +166,10 @@ fn demo_screen_renders_cleanly_at_wide_and_narrow_sizes() {
                 row: mid_y,
                 modifiers: crossterm::event::KeyModifiers::NONE,
             });
-            assert!(app.scroll > 0, "clicking scrollbar midpoint should scroll down");
+            assert!(
+                app.scroll > 0,
+                "clicking scrollbar midpoint should scroll down"
+            );
 
             // 2) 点击回到底部按钮
             app.handle_mouse(crossterm::event::MouseEvent {
@@ -155,7 +184,10 @@ fn demo_screen_renders_cleanly_at_wide_and_narrow_sizes() {
                 row: btn.y,
                 modifiers: crossterm::event::KeyModifiers::NONE,
             });
-            assert!(app.auto_follow, "clicking bottom button should restore auto_follow");
+            assert!(
+                app.auto_follow,
+                "clicking bottom button should restore auto_follow"
+            );
 
             // 3) 点击侧边栏上下文进度条弹出状态/压缩浮层
             app.handle_mouse(crossterm::event::MouseEvent {
@@ -170,7 +202,10 @@ fn demo_screen_renders_cleanly_at_wide_and_narrow_sizes() {
                 row: ctx.bottom() - 1,
                 modifiers: crossterm::event::KeyModifiers::NONE,
             });
-            assert!(app.context_inspector.is_some(), "context bar should open the inspector");
+            assert!(
+                app.context_inspector.is_some(),
+                "context bar should open the inspector"
+            );
             app.handle_key(crossterm::event::KeyCode::Char('q').into());
             assert!(app.context_inspector.is_none());
 
@@ -179,8 +214,14 @@ fn demo_screen_renders_cleanly_at_wide_and_narrow_sizes() {
             app.scroll = 0;
             terminal.draw(|f| app.render(f)).unwrap();
             let collapsed_view = buffer_to_text(terminal.backend().buffer(), w, h);
-            assert!(collapsed_view.contains("44–48"), "missing read range badge:\n{collapsed_view}");
-            assert!(collapsed_view.contains("+1 -0"), "missing diff summary counts:\n{collapsed_view}");
+            assert!(
+                collapsed_view.contains("44–48"),
+                "missing read range badge:\n{collapsed_view}"
+            );
+            assert!(
+                collapsed_view.contains("+1 -0"),
+                "missing diff summary counts:\n{collapsed_view}"
+            );
             assert!(
                 !collapsed_view.contains("44  val lockscreenAlpha"),
                 "read preview should be collapsed by default:\n{collapsed_view}"
@@ -251,7 +292,10 @@ fn chat_input_box_grows_dynamically_and_caps_at_max_rows() {
     assert_eq!(app.last_hits.input_area.height, 6);
 
     // 12 行时受 CHAT_INPUT_MAX_ROWS (8) 上限约束，框高 = 10，并显示行号提示
-    let twelve = (1..=12).map(|i| format!("row {i}")).collect::<Vec<_>>().join("\n");
+    let twelve = (1..=12)
+        .map(|i| format!("row {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
     app.editor.set_text(twelve);
     terminal.draw(|f| app.render(f)).unwrap();
     assert_eq!(
@@ -278,9 +322,18 @@ fn resume_picker_shows_current_dir_scope_timestamps_and_switches_to_all() {
     let mut terminal = Terminal::new(backend).unwrap();
     terminal.draw(|f| app.render(f)).unwrap();
     let cur_view = buffer_to_text(terminal.backend().buffer(), 120, 36);
-    assert!(cur_view.contains("当前目录"), "missing current dir tab:\n{cur_view}");
-    assert!(cur_view.contains("全部会话"), "missing all sessions tab:\n{cur_view}");
-    assert!(cur_view.contains("[当前目录]"), "missing current dir badge:\n{cur_view}");
+    assert!(
+        cur_view.contains("当前目录"),
+        "missing current dir tab:\n{cur_view}"
+    );
+    assert!(
+        cur_view.contains("全部会话"),
+        "missing all sessions tab:\n{cur_view}"
+    );
+    assert!(
+        cur_view.contains("[当前目录]"),
+        "missing current dir badge:\n{cur_view}"
+    );
 
     // Tab 切换到全部会话，应能看到其他目录的会话
     app.handle_key(crossterm::event::KeyEvent::new(
@@ -300,7 +353,8 @@ fn busy_bottom_status_renders_sai_companion_and_status_label() {
     theme::init(ThemePreset::MiyuLavender, true);
     let mut app = App::new(None, r"D:\Code\agy-tui".into(), None, true, true);
     app.busy = true;
-    app.transcript.turn_started = Some(std::time::Instant::now() - std::time::Duration::from_secs(3));
+    app.transcript.turn_started =
+        Some(std::time::Instant::now() - std::time::Duration::from_secs(3));
     app.transcript.append_thought("checking animation state");
 
     let backend = TestBackend::new(120, 36);
@@ -412,8 +466,14 @@ fn dragging_from_margins_never_copies_right_scrollbar_or_sidebar_divider() {
         .last_hits
         .sidebar_divider_col
         .expect("wide layout should have sidebar divider");
-    assert!(bar_col >= bz.right(), "scrollbar must sit strictly right of body_text");
-    assert!(side_col > bar_col, "sidebar divider must sit right of scrollbar");
+    assert!(
+        bar_col >= bz.right(),
+        "scrollbar must sit strictly right of body_text"
+    );
+    assert!(
+        side_col > bar_col,
+        "sidebar divider must sit right of scrollbar"
+    );
 
     // 1) 从左侧留白边距 (col=0) 起手拖到右侧边栏内部及输入框下方：不能带入滚动条 ┃/│、侧栏 │、侧栏文字或输入框边框
     app.handle_mouse(crossterm::event::MouseEvent {
@@ -438,7 +498,11 @@ fn dragging_from_margins_never_copies_right_scrollbar_or_sidebar_divider() {
     );
     // 表格以外的正文/代码行绝不能带入右侧滚动条 `│` 或侧栏分隔竖线 `│`
     for line in picked.lines() {
-        if !line.starts_with('│') && !line.starts_with('┌') && !line.starts_with('├') && !line.starts_with('└') {
+        if !line.starts_with('│')
+            && !line.starts_with('┌')
+            && !line.starts_with('├')
+            && !line.starts_with('└')
+        {
             assert!(
                 !line.contains('│') && !line.contains('┃'),
                 "non-table line must not include right decorative bar: {line:?}"
@@ -464,8 +528,13 @@ fn dragging_from_margins_never_copies_right_scrollbar_or_sidebar_divider() {
         row: bz.bottom().saturating_sub(10),
         modifiers: crossterm::event::KeyModifiers::NONE,
     });
-    let rev_sel = app.selection.expect("right-margin drag should create selection");
-    assert_eq!(rev_sel.zone, bz, "right-margin drag must clamp to body_text");
+    let rev_sel = app
+        .selection
+        .expect("right-margin drag should create selection");
+    assert_eq!(
+        rev_sel.zone, bz,
+        "right-margin drag must clamp to body_text"
+    );
     let rev_picked = app.last_hits.extract_selection(rev_sel);
     assert!(
         !rev_picked.is_empty() && !rev_picked.contains('┃') && !rev_picked.contains('│'),
@@ -652,7 +721,11 @@ fn esc_cancels_active_async_followup_and_emits_cancelled_line() {
         crossterm::event::KeyModifiers::NONE,
     ));
     assert!(!app.is_generating());
-    let last = app.transcript.entries.last().expect("has cancelled done line");
+    let last = app
+        .transcript
+        .entries
+        .last()
+        .expect("has cancelled done line");
     assert!(
         matches!(&last.kind, crate::transcript::EntryKind::Assistant { done_line: Some(m) } if m.contains("已中断")),
         "pressing Esc during async follow-up should finish turn as cancelled"
@@ -661,10 +734,7 @@ fn esc_cancels_active_async_followup_and_emits_cancelled_line() {
 
 #[test]
 fn completion_menu_supports_slash_commands_hash_skills_and_at_files() {
-    let root = std::env::temp_dir().join(format!(
-        "agy_tui_ui_completion_{}",
-        std::process::id()
-    ));
+    let root = std::env::temp_dir().join(format!("agy_tui_ui_completion_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join(".agents/skills/demo-skill")).unwrap();
     std::fs::create_dir_all(root.join("src")).unwrap();

@@ -269,8 +269,16 @@ mod tests {
         let cands = vec![
             Candidate::new(CandidateKind::Tool, "memory_search", "Search memories."),
             Candidate::new(CandidateKind::Tool, "clock_now", "Current time."),
-            Candidate::new(CandidateKind::Skill, "drawio", "Draw architecture diagrams."),
-            Candidate::new(CandidateKind::Memory, "deploy-rules", "Production deployment conventions."),
+            Candidate::new(
+                CandidateKind::Skill,
+                "drawio",
+                "Draw architecture diagrams.",
+            ),
+            Candidate::new(
+                CandidateKind::Memory,
+                "deploy-rules",
+                "Production deployment conventions.",
+            ),
         ];
         let answers = BTreeMap::from([
             ("c0".into(), 0.72),

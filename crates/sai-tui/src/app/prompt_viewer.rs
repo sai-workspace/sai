@@ -267,7 +267,12 @@ impl PromptViewerState {
     /// 返回:
     /// - 完整格式化 Markdown 文本
     pub fn export_current_tab_text(&self) -> String {
-        build_tab_markdown(&self.snapshot, self.active_tab, self.expand_schemas, self.lang)
+        build_tab_markdown(
+            &self.snapshot,
+            self.active_tab,
+            self.expand_schemas,
+            self.lang,
+        )
     }
 }
 
@@ -388,9 +393,7 @@ impl App {
                         v.recompute_search_matches(false);
                     }
                 }
-                (KeyCode::Char(ch), m)
-                    if m.is_empty() || m == KeyModifiers::SHIFT =>
-                {
+                (KeyCode::Char(ch), m) if m.is_empty() || m == KeyModifiers::SHIFT => {
                     if let Some(v) = &mut self.prompt_viewer {
                         v.search_query.push(ch);
                         v.recompute_search_matches(true);
@@ -402,10 +405,10 @@ impl App {
         }
 
         // 2. 普通阅读模式快捷键
-        let page_step = self
-            .prompt_viewer
-            .as_ref()
-            .map_or(16, |v| v.visible_rows.saturating_sub(2).max(4)) as isize;
+        let page_step =
+            self.prompt_viewer
+                .as_ref()
+                .map_or(16, |v| v.visible_rows.saturating_sub(2).max(4)) as isize;
         let half_step = (page_step / 2).max(3);
 
         match (key.code, key.modifiers) {

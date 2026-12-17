@@ -32,7 +32,11 @@ impl App {
             "off" | "disable" | "false" | "0" => false,
             _ => {
                 self.toast(
-                    crate::i18n::t(self.tool_labels, "用法: /yolo [on|off|toggle]", "Usage: /yolo [on|off|toggle]"),
+                    crate::i18n::t(
+                        self.tool_labels,
+                        "用法: /yolo [on|off|toggle]",
+                        "Usage: /yolo [on|off|toggle]",
+                    ),
                     true,
                 );
                 return;
@@ -57,7 +61,11 @@ impl App {
             "off" | "disable" | "false" | "0" => false,
             _ => {
                 self.toast(
-                    crate::i18n::t(self.tool_labels, "用法: /plan [on|off|toggle]", "Usage: /plan [on|off|toggle]"),
+                    crate::i18n::t(
+                        self.tool_labels,
+                        "用法: /plan [on|off|toggle]",
+                        "Usage: /plan [on|off|toggle]",
+                    ),
                     true,
                 );
                 return;
@@ -206,7 +214,9 @@ impl App {
         if self.active_backend_id == 0 {
             self.preferred_mode = Some(mode_id.to_string());
             self.last_auto_applied_mode = self.transcript.session_id.clone();
-            if self.primary_host.is_builtin && let Some(parsed) = ExecutionMode::parse(mode_id) {
+            if self.primary_host.is_builtin
+                && let Some(parsed) = ExecutionMode::parse(mode_id)
+            {
                 self.primary_host.builtin_launch.default_mode = Some(parsed);
                 self.workers.builtin_launch.default_mode = Some(parsed);
             }

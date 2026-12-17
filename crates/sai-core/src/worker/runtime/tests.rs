@@ -23,10 +23,7 @@ use crate::worker::{WorkerPermissionPolicy, WorkerRpcRequest, WorkerRpcResponse}
 struct NoopHost;
 
 impl InteractiveHost for NoopHost {
-    fn request_permission<'a>(
-        &'a self,
-        _req: PermissionRequest,
-    ) -> BoxFuture<'a, Option<String>> {
+    fn request_permission<'a>(&'a self, _req: PermissionRequest) -> BoxFuture<'a, Option<String>> {
         Box::pin(async { Some("allow_once".into()) })
     }
 
@@ -165,22 +162,52 @@ async fn worker_reply_routes_only_unclaimed_results_to_parent() {
     let (other, mut unrelated) = mpsc::unbounded_channel();
     handle.bind_parent("parent", tx);
     handle.bind_parent("other", other);
-    let response = handle.dispatch_rpc(WorkerRpcRequest::Spawn {
-        cwd: tmp.to_string_lossy().into_owned(), acp: Some("builtin".into()),
-        model: None, effort: None, mode: None, name: Some("child".into()), role: None,
-        group: None, prompt: Some("异步检查".into()), permission: None, readonly: true,
-        scope: None, timeout_secs: Some(10), worktree: false, oneshot: false,
-        wait: false, parent_session_id: Some("parent".into()), depth: 0,
-    }).await;
-    let WorkerRpcResponse::Ok { worker: Some(child), .. } = response else { panic!("{response:?}") };
+    let response = handle
+        .dispatch_rpc(WorkerRpcRequest::Spawn {
+            cwd: tmp.to_string_lossy().into_owned(),
+            acp: Some("builtin".into()),
+            model: None,
+            effort: None,
+            mode: None,
+            name: Some("child".into()),
+            role: None,
+            group: None,
+            prompt: Some("异步检查".into()),
+            permission: None,
+            readonly: true,
+            scope: None,
+            timeout_secs: Some(10),
+            worktree: false,
+            oneshot: false,
+            wait: false,
+            parent_session_id: Some("parent".into()),
+            depth: 0,
+        })
+        .await;
+    let WorkerRpcResponse::Ok {
+        worker: Some(child),
+        ..
+    } = response
+    else {
+        panic!("{response:?}")
+    };
     let (sid, text) = tokio::time::timeout(std::time::Duration::from_secs(3), replies.recv())
-        .await.unwrap().unwrap();
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(sid, "parent");
     assert!(text.contains("异步检查"));
-    let waited = handle.dispatch_rpc(WorkerRpcRequest::Send {
-        target: child.worker_id, prompt: "同步检查".into(), timeout_secs: Some(5), wait: true,
-    }).await;
-    assert!(matches!(waited, WorkerRpcResponse::Ok { reply: Some(body), .. } if body.contains("同步检查")));
+    let waited = handle
+        .dispatch_rpc(WorkerRpcRequest::Send {
+            target: child.worker_id,
+            prompt: "同步检查".into(),
+            timeout_secs: Some(5),
+            wait: true,
+        })
+        .await;
+    assert!(
+        matches!(waited, WorkerRpcResponse::Ok { reply: Some(body), .. } if body.contains("同步检查"))
+    );
     assert!(replies.try_recv().is_err() && unrelated.try_recv().is_err());
     handle.shutdown_all();
     let _ = std::fs::remove_dir_all(tmp);
@@ -192,34 +219,74 @@ async fn parallel_limit_serializes_dispatch_and_releases_slots() {
     let tmp = temp_test_dir("parallel");
     let path = tmp.join("models.json");
     let configure = |limit: usize| {
-        std::fs::write(tmp.join("agent.json"), json!({"subagent":{"maxParallel":limit}}).to_string()).unwrap();
+        std::fs::write(
+            tmp.join("agent.json"),
+            json!({"subagent":{"maxParallel":limit}}).to_string(),
+        )
+        .unwrap();
     };
     configure(1);
     let handle = WorkerRuntimeHandle::spawn(WorkerRuntimeConfig {
-        launch: crate::kernel::BuiltinLaunchConfig { models_path: Some(path), ..Default::default() },
+        launch: crate::kernel::BuiltinLaunchConfig {
+            models_path: Some(path),
+            ..Default::default()
+        },
         runs_root: Some(tmp.join("runs")),
         backend_factory: Some(fake_backend_factory(true)),
         ..Default::default()
     });
-    let spawn = || serde_json::from_value::<WorkerRpcRequest>(json!({
-        "op":"spawn", "cwd":tmp, "acp":"builtin", "prompt":"检查任务", "wait":false
-    })).unwrap();
+    let spawn = || {
+        serde_json::from_value::<WorkerRpcRequest>(json!({
+            "op":"spawn", "cwd":tmp, "acp":"builtin", "prompt":"检查任务", "wait":false
+        }))
+        .unwrap()
+    };
     let rejected = |response: &WorkerRpcResponse| matches!(response, WorkerRpcResponse::Err {message} if message.starts_with("SUBAGENT_PARALLEL_LIMIT"));
     // 1. 两次派发同一时刻到达，等待审批的任务继续占用名额
     let (a, b) = tokio::join!(handle.dispatch_rpc(spawn()), handle.dispatch_rpc(spawn()));
     assert_ne!(rejected(&a), rejected(&b), "{a:?} {b:?}");
-    let WorkerRpcResponse::Ok { worker: Some(worker), .. } = (if rejected(&a) {b} else {a}) else {panic!()};
-    let send = WorkerRpcRequest::Send {target:worker.worker_id.clone(), prompt:"追加".into(), timeout_secs:None, wait:false};
+    let WorkerRpcResponse::Ok {
+        worker: Some(worker),
+        ..
+    } = (if rejected(&a) { b } else { a })
+    else {
+        panic!()
+    };
+    let send = WorkerRpcRequest::Send {
+        target: worker.worker_id.clone(),
+        prompt: "追加".into(),
+        timeout_secs: None,
+        wait: false,
+    };
     assert!(rejected(&handle.dispatch_rpc(send).await));
     assert_eq!(handle.snapshots().len(), 1);
     // 2. 已取消但未关闭的会话不再占用并行名额，降低上限不会阻止管理请求
-    let cancel = WorkerRpcRequest::Cancel {target:worker.worker_id.clone()};
-    assert!(matches!(handle.dispatch_rpc(cancel).await, WorkerRpcResponse::Ok {..}));
-    assert!(matches!(handle.dispatch_rpc(spawn()).await, WorkerRpcResponse::Ok {..}));
+    let cancel = WorkerRpcRequest::Cancel {
+        target: worker.worker_id.clone(),
+    };
+    assert!(matches!(
+        handle.dispatch_rpc(cancel).await,
+        WorkerRpcResponse::Ok { .. }
+    ));
+    assert!(matches!(
+        handle.dispatch_rpc(spawn()).await,
+        WorkerRpcResponse::Ok { .. }
+    ));
     configure(2);
-    assert!(matches!(handle.dispatch_rpc(spawn()).await, WorkerRpcResponse::Ok {..}));
+    assert!(matches!(
+        handle.dispatch_rpc(spawn()).await,
+        WorkerRpcResponse::Ok { .. }
+    ));
     configure(0);
-    assert!(matches!(handle.dispatch_rpc(WorkerRpcRequest::Close {target:None, all:true}).await, WorkerRpcResponse::Ok {..}));
+    assert!(matches!(
+        handle
+            .dispatch_rpc(WorkerRpcRequest::Close {
+                target: None,
+                all: true
+            })
+            .await,
+        WorkerRpcResponse::Ok { .. }
+    ));
     assert!(rejected(&handle.dispatch_rpc(spawn()).await));
     handle.shutdown_all();
     let _ = std::fs::remove_dir_all(tmp);
@@ -295,10 +362,18 @@ async fn spawns_heterogeneous_workers_and_waits_group_fan_in() {
     match waited {
         WorkerRpcResponse::Ok { workers, .. } => {
             assert_eq!(workers.len(), 2);
-            assert!(workers.iter().any(|w| w.acp == "builtin"
-                && w.last_reply.as_deref().is_some_and(|s| s.contains("检查模块 A"))));
-            assert!(workers.iter().any(|w| w.acp == "codex"
-                && w.last_reply.as_deref().is_some_and(|s| s.contains("检查模块 B"))));
+            assert!(workers.iter().any(|w| {
+                w.acp == "builtin"
+                    && w.last_reply
+                        .as_deref()
+                        .is_some_and(|s| s.contains("检查模块 A"))
+            }));
+            assert!(workers.iter().any(|w| {
+                w.acp == "codex"
+                    && w.last_reply
+                        .as_deref()
+                        .is_some_and(|s| s.contains("检查模块 B"))
+            }));
         }
         other => panic!("预期 Wait 成功，实际: {other:?}"),
     }
@@ -359,9 +434,11 @@ async fn suspends_ask_permission_for_manual_approval_and_resumes() {
         let maybe = perm_events.lock().unwrap().pop();
         if let Some((wid, rpc_id)) = maybe {
             let snaps = handle.snapshots();
-            assert!(snaps
-                .iter()
-                .any(|s| s.summary.worker_id == wid && s.pending_permission.is_some()));
+            assert!(
+                snaps
+                    .iter()
+                    .any(|s| s.summary.worker_id == wid && s.pending_permission.is_some())
+            );
             // 【子会话】【审批回归】旧审批与无效模型不影响当前挂起操作
             let worker = snaps.iter().find(|w| w.summary.worker_id == wid).unwrap();
             let sid = worker.summary.session_id.clone().unwrap();
@@ -470,12 +547,18 @@ async fn enforces_depth_limit_and_native_tool_risk_classification() {
     let runtime = WorkerRuntimeHandle::spawn(WorkerRuntimeConfig {
         runs_root: Some(tmp.join("permissions")),
         backend_factory: Some(Arc::new(move |spec, cwd, env, launch, events| {
-            tx.send((launch.default_mode, launch.worker_allowed_kinds.clone())).unwrap();
+            tx.send((launch.default_mode, launch.worker_allowed_kinds.clone()))
+                .unwrap();
             fake_backend_factory(false)(spec, cwd, env, launch, events)
         })),
         ..Default::default()
     });
-    for mode in [ExecutionMode::Default, ExecutionMode::Yolo, ExecutionMode::AcceptEdits, ExecutionMode::Plan] {
+    for mode in [
+        ExecutionMode::Default,
+        ExecutionMode::Yolo,
+        ExecutionMode::AcceptEdits,
+        ExecutionMode::Plan,
+    ] {
         let mut child = ctx.clone();
         child.worker_depth = 0;
         child.worker_bridge = Some(Arc::new(SessionWorkers {
@@ -491,7 +574,12 @@ async fn enforces_depth_limit_and_native_tool_risk_classification() {
         let (actual, allowed) = launches.try_recv().unwrap();
         assert_eq!(actual, Some(mode));
         assert_eq!(allowed.contains("execute"), mode != ExecutionMode::Plan);
-        assert!(runtime.snapshots().iter().all(|w| w.summary.permission != WorkerPermissionPolicy::Auto));
+        assert!(
+            runtime
+                .snapshots()
+                .iter()
+                .all(|w| w.summary.permission != WorkerPermissionPolicy::Auto)
+        );
     }
     runtime.shutdown_all();
 
@@ -600,37 +688,68 @@ async fn send_reuses_readonly_session_and_rejects_closed_workers() {
 /// 【个人助手】【继承授权测试】无参数，验证请求自动模式不能突破只读上限，且同一 Bot 的并发限制生效。
 #[tokio::test]
 async fn bot_spawn_restricts_mode_and_keeps_scope() {
-    use crate::kernel::personal::{AutomationKind,BotConfig,BotStore,BotRuntimeScheduler,InboxStore,SecretsBroker,BotPermissionMode};
     use crate::kernel::agent::hooks::ExecutionMode;
-    use crate::worker::bridge::WorkerHostBridge;
-    let root=temp_test_dir("worker-limits");
-    let workspace=root.join("project");
-    std::fs::create_dir_all(&workspace).unwrap();
-    let scheduler=BotRuntimeScheduler::new(BotStore::new(root.join("bots")),InboxStore::new(root.join("inbox.json")),SecretsBroker::new(root.join("vault.json")));
-    let mut config=BotConfig::new_workspace("owner","Owner","").unwrap();
-    config.max_concurrent_workers=1;
-    config.permission_mode=BotPermissionMode::ReadOnly;
-    let profile=scheduler.bots.create_bot(config,"","").unwrap();
-    let guard=Arc::new(scheduler.build_guard_for_run(&profile,AutomationKind::Routine,None,false));
-    let fake=fake_backend_factory(false);
-    let handle=WorkerRuntimeHandle::spawn(WorkerRuntimeConfig {
-        backend_factory:Some(Arc::new(move |spec,cwd,env,launch,tx|{
-            let ceiling=launch.worker_guard.as_ref().unwrap();
-            assert_eq!(launch.default_mode,Some(ExecutionMode::Plan));
-            assert_eq!(ceiling.policy.mode,BotPermissionMode::ReadOnly);
-            assert_eq!(ceiling.workspaces,vec![PathBuf::from(&cwd)]);
-            assert!(launch.worker_bridge.is_none());
-            fake(spec,cwd,env,launch,tx)
-        })),
-        runs_root:Some(root.join("runs")),worktrees_root:Some(root.join("wt")),..Default::default()
-    });
-    let spawn=||WorkerRpcRequest::Spawn{
-        cwd:workspace.to_string_lossy().into_owned(),acp:Some("builtin".into()),model:None,effort:None,mode:Some("yolo".into()),
-        name:None,role:None,group:None,prompt:None,permission:Some(WorkerPermissionPolicy::Auto),readonly:false,
-        scope:None,timeout_secs:None,worktree:false,oneshot:false,wait:false,parent_session_id:Some("bot_owner".into()),depth:0,
+    use crate::kernel::personal::{
+        AutomationKind, BotConfig, BotPermissionMode, BotRuntimeScheduler, BotStore, InboxStore,
+        SecretsBroker,
     };
-    assert!(matches!(handle.spawn_for_bot(spawn(),guard.clone()).await,WorkerRpcResponse::Ok{..}));
-    assert!(matches!(handle.spawn_for_bot(spawn(),guard).await,WorkerRpcResponse::Err{..}));
+    use crate::worker::bridge::WorkerHostBridge;
+    let root = temp_test_dir("worker-limits");
+    let workspace = root.join("project");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let scheduler = BotRuntimeScheduler::new(
+        BotStore::new(root.join("bots")),
+        InboxStore::new(root.join("inbox.json")),
+        SecretsBroker::new(root.join("vault.json")),
+    );
+    let mut config = BotConfig::new_workspace("owner", "Owner", "").unwrap();
+    config.max_concurrent_workers = 1;
+    config.permission_mode = BotPermissionMode::ReadOnly;
+    let profile = scheduler.bots.create_bot(config, "", "").unwrap();
+    let guard =
+        Arc::new(scheduler.build_guard_for_run(&profile, AutomationKind::Routine, None, false));
+    let fake = fake_backend_factory(false);
+    let handle = WorkerRuntimeHandle::spawn(WorkerRuntimeConfig {
+        backend_factory: Some(Arc::new(move |spec, cwd, env, launch, tx| {
+            let ceiling = launch.worker_guard.as_ref().unwrap();
+            assert_eq!(launch.default_mode, Some(ExecutionMode::Plan));
+            assert_eq!(ceiling.policy.mode, BotPermissionMode::ReadOnly);
+            assert_eq!(ceiling.workspaces, vec![PathBuf::from(&cwd)]);
+            assert!(launch.worker_bridge.is_none());
+            fake(spec, cwd, env, launch, tx)
+        })),
+        runs_root: Some(root.join("runs")),
+        worktrees_root: Some(root.join("wt")),
+        ..Default::default()
+    });
+    let spawn = || WorkerRpcRequest::Spawn {
+        cwd: workspace.to_string_lossy().into_owned(),
+        acp: Some("builtin".into()),
+        model: None,
+        effort: None,
+        mode: Some("yolo".into()),
+        name: None,
+        role: None,
+        group: None,
+        prompt: None,
+        permission: Some(WorkerPermissionPolicy::Auto),
+        readonly: false,
+        scope: None,
+        timeout_secs: None,
+        worktree: false,
+        oneshot: false,
+        wait: false,
+        parent_session_id: Some("bot_owner".into()),
+        depth: 0,
+    };
+    assert!(matches!(
+        handle.spawn_for_bot(spawn(), guard.clone()).await,
+        WorkerRpcResponse::Ok { .. }
+    ));
+    assert!(matches!(
+        handle.spawn_for_bot(spawn(), guard).await,
+        WorkerRpcResponse::Err { .. }
+    ));
     handle.shutdown_all();
-    let _=std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(root);
 }

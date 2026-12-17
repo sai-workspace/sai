@@ -7,9 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use sai_core::kernel::BuiltinLaunchConfig;
 use sai_core::kernel::ai::{HttpLlmClient, LlmClient};
-use sai_core::kernel::personal::{
-    HeadlessBotRunOutcome, UpNextItem, run_headless_bot_automation,
-};
+use sai_core::kernel::personal::{HeadlessBotRunOutcome, UpNextItem, run_headless_bot_automation};
 
 use crate::push::{PushQueueManager, triggers};
 
@@ -100,10 +98,12 @@ impl AutomationExecutor {
             }) = outcome
                 && let Ok(pending) = personal.scheduler.inbox.list_pending_now(Some(&due.bot_id))
                 && let Some(latest) = pending.first()
+                && let Ok(Some(bot)) = personal.scheduler.bots.load_bot(&due.bot_id)
             {
-                if let Ok(Some(bot)) = personal.scheduler.bots.load_bot(&due.bot_id) {
-                    push.broadcast_with(triggers::from_needs_you_item(latest), bot.config.preferences.notifications);
-                }
+                push.broadcast_with(
+                    triggers::from_needs_you_item(latest),
+                    bot.config.preferences.notifications,
+                );
             }
         });
     }

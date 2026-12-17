@@ -36,7 +36,10 @@ pub(super) fn draw_resume_picker(
     lang: UiLang,
 ) -> (PickerHits, Option<(u16, u16)>) {
     let max_w = area.width.max(1);
-    let w = area.width.saturating_sub(4).clamp(46.min(max_w), 96.min(max_w));
+    let w = area
+        .width
+        .saturating_sub(4)
+        .clamp(46.min(max_w), 96.min(max_w));
     let filtered = picker.filtered();
     let card_rows = filtered.len().clamp(3, 8) as u16 * 2;
     let max_h = area.height.max(1);
@@ -79,9 +82,15 @@ pub(super) fn draw_resume_picker(
                 Some(OverlayFooterAction::ToggleResumeScope),
             ),
             (" · ", None),
-            (t(lang, "Enter 确认", "Enter Confirm"), Some(OverlayFooterAction::Confirm)),
+            (
+                t(lang, "Enter 确认", "Enter Confirm"),
+                Some(OverlayFooterAction::Confirm),
+            ),
             (" · ", None),
-            (t(lang, "Esc/点外部 关闭", "Esc/Outside Close"), Some(OverlayFooterAction::Close)),
+            (
+                t(lang, "Esc/点外部 关闭", "Esc/Outside Close"),
+                Some(OverlayFooterAction::Close),
+            ),
         ],
         hover,
     );
@@ -119,13 +128,23 @@ pub(super) fn draw_resume_picker(
     let all_x = cur_x.saturating_add(cur_w).saturating_add(1);
     if cur_x < inner.right() && cur_w > 0 {
         hits.resume_tabs.push((
-            Rect::new(cur_x, inner.y, cur_w.min(inner.right().saturating_sub(cur_x)), 1),
+            Rect::new(
+                cur_x,
+                inner.y,
+                cur_w.min(inner.right().saturating_sub(cur_x)),
+                1,
+            ),
             ResumeScope::CurrentDir,
         ));
     }
     if all_x < inner.right() && all_w > 0 {
         hits.resume_tabs.push((
-            Rect::new(all_x, inner.y, all_w.min(inner.right().saturating_sub(all_x)), 1),
+            Rect::new(
+                all_x,
+                inner.y,
+                all_w.min(inner.right().saturating_sub(all_x)),
+                1,
+            ),
             ResumeScope::All,
         ));
     }
@@ -170,7 +189,11 @@ pub(super) fn draw_resume_picker(
         Line::from(vec![
             Span::styled(" ❯ ", theme::accent()),
             Span::styled(
-                t(lang, "输入关键字筛选（标题 / 目录 / ID）…", "Filter by title, folder, or ID…"),
+                t(
+                    lang,
+                    "输入关键字筛选（标题 / 目录 / ID）…",
+                    "Filter by title, folder, or ID…",
+                ),
                 theme::faint(),
             ),
         ])
@@ -229,7 +252,12 @@ pub(super) fn draw_resume_picker(
             )
             .to_string()
         } else {
-            t(lang, "  暂无可恢复的历史会话", "  No resumable sessions yet").to_string()
+            t(
+                lang,
+                "  暂无可恢复的历史会话",
+                "  No resumable sessions yet",
+            )
+            .to_string()
         };
         lines.push(Line::default());
         lines.push(Line::styled(
@@ -255,7 +283,12 @@ pub(super) fn draw_resume_picker(
         .enumerate()
     {
         hits.items.push((
-            Rect::new(list_area.x, list_area.y + (card_offset * 2) as u16, list_area.width, 2),
+            Rect::new(
+                list_area.x,
+                list_area.y + (card_offset * 2) as u16,
+                list_area.width,
+                2,
+            ),
             i,
         ));
         let is_sel = i == sel;

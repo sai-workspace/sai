@@ -3,52 +3,52 @@
 mod acp_config_form;
 mod acp_config_modal;
 pub mod activity;
+#[cfg(test)]
+mod audit_regression_tests;
 mod btw_modal;
 pub(crate) mod child_tabs;
 mod codemode_config_panel;
-pub(crate) mod context_inspector;
 mod connect_modal;
 mod connect_modal_catalog;
 mod connect_modal_form;
 mod connect_modal_models;
+pub(crate) mod context_inspector;
+mod display_width;
 mod elicitation;
 mod elicitation_choices;
 mod elicitation_layout;
 mod elicitation_multi;
+#[cfg(test)]
+mod fold_tests;
 mod footer;
 pub mod footer_hits;
 pub mod format;
 mod goal_modal;
 pub mod home;
 mod input_box;
+#[cfg(test)]
+mod interaction_tests;
 mod jev_config_panel;
 pub mod knowledge_manager;
 mod knowledge_manager_detail;
 mod memory_manager_bar;
+pub(crate) mod message_overview;
+#[cfg(test)]
+mod message_overview_tests;
 mod modals;
 mod model_config_modal;
 pub mod motion;
-#[cfg(test)]
-mod audit_regression_tests;
-#[cfg(test)]
-mod fold_tests;
-#[cfg(test)]
-mod interaction_tests;
 pub mod overlay;
 mod overlay_drawers;
 pub mod overlay_hits;
 mod overlay_resume;
 mod permission_drawer;
+#[cfg(test)]
+mod preview_tests;
 mod prompt_config_modal;
 pub mod prompt_viewer;
 mod prompt_viewer_doc;
 mod pulse_line;
-mod display_width;
-pub(crate) mod message_overview;
-#[cfg(test)]
-mod message_overview_tests;
-#[cfg(test)]
-mod preview_tests;
 #[cfg(test)]
 mod render_audit_tests;
 pub mod rows;
@@ -123,8 +123,14 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
 
     // 0. 全屏离屏独占视图（/system-prompt、/skills、/memory、/jev、/bots、/tree）
     if let Some(viewer) = view.prompt_viewer {
-        let (pv_hits, cursor_pos, imgs) =
-            prompt_viewer::draw(frame, full, viewer, view.hover, view.toast, view.tool_labels);
+        let (pv_hits, cursor_pos, imgs) = prompt_viewer::draw(
+            frame,
+            full,
+            viewer,
+            view.hover,
+            view.toast,
+            view.tool_labels,
+        );
         let mut hits = finish_fullscreen_overlay(frame, full, cursor_pos, imgs);
         hits.overlay.prompt_viewer = pv_hits;
         return hits;
@@ -141,7 +147,8 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
         let mut hits = finish_fullscreen_overlay(frame, full, panel.cursor, Vec::new());
         hits.personal_hub = panel;
         if let Some(picker) = view.picker.filter(|p| p.kind == overlay::PickerKind::Quit) {
-            hits.overlay.picker = overlay::draw_picker(frame, full, picker, view.hover, view.tool_labels).0;
+            hits.overlay.picker =
+                overlay::draw_picker(frame, full, picker, view.hover, view.tool_labels).0;
         }
         return hits;
     }
@@ -190,14 +197,25 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     } else {
         0
     };
-    let main_area = Rect::new(full.x, full.y, full.width.saturating_sub(side_w), full.height);
-    let side_area = Rect::new(full.right().saturating_sub(side_w), full.y, side_w, full.height);
+    let main_area = Rect::new(
+        full.x,
+        full.y,
+        full.width.saturating_sub(side_w),
+        full.height,
+    );
+    let side_area = Rect::new(
+        full.right().saturating_sub(side_w),
+        full.y,
+        side_w,
+        full.height,
+    );
 
     // 【终端界面】【子会话】侧栏保留主会话归属，正文复用同一个 Markdown 与工具卡片渲染器
     let (main_area, child_tab_hits) = child_tabs::draw_tabs(frame, main_area, view.child_tabs);
     let child = view.child_tabs.current();
     let transcript = child.map_or(view.transcript, |t| t.transcript.as_ref());
-    let (content_x, content_w) = display_width::column(main_area, view.display_width, view.show_message_overview);
+    let (content_x, content_w) =
+        display_width::column(main_area, view.display_width, view.show_message_overview);
 
     // 底部区域：footer (1) + input/drawer + pulse (1) + gap
     let footer_h = 1u16;
@@ -219,8 +237,9 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
             input_text_width(content_w),
         )
     } else if let Some(el) = view.elicitation.filter(|_| child.is_none()) {
-        let drawer_h = elicitation::drawer_height(el, content_w, main_area.height, view.tool_labels)
-            .min(main_area.height.saturating_sub(1).max(1));
+        let drawer_h =
+            elicitation::drawer_height(el, content_w, main_area.height, view.tool_labels)
+                .min(main_area.height.saturating_sub(1).max(1));
         let y = footer_y.saturating_sub(drawer_h);
         (
             Rect::new(content_x, y, content_w, drawer_h),
@@ -268,7 +287,10 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
 
     // 1. 构建正文时间线，并根据当前滚动位置决定是否在主视图顶部黏住上条用户消息
     let elapsed_ms = motion::elapsed_ms(view.started_at.elapsed());
-    cache.set_scope(transcript.session_id.as_deref(), child.and_then(|tab| tab.worker_id.as_deref()));
+    cache.set_scope(
+        transcript.session_id.as_deref(),
+        child.and_then(|tab| tab.worker_id.as_deref()),
+    );
     let mut built = build_body(
         transcript,
         if child.is_some() { &[] } else { view.subagents },
@@ -298,7 +320,9 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     let user_prompt_count = transcript
         .entries
         .iter()
-        .filter(|e| matches!(e.kind, crate::transcript::EntryKind::User { .. }) && !e.text.trim().is_empty())
+        .filter(|e| {
+            matches!(e.kind, crate::transcript::EntryKind::User { .. }) && !e.text.trim().is_empty()
+        })
         .count();
 
     // 宽屏（>= 115 列）在正文顶部最右侧提供侧边栏显隐切换小按钮 `[◂]` / `[▸]`
@@ -349,16 +373,22 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     };
 
     let mask = zorder::OverlayMask::from_view(view);
-    rows::preview::place_headers(&mut built, scroll, body_area, text_room, view, mask.allow_selection_highlight);
+    rows::preview::place_headers(
+        &mut built,
+        scroll,
+        body_area,
+        text_room,
+        view,
+        mask.allow_selection_highlight,
+    );
 
     // 1.0 解析当前处于视口上方的最内层超长展开块，并在消费 `built.rows` 前提取原标题行片段
-    let sticky_fold_span = if body_area.height >= sticky_fold::MIN_BODY_ROWS_FOR_STICKY_FOLD
-        && max_scroll > 0
-    {
-        sticky_fold::resolve(&built.sticky_folds, scroll).cloned()
-    } else {
-        None
-    };
+    let sticky_fold_span =
+        if body_area.height >= sticky_fold::MIN_BODY_ROWS_FOR_STICKY_FOLD && max_scroll > 0 {
+            sticky_fold::resolve(&built.sticky_folds, scroll).cloned()
+        } else {
+            None
+        };
     let sticky_fold_header_row = sticky_fold_span.as_ref().and_then(|span| {
         span.label_override
             .is_none()
@@ -374,7 +404,8 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     } else {
         Rect::default()
     };
-    let overlaid_body_y = (sticky_fold_span.is_some() && sticky_data.is_none()).then_some(body_area.y);
+    let overlaid_body_y =
+        (sticky_fold_span.is_some() && sticky_data.is_none()).then_some(body_area.y);
 
     let mut body_hits = Vec::new();
     let mut fold_rows = HashMap::new();
@@ -423,7 +454,14 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     }
     // 1.1 统一 Z-Order 掩码与补全菜单矩形预判：被补全菜单遮挡的图片保留半块回退，避免出现空白空洞
     let predicted_comp_rect = zorder::predict_completion_rect(box_area, view);
-    let overview = message_overview::layout(view, main_area, body_area, scroll, &built.entry_starts, mask);
+    let overview = message_overview::layout(
+        view,
+        main_area,
+        body_area,
+        scroll,
+        &built.entry_starts,
+        mask,
+    );
     let mut image_placements = zorder::collect_body_image_placements(
         &built.inline_images,
         &mut render_lines,
@@ -502,12 +540,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     // 2. 流光运行状态行 / Toast / 可点击的「回到底部」按钮（与输入框内沿、底栏左右对齐）
     let mut bottom_button = Rect::default();
     if pulse_y >= body_top && pulse_y < box_area.y {
-        let pulse_area = Rect::new(
-            content_x + 1,
-            pulse_y,
-            content_w.saturating_sub(2),
-            1,
-        );
+        let pulse_area = Rect::new(content_x + 1, pulse_y, content_w.saturating_sub(2), 1);
         bottom_button = draw_pulse_line(
             frame,
             pulse_area,
@@ -669,7 +702,11 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
 
     FrameHits {
         overview,
-        previews: built.previews.into_iter().filter(|item| item.start < scroll + visible_rows && item.end > scroll).collect(),
+        previews: built
+            .previews
+            .into_iter()
+            .filter(|item| item.start < scroll + visible_rows && item.end > scroll)
+            .collect(),
         personal_hub: Default::default(),
         child_tab_hits,
         main_area,

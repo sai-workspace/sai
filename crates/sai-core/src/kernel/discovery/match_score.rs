@@ -175,10 +175,7 @@ pub fn infer_wire_api(base_url: &str, provider_id: &str) -> WireApi {
     if url.contains("anthropic.com") || prov == "anthropic" || prov.contains("claude") {
         return WireApi::AnthropicMessages;
     }
-    if url.contains("generativelanguage.googleapis.com")
-        || prov == "google"
-        || prov == "gemini"
-    {
+    if url.contains("generativelanguage.googleapis.com") || prov == "google" || prov == "gemini" {
         return WireApi::GoogleGenerativeAi;
     }
     if url.contains("api.openai.com") || prov == "openai" {
@@ -195,7 +192,11 @@ pub fn derive_provider_id_from_url(base_url: &str) -> String {
         .or_else(|| trimmed.strip_prefix("http://"))
         .unwrap_or(trimmed);
     let host_port = without_scheme.split('/').next().unwrap_or("");
-    let host = host_port.split(':').next().unwrap_or("").to_ascii_lowercase();
+    let host = host_port
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
     if host.is_empty() {
         return "custom".into();
     }
@@ -218,7 +219,13 @@ pub fn derive_provider_id_from_url(base_url: &str) -> String {
     };
     let clean: String = core
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
         .collect();
     if clean.is_empty() {
         "custom".into()
@@ -297,7 +304,11 @@ pub fn infer_heuristic_metadata(model_id: &str) -> ModelMetadataPatch {
     {
         return ModelMetadataPatch {
             provider_family: "openai".into(),
-            context_window: Some(if bare.contains("gpt-5") { 256_000 } else { 200_000 }),
+            context_window: Some(if bare.contains("gpt-5") {
+                256_000
+            } else {
+                200_000
+            }),
             max_tokens: Some(16_384),
             reasoning: Some(true),
             thinking_levels: vec![
@@ -369,7 +380,11 @@ pub fn infer_heuristic_metadata(model_id: &str) -> ModelMetadataPatch {
             || bare.contains("v3.2")
             || bare.contains("v4");
         let thinking_levels = if reasoning {
-            vec![ThinkingLevel::Off, ThinkingLevel::Medium, ThinkingLevel::High]
+            vec![
+                ThinkingLevel::Off,
+                ThinkingLevel::Medium,
+                ThinkingLevel::High,
+            ]
         } else {
             Vec::new()
         };
@@ -388,7 +403,12 @@ pub fn infer_heuristic_metadata(model_id: &str) -> ModelMetadataPatch {
     if bare.contains("qwen") || bare.contains("qwq") {
         let reasoning = bare.contains("qwq") || bare.contains("thinking") || bare.contains("qwen3");
         let thinking_levels = if reasoning {
-            vec![ThinkingLevel::Off, ThinkingLevel::Low, ThinkingLevel::Medium, ThinkingLevel::High]
+            vec![
+                ThinkingLevel::Off,
+                ThinkingLevel::Low,
+                ThinkingLevel::Medium,
+                ThinkingLevel::High,
+            ]
         } else {
             Vec::new()
         };
@@ -417,7 +437,11 @@ pub fn infer_heuristic_metadata(model_id: &str) -> ModelMetadataPatch {
             max_tokens: Some(8_192),
             reasoning: Some(reasoning),
             thinking_levels: if reasoning {
-                vec![ThinkingLevel::Off, ThinkingLevel::Medium, ThinkingLevel::High]
+                vec![
+                    ThinkingLevel::Off,
+                    ThinkingLevel::Medium,
+                    ThinkingLevel::High,
+                ]
             } else {
                 Vec::new()
             },

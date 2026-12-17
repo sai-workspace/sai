@@ -11,15 +11,19 @@ mod background_tools;
 pub mod btw;
 #[cfg(test)]
 mod btw_tests;
+pub(crate) mod child_controls;
+mod child_input;
+mod child_send;
+pub(crate) mod child_tabs;
 mod codemode_commands;
 pub mod codemode_config_ui;
 mod commands;
-pub(crate) mod context_inspector;
 pub mod completion_async;
 mod composer_images;
 mod connect;
 #[cfg(test)]
 mod connect_tests;
+pub(crate) mod context_inspector;
 mod demo;
 mod elicitation;
 #[cfg(test)]
@@ -31,9 +35,9 @@ pub mod goal_files;
 mod goal_modal_state;
 mod input_history;
 mod jev_config_fields;
-pub mod jev_config_ui;
 #[cfg(test)]
 mod jev_config_tests;
+pub mod jev_config_ui;
 mod keyboard;
 mod knowledge_commands;
 pub mod knowledge_manager;
@@ -42,8 +46,8 @@ mod knowledge_manager_input;
 mod knowledge_manager_tests;
 mod local_commands;
 pub mod memory_manager_ops;
-mod mode_commands;
 mod message_overview;
+mod mode_commands;
 mod model_cache;
 pub mod model_config;
 mod model_picker;
@@ -69,19 +73,15 @@ mod queue;
 mod quit;
 #[cfg(test)]
 mod quit_tests;
-mod session_slot;
 mod render;
+mod session_slot;
 mod sessions;
-mod sidebar_sessions;
-pub(crate) mod child_tabs;
-mod child_input;
-mod child_send;
-pub(crate) mod child_controls;
 #[cfg(test)]
 mod sessions_tests;
 mod sidebar_scope;
 #[cfg(test)]
 mod sidebar_scope_tests;
+mod sidebar_sessions;
 mod slash_completion;
 #[cfg(test)]
 mod startup_tests;
@@ -149,15 +149,11 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 
-use crate::acp::{
-    ConfigOption, ModeInfo, PermissionRequest, SessionSummary, SlashCommandInfo,
-};
+use crate::acp::{ConfigOption, ModeInfo, PermissionRequest, SessionSummary, SlashCommandInfo};
 use crate::backend::BackendHandle;
 use crate::background::BackgroundTracker;
 use crate::clipboard::LoadedImage;
 use crate::completion::CompletionCache;
-use completion_async::CompletionAsyncState;
-use git_changes::GitChangesAsyncState;
 use crate::input::InputEditor;
 use crate::paste::WindowsPasteState;
 use crate::transcript::Transcript;
@@ -165,6 +161,8 @@ use crate::ui::overlay::PickerState;
 use crate::ui::rows::{MdCache, ToolLabelStyle};
 use crate::ui::{FrameHits, HoverTarget, TextSelection};
 use crate::worker::worktree::WorktreeHandle;
+use completion_async::CompletionAsyncState;
+use git_changes::GitChangesAsyncState;
 
 #[derive(Debug, Clone)]
 pub struct PendingImage {
@@ -543,7 +541,8 @@ impl App {
     /// 返回:
     /// - 状态发生变化（需要重绘一帧）时返回 `true`
     pub fn tick_timers(&mut self) -> bool {
-        let mut changed = !self.connecting && self.subagents.poll(self.transcript.session_id.as_deref());
+        let mut changed =
+            !self.connecting && self.subagents.poll(self.transcript.session_id.as_deref());
         changed |= self.tick_parallel_session_timers();
         changed |= self.tick_worker_timers();
         changed |= self.poll_usage_events();
@@ -639,11 +638,9 @@ impl App {
     }
 
     pub fn effort_label(&self) -> String {
-        if let Some(opt) = self
-            .config_options
-            .iter()
-            .find(|c| c.id == "thought_level" || c.category == "thought_level" || c.id == "reasoning_effort")
-        {
+        if let Some(opt) = self.config_options.iter().find(|c| {
+            c.id == "thought_level" || c.category == "thought_level" || c.id == "reasoning_effort"
+        }) {
             if let Some(choice) = opt.options.iter().find(|o| o.value == opt.current_value) {
                 return choice.name.clone();
             }

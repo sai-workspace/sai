@@ -3,8 +3,8 @@
 
 use std::sync::Arc;
 
-use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
 use std::sync::{Arc as StdArc, Mutex as StdMutex};
+use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
 
 use crate::acp::{AcpEvent, SessionUpdate, ThreadGoalStatus};
 use crate::kernel::ai::{
@@ -35,7 +35,9 @@ use super::{BuiltinSession, QueuedPromptEntry, TurnQueues};
 
 mod inbox;
 mod support;
-use support::{StreamTiming, contains_user_images, extract_user_message_text, generated_output_tokens};
+use support::{
+    StreamTiming, contains_user_images, extract_user_message_text, generated_output_tokens,
+};
 pub use support::{persist_entry_best_effort, persist_substantive_entry};
 
 /// 【内置内核】【执行双层 Agent 回合】处理一次用户输入、多轮工具调用、运行中插话与自动压缩，
@@ -161,7 +163,9 @@ pub async fn run_agent_turn_with_options(
             }
         }
         if just_materialized && let Some(st) = &runtime.store {
-            let _ = runtime.event_tx.send(AcpEvent::SessionsListed(st.list(None)));
+            let _ = runtime
+                .event_tx
+                .send(AcpEvent::SessionsListed(st.list(None)));
         }
         let goal_snap = guard.tree.build_context().goal;
         // 1.1 若本回合为 Goal 自动续跑，立即向前端广播带轮次号与进度的起点标记，避免多轮执行混成一团
@@ -199,13 +203,18 @@ pub async fn run_agent_turn_with_options(
     // 1.5 真人回合起点执行 Jev 语义前导预选（同步向前端广播卡片，结果以尾部 `<jev-preselect>` 注入）
     if !is_auto_goal_turn
         && !initial_user_text.trim().is_empty()
-        && let Some(preselect_msg) = super::bot_execution::prepare(run_turn_jev_preselect(
-            &runtime,
-            &session,
-            &session_id,
-            &turn_router,
-            &initial_user_text,
-        ), bot_turn, &queues, &cancel)
+        && let Some(preselect_msg) = super::bot_execution::prepare(
+            run_turn_jev_preselect(
+                &runtime,
+                &session,
+                &session_id,
+                &turn_router,
+                &initial_user_text,
+            ),
+            bot_turn,
+            &queues,
+            &cancel,
+        )
         .await
     {
         let mut guard = session.lock().await;
@@ -252,15 +261,21 @@ pub async fn run_agent_turn_with_options(
             if !pending_messages.is_empty() {
                 let mut guard = session.lock().await;
                 has_user_images |= inbox::append_messages(
-                    &mut guard, &runtime, pending_messages.drain(..), &mut settled_prompt_ids,
+                    &mut guard,
+                    &runtime,
+                    pending_messages.drain(..),
+                    &mut settled_prompt_ids,
                 );
             }
 
             // 4.2 在发起 LLM 调用前检查大图滞回卸载与共享前缀自动压缩阈值
             super::bot_execution::prepare(
                 maybe_auto_compact(&runtime, &session, &session_id, cancel.clone()),
-                bot_turn, &queues, &cancel,
-            ).await;
+                bot_turn,
+                &queues,
+                &cancel,
+            )
+            .await;
             if *cancel.borrow() {
                 final_stop_reason = "cancelled".into();
                 break 'outer;
@@ -281,7 +296,10 @@ pub async fn run_agent_turn_with_options(
                 let mut guard = session.lock().await;
                 // 【内置内核】【请求前收件】在同一把会话锁内接收准备期间到达的回报并构建上下文
                 has_user_images |= inbox::append_messages(
-                    &mut guard, &runtime, queues.drain_steering(), &mut settled_prompt_ids,
+                    &mut guard,
+                    &runtime,
+                    queues.drain_steering(),
+                    &mut settled_prompt_ids,
                 );
                 ensure_frozen_system_prompt(&mut guard, &runtime);
                 let frozen = guard
@@ -312,9 +330,9 @@ pub async fn run_agent_turn_with_options(
                     jev_routing_snap,
                     tool_guides,
                 ) {
-                    let delta_entry = guard.tree.append(SessionEntryKind::Message {
-                        message: delta_msg,
-                    });
+                    let delta_entry = guard
+                        .tree
+                        .append(SessionEntryKind::Message { message: delta_msg });
                     persist_entry_best_effort(
                         &runtime.store,
                         guard.file_path.as_deref(),
@@ -389,8 +407,10 @@ pub async fn run_agent_turn_with_options(
             let fwd_cwd = cwd.clone();
             let fwd_goal = goal_runtime.clone();
             let fwd_hist = history_handle.clone();
-            let fwd_steer =
-                UserSteerSignal::new(queues.subscribe_user_steer(), queues.has_pending_user_steer());
+            let fwd_steer = UserSteerSignal::new(
+                queues.subscribe_user_steer(),
+                queues.has_pending_user_steer(),
+            );
             let fwd_cancel = cancel.clone();
             let fwd_timing = StdArc::clone(&stream_timing);
             let is_bot = bot_run_profile.is_some();
@@ -410,8 +430,11 @@ pub async fn run_agent_turn_with_options(
                         &delta,
                         StreamDelta::ToolCallArguments { chunk, .. }
                             if !chunk.is_empty()
-                    )) && let Ok(mut timing) = fwd_timing.lock() {
-                        timing.first_token.get_or_insert_with(std::time::Instant::now);
+                    )) && let Ok(mut timing) = fwd_timing.lock()
+                    {
+                        timing
+                            .first_token
+                            .get_or_insert_with(std::time::Instant::now);
                     }
                     let update = match delta {
                         StreamDelta::Text(t) => SessionUpdate::AgentMessageChunk(t),
@@ -455,7 +478,11 @@ pub async fn run_agent_turn_with_options(
             });
 
             let stream = runtime.llm.stream(
-                &model, &llm_ctx, &stream_opts, Some(delta_tx), cancel.clone(),
+                &model,
+                &llm_ctx,
+                &stream_opts,
+                Some(delta_tx),
+                cancel.clone(),
             );
             let assistant_msg = if is_bot {
                 match super::bot_execution::stream(stream, stream_steer, cancel.clone()).await {
@@ -546,15 +573,19 @@ pub async fn run_agent_turn_with_options(
                     && is_context_overflow_error(&err_text)
                     && super::bot_execution::prepare(
                         force_compact_now(&runtime, &session, &session_id, cancel.clone()),
-                        bot_turn, &queues, &cancel,
-                    ).await
+                        bot_turn,
+                        &queues,
+                        &cancel,
+                    )
+                    .await
                 {
                     overflow_compacted = true;
                     has_more_tool_calls = true;
                     continue;
                 }
                 // 【内置内核】【图片异常】仅在当前回合没有图片输入时才允许移除历史图片重试
-                if !has_user_images && !image_recovery_attempted
+                if !has_user_images
+                    && !image_recovery_attempted
                     && is_image_request_error(&err_text)
                     && offload_images_for_error_recovery(&runtime, &session, &session_id).await
                 {
@@ -642,7 +673,11 @@ pub async fn run_agent_turn_with_options(
     // 兜底确保非正常跳出外层循环（取消/错误）时也清理在途句柄并刷新时间戳
     {
         let mut guard = session.lock().await;
-        if guard.active_turn.as_ref().is_some_and(|t| Arc::ptr_eq(&t.queues, &queues)) {
+        if guard
+            .active_turn
+            .as_ref()
+            .is_some_and(|t| Arc::ptr_eq(&t.queues, &queues))
+        {
             guard.touch_activity();
             guard.active_turn = None;
         }
@@ -688,12 +723,12 @@ pub async fn run_agent_turn_with_options(
     let decode_duration = ttft
         .map(|latency| elapsed.saturating_sub(latency))
         .unwrap_or(elapsed);
-    let tokens_per_second = (generated_tokens > 0 && decode_duration >= std::time::Duration::from_millis(50))
-        .then(|| generated_tokens as f64 / decode_duration.as_secs_f64());
+    let tokens_per_second = (generated_tokens > 0
+        && decode_duration >= std::time::Duration::from_millis(50))
+    .then(|| generated_tokens as f64 / decode_duration.as_secs_f64());
     let cache_denominator = total_usage.input.saturating_add(total_usage.cache_read);
-    let cache_hit_percent = (cache_denominator > 0 && total_usage.cache_read > 0).then(|| {
-        total_usage.cache_read.saturating_mul(100) / cache_denominator
-    });
+    let cache_hit_percent = (cache_denominator > 0 && total_usage.cache_read > 0)
+        .then(|| total_usage.cache_read.saturating_mul(100) / cache_denominator);
     let metrics = crate::acp::TurnMetrics {
         finished_at_ms: chrono::Utc::now().timestamp_millis(),
         elapsed_ms: elapsed.as_millis() as u64,

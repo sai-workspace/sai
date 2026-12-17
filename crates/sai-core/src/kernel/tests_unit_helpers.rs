@@ -112,4 +112,3 @@ pub(super) fn make_tool_ctx(cwd: PathBuf) -> ToolContext {
         worker_depth: 0,
     }
 }
-

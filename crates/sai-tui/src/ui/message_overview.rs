@@ -233,7 +233,12 @@ fn draw_preview(
     let width = area.width.saturating_sub(4);
     let time = metrics
         .and_then(|value| chrono::DateTime::from_timestamp_millis(value.finished_at_ms))
-        .map(|value| value.with_timezone(&chrono::Local).format("%H:%M").to_string());
+        .map(|value| {
+            value
+                .with_timezone(&chrono::Local)
+                .format("%H:%M")
+                .to_string()
+        });
     let time_width = time.as_deref().map_or(0, UnicodeWidthStr::width);
     let reserved = u16::try_from(time_width.saturating_add(2)).unwrap_or(width);
     let title = linebreak::clip(title, width.saturating_sub(reserved));

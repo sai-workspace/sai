@@ -186,10 +186,9 @@ async fn run_daemon_backend_loop(
                 value,
             } => {
                 if let Some(sess) = sessions.get(&session_id) {
-                    let _ = sess.ws_cmd_tx.send(ClientSessionCommand::SetConfigOption {
-                        config_id,
-                        value,
-                    });
+                    let _ = sess
+                        .ws_cmd_tx
+                        .send(ClientSessionCommand::SetConfigOption { config_id, value });
                 }
             }
             AcpCommand::SetMode {
@@ -204,13 +203,13 @@ async fn run_daemon_backend_loop(
             }
             AcpCommand::AnswerPermission { rpc_id, option_id } => {
                 let key = rpc_id_key(&rpc_id);
-                if let Some((sid, req_id)) = request_index
-                    .lock()
-                    .ok()
-                    .and_then(|mut m| m.remove(&key))
+                if let Some((sid, req_id)) =
+                    request_index.lock().ok().and_then(|mut m| m.remove(&key))
                     && let Some(sess) = sessions.get(&sid)
                 {
-                    let _ = sess.ws_cmd_tx.send(bot_chat::answer(&sid, req_id, option_id));
+                    let _ = sess
+                        .ws_cmd_tx
+                        .send(bot_chat::answer(&sid, req_id, option_id));
                 }
             }
             AcpCommand::AnswerElicitation {
@@ -219,10 +218,8 @@ async fn run_daemon_backend_loop(
                 content,
             } => {
                 let key = rpc_id_key(&rpc_id);
-                if let Some((sid, req_id)) = request_index
-                    .lock()
-                    .ok()
-                    .and_then(|mut m| m.remove(&key))
+                if let Some((sid, req_id)) =
+                    request_index.lock().ok().and_then(|mut m| m.remove(&key))
                     && let Some(sess) = sessions.get(&sid)
                 {
                     let _ = sess
@@ -284,7 +281,8 @@ async fn attach_ws_session(
             // 【个人助手】【聊天视图】仅将 Bot 审批转换为权限卡，完整保留原生时间线
             if let Some(chat) = bot.as_mut() {
                 if let ServerSessionEvent::ElicitationResolved { request_id } = &ev
-                    && let Some(key) = request_id.strip_prefix(crate::hub::bot_hooks::BOT_REVIEW_PREFIX)
+                    && let Some(key) =
+                        request_id.strip_prefix(crate::hub::bot_hooks::BOT_REVIEW_PREFIX)
                 {
                     if let Ok(mut idx) = req_idx.lock() {
                         idx.retain(|_, (sid, rid)| sid != &sid_owned || rid != request_id);
@@ -297,18 +295,14 @@ async fn attach_ws_session(
                         ev = next;
                     }
                 }
-                let Some(visible) = chat.project(ev) else { continue };
+                let Some(visible) = chat.project(ev) else {
+                    continue;
+                };
                 ev = visible;
             }
             match ev {
                 ServerSessionEvent::Snapshot { snapshot } => {
-                    emit_snapshot_as_acp(
-                        &sid_owned,
-                        snapshot,
-                        is_load,
-                        &req_idx,
-                        &tx_pump,
-                    );
+                    emit_snapshot_as_acp(&sid_owned, snapshot, is_load, &req_idx, &tx_pump);
                     ready_emitted = true;
                 }
                 ServerSessionEvent::UserMessage { text, image_labels } => {
@@ -331,7 +325,11 @@ async fn attach_ws_session(
                             .collect();
                         let _ = tx_pump.send(AcpEvent::Update {
                             session_id: sid_owned.clone(),
-                            update: SessionUpdate::UserMessageChunk { text, images, sent_at_ms: Some(chrono::Utc::now().timestamp_millis()) },
+                            update: SessionUpdate::UserMessageChunk {
+                                text,
+                                images,
+                                sent_at_ms: Some(chrono::Utc::now().timestamp_millis()),
+                            },
                         });
                     }
                 }
@@ -522,7 +520,9 @@ async fn attach_ws_session(
             for prompt_id in ids.drain(..) {
                 let _ = tx_pump.send(AcpEvent::PromptRejected {
                     prompt_id,
-                    message: "与守护进程的连接已断开，未收到执行结果。请检查守护进程版本并重新连接。".into(),
+                    message:
+                        "与守护进程的连接已断开，未收到执行结果。请检查守护进程版本并重新连接。"
+                            .into(),
                 });
             }
         }
@@ -556,7 +556,10 @@ fn emit_snapshot_as_acp(
     for item in snapshot.timeline {
         let update = match item {
             TimelineItemDto::User {
-                text, image_labels, sent_at_ms, ..
+                text,
+                image_labels,
+                sent_at_ms,
+                ..
             } => SessionUpdate::UserMessageChunk {
                 sent_at_ms,
                 text,
@@ -699,7 +702,10 @@ impl AttachedSession {
         });
         if bytes > limit
             || (bytes > limit / 6
-                && serde_json::to_vec(&command).map_err(|e| e.to_string())?.len() > limit)
+                && serde_json::to_vec(&command)
+                    .map_err(|e| e.to_string())?
+                    .len()
+                    > limit)
         {
             return Err("图文消息编码后超过 32 MiB，请压缩图片或分次发送。".into());
         }

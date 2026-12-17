@@ -125,10 +125,7 @@ pub async fn start_tunnel(
 }
 
 /// 停止 `cloudflared` 公网隧道（保留已配对设备，`POST /api/v1/control/tunnel/stop`）。
-pub async fn stop_tunnel(
-    State(state): State<Arc<ServerAppState>>,
-    headers: HeaderMap,
-) -> Response {
+pub async fn stop_tunnel(State(state): State<Arc<ServerAppState>>, headers: HeaderMap) -> Response {
     if let Some(err) = require_local_control(&state, &headers) {
         return err;
     }

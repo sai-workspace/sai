@@ -169,7 +169,10 @@ pub fn build_recent_title_prompt(tree: &SessionTree) -> Option<String> {
     }
     let truncated_older = exchanges.len() > RETITLE_RECENT_TURNS;
     let start = exchanges.len().saturating_sub(RETITLE_RECENT_TURNS);
-    Some(format_exchanges_for_title(&exchanges[start..], truncated_older))
+    Some(format_exchanges_for_title(
+        &exchanges[start..],
+        truncated_older,
+    ))
 }
 
 /// 清洗并解析标题模型返回的原始文本：
@@ -201,11 +204,17 @@ pub fn sanitize_generated_title(raw: &str) -> Option<String> {
     });
 
     // 3. 去除常见标签前缀、首尾引号、Markdown 强调符与尾标点
-    let mut text = candidate
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    for prefix in ["title:", "Title:", "标题:", "标题：", "# ", "## ", "- ", "* "] {
+    let mut text = candidate.split_whitespace().collect::<Vec<_>>().join(" ");
+    for prefix in [
+        "title:",
+        "Title:",
+        "标题:",
+        "标题：",
+        "# ",
+        "## ",
+        "- ",
+        "* ",
+    ] {
         if let Some(rest) = text.strip_prefix(prefix) {
             text = rest.trim().to_string();
         }

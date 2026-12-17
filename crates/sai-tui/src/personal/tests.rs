@@ -115,7 +115,13 @@ fn cli_bot_import_secrets_inbox_and_schedule_end_to_end() {
     )
     .unwrap();
     assert!(accept_out.contains("已处理"));
-    assert!(sched.inbox.list_pending(None, Utc::now()).unwrap().is_empty());
+    assert!(
+        sched
+            .inbox
+            .list_pending(None, Utc::now())
+            .unwrap()
+            .is_empty()
+    );
 
     // 4. 查询 Up Next 队列（默认启用 Look around / Memory upkeep）
     let schedule_out = execute_schedule_cli(&sched, ScheduleCliArgs { due_only: false }).unwrap();
@@ -130,7 +136,10 @@ fn tui_hub_keyboard_state_transitions_and_render_smoke() {
     let sched = make_scheduler(&dir);
     let mut cfg = BotConfig::new_safe("code-bot", "Code Bot", "代码助手").unwrap();
     cfg.look_around.enabled = true;
-    sched.bots.create_bot(cfg, "你负责代码审查", "初始记忆").unwrap();
+    sched
+        .bots
+        .create_bot(cfg, "你负责代码审查", "初始记忆")
+        .unwrap();
     sched
         .bots
         .update_memory_with_backup("code-bot", "更新后的记忆", 5)
@@ -145,7 +154,10 @@ fn tui_hub_keyboard_state_transitions_and_render_smoke() {
 
     // 1. 按 m 切换权限模式 Ask -> AcceptEdits，按 u 保持记忆不变，按 Enter 发起对话
     assert_eq!(
-        handle_personal_hub_key(&mut hub, KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE)),
+        handle_personal_hub_key(
+            &mut hub,
+            KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE)
+        ),
         PersonalHubOutcome::KeepOpen
     );
     assert_eq!(
@@ -153,7 +165,10 @@ fn tui_hub_keyboard_state_transitions_and_render_smoke() {
         BotPermissionMode::AcceptEdits
     );
     assert_eq!(
-        handle_personal_hub_key(&mut hub, KeyEvent::new(KeyCode::Char('u'), KeyModifiers::NONE)),
+        handle_personal_hub_key(
+            &mut hub,
+            KeyEvent::new(KeyCode::Char('u'), KeyModifiers::NONE)
+        ),
         PersonalHubOutcome::KeepOpen
     );
     assert_eq!(hub.bots[0].memory.trim(), "更新后的记忆");
@@ -170,7 +185,9 @@ fn tui_hub_keyboard_state_transitions_and_render_smoke() {
     let backend = TestBackend::new(100, 28);
     let mut terminal = Terminal::new(backend).unwrap();
     terminal
-        .draw(|f| { view::draw(f, f.area(), &hub, &[]); })
+        .draw(|f| {
+            view::draw(f, f.area(), &hub, &[]);
+        })
         .expect("PersonalHub 渲染成功");
 
     handle_personal_hub_key(
@@ -218,7 +235,13 @@ fn bot_chat_binding_wechat_directives_and_proactive_needs_you_push() {
     // 2. App 绑定 Bot 会向后端下发 __bind_bot__ 且更新 active_bot
     let (acp_tx, mut acp_rx) = tokio::sync::mpsc::unbounded_channel();
     let backend = crate::backend::BackendHandle::dummy_for_test(acp_tx);
-    let mut app = crate::app::App::new(Some(backend), dir.to_string_lossy().into_owned(), None, false, false);
+    let mut app = crate::app::App::new(
+        Some(backend),
+        dir.to_string_lossy().into_owned(),
+        None,
+        false,
+        false,
+    );
     app.transcript.session_id = Some("sess-bot-1".into());
     app.connecting = false;
 
@@ -245,7 +268,13 @@ fn bot_chat_binding_wechat_directives_and_proactive_needs_you_push() {
     app.wechat.enabled = true;
     app.wechat.bridge = Some(crate::wechat::WechatBridgeHandle::dummy_for_test(wx_tx));
     let item = sched
-        .enqueue_look_around_suggestion("ops-bot", "Ops Bot", "发现失败工作流", "build-win 失败", None)
+        .enqueue_look_around_suggestion(
+            "ops-bot",
+            "Ops Bot",
+            "发现失败工作流",
+            "build-win 失败",
+            None,
+        )
         .unwrap();
     app.handle_personal_runtime_event_with_store(
         sai_core::kernel::personal::PersonalRuntimeEvent::InboxPendingUpdated {
@@ -272,7 +301,13 @@ fn wechat_inbound_channel_commands_resolve_inbox() {
     let dir = temp_tui_personal_dir("wx-channel");
     let sched = make_scheduler(&dir);
     let item = sched
-        .enqueue_look_around_suggestion("ops-bot", "Ops Bot", "磁盘占用高于 85%", "建议清理缓存", None)
+        .enqueue_look_around_suggestion(
+            "ops-bot",
+            "Ops Bot",
+            "磁盘占用高于 85%",
+            "建议清理缓存",
+            None,
+        )
         .unwrap();
     let short = short_inbox_id(&item.id).to_owned();
 
@@ -284,16 +319,22 @@ fn wechat_inbound_channel_commands_resolve_inbox() {
         parse_channel_inbox_command(&format!("/dismiss {short}")).expect("识别 /dismiss");
     let dismiss_reply = execute_channel_action(&sched, dismiss_action, "wechat").unwrap();
     assert!(dismiss_reply.contains("已处理"));
-    assert!(sched.inbox.list_pending(None, Utc::now()).unwrap().is_empty());
+    assert!(
+        sched
+            .inbox
+            .list_pending(None, Utc::now())
+            .unwrap()
+            .is_empty()
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn cli_bot_lifecycle_subcommands_and_tui_sessions_rpc_work() {
-    use clap::Parser;
     use crate::cli_args::{Cli, RootCommand};
     use crate::worker::{WorkerControlCall, WorkerRpcRequest, WorkerRpcResponse};
+    use clap::Parser;
 
     // 1. 验证 sai bot start / stop / status / chat 及 --bot --local 参数解析
     let c_start = Cli::try_parse_from(["sai", "bot", "start", "chief"]).unwrap();
@@ -309,7 +350,9 @@ fn cli_bot_lifecycle_subcommands_and_tui_sessions_rpc_work() {
     let c_status = Cli::try_parse_from(["sai", "bot", "status"]).unwrap();
     assert!(matches!(
         c_status.command,
-        Some(RootCommand::Bot(BotCliArgs { action: BotCliAction::Status }))
+        Some(RootCommand::Bot(BotCliArgs {
+            action: BotCliAction::Status
+        }))
     ));
     let c_local = Cli::try_parse_from(["sai", "--bot", "chief", "--local"]).unwrap();
     assert_eq!(c_local.bot.as_deref(), Some("chief"));
@@ -488,14 +531,24 @@ async fn tui_daemon_bot_attach_clears_connecting_and_loads_session_without_race(
     app.personal_live.daemon_tx = Some(tx);
     app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
     app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-    assert_eq!(app.picker.as_ref().unwrap().selected_item().unwrap().id, "stop:chief");
+    assert_eq!(
+        app.picker.as_ref().unwrap().selected_item().unwrap().id,
+        "stop:chief"
+    );
     app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     assert!(!app.should_quit);
-    let stopped = tokio::time::timeout(Duration::from_secs(6), rx.recv()).await.unwrap().unwrap();
+    let stopped = tokio::time::timeout(Duration::from_secs(6), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
     app.handle_daemon_attach_event(stopped);
     assert!(app.should_quit);
     let states = client.list_bot_runtimes().await.unwrap();
-    assert!(states.iter().any(|bot| bot.bot_id == "chief" && !bot.online));
+    assert!(
+        states
+            .iter()
+            .any(|bot| bot.bot_id == "chief" && !bot.online)
+    );
     assert!(states.iter().any(|bot| bot.bot_id == "other" && bot.online));
 
     app.workers.shutdown_all().await;
@@ -532,7 +585,8 @@ fn current_chat_review_does_not_duplicate_inbox_toast() {
 
     let dir = temp_tui_personal_dir("review-toast");
     let sched = make_scheduler(&dir);
-    let mut app = crate::app::App::new(None, dir.to_string_lossy().into_owned(), None, false, false);
+    let mut app =
+        crate::app::App::new(None, dir.to_string_lossy().into_owned(), None, false, false);
     app.transcript.session_id = Some("bot_alpha".into());
     for (id, pending_count) in [("alpha", 1), ("beta", 2)] {
         let mut cfg = BotConfig::new_safe(id, id, "").unwrap();

@@ -30,7 +30,8 @@ pub(super) fn temp_ws(tag: &str) -> PathBuf {
     dir
 }
 
-pub(super) type JevStepFn = Box<dyn Fn(&Value, &Map<String, Value>) -> Result<SystemOneReply> + Send + Sync>;
+pub(super) type JevStepFn =
+    Box<dyn Fn(&Value, &Map<String, Value>) -> Result<SystemOneReply> + Send + Sync>;
 
 pub(super) struct MockJevEvaluator {
     steps: Mutex<VecDeque<JevStepFn>>,
@@ -57,7 +58,10 @@ impl JevEvaluator for MockJevEvaluator {
         questions: Map<String, Value>,
         _timeout: Duration,
     ) -> BoxFuture<'a, Result<SystemOneReply>> {
-        self.calls.lock().unwrap().push((state.clone(), questions.clone()));
+        self.calls
+            .lock()
+            .unwrap()
+            .push((state.clone(), questions.clone()));
         let step = self.steps.lock().unwrap().pop_front();
         let res = match step {
             Some(f) => f(state, &questions),
@@ -203,4 +207,3 @@ pub(super) async fn collect_prompt_events(
         }
     }
 }
-

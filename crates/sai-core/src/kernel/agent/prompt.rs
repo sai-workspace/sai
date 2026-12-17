@@ -124,7 +124,10 @@ pub fn normalize_base_prompt_override(raw: Option<&str>) -> Option<String> {
 /// 返回:
 /// - 生效的开头提示词正文切片
 pub fn effective_base_system_prompt(base_prompt_override: Option<&str>) -> &str {
-    match base_prompt_override.map(str::trim).filter(|s| !s.is_empty()) {
+    match base_prompt_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some(custom) => custom,
         None => DEFAULT_BASE_SYSTEM_PROMPT,
     }
@@ -153,7 +156,13 @@ pub fn build_static_system_prompt(
     instruction_file_content: Option<(&Path, &str)>,
     skills_xml: &str,
 ) -> String {
-    build_static_system_prompt_with_base(cwd, tool_names, None, instruction_file_content, skills_xml)
+    build_static_system_prompt_with_base(
+        cwd,
+        tool_names,
+        None,
+        instruction_file_content,
+        skills_xml,
+    )
 }
 
 /// 【内置内核】【带自定义开头提示词构建静态冻结系统提示词】将用户可配置的开头提示词与
@@ -231,7 +240,9 @@ pub fn build_static_system_prompt_with_base(
         runtime_tail.push_str(shell_guideline);
         runtime_tail.push_str(&extra_guidelines);
     }
-    runtime_tail.push_str(&format!("Environment: os={os_name}, shell={shell_label}, cwd={cwd}"));
+    runtime_tail.push_str(&format!(
+        "Environment: os={os_name}, shell={shell_label}, cwd={cwd}"
+    ));
 
     sections.push(format!("{base_prompt}\n{runtime_tail}"));
 
@@ -497,25 +508,15 @@ mod tests {
     #[test]
     fn custom_base_prompt_overrides_opening_and_normalizes_default() {
         let cwd = "/tmp/demo-proj";
-        let default_prompt = build_static_system_prompt_with_base(
-            cwd,
-            &["read", "edit"],
-            None,
-            None,
-            "",
-        );
+        let default_prompt =
+            build_static_system_prompt_with_base(cwd, &["read", "edit"], None, None, "");
         assert!(default_prompt.starts_with(DEFAULT_BASE_SYSTEM_PROMPT));
         assert!(default_prompt.contains("Available tools: read, edit."));
         assert!(default_prompt.contains("Environment: "));
 
         let custom = "你是严格遵循工程规范的中文代码助手。";
-        let custom_prompt = build_static_system_prompt_with_base(
-            cwd,
-            &["read", "edit"],
-            Some(custom),
-            None,
-            "",
-        );
+        let custom_prompt =
+            build_static_system_prompt_with_base(cwd, &["read", "edit"], Some(custom), None, "");
         assert!(custom_prompt.starts_with(custom));
         assert!(!custom_prompt.contains("You are an expert coding assistant"));
         assert!(custom_prompt.contains("Available tools: read, edit."));
@@ -579,7 +580,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cleared, PromptConfig::default());
-        assert_eq!(load_prompt_config(Some(&models_path)), PromptConfig::default());
+        assert_eq!(
+            load_prompt_config(Some(&models_path)),
+            PromptConfig::default()
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

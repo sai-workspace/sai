@@ -272,15 +272,17 @@ impl ModelRegistry {
         if q.is_empty() {
             return None;
         }
-        if let Some(m) = self.models.iter().find(|m| m.full_key().eq_ignore_ascii_case(q)) {
+        if let Some(m) = self
+            .models
+            .iter()
+            .find(|m| m.full_key().eq_ignore_ascii_case(q))
+        {
             return Some(m);
         }
         if let Some(m) = self.models.iter().find(|m| m.id.eq_ignore_ascii_case(q)) {
             return Some(m);
         }
-        self.models
-            .iter()
-            .find(|m| m.name.eq_ignore_ascii_case(q))
+        self.models.iter().find(|m| m.name.eq_ignore_ascii_case(q))
     }
 
     /// 按供应商与模型名组合查找，不存在时若显式给出了 `provider/id` 则允许动态派生模型规格。
@@ -545,8 +547,8 @@ fn merge_custom_providers(
         }
 
         for m in &entry.models {
-            let supports_images = m.input.is_empty()
-                || m.input.iter().any(|k| k.eq_ignore_ascii_case("image"));
+            let supports_images =
+                m.input.is_empty() || m.input.iter().any(|k| k.eq_ignore_ascii_case("image"));
             let spec = ModelSpec {
                 id: m.id.clone(),
                 name: m.name.clone().unwrap_or_else(|| m.id.clone()),
@@ -636,10 +638,7 @@ fn resolve_initial_model(
         .unwrap_or_else(|| "anthropic/claude-sonnet-4-6".into())
 }
 
-fn merge_winc_bridge(
-    catalog: &mut Vec<ModelSpec>,
-    bridge: &super::WincAiBridge,
-) -> Option<String> {
+fn merge_winc_bridge(catalog: &mut Vec<ModelSpec>, bridge: &super::WincAiBridge) -> Option<String> {
     let api_key = bridge
         .api_key
         .as_deref()

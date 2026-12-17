@@ -80,7 +80,11 @@ impl KernelTool for ToolSearchTool {
         ctx: ToolContext,
     ) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
-            let Some(query) = args["query"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            let Some(query) = args["query"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
                 return ToolOutput::err_text("tool_search 参数缺失: query 不能为空");
             };
             let namespace = args["namespace"]
@@ -228,7 +232,11 @@ impl KernelTool for RequestCapabilityTool {
         ctx: ToolContext,
     ) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
-            let Some(need) = args["need"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            let Some(need) = args["need"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
                 return ToolOutput::err_text("request_capability 参数缺失: need 不能为空");
             };
             let Some(bridge) = &ctx.runtime_bridge else {

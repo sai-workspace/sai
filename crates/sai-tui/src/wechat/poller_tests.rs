@@ -15,9 +15,7 @@ use super::daemon::BrokerState;
 use super::diag::load_daemon_health;
 use super::ipc::BrokerToClient;
 use super::poller::run_poll_loop;
-use super::store::{
-    DEFAULT_CDN_BASE_URL, WechatAccount, load_sync_buf, save_account,
-};
+use super::store::{DEFAULT_CDN_BASE_URL, WechatAccount, load_sync_buf, save_account};
 
 #[derive(Debug, Clone)]
 struct RecordedReq {

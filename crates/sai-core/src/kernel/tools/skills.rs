@@ -43,7 +43,14 @@ impl KernelTool for SkillsListTool {
     fn search_meta(&self) -> ToolSearchMeta {
         ToolSearchMeta {
             namespace: "skills",
-            keywords: &["skill", "skills", "workflow", "instructions", "技能", "技能列表"],
+            keywords: &[
+                "skill",
+                "skills",
+                "workflow",
+                "instructions",
+                "技能",
+                "技能列表",
+            ],
         }
     }
 
@@ -150,7 +157,11 @@ impl KernelTool for SkillsReadTool {
         ctx: ToolContext,
     ) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
-            let Some(name) = args["name"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            let Some(name) = args["name"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
                 return ToolOutput::err_text("skills_read 参数缺失: name 不能为空");
             };
             let cwd = ctx.cwd.to_string_lossy();
@@ -220,7 +231,10 @@ pub fn read_skill_document_with_policy(
     let entry = discover_kernel_skills(cwd)
         .into_iter()
         .find(|s| s.name.eq_ignore_ascii_case(name))?;
-    if policy.resolve_for_entry(&entry, jev_routing_enabled).is_hidden() {
+    if policy
+        .resolve_for_entry(&entry, jev_routing_enabled)
+        .is_hidden()
+    {
         return None;
     }
     let raw = entry.read_content().ok()?;

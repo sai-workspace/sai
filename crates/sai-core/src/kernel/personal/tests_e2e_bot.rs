@@ -179,12 +179,21 @@ async fn headless_automation_enforces_readonly_look_around_and_toolfree_memory_u
     ));
     {
         let look_ctxs = look_llm.seen_contexts.lock().unwrap();
-        assert!(!look_ctxs[0].tools.iter().any(|t| matches!(
-            t.name.as_str(),
-            "bash" | "write" | "edit" | "ask_user"
-        )));
+        assert!(
+            !look_ctxs[0]
+                .tools
+                .iter()
+                .any(|t| matches!(t.name.as_str(), "bash" | "write" | "edit" | "ask_user"))
+        );
     }
-    assert_eq!(sched.inbox.list_pending_now(Some("nightly-bot")).unwrap().len(), 1);
+    assert_eq!(
+        sched
+            .inbox
+            .list_pending_now(Some("nightly-bot"))
+            .unwrap()
+            .len(),
+        1
+    );
 
     // 2. 执行 MemoryUpkeep：验证 LLM 拿到的工具列表严格为空、密钥自动脱敏、落盘并支持 Undo 回滚
     let mem_llm = Arc::new(ScriptedLlm::new(vec![ScriptedLlm::text_reply(
@@ -211,7 +220,10 @@ async fn headless_automation_enforces_readonly_look_around_and_toolfree_memory_u
     .unwrap();
     assert!(matches!(
         mem_res,
-        HeadlessBotRunOutcome::MemoryUpkeepCompleted { backed_up: true, .. }
+        HeadlessBotRunOutcome::MemoryUpkeepCompleted {
+            backed_up: true,
+            ..
+        }
     ));
     let mem_ctxs = mem_llm.seen_contexts.lock().unwrap();
     assert!(

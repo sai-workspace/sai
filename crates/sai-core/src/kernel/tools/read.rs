@@ -57,9 +57,18 @@ impl KernelTool for ReadTool {
             .to_string()
     }
 
-    fn execute<'a>(&'a self, _call_id: &'a str, args: Value, ctx: ToolContext) -> BoxFuture<'a, ToolOutput> {
+    fn execute<'a>(
+        &'a self,
+        _call_id: &'a str,
+        args: Value,
+        ctx: ToolContext,
+    ) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
-            let Some(raw_path) = args["path"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            let Some(raw_path) = args["path"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
                 return ToolOutput::err_text("read 参数缺失: path 不能为空");
             };
 
@@ -72,7 +81,10 @@ impl KernelTool for ReadTool {
                 };
                 if let Some(bridge) = &ctx.runtime_bridge {
                     let (policy, jev_enabled) = bridge.skill_policy_state().await;
-                    if policy.resolve_exposure(&skill_name, true, jev_enabled).is_hidden() {
+                    if policy
+                        .resolve_exposure(&skill_name, true, jev_enabled)
+                        .is_hidden()
+                    {
                         return ToolOutput::err_text(format!(
                             "内置技能 `{skill_name}` 已被当前 `skills` 策略配置为隐藏禁用（hidden）"
                         ));
@@ -157,7 +169,9 @@ impl KernelTool for ReadTool {
             // 2. 读取文本文件并按 offset/limit 与默认行/字节上限截断
             let bytes = match tokio::fs::read(&abs).await {
                 Ok(b) => b,
-                Err(err) => return ToolOutput::err_text(format!("读取文件 `{raw_path}` 失败: {err}")),
+                Err(err) => {
+                    return ToolOutput::err_text(format!("读取文件 `{raw_path}` 失败: {err}"));
+                }
             };
             if bytes.iter().take(8192).any(|&b| b == 0) {
                 return ToolOutput::err_text(format!(

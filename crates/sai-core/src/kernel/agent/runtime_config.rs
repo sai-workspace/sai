@@ -5,7 +5,6 @@
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
-use crate::prefs::UserPrefs;
 use crate::kernel::BuiltinLaunchConfig;
 use crate::kernel::config::ModelRegistry;
 use crate::kernel::config_store::load_config_checked;
@@ -15,6 +14,7 @@ use crate::kernel::session::title_config::SessionTitleConfig;
 use crate::kernel::tools::exposure::ToolPolicyConfig;
 use crate::kernel::tools::skill_policy::SkillPolicyConfig;
 use crate::kernel::tools::web::WebConfig;
+use crate::prefs::UserPrefs;
 use crate::prefs::WorkerRolePreset;
 
 /// 共享在 `LoopRuntime` 与 `adapter` 之间的最新运行时配置状态。
@@ -421,5 +421,9 @@ fn resolve_effective_instruction_file(
         .clone()
         .or_else(|| registry.instruction_file().map(PathBuf::from))
         .or_else(|| reloaded_prefs_instruction.cloned())
-        .or_else(|| (!prefs_reloaded).then(|| launch.fallback_instruction_file.clone()).flatten())
+        .or_else(|| {
+            (!prefs_reloaded)
+                .then(|| launch.fallback_instruction_file.clone())
+                .flatten()
+        })
 }

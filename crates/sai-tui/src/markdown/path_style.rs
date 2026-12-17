@@ -47,14 +47,11 @@ pub fn looks_like_file_path(token: &str) -> bool {
         return core.len() >= 3;
     }
     // 3. Linux/POSIX 绝对路径（排除斜杠命令 `/help`、单段纯词与数学除法）：需至少两段或带已知后缀/隐藏名
-    if core.starts_with('/') {
-        let rest = &core[1..];
+    if let Some(rest) = core.strip_prefix('/') {
         if rest.is_empty() || rest.starts_with('/') {
             return false;
         }
-        return rest.contains('/')
-            || rest.starts_with('.')
-            || has_file_extension(rest);
+        return rest.contains('/') || rest.starts_with('.') || has_file_extension(rest);
     }
     // 4. 相对路径（必须包含 `/` 或 `\`，避免误判普通英文词或 `true/false`、`PC/移动端`、`2/4`）
     let sep = if core.contains('\\') {
@@ -75,7 +72,11 @@ pub fn looks_like_file_path(token: &str) -> bool {
     {
         return false;
     }
-    if segments.iter().any(|s| s.chars().any(|c| !c.is_ascii())) && !has_file_extension(segments[segments.len() - 1]) && sep == '/' && segments.len() == 2 {
+    if segments.iter().any(|s| !s.is_ascii())
+        && !has_file_extension(segments[segments.len() - 1])
+        && sep == '/'
+        && segments.len() == 2
+    {
         return false;
     }
     let last = segments[segments.len() - 1];
@@ -87,14 +88,39 @@ pub fn looks_like_file_path(token: &str) -> bool {
         || core.starts_with('/')
         || matches!(
             segments[0],
-            "src" | "tests" | "test" | "app" | "lib" | "bin" | "cmd" | "pkg" | "internal"
-                | "docs" | "doc" | "scripts" | "config" | "resources" | "assets" | "target"
-                | "packages" | "crates" | "modules" | "components" | "features"
-                | "home" | "usr" | "etc" | "var" | "tmp" | "opt"
+            "src"
+                | "tests"
+                | "test"
+                | "app"
+                | "lib"
+                | "bin"
+                | "cmd"
+                | "pkg"
+                | "internal"
+                | "docs"
+                | "doc"
+                | "scripts"
+                | "config"
+                | "resources"
+                | "assets"
+                | "target"
+                | "packages"
+                | "crates"
+                | "modules"
+                | "components"
+                | "features"
+                | "home"
+                | "usr"
+                | "etc"
+                | "var"
+                | "tmp"
+                | "opt"
         );
-    let all_short_acronyms = segments
-        .iter()
-        .all(|s| s.len() <= 5 && s.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()));
+    let all_short_acronyms = segments.iter().all(|s| {
+        s.len() <= 5
+            && s.chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+    });
     if all_short_acronyms && !has_file_extension(last) {
         return false;
     }
@@ -200,7 +226,10 @@ pub fn find_urls_and_paths(text: &str) -> Vec<(usize, usize, SpanKind)> {
 
     // 在非 URL 区间中按边界扫描候选路径 token
     let mut cursor = 0usize;
-    let url_iter = urls.iter().copied().chain(std::iter::once((text.len(), text.len())));
+    let url_iter = urls
+        .iter()
+        .copied()
+        .chain(std::iter::once((text.len(), text.len())));
     for (u_start, u_end) in url_iter {
         if u_start > cursor {
             scan_paths_in_slice(&text[cursor..u_start], cursor, &mut found);
@@ -267,10 +296,7 @@ fn split_path_parts(path: &str) -> PathParts<'_> {
 
 fn is_windows_drive_path(s: &str) -> bool {
     let b = s.as_bytes();
-    b.len() >= 3
-        && b[0].is_ascii_alphabetic()
-        && b[1] == b':'
-        && (b[2] == b'\\' || b[2] == b'/')
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
 }
 
 fn is_windows_unc_path(s: &str) -> bool {
@@ -365,7 +391,11 @@ fn scan_paths_in_slice(slice: &str, base_offset: usize, out: &mut Vec<(usize, us
         if tok_end > tok_start {
             let candidate = &slice[tok_start..tok_end];
             if looks_like_file_path(candidate) {
-                out.push((base_offset + tok_start, base_offset + tok_end, SpanKind::Path));
+                out.push((
+                    base_offset + tok_start,
+                    base_offset + tok_end,
+                    SpanKind::Path,
+                ));
             }
         }
     }
@@ -429,7 +459,9 @@ mod tests {
         assert!(looks_like_file_path(r"C:\Users\snemc\project\main.rs"));
         assert!(looks_like_file_path(r"D:/Code/Systemui-dev/Foo.kt:45-51"));
         assert!(looks_like_file_path(r"\\fileserver\share\docs\spec.md"));
-        assert!(looks_like_file_path("/home/snemc/workspace/agy-tui/src/main.rs"));
+        assert!(looks_like_file_path(
+            "/home/snemc/workspace/agy-tui/src/main.rs"
+        ));
         assert!(looks_like_file_path("~/.config/agy/settings.json"));
         assert!(looks_like_file_path("./src/ui/overlay.rs:120"));
         assert!(looks_like_file_path("src/ui/overlay.rs"));
@@ -444,14 +476,32 @@ mod tests {
     fn styles_windows_and_linux_paths_with_distinct_layers() {
         theme::init(ThemePreset::MiyuLavender, true);
         let win = style_path_pieces(r"D:\Code\app\main.rs:42", None);
-        assert!(win.iter().any(|p| p.text == "D:" && p.style == theme::md_url()));
-        assert!(win.iter().any(|p| p.text == "\\" && p.style == theme::dim()));
-        assert!(win.iter().any(|p| p.text == "main.rs" && p.style == theme::md_url()));
-        assert!(win.iter().any(|p| p.text == "42" && p.style == theme::code_number()));
+        assert!(
+            win.iter()
+                .any(|p| p.text == "D:" && p.style == theme::md_url())
+        );
+        assert!(
+            win.iter()
+                .any(|p| p.text == "\\" && p.style == theme::dim())
+        );
+        assert!(
+            win.iter()
+                .any(|p| p.text == "main.rs" && p.style == theme::md_url())
+        );
+        assert!(
+            win.iter()
+                .any(|p| p.text == "42" && p.style == theme::code_number())
+        );
 
         let lin = style_path_pieces("/home/snemc/src/lib.rs:10-20", None);
         assert!(lin.iter().any(|p| p.text == "/" && p.style == theme::dim()));
-        assert!(lin.iter().any(|p| p.text == "lib.rs" && p.style == theme::md_url()));
-        assert!(lin.iter().any(|p| p.text == "10-20" && p.style == theme::code_number()));
+        assert!(
+            lin.iter()
+                .any(|p| p.text == "lib.rs" && p.style == theme::md_url())
+        );
+        assert!(
+            lin.iter()
+                .any(|p| p.text == "10-20" && p.style == theme::code_number())
+        );
     }
 }

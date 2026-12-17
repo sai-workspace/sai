@@ -97,7 +97,12 @@ fn cross_cwd_bot_child_sessions_show_while_unrelated_and_other_bot_cross_cwd_sta
     app.transcript.session_id = Some("bot_alpha".into());
 
     app.recent_sessions = vec![
-        make_summary("sess-same-dir", "/workspace/sandbox", "同目录普通会话", None),
+        make_summary(
+            "sess-same-dir",
+            "/workspace/sandbox",
+            "同目录普通会话",
+            None,
+        ),
         make_summary(
             "sess-alpha-child",
             "/workspace/winc-app",
@@ -308,12 +313,7 @@ fn nested_grandchild_and_normal_session_cross_cwd_children_respect_strict_owners
             "当前会话跨目录子代理",
             Some("sess-root"),
         ),
-        make_summary(
-            "sess-unrelated",
-            "/repo/other",
-            "外部目录无关会话",
-            None,
-        ),
+        make_summary("sess-unrelated", "/repo/other", "外部目录无关会话", None),
         make_summary(
             "sess-other-parent-child",
             "/repo/other",
@@ -328,10 +328,7 @@ fn nested_grandchild_and_normal_session_cross_cwd_children_respect_strict_owners
         .collect();
     assert_eq!(
         normal_sids,
-        vec![
-            "sess-root-same".to_string(),
-            "sess-root-child".to_string(),
-        ]
+        vec!["sess-root-same".to_string(), "sess-root-child".to_string(),]
     );
 }
 

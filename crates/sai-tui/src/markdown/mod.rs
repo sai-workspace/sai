@@ -85,7 +85,11 @@ pub fn render_rich(text: &str, width: u16) -> MdRenderResult {
 }
 
 /// 【终端】【正文排版】按 width 解析 text，可选的 modes 仅用于交互正文，返回文本行、切换栏和图像位置。
-fn render_document(text: &str, width: u16, modes: Option<&std::collections::HashSet<usize>>) -> MdRenderResult {
+fn render_document(
+    text: &str,
+    width: u16,
+    modes: Option<&std::collections::HashSet<usize>>,
+) -> MdRenderResult {
     let expanded = crate::sanitize::sanitize_multiline(text, 4);
     let math_ready = dollars::dollars(&expanded);
     let prepared = cjk_emphasis::prepare(&math_ready);
@@ -157,10 +161,22 @@ struct Renderer<'a> {
 impl Renderer<'_> {
     fn event(&mut self, event: Event, raw: &str) {
         // 【终端】【整条源码】仅为包含格式语法的正文增加切换栏，独立媒体使用自己的操作栏
-        self.document_markup |= matches!(&event,
-            Event::Start(Tag::Heading { .. } | Tag::BlockQuote(_) | Tag::List(_) | Tag::Table(_)
-                | Tag::Emphasis | Tag::Strong | Tag::Strikethrough | Tag::Link { .. } | Tag::Image { .. })
-            | Event::InlineMath(_) | Event::Rule | Event::Code(_));
+        self.document_markup |= matches!(
+            &event,
+            Event::Start(
+                Tag::Heading { .. }
+                    | Tag::BlockQuote(_)
+                    | Tag::List(_)
+                    | Tag::Table(_)
+                    | Tag::Emphasis
+                    | Tag::Strong
+                    | Tag::Strikethrough
+                    | Tag::Link { .. }
+                    | Tag::Image { .. }
+            ) | Event::InlineMath(_)
+                | Event::Rule
+                | Event::Code(_)
+        );
         // 0. 正在缓冲裸 `<svg>...</svg>` 片段时，将后续 Html / InlineHtml / Text / 换行归并至闭合标签
         if self.html_svg_buf.is_active() {
             match &event {
@@ -390,7 +406,8 @@ impl Renderer<'_> {
             TagEnd::Image => {
                 self.styles.pop();
                 if let Some((url, _)) = self.link_starts.pop() {
-                    self.pieces.push(Piece::linked("]", theme::md_image(), &url));
+                    self.pieces
+                        .push(Piece::linked("]", theme::md_image(), &url));
                 }
             }
             TagEnd::TableCell => {
@@ -641,4 +658,3 @@ fn build_lead(containers: &mut [Container], first: bool) -> Vec<Span<'static>> {
 
 #[cfg(test)]
 mod tests;
-

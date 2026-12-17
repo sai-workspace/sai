@@ -32,7 +32,7 @@ use crate::kernel::{BuiltinBackend, BuiltinLaunchConfig};
 use crate::theme::{self, ThemePreset};
 
 use super::App;
-use super::tree_viewer::TreeFilterMode;
+use super::tree_viewer::{TreeFilterMode, TreeViewerState, VisibleTreeRow};
 
 fn render_text(app: &mut App, w: u16, h: u16) -> String {
     theme::init(ThemePreset::CatppuccinMocha, true);
@@ -229,7 +229,8 @@ fn jev_cards_and_live_activity_render_in_tui_without_background_leak() {
     app.connecting = false;
     app.busy = true;
     app.transcript.session_id = Some("s1".into());
-    app.transcript.push_user("查看时间并执行修改".into(), Vec::new());
+    app.transcript
+        .push_user("查看时间并执行修改".into(), Vec::new());
 
     // 1. 进行中 Jev 路由卡片应同步驱动底部流光「Jev 路由评估中」且不被误归类为后台任务
     app.handle_session_update(SessionUpdate::ToolCall {
@@ -245,7 +246,10 @@ fn jev_cards_and_live_activity_render_in_tui_without_background_leak() {
     });
     assert!(!app.background.has_running());
     let live_route = render_text(&mut app, 110, 26);
-    assert!(live_route.contains("Jev 路由"), "live route card:\n{live_route}");
+    assert!(
+        live_route.contains("Jev 路由"),
+        "live route card:\n{live_route}"
+    );
     assert!(
         live_route.contains("Jev 路由评估中"),
         "expected bottom shimmer for Jev routing:\n{live_route}"
@@ -406,6 +410,33 @@ fn interactive_tree_viewer_filters_searches_renders_and_dispatches_jump_and_fork
     }
 }
 
+#[test]
+fn tree_viewer_ignores_empty_and_invalid_snapshots_during_rendering() {
+    let mut app = App::new(None, "/tmp/repo".into(), None, false, false);
+    app.connecting = false;
+    app.transcript.session_id = Some("sess-tree-empty".into());
+
+    app.handle_acp_event(AcpEvent::SessionTreeSnapshot(SessionTreeSnapshot {
+        session_id: "sess-tree-empty".into(),
+        session_title: String::new(),
+        cwd: "/tmp/repo".into(),
+        active_leaf_id: None,
+        total_entries: 0,
+        branch_count: 0,
+        nodes: Vec::new(),
+    }));
+    let _ = render_text(&mut app, 80, 20);
+
+    let mut state = TreeViewerState::new(make_sample_tree_snapshot());
+    state.visible_rows = vec![VisibleTreeRow {
+        node_idx: usize::MAX,
+        tree_prefix: String::new(),
+        visible_children: 0,
+    }];
+    app.tree_viewer = Some(state);
+    let _ = render_text(&mut app, 80, 20);
+}
+
 #[tokio::test]
 async fn builtin_kernel_emits_jev_tui_events_and_navigates_tree_with_branch_replay() {
     let ws = std::env::temp_dir().join(format!(
@@ -461,13 +492,11 @@ async fn builtin_kernel_emits_jev_tui_events_and_navigates_tree_with_branch_repl
         cwd: ws.to_string_lossy().into_owned(),
     });
     let sid = loop {
-        if let AcpEvent::SessionReady { session_id, .. } = tokio::time::timeout(
-            Duration::from_secs(5),
-            ev_rx.recv(),
-        )
-        .await
-        .unwrap()
-        .unwrap()
+        if let AcpEvent::SessionReady { session_id, .. } =
+            tokio::time::timeout(Duration::from_secs(5), ev_rx.recv())
+                .await
+                .unwrap()
+                .unwrap()
         {
             break session_id;
         }
@@ -498,10 +527,12 @@ async fn builtin_kernel_emits_jev_tui_events_and_navigates_tree_with_branch_repl
                     },
                 ..
             } => {
-                if call_id.starts_with("jev-route-") && st == "completed" && t.contains("clock_now") {
+                if call_id.starts_with("jev-route-") && st == "completed" && t.contains("clock_now")
+                {
                     saw_jev_route_done = true;
                 }
-                if call_id.starts_with("jev-audit-") && st == "completed" && t.contains("自动放行") {
+                if call_id.starts_with("jev-audit-") && st == "completed" && t.contains("自动放行")
+                {
                     saw_jev_audit_allow = true;
                 }
             }
@@ -509,8 +540,14 @@ async fn builtin_kernel_emits_jev_tui_events_and_navigates_tree_with_branch_repl
             _ => {}
         }
     }
-    assert!(saw_jev_route_done, "回合前导预选必须向 TUI 广播 jev_route 完成卡片");
-    assert!(saw_jev_audit_allow, "Jev 权限自动放行必须向 TUI 广播 jev_audit 完成卡片");
+    assert!(
+        saw_jev_route_done,
+        "回合前导预选必须向 TUI 广播 jev_route 完成卡片"
+    );
+    assert!(
+        saw_jev_audit_allow,
+        "Jev 权限自动放行必须向 TUI 广播 jev_audit 完成卡片"
+    );
 
     // 2. 导出会话树并跳转回首条用户节点，再发送第二轮产生分叉，然后切回分支一并验证时间线回放
     backend.send(AcpCommand::InspectSessionTree {
@@ -624,8 +661,14 @@ async fn builtin_kernel_emits_jev_tui_events_and_navigates_tree_with_branch_repl
         .map(|e| e.text.as_str())
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(joined.contains("分支一回答"), "branch 1 replay missing:\n{joined}");
-    assert!(!joined.contains("分支二回答"), "branch 2 leaked into branch 1:\n{joined}");
+    assert!(
+        joined.contains("分支一回答"),
+        "branch 1 replay missing:\n{joined}"
+    );
+    assert!(
+        !joined.contains("分支二回答"),
+        "branch 2 leaked into branch 1:\n{joined}"
+    );
     // 历史回放中同样应保留 Jev 预选折叠卡片
     assert!(
         app.transcript.entries.iter().any(|e| matches!(

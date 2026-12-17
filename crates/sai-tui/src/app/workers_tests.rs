@@ -141,7 +141,14 @@ fn startup_worker_badge_matches_backend() {
         let mut app = App::new(None, ".".into(), None, true, false);
         app.tool_labels = crate::i18n::UiLang::Semantic;
         let (_, key, _, _rx) = insert_test_worker(
-            &mut app, "coder", label, Some("test"), "parent", WorkerPermissionPolicy::Ask, false, None,
+            &mut app,
+            "coder",
+            label,
+            Some("test"),
+            "parent",
+            WorkerPermissionPolicy::Ask,
+            false,
+            None,
         );
         let slot = app.parallel_sessions.get_mut(&key).unwrap();
         slot.connecting = false;
@@ -161,19 +168,35 @@ fn parallel_limit_refuses_before_enqueue() {
     std::fs::write(root.join("agent.json"), r#"{"subagent":{"maxParallel":1}}"#).unwrap();
     let mut app = App::new(None, "/tmp".into(), None, false, false);
     app.primary_host.builtin_launch.models_path = Some(root.join("models.json"));
-    let (id, key, _, _rx) = insert_test_worker(&mut app, "worker", "builtin", None, "parent", WorkerPermissionPolicy::Ask, false, None);
+    let (id, key, _, _rx) = insert_test_worker(
+        &mut app,
+        "worker",
+        "builtin",
+        None,
+        "parent",
+        WorkerPermissionPolicy::Ask,
+        false,
+        None,
+    );
     let send = |app: &mut App| {
         let (reply, mut rx) = oneshot::channel();
-        let request = WorkerRpcRequest::Send {target:id.clone(), prompt:"任务".into(), timeout_secs:None, wait:false};
-        app.handle_worker_control_call(WorkerControlCall {request, reply});
+        let request = WorkerRpcRequest::Send {
+            target: id.clone(),
+            prompt: "任务".into(),
+            timeout_secs: None,
+            wait: false,
+        };
+        app.handle_worker_control_call(WorkerControlCall { request, reply });
         rx.try_recv().unwrap()
     };
-    assert!(matches!(send(&mut app), WorkerRpcResponse::Err {message} if message.contains("maxParallel=1")));
+    assert!(
+        matches!(send(&mut app), WorkerRpcResponse::Err {message} if message.contains("maxParallel=1"))
+    );
     let slot = app.parallel_sessions.get_mut(&key).unwrap();
     assert!(slot.queued_messages.is_empty());
     slot.connecting = false;
     slot.session_id = "worker-session".into();
-    assert!(matches!(send(&mut app), WorkerRpcResponse::Ok {..}));
+    assert!(matches!(send(&mut app), WorkerRpcResponse::Ok { .. }));
     assert_eq!(app.running_workers(), 1);
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -432,7 +455,9 @@ fn worker_model_config_turn_reply_and_sidebar_separation() {
         backend_id,
         AcpEvent::Update {
             session_id: "codex-sess-99".into(),
-            update: SessionUpdate::AgentMessageChunk("最终结论：排序函数已完成且单测全部通过。".into()),
+            update: SessionUpdate::AgentMessageChunk(
+                "最终结论：排序函数已完成且单测全部通过。".into(),
+            ),
         },
     );
     app.handle_worker_acp_event(
@@ -480,7 +505,9 @@ fn worker_model_config_turn_reply_and_sidebar_separation() {
         rendered.push('\n');
     }
     assert!(
-        rendered.lines().any(|l| l.contains("Workers") && l.trim_end().ends_with('1')),
+        rendered
+            .lines()
+            .any(|l| l.contains("Workers") && l.trim_end().ends_with('1')),
         "expected Workers header with count 1:\n{rendered}"
     );
     assert!(rendered.contains("coder"));
@@ -553,7 +580,11 @@ fn worker_wait_and_oneshot_do_not_duplicate_parent_reply() {
         Some("检查版本"),
     );
     let (wait_tx, mut wait_rx) = oneshot::channel::<WorkerRpcResponse>();
-    app.workers.wait_replies.entry(wid).or_default().push(wait_tx);
+    app.workers
+        .wait_replies
+        .entry(wid)
+        .or_default()
+        .push(wait_tx);
 
     app.handle_worker_acp_event(
         backend_id,
@@ -706,7 +737,10 @@ fn direct_user_takeover_in_worker_tab_attaches_recent_user_messages_to_parent_ca
             usage: None,
         },
     );
-    let parent_msg = match primary_rx.try_recv().expect("父会话应收到用户接管后的 Worker 回执") {
+    let parent_msg = match primary_rx
+        .try_recv()
+        .expect("父会话应收到用户接管后的 Worker 回执")
+    {
         AcpCommand::Prompt { text, .. } => text,
         other => panic!("expected Prompt callback, got {other:?}"),
     };

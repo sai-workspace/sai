@@ -71,7 +71,10 @@ impl PendingAction {
     fn snapshot(&self) -> Result<Vec<TargetSnapshot>> {
         let paths = match self.tool.as_str() {
             "bot_self" | "bot_items" => {
-                let target = self.self_target.as_ref().ok_or_else(|| anyhow::anyhow!("缺少档案快照"))?;
+                let target = self
+                    .self_target
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("缺少档案快照"))?;
                 vec![target.to_string_lossy().into_owned()]
             }
             "apply_patch" => {

@@ -101,7 +101,10 @@ pub fn format_needs_you_card(item: &NeedsYouItem) -> String {
     let short_id = short_inbox_id(&item.id);
     let mut lines = Vec::new();
     if item.is_worker_review() {
-        return format!("[{} · 子会话审批 #{}]\n{}\n/approve {} 或 /deny {}", item.bot_name, short_id, item.detail, short_id, short_id);
+        return format!(
+            "[{} · 子会话审批 #{}]\n{}\n/approve {} 或 /deny {}",
+            item.bot_name, short_id, item.detail, short_id, short_id
+        );
     }
     match &item.payload {
         NeedsYouKind::Approval {
@@ -273,11 +276,17 @@ pub fn execute_channel_action(
         ChannelInboundAction::ListBots => {
             let bots = scheduler.bots.list_bots()?;
             if bots.is_empty() {
-                return Ok("尚未配置任何 Bot。可通过 `sai bot create <id>` 或 `/bots` 创建。".into());
+                return Ok(
+                    "尚未配置任何 Bot。可通过 `sai bot create <id>` 或 `/bots` 创建。".into(),
+                );
             }
             let mut out = vec![format!("已配置 Bot ({} 个):", bots.len())];
             for bot in bots {
-                let state = if bot.config.enabled { "启用" } else { "停用" };
+                let state = if bot.config.enabled {
+                    "启用"
+                } else {
+                    "停用"
+                };
                 out.push(format!(
                     "- {} ({}) [{}] 权限: {:?}",
                     bot.config.name, bot.config.id, state, bot.config.permission_mode
@@ -292,7 +301,11 @@ pub fn execute_channel_action(
             }
             let mut out = vec![format!("Up Next 计划队列 ({} 项):", items.len())];
             for item in items.iter().take(10) {
-                let due_tag = if item.catch_up_due { " [待补跑]" } else { "" };
+                let due_tag = if item.catch_up_due {
+                    " [待补跑]"
+                } else {
+                    ""
+                };
                 out.push(format!(
                     "- [{}] {} @ {}{}",
                     item.bot_name,
@@ -318,7 +331,9 @@ pub fn execute_channel_action(
                     scope: if scheduler.inbox.review_options()?.contains_key(&target.id) {
                         scheduler.inbox.task_scope(&target.id)?
                     } else {
-                        GrantScope::Session { session_id: target.session_id.clone().unwrap_or_default() }
+                        GrantScope::Session {
+                            session_id: target.session_id.clone().unwrap_or_default(),
+                        }
                     },
                 },
                 ChannelApproveScope::Routine => InboxResolutionKind::ApproveScoped {

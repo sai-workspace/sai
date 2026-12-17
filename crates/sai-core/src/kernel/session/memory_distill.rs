@@ -7,9 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use crate::kernel::tools::memory::{
-    MemoryEntrySummary, sanitize_memory_name, write_scoped_memory,
-};
+use crate::kernel::tools::memory::{MemoryEntrySummary, sanitize_memory_name, write_scoped_memory};
 use crate::kernel::tools::memory_scope::MemoryScope;
 
 /// 单次压缩提炼每个作用域（项目 / 全局）最多写入或更新的条目数，避免记忆碎片化膨胀。
@@ -170,8 +168,8 @@ pub fn build_memory_distill_prompt(
 /// - 成功返回清洗后的 [`MemoryDistillPlan`]；JSON 无效返回错误说明
 pub fn parse_memory_distill_response(raw: &str) -> Result<MemoryDistillPlan, String> {
     let cleaned = strip_think_and_fences(raw);
-    let json_slice = extract_json_object(&cleaned)
-        .ok_or_else(|| "提炼模型未返回合法 JSON 对象".to_string())?;
+    let json_slice =
+        extract_json_object(&cleaned).ok_or_else(|| "提炼模型未返回合法 JSON 对象".to_string())?;
     let parsed: RawDistillPlan =
         serde_json::from_str(json_slice).map_err(|e| format!("解析提炼 JSON 失败: {e}"))?;
 

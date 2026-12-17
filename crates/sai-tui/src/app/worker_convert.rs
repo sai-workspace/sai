@@ -173,7 +173,12 @@ impl App {
         }
 
         // 4. 合并角色预设并执行 CLI 权限安全护栏（禁止 Agent 静默开启 auto 接管已有普通会话）
-        let role_preset = match params.role.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let role_preset = match params
+            .role
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             Some(role_name) => match resolve_role_preset(role_name, None) {
                 Ok(preset) => Some(preset),
                 Err(err) => return send_err(err, reply),
@@ -199,7 +204,9 @@ impl App {
             .or_else(|| role_preset.as_ref().and_then(|r| r.timeout_secs));
         let eff_oneshot = params.oneshot || role_preset.as_ref().is_some_and(|r| r.oneshot);
         let eff_prompt = apply_role_prompt(
-            role_preset.as_ref().and_then(|r| r.system_prompt.as_deref()),
+            role_preset
+                .as_ref()
+                .and_then(|r| r.system_prompt.as_deref()),
             params.prompt,
         );
         let has_prompt = eff_prompt.as_deref().is_some_and(|p| !p.trim().is_empty());
@@ -357,7 +364,9 @@ impl App {
             };
         }
 
-        let summary = self.worker_summary_for_key(&target_key, false).map(Box::new);
+        let summary = self
+            .worker_summary_for_key(&target_key, false)
+            .map(Box::new);
         let resp = WorkerRpcResponse::Ok {
             message: msg,
             worker: summary,

@@ -38,8 +38,13 @@ pub(super) fn draw_select_models(
     let checked = models.iter().filter(|m| m.selected).count();
     let label = match probe_kind {
         ProbeSuccessKind::SavedAnyway => t(lang, "未验证", "Untested"),
-        ProbeSuccessKind::Cached { request_id: Some(_), .. } => t(lang, "模型 · 刷新中", "Models · Refreshing"),
-        ProbeSuccessKind::Cached { .. } => t(lang, "刷新失败 · 使用缓存", "Refresh failed · Cached"),
+        ProbeSuccessKind::Cached {
+            request_id: Some(_),
+            ..
+        } => t(lang, "模型 · 刷新中", "Models · Refreshing"),
+        ProbeSuccessKind::Cached { .. } => {
+            t(lang, "刷新失败 · 使用缓存", "Refresh failed · Cached")
+        }
         _ => t(lang, "确认模型", "Models"),
     };
     let title = format!("{label} {checked}/{} · {provider_id}", models.len());

@@ -195,7 +195,8 @@ pub fn find_models_dev_model(catalog: &Value, model: &str) -> Option<ModelMetada
             else {
                 continue;
             };
-            let context_window = positive_u64(value.pointer("/limit/context").and_then(Value::as_u64));
+            let context_window =
+                positive_u64(value.pointer("/limit/context").and_then(Value::as_u64));
             let max_tokens = positive_u64(value.pointer("/limit/output").and_then(Value::as_u64))
                 .and_then(|v| u32::try_from(v).ok());
             let reasoning = value["reasoning"].as_bool();
@@ -260,11 +261,10 @@ pub fn find_openrouter_model(catalog: &Value, model: &str) -> Option<ModelMetada
         let Some(score) = match_score(&candidates, remote_id) else {
             continue;
         };
-        let context_window = positive_u64(
-            item["context_length"]
-                .as_u64()
-                .or_else(|| item.pointer("/top_provider/context_length").and_then(Value::as_u64)),
-        );
+        let context_window = positive_u64(item["context_length"].as_u64().or_else(|| {
+            item.pointer("/top_provider/context_length")
+                .and_then(Value::as_u64)
+        }));
         let max_tokens = positive_u64(
             item.pointer("/top_provider/max_completion_tokens")
                 .and_then(Value::as_u64),
@@ -275,13 +275,14 @@ pub fn find_openrouter_model(catalog: &Value, model: &str) -> Option<ModelMetada
             .next()
             .unwrap_or("openrouter")
             .to_string();
-        let reasoning_param = item["supported_parameters"]
-            .as_array()
-            .is_some_and(|arr| {
-                arr.iter().any(|p| {
-                    matches!(p.as_str(), Some("reasoning" | "include_reasoning" | "thinking"))
-                })
-            });
+        let reasoning_param = item["supported_parameters"].as_array().is_some_and(|arr| {
+            arr.iter().any(|p| {
+                matches!(
+                    p.as_str(),
+                    Some("reasoning" | "include_reasoning" | "thinking")
+                )
+            })
+        });
         let reasoning = if item["reasoning"].as_bool() == Some(true) || reasoning_param {
             Some(true)
         } else {
@@ -291,9 +292,10 @@ pub fn find_openrouter_model(catalog: &Value, model: &str) -> Option<ModelMetada
             .pointer("/architecture/input_modalities")
             .and_then(Value::as_array)
             .map(|arr| arr.iter().any(|v| v.as_str() == Some("image")));
-        let supports_tools = item["supported_parameters"]
-            .as_array()
-            .map(|arr| arr.iter().any(|p| matches!(p.as_str(), Some("tools" | "tool_choice"))));
+        let supports_tools = item["supported_parameters"].as_array().map(|arr| {
+            arr.iter()
+                .any(|p| matches!(p.as_str(), Some("tools" | "tool_choice")))
+        });
         let cost = item.get("pricing").and_then(|p| {
             let input = p["prompt"].as_str()?.parse::<f64>().ok()? * 1_000_000.0;
             let output = p["completion"]

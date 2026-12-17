@@ -210,8 +210,10 @@ mod tests {
             panic!("应保留聊天快照");
         };
         assert_eq!(snapshot.timeline.len(), 4);
-        assert!(matches!(&snapshot.timeline[2], TimelineItemDto::Tool { call_id, output, .. }
-            if call_id == "call" && output == "执行记录"));
+        assert!(
+            matches!(&snapshot.timeline[2], TimelineItemDto::Tool { call_id, output, .. }
+            if call_id == "call" && output == "执行记录")
+        );
         assert_eq!(snapshot.pending_elicitations[0].request_id, "rpc_question");
         assert_eq!(snapshot.pending_permissions.len(), 1);
         let card = &snapshot.pending_permissions[0];

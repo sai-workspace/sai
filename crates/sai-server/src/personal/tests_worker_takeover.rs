@@ -88,10 +88,8 @@ fn temp_takeover_dir(tag: &str) -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let dir = std::env::temp_dir().join(format!(
-        "sai-takeover-{tag}-{}-{nanos}",
-        std::process::id()
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("sai-takeover-{tag}-{}-{nanos}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -106,33 +104,62 @@ async fn parallel_limit_recovers_after_adopted_dispatch_failure() {
         ..Default::default()
     };
     let hub = SessionHub::new(
-        dir.clone(), vec![], "builtin".into(), launch.clone(), Arc::new(PushQueueManager::new()),
+        dir.clone(),
+        vec![],
+        "builtin".into(),
+        launch.clone(),
+        Arc::new(PushQueueManager::new()),
     );
     let bridge = super::worker_bridge::UnifiedWorkerBridge::new(Arc::clone(&hub), launch);
     // 1. 【子代理】【离线纳管】只有镜像会话，尚无宿主接收指令
-    hub.ingest_host_event("host", "winc", "session", "builtin", &dir.to_string_lossy(),
+    hub.ingest_host_event(
+        "host",
+        "winc",
+        "session",
+        "builtin",
+        &dir.to_string_lossy(),
         &AcpEvent::SessionReady {
-            session_id: "session".into(), config_options: vec![], modes: vec![],
-            current_mode: None, current_model_name: None, tier: None, is_load: false,
+            session_id: "session".into(),
+            config_options: vec![],
+            modes: vec![],
+            current_mode: None,
+            current_model_name: None,
+            tier: None,
+            is_load: false,
         },
     );
     let attach = serde_json::from_value(serde_json::json!({
         "op":"attach", "session_id":"session", "parent_session_id":"bot_ops"
-    })).unwrap();
-    let WorkerRpcResponse::Ok { worker: Some(worker), .. } = bridge.dispatch(attach).await else {
+    }))
+    .unwrap();
+    let WorkerRpcResponse::Ok {
+        worker: Some(worker),
+        ..
+    } = bridge.dispatch(attach).await
+    else {
         panic!("空闲会话应能纳管")
     };
     let send = || WorkerRpcRequest::Send {
-        target: worker.worker_id.clone(), prompt: "检查".into(), timeout_secs: None, wait: false,
+        target: worker.worker_id.clone(),
+        prompt: "检查".into(),
+        timeout_secs: None,
+        wait: false,
     };
-    assert!(matches!(bridge.dispatch(send()).await, WorkerRpcResponse::Err { message } if message.contains("投递至纳管会话失败")));
+    assert!(
+        matches!(bridge.dispatch(send()).await, WorkerRpcResponse::Err { message } if message.contains("投递至纳管会话失败"))
+    );
     assert!(!hub.inspect_live_session("session").unwrap().3);
     // 2. 【子代理】【重试派发】恢复连接后只允许一条任务进入宿主队列
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     hub.register_host_sink("host".into(), tx);
-    assert!(matches!(bridge.dispatch(send()).await, WorkerRpcResponse::Ok { .. }));
+    assert!(matches!(
+        bridge.dispatch(send()).await,
+        WorkerRpcResponse::Ok { .. }
+    ));
     assert!(rx.try_recv().is_ok());
-    assert!(matches!(bridge.dispatch(send()).await, WorkerRpcResponse::Err { message } if message.starts_with("SUBAGENT_PARALLEL_LIMIT")));
+    assert!(
+        matches!(bridge.dispatch(send()).await, WorkerRpcResponse::Err { message } if message.starts_with("SUBAGENT_PARALLEL_LIMIT"))
+    );
     assert!(rx.try_recv().is_err());
     bridge.shutdown_all();
     let _ = std::fs::remove_dir_all(dir);
@@ -363,7 +390,10 @@ async fn adopted_worker_takeover_attaches_recent_user_messages_without_false_pos
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert!(saw_finish_takeover, "父 Bot 应收到附带新增接管消息的完工回报");
+    assert!(
+        saw_finish_takeover,
+        "父 Bot 应收到附带新增接管消息的完工回报"
+    );
 
     sup.shutdown_all();
     let _ = std::fs::remove_dir_all(&dir);

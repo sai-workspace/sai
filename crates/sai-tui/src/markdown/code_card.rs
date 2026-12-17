@@ -31,7 +31,8 @@ pub(super) fn render_code_block<F>(
     mut make_lead: F,
     out: &mut Vec<MdLine>,
     images: &mut Vec<MdImageBlock>,
-) -> bool where
+) -> bool
+where
     F: FnMut(bool) -> Vec<Span<'static>>,
 {
     let p = theme::palette();
@@ -114,8 +115,7 @@ pub(super) fn render_code_block<F>(
                 joined: false,
                 ..Folded::default()
             },
-            content_offset: u16::try_from(lead_w + left_inset + inner_pad_left)
-                .unwrap_or(u16::MAX),
+            content_offset: u16::try_from(lead_w + left_inset + inner_pad_left).unwrap_or(u16::MAX),
             decorative: true,
         });
     }
@@ -194,7 +194,10 @@ pub(super) fn render_code_block<F>(
         let (pieces, row_bg_override) = if let Some(dhl) = &mut diff_hl {
             dhl.line(raw_line)
         } else if is_shell_block {
-            (shell_highlight::highlight_shell_line(raw_line, Some(lang_trimmed)), None)
+            (
+                shell_highlight::highlight_shell_line(raw_line, Some(lang_trimmed)),
+                None,
+            )
         } else if let Some(code_hl) = &mut hl {
             (code_hl.line(raw_line), None)
         } else {

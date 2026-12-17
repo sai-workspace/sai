@@ -117,7 +117,8 @@ where
                 if *cancel.borrow() {
                     return RetryResponse::Aborted;
                 }
-                if attempt < attempts && (err.is_timeout() || err.is_connect() || err.is_request()) {
+                if attempt < attempts && (err.is_timeout() || err.is_connect() || err.is_request())
+                {
                     let delay = compute_backoff_ms(policy, attempt, None);
                     if !sleep_abortable(delay, cancel).await {
                         return RetryResponse::Aborted;

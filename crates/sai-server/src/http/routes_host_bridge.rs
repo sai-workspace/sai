@@ -5,8 +5,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Response;
 use futures_util::{SinkExt, StreamExt};
@@ -376,24 +376,26 @@ fn dto_to_elicitation(dto: ElicitationRequestDto) -> ElicitationRequest {
         mode: dto.mode,
         message: dto.message,
         url: dto.url,
-        fields: dto.fields.into_iter().map(dto_to_elicitation_field).collect(),
+        fields: dto
+            .fields
+            .into_iter()
+            .map(dto_to_elicitation_field)
+            .collect(),
     }
 }
 
 fn dto_to_elicitation_field(f: ElicitationFieldDto) -> ElicitationField {
     let kind = match f.kind {
-        ElicitationFieldKindDto::SingleSelect { options } => {
-            ElicitationFieldKind::SingleSelect(
-                options
-                    .into_iter()
-                    .map(|o| sai_core::acp::ElicitationOption {
-                        value: o.value,
-                        label: o.label,
-                        description: o.description,
-                    })
-                    .collect(),
-            )
-        }
+        ElicitationFieldKindDto::SingleSelect { options } => ElicitationFieldKind::SingleSelect(
+            options
+                .into_iter()
+                .map(|o| sai_core::acp::ElicitationOption {
+                    value: o.value,
+                    label: o.label,
+                    description: o.description,
+                })
+                .collect(),
+        ),
         ElicitationFieldKindDto::MultiSelect {
             options,
             min_items,

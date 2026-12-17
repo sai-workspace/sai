@@ -89,26 +89,47 @@ pub(super) fn draw_jev_field_action_bar(
             return;
         }
         actions.push((Rect::new(cur_x, area.y, w, 1), act));
-        spans.push(Span::styled(label.to_string(), chip_style(false, hover, act)));
+        spans.push(Span::styled(
+            label.to_string(),
+            chip_style(false, hover, act),
+        ));
         spans.push(Span::raw(" "));
         cur_x = cur_x.saturating_add(w + 1);
     };
 
     match field.kind() {
         JevFieldKind::Bool => {
-            push_btn(t(lang, "[Space 切换开关]", "[Space Toggle]"), KnowledgeManagerAction::JevToggleOrEdit);
+            push_btn(
+                t(lang, "[Space 切换开关]", "[Space Toggle]"),
+                KnowledgeManagerAction::JevToggleOrEdit,
+            );
         }
         JevFieldKind::Number => {
-            push_btn(t(lang, "[← 减小]", "[← Dec]"), KnowledgeManagerAction::JevStep { delta: -1 });
-            push_btn(t(lang, "[→ 增大]", "[→ Inc]"), KnowledgeManagerAction::JevStep { delta: 1 });
-            push_btn(t(lang, "[e 精确输入]", "[e Edit Value]"), KnowledgeManagerAction::JevToggleOrEdit);
+            push_btn(
+                t(lang, "[← 减小]", "[← Dec]"),
+                KnowledgeManagerAction::JevStep { delta: -1 },
+            );
+            push_btn(
+                t(lang, "[→ 增大]", "[→ Inc]"),
+                KnowledgeManagerAction::JevStep { delta: 1 },
+            );
+            push_btn(
+                t(lang, "[e 精确输入]", "[e Edit Value]"),
+                KnowledgeManagerAction::JevToggleOrEdit,
+            );
         }
         JevFieldKind::Text | JevFieldKind::Secret | JevFieldKind::Multiline => {
-            push_btn(t(lang, "[Enter/e 编辑]", "[Enter/e Edit]"), KnowledgeManagerAction::JevToggleOrEdit);
+            push_btn(
+                t(lang, "[Enter/e 编辑]", "[Enter/e Edit]"),
+                KnowledgeManagerAction::JevToggleOrEdit,
+            );
         }
     }
     if field.is_customized(cfg) {
-        push_btn(t(lang, "[0 恢复默认]", "[0 Reset]"), KnowledgeManagerAction::JevResetField);
+        push_btn(
+            t(lang, "[0 恢复默认]", "[0 Reset]"),
+            KnowledgeManagerAction::JevResetField,
+        );
     }
 
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
@@ -144,7 +165,7 @@ pub(super) fn draw_jev_field_editor_pane(
     let box_h = if is_multiline {
         area.height.saturating_sub(3).max(4)
     } else {
-        3.min(area.height.saturating_sub(3).max(3))
+        3
     };
     let input_box = Rect::new(area.x + 1, box_y, area.width.saturating_sub(2), box_h);
 
@@ -162,7 +183,10 @@ pub(super) fn draw_jev_field_editor_pane(
     };
     let btns = [
         (save_lbl, KnowledgeManagerAction::JevSaveEdit),
-        (t(lang, "[取消 Esc]", "[Cancel Esc]"), KnowledgeManagerAction::JevCancelEdit),
+        (
+            t(lang, "[取消 Esc]", "[Cancel Esc]"),
+            KnowledgeManagerAction::JevCancelEdit,
+        ),
     ];
     let btns_w: u16 = btns
         .iter()
@@ -189,18 +213,33 @@ pub(super) fn draw_jev_field_editor_pane(
 
     // 2. 字段说明（自动折行提示范围与默认值语义）
     frame.render_widget(
-        Paragraph::new(Line::styled(ed.field.description_styled(lang), theme::dim()))
-            .wrap(ratatui::widgets::Wrap { trim: false }),
+        Paragraph::new(Line::styled(
+            ed.field.description_styled(lang),
+            theme::dim(),
+        ))
+        .wrap(ratatui::widgets::Wrap { trim: false }),
         desc_row,
     );
 
     // 3. 输入框（同色系圆角细边框）
     let border_title = if is_multiline {
-        t(lang, " 留空恢复内置默认策略 · Ctrl+S 保存 · Esc 取消 ", " Leave empty for default · Ctrl+S Save · Esc Cancel ")
+        t(
+            lang,
+            " 留空恢复内置默认策略 · Ctrl+S 保存 · Esc 取消 ",
+            " Leave empty for default · Ctrl+S Save · Esc Cancel ",
+        )
     } else if ed.field.kind() == JevFieldKind::Secret {
-        t(lang, " 支持明文或 $TYPESAFE_API_KEY 引用 · 留空回退环境变量 · Enter 保存 ", " Plain key or $TYPESAFE_API_KEY · Empty uses env · Enter Save ")
+        t(
+            lang,
+            " 支持明文或 $TYPESAFE_API_KEY 引用 · 留空回退环境变量 · Enter 保存 ",
+            " Plain key or $TYPESAFE_API_KEY · Empty uses env · Enter Save ",
+        )
     } else {
-        t(lang, " 输入新值（留空恢复缺省）· Enter 保存 · Esc 取消 ", " Enter value (empty resets default) · Enter Save · Esc Cancel ")
+        t(
+            lang,
+            " 输入新值（留空恢复缺省）· Enter 保存 · Esc 取消 ",
+            " Enter value (empty resets default) · Enter Save · Esc Cancel ",
+        )
     };
     let block = Block::default()
         .borders(Borders::ALL)

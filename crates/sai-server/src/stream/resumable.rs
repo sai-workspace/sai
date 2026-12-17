@@ -512,7 +512,11 @@ mod tests {
         let sid = "AAAAAAAAAAAAAAAAAAAAAA";
 
         // 1. 新建逻辑流并发送 3 帧
-        let first = mgr.attach("dev1", "sess1", &ResumeParams::parse(Some(sid), None, None).unwrap());
+        let first = mgr.attach(
+            "dev1",
+            "sess1",
+            &ResumeParams::parse(Some(sid), None, None).unwrap(),
+        );
         let (key, c1) = match first {
             AttachDecision::Attached {
                 stream_key,
@@ -529,8 +533,14 @@ mod tests {
             mgr.record_outbound(&key, c1, r#"{"type":"agent_message_chunk","text":"A"}"#),
             Some(r#"{"seq":1,"type":"agent_message_chunk","text":"A"}"#.into())
         );
-        assert!(mgr.record_outbound(&key, c1, r#"{"type":"agent_message_chunk","text":"B"}"#).is_some());
-        assert!(mgr.record_outbound(&key, c1, r#"{"type":"agent_message_chunk","text":"C"}"#).is_some());
+        assert!(
+            mgr.record_outbound(&key, c1, r#"{"type":"agent_message_chunk","text":"B"}"#)
+                .is_some()
+        );
+        assert!(
+            mgr.record_outbound(&key, c1, r#"{"type":"agent_message_chunk","text":"C"}"#)
+                .is_some()
+        );
         assert_eq!(mgr.check_and_mark_command(&key, 1), CommandDedup::Execute);
         assert_eq!(mgr.check_and_mark_command(&key, 1), CommandDedup::Duplicate);
 

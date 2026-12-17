@@ -210,7 +210,10 @@ async fn jev_audit_hard_timeout_attaches_timeout_escalation_to_permission_reques
         ) -> BoxFuture<'a, Result<SystemOneReply>> {
             Box::pin(async {
                 tokio::time::sleep(Duration::from_secs(10)).await;
-                Ok(SystemOneReply { answers: Map::new(), model: None })
+                Ok(SystemOneReply {
+                    answers: Map::new(),
+                    model: None,
+                })
             })
         }
     }
@@ -218,11 +221,19 @@ async fn jev_audit_hard_timeout_attaches_timeout_escalation_to_permission_reques
     let ws = temp_ws("jev-audit-timeout");
     let cwd = ws.to_string_lossy().into_owned();
     let llm = Arc::new(MockLlm::new(vec![
-        MockLlm::tool("t1", "write", json!({ "path": "after_timeout.txt", "content": "human-approved" })),
+        MockLlm::tool(
+            "t1",
+            "write",
+            json!({ "path": "after_timeout.txt", "content": "human-approved" }),
+        ),
         MockLlm::text("done"),
     ]));
     let jev_cfg = JevConfig {
-        audit: JevAuditConfig { enabled: true, timeout_seconds: 1, ..JevAuditConfig::default() },
+        audit: JevAuditConfig {
+            enabled: true,
+            timeout_seconds: 1,
+            ..JevAuditConfig::default()
+        },
         ..JevConfig::default()
     };
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
@@ -241,25 +252,42 @@ async fn jev_audit_hard_timeout_attaches_timeout_escalation_to_permission_reques
     );
     backend.send(AcpCommand::NewSession { cwd });
     let sid = wait_session_ready(&mut ev_rx).await;
-    backend.send(AcpCommand::Prompt { prompt_id: 1, session_id: sid, text: "trigger audit timeout".into(), images: Vec::new() });
+    backend.send(AcpCommand::Prompt {
+        prompt_id: 1,
+        session_id: sid,
+        text: "trigger audit timeout".into(),
+        images: Vec::new(),
+    });
 
     let mut saw_timeout = false;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
     loop {
-        match tokio::time::timeout_at(deadline, ev_rx.recv()).await.expect("timeout").expect("closed") {
+        match tokio::time::timeout_at(deadline, ev_rx.recv())
+            .await
+            .expect("timeout")
+            .expect("closed")
+        {
             AcpEvent::PermissionRequested(req) => {
-                let esc = req.audit_escalation.expect("硬超时必须附带 audit_escalation");
+                let esc = req
+                    .audit_escalation
+                    .expect("硬超时必须附带 audit_escalation");
                 assert_eq!(esc.kind, AuditEscalationKind::Timeout);
                 assert!(esc.summary.contains("超时"));
                 saw_timeout = true;
-                backend.send(AcpCommand::AnswerPermission { rpc_id: req.rpc_id, option_id: Some("allow_once".into()) });
+                backend.send(AcpCommand::AnswerPermission {
+                    rpc_id: req.rpc_id,
+                    option_id: Some("allow_once".into()),
+                });
             }
             AcpEvent::PromptFinished { prompt_id: 1, .. } => break,
             _ => {}
         }
     }
     assert!(saw_timeout);
-    assert_eq!(std::fs::read_to_string(ws.join("after_timeout.txt")).unwrap(), "human-approved");
+    assert_eq!(
+        std::fs::read_to_string(ws.join("after_timeout.txt")).unwrap(),
+        "human-approved"
+    );
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&ws);
 }

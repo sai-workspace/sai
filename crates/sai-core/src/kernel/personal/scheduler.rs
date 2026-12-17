@@ -98,10 +98,9 @@ pub async fn evaluate_wake_gate(
         .await
     {
         Ok(reply) => {
-            let parsed = reply
-                .answers
-                .get("wake_action")
-                .and_then(|ans| crate::kernel::jev::client::parse_choice(ans, &["ignore", "brief", "wake"]).ok());
+            let parsed = reply.answers.get("wake_action").and_then(|ans| {
+                crate::kernel::jev::client::parse_choice(ans, &["ignore", "brief", "wake"]).ok()
+            });
             match parsed {
                 Some(verdict) if verdict.choice == "ignore" => WakeGateDecision::Ignore {
                     reason: format!("Jev 判定为低价值噪声 (p={:.2})", verdict.probability),

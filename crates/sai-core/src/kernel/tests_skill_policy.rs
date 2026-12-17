@@ -22,9 +22,9 @@ use crate::kernel::ai::{
     AssistantMessage, ContentBlock, LlmClient, LlmContext, LlmMessage, LlmUsage, ModelSpec,
     StopReason, StreamDelta, StreamOptions,
 };
+use crate::kernel::jev::JevConfig;
 use crate::kernel::jev::client::{JevEvaluator, SystemOneReply};
 use crate::kernel::jev::config::JevRoutingConfig;
-use crate::kernel::jev::JevConfig;
 use crate::kernel::tools::BoxFuture;
 use crate::kernel::tools::skill_policy::{SkillExposure, SkillPolicyConfig};
 use crate::kernel::{BuiltinBackend, BuiltinLaunchConfig};
@@ -330,10 +330,20 @@ fn format_skills_xml_with_policy_renders_index_and_name_only_and_omits_jev_and_h
 #[tokio::test]
 async fn e2e_skill_policy_controls_prompt_jev_routing_tools_and_hot_reload() {
     let ws = temp_ws("e2e-full");
-    write_ext_skill(&ws, "ext-index", "Always indexed workflow", "EXT_INDEX_BODY");
+    write_ext_skill(
+        &ws,
+        "ext-index",
+        "Always indexed workflow",
+        "EXT_INDEX_BODY",
+    );
     write_ext_skill(&ws, "ext-name", "Name-only workflow desc", "EXT_NAME_BODY");
     write_ext_skill(&ws, "ext-jev", "Jev routed workflow desc", "EXT_JEV_BODY");
-    write_ext_skill(&ws, "ext-hidden", "Secret hidden workflow", "EXT_HIDDEN_BODY");
+    write_ext_skill(
+        &ws,
+        "ext-hidden",
+        "Secret hidden workflow",
+        "EXT_HIDDEN_BODY",
+    );
 
     let models_path = ws.join("models.json");
     let initial_cfg = json!({
@@ -348,7 +358,11 @@ async fn e2e_skill_policy_controls_prompt_jev_routing_tools_and_hot_reload() {
             "denySkills": ["ext-hidden"]
         }
     });
-    std::fs::write(&models_path, serde_json::to_string_pretty(&initial_cfg).unwrap()).unwrap();
+    std::fs::write(
+        &models_path,
+        serde_json::to_string_pretty(&initial_cfg).unwrap(),
+    )
+    .unwrap();
 
     // 热重载后把 sai-help 改为 hidden（验证 builtin://sai/ 也被拦截），不配置 externalDefault 让 ext-jev 回归默认 index
     let reloaded_cfg = json!({
@@ -385,7 +399,11 @@ async fn e2e_skill_policy_controls_prompt_jev_routing_tools_and_hot_reload() {
     let llm = Arc::new(ScriptedLlm::new(vec![
         // Step 1: 解锁 skills_list、skills_read、reload_config
         ScriptedLlm::tool_calls(vec![
-            ("s1", "tool_search", json!({ "query": "skills_list skills_read" })),
+            (
+                "s1",
+                "tool_search",
+                json!({ "query": "skills_list skills_read" }),
+            ),
             ("s2", "tool_search", json!({ "query": "reload_config" })),
         ]),
         // Step 2: 验证 skills_list 过滤 hidden，skills_read 拦截 ext-hidden；再写入新配置并热重载
@@ -481,7 +499,11 @@ async fn e2e_skill_policy_controls_prompt_jev_routing_tools_and_hot_reload() {
         .1
         .values()
         .filter(|v| v["instructions"]["capability"]["kind"] == "skill")
-        .filter_map(|v| v["instructions"]["capability"]["name"].as_str().map(String::from))
+        .filter_map(|v| {
+            v["instructions"]["capability"]["name"]
+                .as_str()
+                .map(String::from)
+        })
         .collect();
     assert!(jev_skill_names.contains(&"ext-jev".to_string()));
     assert!(jev_skill_names.contains(&"ext-name".to_string()));
@@ -518,7 +540,10 @@ async fn e2e_skill_policy_controls_prompt_jev_routing_tools_and_hot_reload() {
     let list_res = all_results
         .iter()
         .find(|(n, err, body)| {
-            n == "invoke_tool" && !err && body.contains("\"sai_builtin_skills\"") && !body.contains("\"router\"")
+            n == "invoke_tool"
+                && !err
+                && body.contains("\"sai_builtin_skills\"")
+                && !body.contains("\"router\"")
         })
         .map(|(_, _, b)| b)
         .expect("should have skills_list output");
@@ -552,9 +577,10 @@ async fn e2e_skill_policy_controls_prompt_jev_routing_tools_and_hot_reload() {
     );
 
     assert!(
-        all_results
-            .iter()
-            .any(|(n, err, b)| n == "read" && *err && b.contains("sai-help") && b.contains("hidden")),
+        all_results.iter().any(|(n, err, b)| n == "read"
+            && *err
+            && b.contains("sai-help")
+            && b.contains("hidden")),
         "热重载将 sai-help 设为 hidden 后，read(builtin://sai/sai-help/SKILL.md) 必须被拦截"
     );
 

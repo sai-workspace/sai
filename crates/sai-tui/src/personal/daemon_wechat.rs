@@ -125,12 +125,10 @@ pub fn start_daemon_wechat_bridge(
                         last_pushed_id = Some(latest_id.clone());
                         if let Ok(items) = scheduler.inbox.list_pending_now(None)
                             && let Some(item) = items.into_iter().find(|i| i.id == latest_id)
-                        {
-                            if !item.is_worker_review() {
+                            && !item.is_worker_review() {
                                 let card = format_needs_you_card(&item);
                                 let _ = bridge_loop.send_outbound(OutboundKind::PermissionCard, card);
                             }
-                        }
                     }
                 }
                 Some(wx_ev) = wx_rx.recv() => {

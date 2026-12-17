@@ -164,9 +164,7 @@ async fn run_prompt(
                 update: SessionUpdate::AgentMessageChunk(chunk),
                 ..
             } => out.push_str(&chunk),
-            AcpEvent::PromptFinished {
-                prompt_id: pid, ..
-            } if pid == prompt_id => break,
+            AcpEvent::PromptFinished { prompt_id: pid, .. } if pid == prompt_id => break,
             _ => {}
         }
     }
@@ -210,7 +208,12 @@ fn compaction_recall_tools_hidden_before_compaction_and_injected_after() {
     custom.deny_tools.push("history_read".into());
     custom.force_direct.push("history_search".into());
     assert_eq!(
-        custom.resolve_exposure_with_compaction("history_search", ToolExposure::Direct, false, false),
+        custom.resolve_exposure_with_compaction(
+            "history_search",
+            ToolExposure::Direct,
+            false,
+            false
+        ),
         ToolExposure::Direct
     );
     assert_eq!(
@@ -366,12 +369,11 @@ async fn microcompact_commit_also_auto_injects_history_recall_tools() {
         },
     });
     let tools = Arc::new(ToolRegistry::default_coding_tools());
-    let default_model =
-        SharedRuntimeConfig::new(BuiltinLaunchConfig {
-            ephemeral: true,
-            ..Default::default()
-        })
-        .with_registry(|r| r.default_model());
+    let default_model = SharedRuntimeConfig::new(BuiltinLaunchConfig {
+        ephemeral: true,
+        ..Default::default()
+    })
+    .with_registry(|r| r.default_model());
     let session = Arc::new(AsyncMutex::new(BuiltinSession::with_runtime_policy(
         tree,
         None,

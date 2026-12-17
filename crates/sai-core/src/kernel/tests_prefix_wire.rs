@@ -93,9 +93,10 @@ fn anthropic_four_breakpoints_redacted_thinking_and_long_ttl_header() {
         WireApi::AnthropicMessages,
         "https://api.anthropic.com",
     );
-    model
-        .headers
-        .insert("Anthropic-Beta".into(), "interleaved-thinking-2025-05-14".into());
+    model.headers.insert(
+        "Anthropic-Beta".into(),
+        "interleaved-thinking-2025-05-14".into(),
+    );
 
     // 1. Long TTL 合并 beta 头且不重复
     let merged = merged_anthropic_beta_header(&model, CacheRetention::Long).unwrap();
@@ -142,10 +143,12 @@ fn anthropic_four_breakpoints_redacted_thinking_and_long_ttl_header() {
         WireApi::OpenAiResponses,
     );
     if let LlmMessage::Assistant(clean) = &cross[0] {
-        assert!(!clean
-            .content
-            .iter()
-            .any(|b| matches!(b, ContentBlock::OpaqueReasoning { .. })));
+        assert!(
+            !clean
+                .content
+                .iter()
+                .any(|b| matches!(b, ContentBlock::OpaqueReasoning { .. }))
+        );
     }
 
     // 3. 含双检查点链 + 多轮对话的 Anthropic 4 断点分配校验（全局严格 <= 4，含 1h TTL）
@@ -186,17 +189,33 @@ fn anthropic_four_breakpoints_redacted_thinking_and_long_ttl_header() {
         ..StreamOptions::default()
     };
     let body = build_anthropic_body(&model, &ctx_with_cp, &opts);
-    assert_eq!(count_cache_control(&body), 4, "存在检查点时全局断点数必须恰好为 4");
+    assert_eq!(
+        count_cache_control(&body),
+        4,
+        "存在检查点时全局断点数必须恰好为 4"
+    );
     assert_eq!(body["system"][0]["cache_control"]["ttl"], "1h");
     assert!(
         body["tools"][1].get("cache_control").is_none(),
         "存在检查点且有 system 时应释放 tools 断点给检查点链"
     );
-    assert_eq!(body["messages"][0]["content"][1]["cache_control"]["ttl"], "1h");
-    assert_eq!(body["messages"][1]["content"][0]["type"], "redacted_thinking");
+    assert_eq!(
+        body["messages"][0]["content"][1]["cache_control"]["ttl"],
+        "1h"
+    );
+    assert_eq!(
+        body["messages"][1]["content"][0]["type"],
+        "redacted_thinking"
+    );
     assert_eq!(body["messages"][1]["content"][0]["data"], "ENC_REDACT_XYZ");
-    assert_eq!(body["messages"][2]["content"][0]["cache_control"]["ttl"], "1h");
-    assert_eq!(body["messages"][4]["content"][0]["cache_control"]["ttl"], "1h");
+    assert_eq!(
+        body["messages"][2]["content"][0]["cache_control"]["ttl"],
+        "1h"
+    );
+    assert_eq!(
+        body["messages"][4]["content"][0]["cache_control"]["ttl"],
+        "1h"
+    );
 
     // 4. 无检查点多轮对话：tools.last + system + 倒数第 2 条 user + 最后 1 条 user = 4 断点
     let ctx_plain = LlmContext {
@@ -295,8 +314,7 @@ fn openai_chat_cache_key_openrouter_breakpoints_raw_args_and_deepseek_usage() {
     assert_eq!(oai_body["prompt_cache_key"], "sess-oai");
     assert_eq!(oai_body["prompt_cache_retention"], "24h");
     assert_eq!(
-        oai_body["messages"][2]["tool_calls"][0]["function"]["arguments"],
-        "{\"z\":1,\"a\":2}",
+        oai_body["messages"][2]["tool_calls"][0]["function"]["arguments"], "{\"z\":1,\"a\":2}",
         "ToolCall arguments 必须按原始 JSON 键序逐字节回放"
     );
 

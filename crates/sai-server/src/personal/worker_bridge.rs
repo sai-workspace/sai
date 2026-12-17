@@ -17,15 +17,15 @@ use sai_core::worker::runtime::{
     WorkerDetailSnapshot, WorkerRuntimeConfig, WorkerRuntimeEvent, WorkerRuntimeHandle,
     build_worker_recent_lines,
 };
-use sai_core::worker::{
-    LiveSessionBrief, WorkerRpcRequest, WorkerRpcResponse, WorkerSummary,
-};
+use sai_core::worker::{LiveSessionBrief, WorkerRpcRequest, WorkerRpcResponse, WorkerSummary};
 use tokio::sync::broadcast;
 
 use crate::hub::SessionHub;
 use crate::protocol::stream::ClientSessionCommand;
 
-use super::adopted_session_bridge::{AdoptedSession, HubSessionBridgeAdapter, merge_wait_responses};
+use super::adopted_session_bridge::{
+    AdoptedSession, HubSessionBridgeAdapter, merge_wait_responses,
+};
 
 /// 统一 `WorkerRuntime + SessionHub` 协调桥接器（作为 `WorkerHostBridge` 注入每个常驻 `BotActor`）。
 #[derive(Clone)]
@@ -120,9 +120,7 @@ impl UnifiedWorkerBridge {
             .snapshots()
             .into_iter()
             .map(|s| s.summary)
-            .filter(|w| {
-                parent_filter.is_none_or(|p| w.parent_session_id.eq_ignore_ascii_case(p))
-            })
+            .filter(|w| parent_filter.is_none_or(|p| w.parent_session_id.eq_ignore_ascii_case(p)))
             .collect();
 
         let adopted = self.adopted.lock().expect("adopted 锁中毒");
@@ -160,7 +158,9 @@ impl UnifiedWorkerBridge {
             let guard = self.adopted.lock().expect("adopted 锁中毒");
             guard
                 .values()
-                .filter(|a| parent_filter.is_none_or(|p| a.parent_session_id.eq_ignore_ascii_case(p)))
+                .filter(|a| {
+                    parent_filter.is_none_or(|p| a.parent_session_id.eq_ignore_ascii_case(p))
+                })
                 .cloned()
                 .collect()
         };
@@ -285,7 +285,10 @@ impl UnifiedWorkerBridge {
         self.adopted
             .lock()
             .ok()
-            .and_then(|mut g| g.get_mut(&wid).map(AdoptedSession::take_recent_human_messages))
+            .and_then(|mut g| {
+                g.get_mut(&wid)
+                    .map(AdoptedSession::take_recent_human_messages)
+            })
             .unwrap_or_default()
     }
 
@@ -380,10 +383,12 @@ impl UnifiedWorkerBridge {
             .filter(|wid| {
                 let guard = self.adopted.lock().expect("adopted 锁中毒");
                 guard.get(*wid).is_some_and(|a| {
-                    a.dispatched || self.hub
-                        .inspect_live_session(&a.session_id)
-                        .map(|(_, _, _, running, _)| running)
-                        .unwrap_or(false)
+                    a.dispatched
+                        || self
+                            .hub
+                            .inspect_live_session(&a.session_id)
+                            .map(|(_, _, _, running, _)| running)
+                            .unwrap_or(false)
                 })
             })
             .cloned()
@@ -462,11 +467,18 @@ impl UnifiedWorkerBridge {
 
 impl WorkerHostBridge for UnifiedWorkerBridge {
     /// 【个人助手】【继承授权】将请求与父级权限转交统一运行时，返回异步启动结果。
-    fn spawn_for_bot<'a>(&'a self, request: WorkerRpcRequest, guard: Arc<sai_core::kernel::personal::BotExecutionGuard>) -> WorkerBridgeFuture<'a, WorkerRpcResponse> {
+    fn spawn_for_bot<'a>(
+        &'a self,
+        request: WorkerRpcRequest,
+        guard: Arc<sai_core::kernel::personal::BotExecutionGuard>,
+    ) -> WorkerBridgeFuture<'a, WorkerRpcResponse> {
         self.runtime.spawn_for_bot(request, guard)
     }
 
-    fn dispatch<'a>(&'a self, request: WorkerRpcRequest) -> WorkerBridgeFuture<'a, WorkerRpcResponse> {
+    fn dispatch<'a>(
+        &'a self,
+        request: WorkerRpcRequest,
+    ) -> WorkerBridgeFuture<'a, WorkerRpcResponse> {
         Box::pin(async move {
             match &request {
                 WorkerRpcRequest::List => {
@@ -498,14 +510,26 @@ impl WorkerHostBridge for UnifiedWorkerBridge {
                 } => {
                     if let Some(wid) = self.find_adopted_id(target) {
                         // 【子代理】【并行限制】纳管任务与新建任务通过同一运行时串行检查和派发
-                        let mut response = self.runtime.dispatch_rpc(WorkerRpcRequest::Send {
-                            target: wid.clone(), prompt: prompt.clone(), timeout_secs: *timeout_secs, wait: false,
-                        }).await;
-                        if let WorkerRpcResponse::Ok {worker, ..} = &mut response {
+                        let mut response = self
+                            .runtime
+                            .dispatch_rpc(WorkerRpcRequest::Send {
+                                target: wid.clone(),
+                                prompt: prompt.clone(),
+                                timeout_secs: *timeout_secs,
+                                wait: false,
+                            })
+                            .await;
+                        if let WorkerRpcResponse::Ok { worker, .. } = &mut response {
                             if *wait {
-                                return self.wait_for_adopted_targets(vec![wid], *timeout_secs).await;
+                                return self
+                                    .wait_for_adopted_targets(vec![wid], *timeout_secs)
+                                    .await;
                             }
-                            *worker = self.adopted.lock().expect("adopted 锁中毒").get(&wid)
+                            *worker = self
+                                .adopted
+                                .lock()
+                                .expect("adopted 锁中毒")
+                                .get(&wid)
                                 .map(|a| Box::new(self.adopted_to_summary(a)));
                         }
                         return response;
@@ -526,7 +550,8 @@ impl WorkerHostBridge for UnifiedWorkerBridge {
                                 runtime_targets.push(t.clone());
                             }
                         }
-                    } else if let Some(grp) = group.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                    } else if let Some(grp) =
+                        group.as_deref().map(str::trim).filter(|s| !s.is_empty())
                     {
                         adopted_targets = self
                             .adopted
@@ -600,7 +625,10 @@ impl WorkerHostBridge for UnifiedWorkerBridge {
                         if let Some(a) = guard.get(&wid) {
                             let summary = self.adopted_to_summary(a);
                             return WorkerRpcResponse::Ok {
-                                message: format!("纳管会话 Worker `{}` 状态: {}", a.name, summary.status),
+                                message: format!(
+                                    "纳管会话 Worker `{}` 状态: {}",
+                                    a.name, summary.status
+                                ),
                                 reply: summary.last_reply.clone(),
                                 worker: Some(Box::new(summary)),
                                 workers: Vec::new(),
@@ -611,13 +639,21 @@ impl WorkerHostBridge for UnifiedWorkerBridge {
                 }
                 WorkerRpcRequest::Cancel { target } => {
                     if let Some(wid) = self.find_adopted_id(target) {
-                        let entry = self.adopted.lock().expect("adopted 锁中毒").get(&wid).cloned();
+                        let entry = self
+                            .adopted
+                            .lock()
+                            .expect("adopted 锁中毒")
+                            .get(&wid)
+                            .cloned();
                         if let Some(a) = entry {
                             let _ = self
                                 .hub
                                 .dispatch_command(&a.session_id, ClientSessionCommand::Cancel);
                             return WorkerRpcResponse::Ok {
-                                message: format!("已向纳管会话 Worker `{}` ({wid}) 发送取消信号", a.name),
+                                message: format!(
+                                    "已向纳管会话 Worker `{}` ({wid}) 发送取消信号",
+                                    a.name
+                                ),
                                 worker: Some(Box::new(self.adopted_to_summary(&a))),
                                 workers: Vec::new(),
                                 reply: None,

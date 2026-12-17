@@ -27,6 +27,12 @@ const USER_MULTI_THUMB_COLS: usize = 12;
 const USER_MULTI_THUMB_ROWS: usize = 4;
 const USER_MULTI_THUMB_GAP: usize = 1;
 
+type UserImageChipRender = (
+    Vec<Span<'static>>,
+    Vec<InlineButton>,
+    Vec<(u16, u16, String)>,
+);
+
 /// 将 `ImageChip` 转换为可预览的 `ImageSource`（优先使用内存 Base64，缺失时回退本地文件路径）。
 pub(super) fn chip_to_source(chip: &ImageChip) -> Option<ImageSource> {
     if let Some(data) = &chip.base64_data
@@ -65,7 +71,7 @@ pub(super) fn style_user_image_chips(
     images: &[ImageChip],
     chip_style: Style,
     col_offset: u16,
-) -> (Vec<Span<'static>>, Vec<InlineButton>, Vec<(u16, u16, String)>) {
+) -> UserImageChipRender {
     let mut spans = Vec::new();
     let mut buttons = Vec::new();
     let mut links = Vec::new();
@@ -90,11 +96,7 @@ pub(super) fn style_user_image_chips(
         }
         let token = &rest[start..end];
         let w = u16::try_from(token.width()).unwrap_or(0);
-        if let Some((idx, chip)) = images
-            .iter()
-            .enumerate()
-            .find(|(_, c)| c.label == token)
-        {
+        if let Some((idx, chip)) = images.iter().enumerate().find(|(_, c)| c.label == token) {
             // 1. 有本地文件路径时直接挂接链接（左键点击交由 xdg-open 打开）
             if let Some(path) = &chip.path {
                 links.push((col, col.saturating_add(w), path.clone()));
@@ -157,7 +159,9 @@ pub(super) fn push_user_image_controls_and_previews(
     let mut bar_buttons = Vec::new();
     let mut col = 2usize;
     let toggle_label = if previewable.len() == 1 {
-        tool_labels.image_toggle_label(any_expanded, true).to_string()
+        tool_labels
+            .image_toggle_label(any_expanded, true)
+            .to_string()
     } else if any_expanded {
         match tool_labels {
             super::ToolLabelStyle::Zh => format!("▴ 收起 {} 张小图", previewable.len()),
@@ -425,10 +429,22 @@ mod tests {
         // 1. 默认展开态：消息正文保留 [图片 #4] 打开原图链接，下方直接展示紧凑小图与收起按钮
         term.draw(|f| app.render(f)).unwrap();
         let initial = read_screen(&term);
-        assert!(initial.contains("[图片 #4] 这是啥"), "missing user text:\n{initial}");
-        assert!(initial.contains("▴ 收起小图"), "missing collapse button:\n{initial}");
-        assert!(initial.contains("PNG 160×96"), "missing image size:\n{initial}");
-        assert!(initial.contains('▀'), "default expanded state should show small thumbnail:\n{initial}");
+        assert!(
+            initial.contains("[图片 #4] 这是啥"),
+            "missing user text:\n{initial}"
+        );
+        assert!(
+            initial.contains("▴ 收起小图"),
+            "missing collapse button:\n{initial}"
+        );
+        assert!(
+            initial.contains("PNG 160×96"),
+            "missing image size:\n{initial}"
+        );
+        assert!(
+            initial.contains('▀'),
+            "default expanded state should show small thumbnail:\n{initial}"
+        );
 
         let chip_has_open_link = app.last_hits.body_rows.iter().any(|(_, _, _, links)| {
             links
@@ -483,8 +499,14 @@ mod tests {
         term_image::probe::test_override::set(Some(ImageProtocol::Halfblock));
         term.draw(|f| app.render(f)).unwrap();
         let collapsed = read_screen(&term);
-        assert!(collapsed.contains("▸ 展开小图"), "should switch to expand label:\n{collapsed}");
-        assert!(!collapsed.contains('▀'), "collapsed state must hide thumbnail pixels:\n{collapsed}");
+        assert!(
+            collapsed.contains("▸ 展开小图"),
+            "should switch to expand label:\n{collapsed}"
+        );
+        assert!(
+            !collapsed.contains('▀'),
+            "collapsed state must hide thumbnail pixels:\n{collapsed}"
+        );
         assert!(app.last_hits.image_placements.is_empty());
 
         // 4. 再次点击「▸ 展开小图」恢复显示
@@ -502,7 +524,10 @@ mod tests {
         });
         term.draw(|f| app.render(f)).unwrap();
         let reopened = read_screen(&term);
-        assert!(reopened.contains('▀'), "re-expanded thumbnail should render again:\n{reopened}");
+        assert!(
+            reopened.contains('▀'),
+            "re-expanded thumbnail should render again:\n{reopened}"
+        );
 
         term_image::probe::test_override::set(None);
     }
@@ -538,9 +563,18 @@ mod tests {
         let mut term = Terminal::new(TestBackend::new(90, 28)).unwrap();
         term.draw(|f| app.render(f)).unwrap();
         let screen = read_screen(&term);
-        assert!(screen.contains("[图片 #4] 这是啥"), "resumed text missing:\n{screen}");
-        assert!(screen.contains("▴ 收起小图"), "resumed thumbnail control missing:\n{screen}");
-        assert!(screen.contains('▀'), "resumed thumbnail should render by default:\n{screen}");
+        assert!(
+            screen.contains("[图片 #4] 这是啥"),
+            "resumed text missing:\n{screen}"
+        );
+        assert!(
+            screen.contains("▴ 收起小图"),
+            "resumed thumbnail control missing:\n{screen}"
+        );
+        assert!(
+            screen.contains('▀'),
+            "resumed thumbnail should render by default:\n{screen}"
+        );
 
         term_image::probe::test_override::set(None);
     }

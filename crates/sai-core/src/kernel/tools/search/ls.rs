@@ -3,7 +3,9 @@
 use serde_json::{Value, json};
 
 use crate::kernel::tools::truncate::{DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, truncate_head};
-use crate::kernel::tools::{BoxFuture, KernelTool, ToolContext, ToolOutput, ToolRisk, resolve_tool_path};
+use crate::kernel::tools::{
+    BoxFuture, KernelTool, ToolContext, ToolOutput, ToolRisk, resolve_tool_path,
+};
 
 /// 内置目录列举工具（`ls`）。
 pub struct LsTool;
@@ -65,7 +67,10 @@ impl KernelTool for LsTool {
             let mut entries = match tokio::fs::read_dir(&dir).await {
                 Ok(rd) => rd,
                 Err(err) => {
-                    return ToolOutput::err_text(format!("无法读取目录 `{}`: {err}", dir.display()));
+                    return ToolOutput::err_text(format!(
+                        "无法读取目录 `{}`: {err}",
+                        dir.display()
+                    ));
                 }
             };
             let mut names = Vec::new();

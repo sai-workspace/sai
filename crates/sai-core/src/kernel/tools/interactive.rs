@@ -90,7 +90,12 @@ impl KernelTool for AskUserTool {
         }
     }
 
-    fn execute<'a>(&'a self, call_id: &'a str, args: Value, ctx: ToolContext) -> BoxFuture<'a, ToolOutput> {
+    fn execute<'a>(
+        &'a self,
+        call_id: &'a str,
+        args: Value,
+        ctx: ToolContext,
+    ) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
             let Some(questions) = args["questions"].as_array().filter(|a| !a.is_empty()) else {
                 return ToolOutput::err_text("ask_user 参数缺失: questions 不能为空");
@@ -178,7 +183,9 @@ impl KernelTool for AskUserTool {
                         .unwrap_or_else(|| "{}".into());
                     ToolOutput::ok_text(format!("User answered:\n{body}"))
                 }
-                Some(ans) => ToolOutput::err_text(format!("用户取消或拒绝了提问（action={}）", ans.action)),
+                Some(ans) => {
+                    ToolOutput::err_text(format!("用户取消或拒绝了提问（action={}）", ans.action))
+                }
                 None => ToolOutput::err_text("提问已中断，未收到用户回复"),
             }
         })
@@ -229,7 +236,12 @@ impl KernelTool for UpdatePlanTool {
         format!("更新任务清单 ({count} 项)")
     }
 
-    fn execute<'a>(&'a self, _call_id: &'a str, args: Value, ctx: ToolContext) -> BoxFuture<'a, ToolOutput> {
+    fn execute<'a>(
+        &'a self,
+        _call_id: &'a str,
+        args: Value,
+        ctx: ToolContext,
+    ) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
             let Some(steps) = args["steps"].as_array() else {
                 return ToolOutput::err_text("update_plan 参数缺失: steps 必须为数组");

@@ -37,7 +37,11 @@ pub(super) fn approval_message(title: &str, input: Option<Value>) -> String {
 /// 【个人助手】【执行审批】将请求转换为一次性确认表单，展示完整参数并默认拒绝。
 pub(super) fn permission_form(req: sai_core::acp::PermissionRequest) -> ElicitationRequest {
     let key = format!("bot_permission_{}", crate::auth::mac::random_secret(16));
-    review_form(key, req.session_id, approval_message(&req.title, req.raw_input))
+    review_form(
+        key,
+        req.session_id,
+        approval_message(&req.title, req.raw_input),
+    )
 }
 
 /// 【个人助手】【授权表单】接收稳定编号、会话和完整摘要，返回默认拒绝的单次确认表单。
@@ -129,7 +133,9 @@ impl PendingBotElicitationStore {
                 guard.remove(&key)
             } else if guard.len() == 1 {
                 let (key, item) = guard.iter().next()?;
-                if is_file_confirmation(&item.req) || item.req.fields.iter().any(|f| f.key == CONFIRM_TOOL) {
+                if is_file_confirmation(&item.req)
+                    || item.req.fields.iter().any(|f| f.key == CONFIRM_TOOL)
+                {
                     return None;
                 }
                 let only_key = key.clone();
@@ -244,8 +250,26 @@ impl PendingBotElicitationStore {
             }
             let only_key = guard.keys().next().cloned()?;
             // 【个人助手】【执行审批】非明确答复保留为新的用户输入
-            if guard.get(&only_key)?.req.fields.iter().any(|f| f.key == CONFIRM_TOOL)
-                && !matches!(trimmed.to_ascii_lowercase().as_str(), "1"|"2"|"是"|"否"|"同意"|"不同意"|"拒绝"|"取消"|"yes"|"no"|"cancel") {
+            if guard
+                .get(&only_key)?
+                .req
+                .fields
+                .iter()
+                .any(|f| f.key == CONFIRM_TOOL)
+                && !matches!(
+                    trimmed.to_ascii_lowercase().as_str(),
+                    "1" | "2"
+                        | "是"
+                        | "否"
+                        | "同意"
+                        | "不同意"
+                        | "拒绝"
+                        | "取消"
+                        | "yes"
+                        | "no"
+                        | "cancel"
+                )
+            {
                 return None;
             }
             guard.remove(&only_key)?
@@ -370,7 +394,11 @@ fn map_natural_text_to_content(req: &ElicitationRequest, text: &str) -> Value {
         }
         ElicitationFieldKind::MultiSelect { options, .. } => {
             let mut picked = Vec::new();
-            for token in text.split([',', '，', '、', ' ']).map(str::trim).filter(|s| !s.is_empty()) {
+            for token in text
+                .split([',', '，', '、', ' '])
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 if let Some(opt) = match_single_option(options, token)
                     && !picked.iter().any(|v| v == &opt.value)
                 {

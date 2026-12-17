@@ -9,11 +9,11 @@ use crate::i18n::{is_en, t};
 use crate::kernel::config_store::{PromptConfig, load_prompt_config, save_prompt_config};
 use crate::ui::{HoverTarget, OverlayFooterAction};
 
+use super::App;
+use super::mouse::rect_contains;
 pub use super::prompt_config_state::{
     PromptConfigAction, PromptConfigFocus, PromptConfigModalState,
 };
-use super::App;
-use super::mouse::rect_contains;
 
 impl App {
     /// 打开 `/prompt-config` 内置提示词配置弹窗（读取默认 `agent.json`）。
@@ -53,7 +53,11 @@ impl App {
         let tail = parts.next().unwrap_or("").trim();
         let Some(path) = crate::paths::kernel_models_path() else {
             self.toast(
-                t(lang, "无法定位 agent.json 配置路径", "Cannot locate agent.json path"),
+                t(
+                    lang,
+                    "无法定位 agent.json 配置路径",
+                    "Cannot locate agent.json path",
+                ),
                 true,
             );
             return;

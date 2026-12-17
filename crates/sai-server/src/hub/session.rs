@@ -10,9 +10,7 @@ use sai_core::acp::{
 use sai_core::session_discovery::backend_display_badge;
 use sai_core::transcript::{EntryKind, Transcript};
 
-use crate::protocol::dto::{
-    SessionActivityState, SessionChangesResponse, SessionOverviewDto,
-};
+use crate::protocol::dto::{SessionActivityState, SessionChangesResponse, SessionOverviewDto};
 use crate::protocol::stream::{ServerSessionEvent, SessionSnapshotDto};
 use crate::push::triggers::{self, PendingPushEvent};
 
@@ -98,9 +96,14 @@ impl LiveSessionState {
         self.transcript.entries.clear();
         for update in updates {
             match update {
-                SessionUpdate::UserMessageChunk { text, images, sent_at_ms } => {
+                SessionUpdate::UserMessageChunk {
+                    text,
+                    images,
+                    sent_at_ms,
+                } => {
                     self.transcript.begin_turn();
-                    self.transcript.append_user_chunk_at(text, images.clone(), *sent_at_ms);
+                    self.transcript
+                        .append_user_chunk_at(text, images.clone(), *sent_at_ms);
                 }
                 SessionUpdate::TurnMetrics(metrics) => {
                     self.transcript.apply_turn_metrics(metrics.clone());
@@ -183,9 +186,10 @@ impl LiveSessionState {
     /// 【个人助手】【运行状态】无参数，仅在工具需要同步回复时标记等待，异步审批单独计数。
     fn waiting_for_reply(&self) -> bool {
         !self.pending_permissions.is_empty()
-            || self.pending_elicitations.iter().any(|(id, _)| {
-                !id.starts_with(super::bot_hooks::BOT_REVIEW_PREFIX)
-            })
+            || self
+                .pending_elicitations
+                .iter()
+                .any(|(id, _)| !id.starts_with(super::bot_hooks::BOT_REVIEW_PREFIX))
     }
 
     /// 计算该会话在手机首页的聚合状态分类。
@@ -320,7 +324,8 @@ impl LiveSessionState {
             AcpEvent::ElicitationRequested(req) => {
                 let req_id = stable_request_id(&req.rpc_id, &req.elicitation_id);
                 self.pending_elicitations.retain(|(id, _)| id != &req_id);
-                self.pending_elicitations.push((req_id.clone(), req.clone()));
+                self.pending_elicitations
+                    .push((req_id.clone(), req.clone()));
                 let dto = convert_elicitation(req_id.clone(), req);
                 let _ = self
                     .events_tx
@@ -369,9 +374,9 @@ impl LiveSessionState {
                 self.running = false;
                 self.last_error = Some(msg.clone());
                 self.transcript.push_notice(msg.clone(), true);
-                let _ = self
-                    .events_tx
-                    .send(ServerSessionEvent::Error { message: msg.clone() });
+                let _ = self.events_tx.send(ServerSessionEvent::Error {
+                    message: msg.clone(),
+                });
                 pushes.push(triggers::from_session_error(&self.session_id, msg));
             }
             _ => {}
@@ -437,7 +442,10 @@ impl LiveSessionState {
     }
 
     /// 【网页对话】【会话快照】接收限定范围的时间线，附加当前配置与待处理请求并返回。
-    pub(super) fn snapshot_with_timeline(&self, timeline: Vec<crate::protocol::dto::TimelineItemDto>) -> SessionSnapshotDto {
+    pub(super) fn snapshot_with_timeline(
+        &self,
+        timeline: Vec<crate::protocol::dto::TimelineItemDto>,
+    ) -> SessionSnapshotDto {
         SessionSnapshotDto {
             session_id: self.session_id.clone(),
             title: self.title.clone(),
@@ -479,8 +487,13 @@ impl LiveSessionState {
 
     fn apply_session_update(&mut self, update: &SessionUpdate) {
         match update {
-            SessionUpdate::UserMessageChunk { text, images, sent_at_ms } => {
-                self.transcript.append_user_chunk_at(text, images.clone(), *sent_at_ms);
+            SessionUpdate::UserMessageChunk {
+                text,
+                images,
+                sent_at_ms,
+            } => {
+                self.transcript
+                    .append_user_chunk_at(text, images.clone(), *sent_at_ms);
                 let labels = images
                     .iter()
                     .filter_map(|i| i.path.clone().or_else(|| i.mime_type.clone()))
@@ -573,10 +586,12 @@ impl LiveSessionState {
             }
             SessionUpdate::ToolCallOutputDelta { call_id, chunk } => {
                 self.transcript.append_tool_output_delta(call_id, chunk);
-                let _ = self.events_tx.send(ServerSessionEvent::ToolCallOutputDelta {
-                    call_id: call_id.clone(),
-                    chunk: chunk.clone(),
-                });
+                let _ = self
+                    .events_tx
+                    .send(ServerSessionEvent::ToolCallOutputDelta {
+                        call_id: call_id.clone(),
+                        chunk: chunk.clone(),
+                    });
             }
             SessionUpdate::Plan(items) => {
                 self.transcript.update_plan(items.clone());
@@ -607,17 +622,20 @@ impl LiveSessionState {
             }
             SessionUpdate::ToolCallArgumentDelta { call_id, chunk } => {
                 self.transcript.append_tool_argument_delta(chunk);
-                let _ = self.events_tx.send(ServerSessionEvent::ToolCallArgumentDelta {
-                    call_id: call_id.clone(),
-                    chunk: chunk.clone(),
-                });
+                let _ = self
+                    .events_tx
+                    .send(ServerSessionEvent::ToolCallArgumentDelta {
+                        call_id: call_id.clone(),
+                        chunk: chunk.clone(),
+                    });
             }
             SessionUpdate::Usage { used, size } => {
                 self.transcript.context_used = *used;
                 self.transcript.context_window = *size;
-                let _ = self
-                    .events_tx
-                    .send(ServerSessionEvent::Usage { used: *used, size: *size });
+                let _ = self.events_tx.send(ServerSessionEvent::Usage {
+                    used: *used,
+                    size: *size,
+                });
             }
             SessionUpdate::TurnMetrics(metrics) => {
                 self.transcript.apply_turn_metrics(metrics.clone());

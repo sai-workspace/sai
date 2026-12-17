@@ -109,7 +109,12 @@ impl KernelTool for BashTool {
 
 impl BashTool {
     /// 【个人助手】【执行命令】接收调用编号、参数、工具环境与隔离标记，返回可移交后台的执行结果。
-    pub(crate) fn run(call_id:&str,args:Value,ctx:ToolContext,isolated:bool) -> BoxFuture<'static, ToolOutput> {
+    pub(crate) fn run(
+        call_id: &str,
+        args: Value,
+        ctx: ToolContext,
+        isolated: bool,
+    ) -> BoxFuture<'static, ToolOutput> {
         let call_id_owned = call_id.to_string();
         Box::pin(async move {
             let Some(command_str) = args["command"].as_str().filter(|s| !s.trim().is_empty())
@@ -183,8 +188,8 @@ impl BashTool {
 
             // 3. 决定前台等待上限与到期动作（硬超时强杀 vs 无缝转入后台托管）
             let has_bg_mgr = ctx.background_tasks.is_some();
-            let should_auto_bg = has_bg_mgr
-                && (explicit_bg || wait_seconds.is_some() || timeout_secs.is_none());
+            let should_auto_bg =
+                has_bg_mgr && (explicit_bg || wait_seconds.is_some() || timeout_secs.is_none());
 
             let bg_after_secs = if should_auto_bg {
                 let threshold = if explicit_bg {
@@ -212,7 +217,9 @@ impl BashTool {
             let mut cancelled = false;
             let mut steer_yielded = false;
             let mut move_to_bg = false;
-            let mut manual = ctx.background_tasks.as_ref()
+            let mut manual = ctx
+                .background_tasks
+                .as_ref()
                 .filter(|mgr| mgr.manual_shell && !explicit_bg)
                 .map(|mgr| mgr.foreground_call(&ctx.session_id, &call_id_owned));
             let mut requested = false;
@@ -281,9 +288,7 @@ impl BashTool {
             drop(manual);
 
             // 4. 移交后台托管分支：不终止子进程，保留前台工具为 in_progress 并立即返回 task_id 与日志路径
-            if move_to_bg
-                && let Some(mgr) = ctx.background_tasks.as_ref()
-            {
+            if move_to_bg && let Some(mgr) = ctx.background_tasks.as_ref() {
                 let total_bg_timeout = if is_daemon {
                     timeout_secs
                 } else {
@@ -291,27 +296,32 @@ impl BashTool {
                 };
                 let elapsed = started_at.elapsed();
                 let remaining_timeout = total_bg_timeout.map(|total| {
-                    Duration::from_secs_f64(total).saturating_sub(elapsed).max(Duration::from_secs(1))
+                    Duration::from_secs_f64(total)
+                        .saturating_sub(elapsed)
+                        .max(Duration::from_secs(1))
                 });
                 let title = BashTool.title_for_args(&args);
-                let adopted = mgr.adopt_shell(AdoptRunningCommand {
-                    session_id: ctx.session_id.clone(),
-                    call_id: call_id_owned,
-                    command: command_str.to_string(),
-                    title,
-                    cwd: ctx.cwd.clone(),
-                    is_daemon,
-                    started_at,
-                    child,
-                    pid: child_pid,
-                    out_task,
-                    err_task,
-                    capture: Arc::clone(&capture),
-                    pending_delta: Arc::clone(&pending_delta),
-                    on_output_delta: Arc::clone(&ctx.on_output_delta),
-                    remaining_timeout,
-                    total_timeout_secs: total_bg_timeout,
-                }, args.clone());
+                let adopted = mgr.adopt_shell(
+                    AdoptRunningCommand {
+                        session_id: ctx.session_id.clone(),
+                        call_id: call_id_owned,
+                        command: command_str.to_string(),
+                        title,
+                        cwd: ctx.cwd.clone(),
+                        is_daemon,
+                        started_at,
+                        child,
+                        pid: child_pid,
+                        out_task,
+                        err_task,
+                        capture: Arc::clone(&capture),
+                        pending_delta: Arc::clone(&pending_delta),
+                        on_output_delta: Arc::clone(&ctx.on_output_delta),
+                        remaining_timeout,
+                        total_timeout_secs: total_bg_timeout,
+                    },
+                    args.clone(),
+                );
 
                 let preview = capture
                     .lock()
@@ -338,7 +348,9 @@ impl BashTool {
                     )
                 };
                 if is_daemon {
-                    msg.push_str("\nmode: daemon (runs until stopped via manage_task or session exit)");
+                    msg.push_str(
+                        "\nmode: daemon (runs until stopped via manage_task or session exit)",
+                    );
                 } else if let Some(cap_secs) = total_bg_timeout {
                     msg.push_str(&format!(
                         "\nauto_notify: true (will notify automatically upon completion; max timeout {:.0}s)",

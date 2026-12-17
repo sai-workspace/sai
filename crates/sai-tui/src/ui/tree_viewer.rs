@@ -94,7 +94,10 @@ pub fn draw(
 
     // 4. 分隔细线
     let sep = "─".repeat(usize::from(rows[2].width));
-    frame.render_widget(Paragraph::new(Line::from(Span::styled(sep, theme::faint()))), rows[2]);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(sep, theme::faint()))),
+        rows[2],
+    );
 
     // 5. 主体内容区：宽屏左右双栏（左树右详），窄屏单栏树列表 + 顶部快捷操作条
     let mut image_placements = Vec::new();
@@ -141,7 +144,10 @@ fn draw_header_row(
     let mut spans = vec![
         Span::styled(
             t(lang, " 会话分支树 ", " Session Tree "),
-            Style::new().fg(p.on_accent).bg(p.accent).add_modifier(Modifier::BOLD),
+            Style::new()
+                .fg(p.on_accent)
+                .bg(p.accent)
+                .add_modifier(Modifier::BOLD),
         ),
         Span::raw(" "),
         Span::styled(
@@ -235,7 +241,7 @@ fn draw_control_bar(
                 TreeViewerAction::SelectFilter(*mode),
             ));
             cursor_x = cursor_x.saturating_add(w);
-            if cursor_x + 1 <= area.right() {
+            if cursor_x < area.right() {
                 spans.push(Span::raw(" "));
                 cursor_x = cursor_x.saturating_add(1);
             }
@@ -245,7 +251,7 @@ fn draw_control_bar(
     // 定位当前激活叶快捷芯片
     let focus_label = t(lang, "[a 定位当前]", "[a Focus Active]");
     let focus_w = focus_label.width() as u16;
-    if cursor_x + focus_w + 1 <= area.right() {
+    if cursor_x + focus_w < area.right() {
         spans.push(action_span(
             focus_label,
             TreeViewerAction::FocusActive,
@@ -375,11 +381,20 @@ fn draw_tree_list_pane(
     let mut lines = Vec::with_capacity(visible_rows);
     for (offset, vis_idx) in (scroll..(scroll + visible_rows).min(total)).enumerate() {
         let row_meta = &state.visible_rows[vis_idx];
-        let node = &state.snapshot.nodes[row_meta.node_idx];
+        let Some(node) = state.visible_node_for_row(row_meta) else {
+            continue;
+        };
         let selected = vis_idx == state.selected_idx;
         let row_rect = Rect::new(list_area.x, list_area.y + offset as u16, list_area.width, 1);
         hits.items.push((row_rect, vis_idx));
-        lines.push(render_tree_row(node, row_meta, selected, content_w, p.row_focus_bg, lang));
+        lines.push(render_tree_row(
+            node,
+            row_meta,
+            selected,
+            content_w,
+            p.row_focus_bg,
+            lang,
+        ));
     }
     frame.render_widget(Paragraph::new(lines), list_area);
 
@@ -430,9 +445,7 @@ fn render_tree_row(
         SessionTreeNodeKind::Root => theme::accent().patch(row_bg),
         SessionTreeNodeKind::User => theme::text().add_modifier(Modifier::BOLD).patch(row_bg),
         SessionTreeNodeKind::Assistant => theme::model().patch(row_bg),
-        SessionTreeNodeKind::Compaction | SessionTreeNodeKind::Goal => {
-            theme::warn().patch(row_bg)
-        }
+        SessionTreeNodeKind::Compaction | SessionTreeNodeKind::Goal => theme::warn().patch(row_bg),
         _ => theme::dim().patch(row_bg),
     };
 
@@ -631,8 +644,10 @@ fn draw_narrow_body(
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(1), Constraint::Min(2)])
         .split(area);
-    draw_node_action_bar(frame, chunks[0], state.selected_node(), hover, hits, lang);
-    draw_tree_list_pane(frame, chunks[1], state, hits, lang);
+    if let (Some(action_row), Some(list_area)) = (chunks.first(), chunks.get(1)) {
+        draw_node_action_bar(frame, *action_row, state.selected_node(), hover, hits, lang);
+        draw_tree_list_pane(frame, *list_area, state, hits, lang);
+    }
 }
 
 fn draw_node_action_bar(
@@ -699,7 +714,11 @@ fn draw_footer_bar(
     lang: crate::i18n::UiLang,
 ) {
     if let Some((msg, is_err)) = toast {
-        let style = if is_err { theme::error() } else { theme::good() };
+        let style = if is_err {
+            theme::error()
+        } else {
+            theme::good()
+        };
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 linebreak::clip(msg, area.width),

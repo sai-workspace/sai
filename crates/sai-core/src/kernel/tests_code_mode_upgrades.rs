@@ -24,7 +24,9 @@ use crate::kernel::tools::exposure::{
     DEFAULT_CODE_MODE_YIELD_MS, ToolExposure, ToolMode, ToolPolicyConfig,
 };
 use crate::kernel::tools::router::ToolRouter;
-use crate::kernel::tools::{BoxFuture, KernelTool, ToolContext, ToolOutput, ToolRegistry, ToolRisk};
+use crate::kernel::tools::{
+    BoxFuture, KernelTool, ToolContext, ToolOutput, ToolRegistry, ToolRisk,
+};
 use crate::kernel::{BuiltinBackend, BuiltinLaunchConfig};
 
 fn temp_ws(tag: &str) -> PathBuf {
@@ -37,7 +39,8 @@ fn temp_ws(tag: &str) -> PathBuf {
     dir
 }
 
-type StepFn = Box<dyn Fn(&ModelSpec, &LlmContext, &StreamOptions) -> AssistantMessage + Send + Sync>;
+type StepFn =
+    Box<dyn Fn(&ModelSpec, &LlmContext, &StreamOptions) -> AssistantMessage + Send + Sync>;
 
 struct UpgradeMockLlm {
     steps: Mutex<VecDeque<StepFn>>,
@@ -424,7 +427,11 @@ async fn static_exec_description_and_delta_catalog_preserve_kv_cache() {
     let exec0 = seen[0].0.tools.iter().find(|t| t.name == "exec").unwrap();
     let exec1 = seen[1].0.tools.iter().find(|t| t.name == "exec").unwrap();
     assert_eq!(exec0.description, exec1.description);
-    assert!(!exec0.description.contains("Enabled `tools.*` declarations:"));
+    assert!(
+        !exec0
+            .description
+            .contains("Enabled `tools.*` declarations:")
+    );
     assert!(exec0.description.contains("<code-mode-catalog>"));
 
     // 2. 首轮 `<runtime-context>` 包含 `<code-mode-catalog>`，第二轮未变化时不重复注入
@@ -528,7 +535,9 @@ text(res.category + ':' + res.priority);
 
     let results = collect_exec_tool_results(&seen[3].0);
     assert!(
-        results.iter().any(|(err, txt)| !err && txt.contains("bug:1")),
+        results
+            .iter()
+            .any(|(err, txt)| !err && txt.contains("bug:1")),
         "tools.llm 经纠错重试后应返回校验通过的结构化 JSON 对象: {results:?}"
     );
 
@@ -588,11 +597,15 @@ fn mcp_anti_nesting_policy_keeps_self_codemode_servers_direct_only_and_yield_is_
     assert!(top_names.contains(&"mcp__posthog__execute"));
     assert!(top_names.contains(&"custom_sandbox_runner"));
     assert!(
-        router.resolve_code_mode_nested("mcp__posthog__execute").is_err(),
+        router
+            .resolve_code_mode_nested("mcp__posthog__execute")
+            .is_err(),
         "反套娃 MCP 工具严禁再包进 Code Mode tools.*"
     );
     assert!(
-        router.resolve_code_mode_nested("custom_sandbox_runner").is_err(),
+        router
+            .resolve_code_mode_nested("custom_sandbox_runner")
+            .is_err(),
         "显式 direct_only_tools 严禁再包进 Code Mode tools.*"
     );
 }

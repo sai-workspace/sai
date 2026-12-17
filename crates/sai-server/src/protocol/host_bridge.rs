@@ -5,9 +5,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::protocol::stream::{
-    ClientImagePayload, ElicitationRequestDto, PermissionRequestDto,
-};
+use crate::protocol::stream::{ClientImagePayload, ElicitationRequestDto, PermissionRequestDto};
 
 /// 外部宿主（`winc` / `sai-tui`）发往 `sai daemon` 的上行会话状态与事件镜像帧。
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -43,11 +43,7 @@ impl QueuedMessage {
     /// 返回:
     /// - 单行紧凑摘要文本
     pub fn preview(&self) -> String {
-        let single_line: String = self
-            .text
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
+        let single_line: String = self.text.split_whitespace().collect::<Vec<_>>().join(" ");
         if single_line.is_empty() && !self.images.is_empty() {
             return format!("[图片 x{}]", self.images.len());
         }
@@ -284,7 +280,11 @@ impl App {
         self.editor.replace_from_external(restored, &markers);
         self.pending_images = last.images;
         self.toast(
-            crate::i18n::t(self.tool_labels, "已将排队消息撤回至输入框", "Recalled queued message to input"),
+            crate::i18n::t(
+                self.tool_labels,
+                "已将排队消息撤回至输入框",
+                "Recalled queued message to input",
+            ),
             false,
         );
         true
@@ -324,7 +324,11 @@ impl App {
         usage: Option<TurnUsage>,
     ) {
         // 1. 移除已结束的在途 Prompt（兼容单元测试传入 prompt_id=0 的情况）
-        if let Some(pos) = self.in_flight_prompts.iter().position(|p| p.id == prompt_id) {
+        if let Some(pos) = self
+            .in_flight_prompts
+            .iter()
+            .position(|p| p.id == prompt_id)
+        {
             self.in_flight_prompts.remove(pos);
         } else if prompt_id == 0 && !self.in_flight_prompts.is_empty() {
             self.in_flight_prompts.remove(0);
@@ -440,13 +444,21 @@ impl App {
             let count = self.queued_messages.len();
             items.push(PickerItem::simple(
                 "send_next",
-                t(lang, "立即插话发送队首消息 (Ctrl+S)", "Steer next queued message now (Ctrl+S)"),
+                t(
+                    lang,
+                    "立即插话发送队首消息 (Ctrl+S)",
+                    "Steer next queued message now (Ctrl+S)",
+                ),
                 head.preview(),
                 false,
             ));
             items.push(PickerItem::simple(
                 "recall_last",
-                t(lang, "撤回最近排队消息到输入框 (↑)", "Recall last queued message to input (↑)"),
+                t(
+                    lang,
+                    "撤回最近排队消息到输入框 (↑)",
+                    "Recall last queued message to input (↑)",
+                ),
                 self.queued_messages
                     .back()
                     .map(QueuedMessage::preview)
@@ -456,18 +468,29 @@ impl App {
             items.push(PickerItem::simple(
                 "clear",
                 if is_en(lang) {
-                    format!("Clear queue ({count} message{})", if count == 1 { "" } else { "s" })
+                    format!(
+                        "Clear queue ({count} message{})",
+                        if count == 1 { "" } else { "s" }
+                    )
                 } else {
                     format!("清空待发队列（共 {count} 条）")
                 },
-                t(lang, "丢弃当前所有尚未发出的排队消息", "Discard all pending queued messages"),
+                t(
+                    lang,
+                    "丢弃当前所有尚未发出的排队消息",
+                    "Discard all pending queued messages",
+                ),
                 false,
             ));
         }
 
         self.picker = Some(PickerState::new(
             PickerKind::Queue,
-            t(lang, "运行中消息发送与队列管理 (/queue)", "Send Strategy & Queue (/queue)"),
+            t(
+                lang,
+                "运行中消息发送与队列管理 (/queue)",
+                "Send Strategy & Queue (/queue)",
+            ),
             items,
             usize::from(self.queued_mode == QueuedMode::SendImmediately),
         ));
@@ -501,7 +524,13 @@ mod tests {
             ("[图片 #1] 对比两张图 [图片 #2]", "对比两张图", 2),
         ] {
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-            let mut app = App::new(Some(BackendHandle::dummy_for_test(tx)), "/tmp".into(), None, false, false);
+            let mut app = App::new(
+                Some(BackendHandle::dummy_for_test(tx)),
+                "/tmp".into(),
+                None,
+                false,
+                false,
+            );
             app.connecting = false;
             app.transcript.session_id = Some("bot_studio".into());
             app.active_bot = Some(("studio".into(), "Studio".into()));
@@ -510,7 +539,9 @@ mod tests {
                     .push(make_test_image(&format!("[图片 #{n}]")));
             }
             app.submit_text(input.into());
-            let AcpCommand::Prompt { text, images, .. } = rx.try_recv().unwrap() else { panic!("未投递图文消息") };
+            let AcpCommand::Prompt { text, images, .. } = rx.try_recv().unwrap() else {
+                panic!("未投递图文消息")
+            };
             assert_eq!(text, expected);
             assert_eq!(images.len(), count);
             assert!(images.iter().all(|img| img.base64_data == "AQID"));
@@ -521,7 +552,13 @@ mod tests {
     #[test]
     fn queue_mode_enqueues_while_busy_and_flushes_after_turn_finishes() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut app = App::new(Some(BackendHandle::dummy_for_test(tx)), "/tmp".into(), None, false, false);
+        let mut app = App::new(
+            Some(BackendHandle::dummy_for_test(tx)),
+            "/tmp".into(),
+            None,
+            false,
+            false,
+        );
         app.connecting = false;
         app.transcript.session_id = Some("sess-1".into());
         app.queued_mode = QueuedMode::Queue;
@@ -530,7 +567,9 @@ mod tests {
         assert!(app.busy);
         assert_eq!(app.in_flight_prompts.len(), 1);
         let first_pid = match rx.try_recv().unwrap() {
-            AcpCommand::Prompt { prompt_id, text, .. } => {
+            AcpCommand::Prompt {
+                prompt_id, text, ..
+            } => {
                 assert_eq!(text, "第一条请求");
                 prompt_id
             }
@@ -561,7 +600,13 @@ mod tests {
     #[test]
     fn steer_mode_and_rejection_rollback_restore_to_front_of_queue() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut app = App::new(Some(BackendHandle::dummy_for_test(tx)), "/tmp".into(), None, false, false);
+        let mut app = App::new(
+            Some(BackendHandle::dummy_for_test(tx)),
+            "/tmp".into(),
+            None,
+            false,
+            false,
+        );
         app.connecting = false;
         app.transcript.session_id = Some("sess-1".into());
         app.queued_mode = QueuedMode::SendImmediately;
@@ -577,7 +622,9 @@ mod tests {
         app.submit_text("并发插话 [图片 #1]".into());
         assert_eq!(app.in_flight_prompts.len(), 2);
         let p2 = match rx.try_recv().unwrap() {
-            AcpCommand::Prompt { prompt_id, images, .. } => {
+            AcpCommand::Prompt {
+                prompt_id, images, ..
+            } => {
                 assert_eq!(images.len(), 1);
                 prompt_id
             }
@@ -616,7 +663,13 @@ mod tests {
     #[test]
     fn cancelled_turn_preserves_queue_and_allows_recall_to_editor() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut app = App::new(Some(BackendHandle::dummy_for_test(tx)), "/tmp".into(), None, false, false);
+        let mut app = App::new(
+            Some(BackendHandle::dummy_for_test(tx)),
+            "/tmp".into(),
+            None,
+            false,
+            false,
+        );
         app.connecting = false;
         app.transcript.session_id = Some("sess-1".into());
         app.queued_mode = QueuedMode::Queue;
@@ -649,7 +702,13 @@ mod tests {
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut app = App::new(Some(BackendHandle::dummy_for_test(tx)), "/tmp".into(), None, false, false);
+        let mut app = App::new(
+            Some(BackendHandle::dummy_for_test(tx)),
+            "/tmp".into(),
+            None,
+            false,
+            false,
+        );
         app.connecting = false;
         app.transcript.session_id = Some("sess-1".into());
         app.queued_mode = QueuedMode::Queue;

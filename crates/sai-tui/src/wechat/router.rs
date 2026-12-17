@@ -71,7 +71,9 @@ impl SessionRouter {
         model: Option<String>,
         activity: InstanceActivity,
     ) -> u32 {
-        let id = (1u32..).find(|cand| !self.sessions.contains_key(cand)).unwrap_or(1);
+        let id = (1u32..)
+            .find(|cand| !self.sessions.contains_key(cand))
+            .unwrap_or(1);
         let seq = self.next_seq();
         self.sessions.insert(
             id,
@@ -193,7 +195,12 @@ impl SessionRouter {
     }
 
     /// 【微信接入】【路由入站消息】接收发送者、正文和图片，返回投递或回复结果，暂存图文只归原发送者。
-    pub fn route_inbound(&mut self, sender: &str, text: String, images: Vec<LoadedImage>) -> RouteDecision {
+    pub fn route_inbound(
+        &mut self,
+        sender: &str,
+        text: String,
+        images: Vec<LoadedImage>,
+    ) -> RouteDecision {
         let mut media = self.staged.remove(sender).unwrap_or_default();
         let decision = self.route_message(&mut media, text, images);
         if media.buffer.image_count() > 0 {
@@ -203,7 +210,12 @@ impl SessionRouter {
     }
 
     /// 【微信接入】【路由选择】传入发送者的暂存内容、本条正文和图片，返回管理指令回复或目标会话。
-    fn route_message(&mut self, media: &mut StagedMedia, text: String, images: Vec<LoadedImage>) -> RouteDecision {
+    fn route_message(
+        &mut self,
+        media: &mut StagedMedia,
+        text: String,
+        images: Vec<LoadedImage>,
+    ) -> RouteDecision {
         let trimmed = text.trim();
 
         // 1. Broker 内置会话管理指令（/ls、/list、/sessions、/use、/to）绝不转发给 agy-cli
@@ -430,13 +442,18 @@ impl SessionRouter {
                 entry.activity.label()
             ));
         }
-        lines.push("回复 /use 2 切换默认实例，#2 内容 定向发送；发 /help 查看模型与会话指令。".into());
+        lines.push(
+            "回复 /use 2 切换默认实例，#2 内容 定向发送；发 /help 查看模型与会话指令。".into(),
+        );
         lines.join("\n")
     }
 
     /// 尝试从消息开头剥离 `#2` / `@2` / `#project` 显式目标前缀。
     fn extract_target_prefix<'a>(&self, trimmed: &'a str) -> (Option<u32>, &'a str) {
-        let Some(rest) = trimmed.strip_prefix('#').or_else(|| trimmed.strip_prefix('@')) else {
+        let Some(rest) = trimmed
+            .strip_prefix('#')
+            .or_else(|| trimmed.strip_prefix('@'))
+        else {
             return (None, trimmed);
         };
         let split_pos = rest

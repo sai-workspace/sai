@@ -45,7 +45,12 @@ pub fn wechat_state_dir() -> Option<PathBuf> {
 pub fn wechat_inbound_dir() -> PathBuf {
     cache_dir()
         .map(|d| d.join("wechat").join("inbound"))
-        .unwrap_or_else(|| std::env::temp_dir().join(APP_DIR_NAME).join("wechat").join("inbound"))
+        .unwrap_or_else(|| {
+            std::env::temp_dir()
+                .join(APP_DIR_NAME)
+                .join("wechat")
+                .join("inbound")
+        })
 }
 
 /// 按优先级返回旧版配置文件候选路径（仅用于首次升级时的只读兼容迁移，不再写入）。
@@ -252,11 +257,7 @@ pub fn remote_h5_dir() -> PathBuf {
 pub fn kernel_tool_output_dir() -> PathBuf {
     cache_dir()
         .map(|d| d.join("tool-outputs"))
-        .unwrap_or_else(|| {
-            std::env::temp_dir()
-                .join(APP_DIR_NAME)
-                .join("tool-outputs")
-        })
+        .unwrap_or_else(|| std::env::temp_dir().join(APP_DIR_NAME).join("tool-outputs"))
 }
 
 /// 折叠用户主目录前缀为 `~`（仅匹配完整路径边界，避免误替换相似前缀）。
@@ -358,7 +359,10 @@ pub fn is_safe_session_id(id: &str) -> bool {
     if trimmed.is_empty() || trimmed.len() > 128 || trimmed == "." || trimmed == ".." {
         return false;
     }
-    trimmed == id && trimmed.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    trimmed == id
+        && trimmed
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
 /// 在指定 `brain_root` 下拼接会话对应的 `transcript.jsonl` 只读路径。
@@ -590,11 +594,19 @@ mod tests {
     #[test]
     fn resolves_xdg_and_default_unix_paths_without_gemini_dir() {
         let home = Some(PathBuf::from("/home/tester"));
-        let xdg_cfg = resolve_config_dir(false, None, Some(OsString::from("/etc/xdg-user")), home.clone());
+        let xdg_cfg = resolve_config_dir(
+            false,
+            None,
+            Some(OsString::from("/etc/xdg-user")),
+            home.clone(),
+        );
         assert_eq!(xdg_cfg, Some(PathBuf::from("/etc/xdg-user/sai-agent")));
 
         let def_cfg = resolve_config_dir(false, None, None, home.clone());
-        assert_eq!(def_cfg, Some(PathBuf::from("/home/tester/.config/sai-agent")));
+        assert_eq!(
+            def_cfg,
+            Some(PathBuf::from("/home/tester/.config/sai-agent"))
+        );
 
         let legacy_cfg = resolve_config_dir_for(
             false,
@@ -603,13 +615,24 @@ mod tests {
             home.clone(),
             LEGACY_APP_DIR_NAME,
         );
-        assert_eq!(legacy_cfg, Some(PathBuf::from("/etc/xdg-user/litemiyu-acp")));
+        assert_eq!(
+            legacy_cfg,
+            Some(PathBuf::from("/etc/xdg-user/litemiyu-acp"))
+        );
 
-        let xdg_cache = resolve_cache_dir(false, None, Some(OsString::from("/tmp/cache")), home.clone());
+        let xdg_cache = resolve_cache_dir(
+            false,
+            None,
+            Some(OsString::from("/tmp/cache")),
+            home.clone(),
+        );
         assert_eq!(xdg_cache, Some(PathBuf::from("/tmp/cache/sai-agent")));
 
         let def_cache = resolve_cache_dir(false, None, None, home);
-        assert_eq!(def_cache, Some(PathBuf::from("/home/tester/.cache/sai-agent")));
+        assert_eq!(
+            def_cache,
+            Some(PathBuf::from("/home/tester/.cache/sai-agent"))
+        );
     }
 
     #[test]
@@ -678,7 +701,11 @@ mod tests {
         let sub = repo.join("src/ui");
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         std::fs::create_dir_all(&sub).unwrap();
-        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/feat/theme-colors\n").unwrap();
+        std::fs::write(
+            repo.join(".git/HEAD"),
+            "ref: refs/heads/feat/theme-colors\n",
+        )
+        .unwrap();
         assert_eq!(git_branch_in(&sub).as_deref(), Some("feat/theme-colors"));
 
         // 2. 游离 HEAD 返回 @ 前 7 位短哈希

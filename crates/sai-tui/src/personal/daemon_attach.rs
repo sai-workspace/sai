@@ -30,9 +30,14 @@ pub struct CachedBotEntry {
 
 /// 后台守护进程附着与侧栏状态刷新事件。
 pub enum DaemonAttachEvent {
-    ReviewCount { revision: u64, count: usize },
+    ReviewCount {
+        revision: u64,
+        count: usize,
+    },
     /// 【终端】【停止回执】退出前收到守护进程停止请求的处理结果
-    BotStoppedForQuit { stopped: bool },
+    BotStoppedForQuit {
+        stopped: bool,
+    },
     /// 【常驻 Bot】【子会话】当前打开的 Worker 增量快照
     ChildSnapshot(Box<super::child_sync::ChildSnapshot>),
     WorkerControl {
@@ -115,46 +120,41 @@ type BotWorkersMap = HashMap<String, Vec<WorkerSummary>>;
 /// 返回:
 /// - `(Bot 侧栏缓存列表, 按小写 bot_id 索引的 WorkerSummary 列表)`
 async fn collect_bots_and_workers_snapshot() -> (Vec<CachedBotEntry>, BotWorkersMap) {
-    let profiles = tokio::task::spawn_blocking(|| {
-        BotStore::default_store().list_bots().unwrap_or_default()
-    })
-    .await
-    .unwrap_or_default();
+    let profiles =
+        tokio::task::spawn_blocking(|| BotStore::default_store().list_bots().unwrap_or_default())
+            .await
+            .unwrap_or_default();
     if profiles.is_empty() {
         return (Vec::new(), HashMap::new());
     }
 
     let (runtime_map, workers_by_bot): (BotRuntimeMap, BotWorkersMap) =
         match tokio::time::timeout(Duration::from_millis(600), async {
-        let client = AttachClient::discover(None).await.ok()?;
-        let runtimes = client.list_bot_runtimes().await.ok()?;
-        let mut rmap = HashMap::new();
-        let mut wmap = HashMap::new();
-        for r in runtimes {
-            let online = r.online;
-            let bid = r.bot_id.clone();
-            rmap.insert(r.bot_id, (online, r.active_workers));
-            if online
-                && let Ok(snap) = client.list_bot_workers(&bid).await
-            {
-                wmap.insert(bid.to_ascii_lowercase(), snap.workers);
+            let client = AttachClient::discover(None).await.ok()?;
+            let runtimes = client.list_bot_runtimes().await.ok()?;
+            let mut rmap = HashMap::new();
+            let mut wmap = HashMap::new();
+            for r in runtimes {
+                let online = r.online;
+                let bid = r.bot_id.clone();
+                rmap.insert(r.bot_id, (online, r.active_workers));
+                if online && let Ok(snap) = client.list_bot_workers(&bid).await {
+                    wmap.insert(bid.to_ascii_lowercase(), snap.workers);
+                }
             }
-        }
-        Some((rmap, wmap))
-    })
-    .await
-    {
-        Ok(Some(pair)) => pair,
-        _ => (HashMap::new(), HashMap::new()),
-    };
+            Some((rmap, wmap))
+        })
+        .await
+        {
+            Ok(Some(pair)) => pair,
+            _ => (HashMap::new(), HashMap::new()),
+        };
 
     let entries = profiles
         .into_iter()
         .map(|p| {
-            let (online, active_workers) = runtime_map
-                .get(&p.config.id)
-                .copied()
-                .unwrap_or((false, 0));
+            let (online, active_workers) =
+                runtime_map.get(&p.config.id).copied().unwrap_or((false, 0));
             CachedBotEntry {
                 bot_id: p.config.id,
                 name: p.config.name,
@@ -320,7 +320,7 @@ impl App {
                 rpc,
                 error,
             } => self.finish_worker_control(bot, worker, rpc, error),
-            DaemonAttachEvent::ReviewCount {revision,count} => {
+            DaemonAttachEvent::ReviewCount { revision, count } => {
                 if self.personal_live.inbox_revision == revision {
                     self.personal_live.pending_inbox_count = count;
                     if let Some(hub) = self.personal_hub.as_mut() {
@@ -383,10 +383,7 @@ impl App {
                     entry.online = true;
                 }
                 if self.active_backend_id == backend_id {
-                    self.toast(
-                        format!("已连接「{bot_name}」，关闭窗口后继续运行"),
-                        false,
-                    );
+                    self.toast(format!("已连接「{bot_name}」，关闭窗口后继续运行"), false);
                 }
                 let _ = slot_key;
             }

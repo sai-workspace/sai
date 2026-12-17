@@ -181,7 +181,11 @@ async fn model_edits_models_json_and_hot_reloads_all_runtime_settings_e2e() {
             }
         }
     });
-    std::fs::write(&models_path, serde_json::to_string_pretty(&initial_models).unwrap()).unwrap();
+    std::fs::write(
+        &models_path,
+        serde_json::to_string_pretty(&initial_models).unwrap(),
+    )
+    .unwrap();
 
     // 2. 准备模型要写入的新 models.json（新增 custom/beta、256k 上下文、开启 code_mode 与新 instructionFile）
     let updated_models = json!({
@@ -285,11 +289,13 @@ async fn model_edits_models_json_and_hot_reloads_all_runtime_settings_e2e() {
             .any(|e| matches!(e, AcpEvent::HostConfigReloaded)),
         "热重载成功后必须广播 AcpEvent::HostConfigReloaded"
     );
-    assert!(events.iter().any(|e| match e {
-        AcpEvent::ConfigUpdated(opts) => opts
-            .iter()
-            .any(|o| o.id == "model" && o.current_value == "custom/beta"),
-        _ => false,
+    assert!(events.iter().any(|e| {
+        match e {
+            AcpEvent::ConfigUpdated(opts) => opts
+                .iter()
+                .any(|o| o.id == "model" && o.current_value == "custom/beta"),
+            _ => false,
+        }
     }));
 
     // 4. 验证第 3 次 LLM 调用（紧接 reload_config 之后）已实时应用全部新配置
@@ -345,7 +351,11 @@ async fn reload_config_rejects_invalid_json_without_corrupting_live_state() {
             }
         }
     });
-    std::fs::write(&models_path, serde_json::to_string_pretty(&initial_models).unwrap()).unwrap();
+    std::fs::write(
+        &models_path,
+        serde_json::to_string_pretty(&initial_models).unwrap(),
+    )
+    .unwrap();
 
     let llm = Arc::new(RecordingMockLlm::new(vec![
         RecordingMockLlm::tool_calls(vec![(
@@ -419,7 +429,9 @@ async fn reload_config_rejects_invalid_json_without_corrupting_live_state() {
             content,
             ..
         } => content.iter().any(|b| match b {
-            ContentBlock::Text { text } => text.contains("解析配置文件") && text.contains("models.json"),
+            ContentBlock::Text { text } => {
+                text.contains("解析配置文件") && text.contains("models.json")
+            }
             _ => false,
         }),
         _ => false,

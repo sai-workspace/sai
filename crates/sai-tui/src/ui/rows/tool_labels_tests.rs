@@ -12,10 +12,16 @@ fn parses_and_serializes_tool_label_styles() {
         ToolLabelStyle::parse("semantic"),
         Some(ToolLabelStyle::Semantic)
     );
-    assert_eq!(ToolLabelStyle::parse("语义"), Some(ToolLabelStyle::Semantic));
+    assert_eq!(
+        ToolLabelStyle::parse("语义"),
+        Some(ToolLabelStyle::Semantic)
+    );
     assert_eq!(ToolLabelStyle::parse("unknown"), None);
 
-    assert_eq!(serde_json::to_string(&ToolLabelStyle::Zh).unwrap(), "\"zh\"");
+    assert_eq!(
+        serde_json::to_string(&ToolLabelStyle::Zh).unwrap(),
+        "\"zh\""
+    );
     assert_eq!(
         serde_json::to_string(&ToolLabelStyle::Semantic).unwrap(),
         "\"en\""
@@ -33,7 +39,10 @@ fn parses_and_serializes_tool_label_styles() {
 #[test]
 fn semantic_verbs_reflect_tool_kind_and_tense() {
     let s = ToolLabelStyle::Semantic;
-    assert_eq!(s.tool_verb("execute", "run_command", "in_progress"), "Running");
+    assert_eq!(
+        s.tool_verb("execute", "run_command", "in_progress"),
+        "Running"
+    );
     assert_eq!(s.tool_verb("execute", "run_command", "completed"), "Ran");
     assert_eq!(s.tool_verb("read", "read_file", "in_progress"), "Reading");
     assert_eq!(s.tool_verb("read", "read_file", "completed"), "Read");
@@ -41,13 +50,28 @@ fn semantic_verbs_reflect_tool_kind_and_tense() {
     assert_eq!(s.tool_verb("edit", "edit_file", "completed"), "Edited");
     assert_eq!(s.tool_verb("edit", "write_file", "in_progress"), "Writing");
     assert_eq!(s.tool_verb("edit", "write_file", "completed"), "Wrote");
-    assert_eq!(s.tool_verb("search", "grep_search", "completed"), "Searched");
+    assert_eq!(
+        s.tool_verb("search", "grep_search", "completed"),
+        "Searched"
+    );
     assert_eq!(s.tool_verb("fetch", "web_fetch", "completed"), "Fetched");
     assert_eq!(s.tool_verb("other", "ask_question", "completed"), "Asked");
-    assert_eq!(s.tool_verb("jev_route", "jev_route", "in_progress"), "Jev Routing");
-    assert_eq!(s.tool_verb("jev_route", "jev_route", "completed"), "Jev Route");
-    assert_eq!(s.tool_verb("jev_audit", "jev_audit", "in_progress"), "Jev Auditing");
-    assert_eq!(s.tool_verb("jev_audit", "jev_audit", "escalated"), "Jev Audit");
+    assert_eq!(
+        s.tool_verb("jev_route", "jev_route", "in_progress"),
+        "Jev Routing"
+    );
+    assert_eq!(
+        s.tool_verb("jev_route", "jev_route", "completed"),
+        "Jev Route"
+    );
+    assert_eq!(
+        s.tool_verb("jev_audit", "jev_audit", "in_progress"),
+        "Jev Auditing"
+    );
+    assert_eq!(
+        s.tool_verb("jev_audit", "jev_audit", "escalated"),
+        "Jev Audit"
+    );
     assert_eq!(
         ToolLabelStyle::Zh.tool_verb("jev_route", "jev_route", "completed"),
         "Jev 路由"
@@ -56,7 +80,10 @@ fn semantic_verbs_reflect_tool_kind_and_tense() {
         ToolLabelStyle::Zh.tool_verb("jev_audit", "jev_audit", "completed"),
         "Jev 审计"
     );
-    assert_eq!(s.tool_verb("other", "custom_mcp", "completed"), "custom_mcp");
+    assert_eq!(
+        s.tool_verb("other", "custom_mcp", "completed"),
+        "custom_mcp"
+    );
     assert_eq!(s.read_group_prefix(true), "Exploring ");
     assert_eq!(s.read_group_prefix(false), "Explored ");
     assert_eq!(s.read_group_expanded_header(3, false), "Explored · 3 reads");
@@ -68,9 +95,18 @@ fn semantic_verbs_reflect_tool_kind_and_tense() {
     assert_eq!(s.todo_bar_toggle_hint(false), "▸ Ctrl+T Show");
     assert_eq!(s.work_status_label(WorkStatusKind::Thinking), "Thinking");
     assert_eq!(s.work_status_label(WorkStatusKind::Running), "Running");
-    assert_eq!(s.work_status_label(WorkStatusKind::Generating), "Generating");
-    assert_eq!(s.work_status_label(WorkStatusKind::JevRouting), "Jev Routing");
-    assert_eq!(s.work_status_label(WorkStatusKind::JevAuditing), "Jev Auditing");
+    assert_eq!(
+        s.work_status_label(WorkStatusKind::Generating),
+        "Generating"
+    );
+    assert_eq!(
+        s.work_status_label(WorkStatusKind::JevRouting),
+        "Jev Routing"
+    );
+    assert_eq!(
+        s.work_status_label(WorkStatusKind::JevAuditing),
+        "Jev Auditing"
+    );
     assert_eq!(
         ToolLabelStyle::Zh.work_status_label(WorkStatusKind::JevRouting),
         "Jev 路由评估中"
@@ -118,7 +154,8 @@ fn switching_tool_labels_updates_thought_bottom_pulse_and_tasks_live() {
     let mut app = App::new(None, "/tmp/agy-tui".into(), None, true, false);
     app.connecting = false;
     app.busy = true;
-    app.transcript.push_user("分析并推进任务".into(), Vec::new());
+    app.transcript
+        .push_user("分析并推进任务".into(), Vec::new());
     app.transcript.update_plan(vec![
         PlanItem {
             content: "检查思考渲染".into(),
@@ -137,7 +174,10 @@ fn switching_tool_labels_updates_thought_bottom_pulse_and_tasks_live() {
     term.draw(|f| app.render(f)).unwrap();
     let zh = screen_text(&term);
     assert!(zh.contains("思考中"), "expected zh thought/pulse:\n{zh}");
-    assert!(zh.contains("待办 · 1/2"), "expected zh timeline todos card:\n{zh}");
+    assert!(
+        zh.contains("待办 · 1/2"),
+        "expected zh timeline todos card:\n{zh}"
+    );
     assert!(
         zh.lines()
             .any(|l| l.contains("待办") && l.trim_end().ends_with("1/2")),
@@ -148,9 +188,18 @@ fn switching_tool_labels_updates_thought_bottom_pulse_and_tasks_live() {
     app.submit_text("/lang en".into());
     term.draw(|f| app.render(f)).unwrap();
     let en = screen_text(&term);
-    assert!(en.contains("Thinking"), "expected en Thinking thought & pulse:\n{en}");
-    assert!(!en.contains("思考中"), "unexpected zh 思考中 in en mode:\n{en}");
-    assert!(en.contains("Todos · 1/2"), "expected en timeline todos card:\n{en}");
+    assert!(
+        en.contains("Thinking"),
+        "expected en Thinking thought & pulse:\n{en}"
+    );
+    assert!(
+        !en.contains("思考中"),
+        "unexpected zh 思考中 in en mode:\n{en}"
+    );
+    assert!(
+        en.contains("Todos · 1/2"),
+        "expected en timeline todos card:\n{en}"
+    );
     assert!(
         en.lines()
             .any(|l| l.contains("Todos") && l.trim_end().ends_with("1/2")),
@@ -162,7 +211,10 @@ fn switching_tool_labels_updates_thought_bottom_pulse_and_tasks_live() {
     app.todo_bar_expanded = true;
     term.draw(|f| app.render(f)).unwrap();
     let en_exp = screen_text(&term);
-    assert!(en_exp.contains("Todos 1/2"), "expected en bottom todo bar:\n{en_exp}");
+    assert!(
+        en_exp.contains("Todos 1/2"),
+        "expected en bottom todo bar:\n{en_exp}"
+    );
     assert!(
         en_exp.contains("Ctrl+T Hide"),
         "expected en todo bar toggle hint:\n{en_exp}"
@@ -173,7 +225,10 @@ fn switching_tool_labels_updates_thought_bottom_pulse_and_tasks_live() {
     app.busy = false;
     term.draw(|f| app.render(f)).unwrap();
     let done_en = screen_text(&term);
-    assert!(done_en.contains("Thought"), "expected completed en Thought:\n{done_en}");
+    assert!(
+        done_en.contains("Thought"),
+        "expected completed en Thought:\n{done_en}"
+    );
 }
 
 #[test]
@@ -205,7 +260,8 @@ fn switching_tool_labels_command_and_picker_updates_rendered_rows_live() {
     theme::init(ThemePreset::CatppuccinMocha, true);
     let mut app = App::new(None, "/tmp/agy-tui".into(), None, false, false);
     app.connecting = false;
-    app.transcript.push_user("检查并修复代码".into(), Vec::new());
+    app.transcript
+        .push_user("检查并修复代码".into(), Vec::new());
 
     // 1. 构造连续读取组、命令执行与编辑工具
     for (cid, path) in [("r1", "src/a.rs"), ("r2", "src/b.rs")] {
@@ -246,9 +302,18 @@ fn switching_tool_labels_command_and_picker_updates_rendered_rows_live() {
     // 2. 默认中文风格渲染
     term.draw(|f| app.render(f)).unwrap();
     let zh = screen_text(&term);
-    assert!(zh.contains("探索 a.rs b.rs ▸"), "expected zh explore group:\n{zh}");
-    assert!(zh.contains("执行 · $ cargo test"), "expected zh execute row:\n{zh}");
-    assert!(zh.contains("编辑 · src/a.rs"), "expected zh edit row:\n{zh}");
+    assert!(
+        zh.contains("探索 a.rs b.rs ▸"),
+        "expected zh explore group:\n{zh}"
+    );
+    assert!(
+        zh.contains("执行 · $ cargo test"),
+        "expected zh execute row:\n{zh}"
+    );
+    assert!(
+        zh.contains("编辑 · src/a.rs"),
+        "expected zh edit row:\n{zh}"
+    );
 
     // 3. 通过统一开关 /lang en 实时切换为英文界面与语义英文工具标签
     app.submit_text("/lang en".into());
@@ -259,8 +324,14 @@ fn switching_tool_labels_command_and_picker_updates_rendered_rows_live() {
         en.contains("Explored a.rs b.rs ▸"),
         "expected en explored group:\n{en}"
     );
-    assert!(en.contains("Ran · $ cargo test"), "expected en ran row:\n{en}");
-    assert!(en.contains("Edited · src/a.rs"), "expected en edited row:\n{en}");
+    assert!(
+        en.contains("Ran · $ cargo test"),
+        "expected en ran row:\n{en}"
+    );
+    assert!(
+        en.contains("Edited · src/a.rs"),
+        "expected en edited row:\n{en}"
+    );
 
     // 4. 通过无参 /lang 打开统一语言选择器并回车切回中文
     app.submit_text("/lang".into());

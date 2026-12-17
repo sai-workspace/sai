@@ -29,7 +29,11 @@ impl App {
         }
         if self.transcript.session_id.is_none() {
             self.toast(
-                crate::i18n::t(self.tool_labels, "会话尚未就绪，请稍候", "Session not ready yet"),
+                crate::i18n::t(
+                    self.tool_labels,
+                    "会话尚未就绪，请稍候",
+                    "Session not ready yet",
+                ),
                 true,
             );
             return true;
@@ -155,7 +159,11 @@ impl App {
                         }
                     })
                     .unwrap_or_default();
-                let prefix = if en { "Goal started" } else { "已启动长程目标" };
+                let prefix = if en {
+                    "Goal started"
+                } else {
+                    "已启动长程目标"
+                };
                 self.toast(format!("{prefix}{budget_note}"), false);
             }
         }
@@ -209,11 +217,7 @@ impl App {
             .join("goal-attachments")
     }
 
-    fn materialize_goal_text(
-        &self,
-        raw: &str,
-        images: &[PendingImage],
-    ) -> Result<String, String> {
+    fn materialize_goal_text(&self, raw: &str, images: &[PendingImage]) -> Result<String, String> {
         let root = self.goal_attachments_root();
         materialize_goal_draft(&root, raw, images)
     }
@@ -320,12 +324,11 @@ impl App {
                 {
                     if *focused == 0 {
                         objective.push(ch);
-                    } else if ch.is_ascii_digit()
-                        || matches!(ch, '.' | 'k' | 'K' | 'm' | 'M' | '_')
+                    } else if (ch.is_ascii_digit()
+                        || matches!(ch, '.' | 'k' | 'K' | 'm' | 'M' | '_'))
+                        && budget.len() < 24
                     {
-                        if budget.len() < 24 {
-                            budget.push(ch);
-                        }
+                        budget.push(ch);
                     }
                     *error = None;
                 }
@@ -403,7 +406,9 @@ impl App {
                                     (0u8, *selected, actions.get(*selected).copied())
                                 }
                                 GoalModalMode::EditForm { .. } => (1u8, 0, None),
-                                GoalModalMode::ResumePrompt { selected, .. } => (2u8, *selected, None),
+                                GoalModalMode::ResumePrompt { selected, .. } => {
+                                    (2u8, *selected, None)
+                                }
                             });
                             match mode_kind {
                                 Some((0, _, Some(act))) => self.execute_goal_manage_action(act),
@@ -458,7 +463,11 @@ impl App {
                                     ThreadGoalStatus::Active,
                                 ));
                                 self.toast(
-                                    crate::i18n::t(self.tool_labels, "已恢复目标并继续推进", "Goal resumed"),
+                                    crate::i18n::t(
+                                        self.tool_labels,
+                                        "已恢复目标并继续推进",
+                                        "Goal resumed",
+                                    ),
                                     false,
                                 );
                             }
@@ -531,7 +540,9 @@ impl App {
 
         let raw_obj = objective.trim().to_string();
         if raw_obj.is_empty() {
-            *error = Some(crate::i18n::t(lang, "目标内容不能为空", "Goal objective cannot be empty").into());
+            *error = Some(
+                crate::i18n::t(lang, "目标内容不能为空", "Goal objective cannot be empty").into(),
+            );
             return;
         }
         let budget_raw = budget.trim();
@@ -566,7 +577,10 @@ impl App {
                 objective: materialized,
                 token_budget: parsed_budget,
             });
-            self.toast(crate::i18n::t(lang, "已启动长程目标", "Goal started"), false);
+            self.toast(
+                crate::i18n::t(lang, "已启动长程目标", "Goal started"),
+                false,
+            );
         } else {
             let status = self
                 .current_goal

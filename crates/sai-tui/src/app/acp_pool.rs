@@ -148,7 +148,12 @@ impl WorkerManager {
     ///
     /// 返回:
     /// - 新分配的 `backend_id`（`>= 1`）
-    pub fn alloc_backend_id_for_slot(&mut self, slot_key: String, label: String, cmd: String) -> u64 {
+    pub fn alloc_backend_id_for_slot(
+        &mut self,
+        slot_key: String,
+        label: String,
+        cmd: String,
+    ) -> u64 {
         let backend_id = self.next_backend_id;
         self.next_backend_id = self.next_backend_id.saturating_add(1);
         self.backend_to_slot.insert(backend_id, slot_key);

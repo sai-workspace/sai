@@ -7,10 +7,12 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::PendingKind;
-use super::quota::{QuotaError, QuotaStatus, QuotaTransport};
 use super::elicitation_parse::parse_elicitation_request;
-use super::parse::{decode_acp_cwd, extract_timestamp_field, parse_config_options, parse_session_update};
+use super::parse::{
+    decode_acp_cwd, extract_timestamp_field, parse_config_options, parse_session_update,
+};
 use super::process::send_json;
+use super::quota::{QuotaError, QuotaStatus, QuotaTransport};
 use super::tool_norm::{extract_locations, extract_raw_tool_name, normalize_tool_call};
 use super::types::*;
 
@@ -121,11 +123,7 @@ fn handle_rpc_result(
                                 .unwrap_or("")
                                 .to_string();
                             let updated_at = extract_timestamp_field(s);
-                            let backend = s["backend"]
-                                .as_str()
-                                .unwrap_or("")
-                                .trim()
-                                .to_string();
+                            let backend = s["backend"].as_str().unwrap_or("").trim().to_string();
                             let parent_session_id = s["parentSessionId"]
                                 .as_str()
                                 .or_else(|| s["parent_session_id"].as_str())
@@ -229,9 +227,7 @@ fn emit_session_ready(
     let has_model_opt = config_options
         .iter()
         .any(|c| c.id == "model" || c.category == "model");
-    if !has_model_opt
-        && let Some(arr) = result["models"]["availableModels"].as_array()
-    {
+    if !has_model_opt && let Some(arr) = result["models"]["availableModels"].as_array() {
         let choices: Vec<ConfigChoice> = arr
             .iter()
             .filter_map(|m| {
@@ -342,8 +338,12 @@ async fn handle_server_request(
         "fs/read_text_file" => {
             let path = params["path"].as_str().unwrap_or("");
             let resp = match tokio::fs::read_to_string(path).await {
-                Ok(content) => json!({ "jsonrpc": "2.0", "id": req_id, "result": { "content": content } }),
-                Err(e) => json!({ "jsonrpc": "2.0", "id": req_id, "error": { "code": -32000, "message": e.to_string() } }),
+                Ok(content) => {
+                    json!({ "jsonrpc": "2.0", "id": req_id, "result": { "content": content } })
+                }
+                Err(e) => {
+                    json!({ "jsonrpc": "2.0", "id": req_id, "error": { "code": -32000, "message": e.to_string() } })
+                }
             };
             let _ = send_json(writer, &resp).await;
         }
@@ -352,7 +352,9 @@ async fn handle_server_request(
             let content = params["content"].as_str().unwrap_or("");
             let resp = match tokio::fs::write(path, content).await {
                 Ok(()) => json!({ "jsonrpc": "2.0", "id": req_id, "result": {} }),
-                Err(e) => json!({ "jsonrpc": "2.0", "id": req_id, "error": { "code": -32000, "message": e.to_string() } }),
+                Err(e) => {
+                    json!({ "jsonrpc": "2.0", "id": req_id, "error": { "code": -32000, "message": e.to_string() } })
+                }
             };
             let _ = send_json(writer, &resp).await;
         }

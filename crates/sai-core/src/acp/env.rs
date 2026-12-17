@@ -130,7 +130,10 @@ fn validate_env_key(key: &str) -> Result<(), String> {
     if key.is_empty() {
         return Err("环境变量名不能为空".into());
     }
-    if key.chars().any(|c| c.is_whitespace() || c == '=' || c == '\0') {
+    if key
+        .chars()
+        .any(|c| c.is_whitespace() || c == '=' || c == '\0')
+    {
         return Err(format!("环境变量名 `{key}` 不能包含空白字符或 `=`"));
     }
     Ok(())

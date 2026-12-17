@@ -187,16 +187,22 @@ impl JevSettingField {
             Self::ApiKey => {
                 "Plain API key or $TYPESAFE_API_KEY env reference (empty falls back to TYPESAFE_API_KEY / TYPESAFE_KEY)"
             }
-            Self::Model => "System One model name for semantic routing & permission audit (empty defaults to jev-latest)",
+            Self::Model => {
+                "System One model name for semantic routing & permission audit (empty defaults to jev-latest)"
+            }
             Self::RoutingEnabled => {
                 "Run Jev pre-selection before each user turn (tail <jev-preselect> keeps KV prefix intact) and lazily expose tools/memories"
             }
             Self::RoutingThreshold => {
                 "Minimum Noul probability to select a candidate tool/skill/memory, range [0.00, 1.00] (default 0.50)"
             }
-            Self::RoutingMaxTools => "Max deferred tools unlocked per turn, range [0, 32] (default 6)",
+            Self::RoutingMaxTools => {
+                "Max deferred tools unlocked per turn, range [0, 32] (default 6)"
+            }
             Self::RoutingMaxSkills => "Max skills suggested per turn, range [0, 16] (default 3)",
-            Self::RoutingMaxMemories => "Max cross-session memories injected per turn, range [0, 16] (default 3)",
+            Self::RoutingMaxMemories => {
+                "Max cross-session memories injected per turn, range [0, 16] (default 3)"
+            }
             Self::RoutingTimeoutSeconds => {
                 "Hard timeout in seconds per routing check, range [1, 60] (silently degrades on timeout, default 15)"
             }
@@ -239,7 +245,9 @@ impl JevSettingField {
             }
             Self::RoutingMaxTools => "单次 Jev 预选最多解锁的延迟工具数量，范围 [0, 32]（默认 6）",
             Self::RoutingMaxSkills => "单次 Jev 预选最多预告的技能数量，范围 [0, 16]（默认 3）",
-            Self::RoutingMaxMemories => "单次 Jev 预选最多注入的跨会话记忆条数，范围 [0, 16]（默认 3）",
+            Self::RoutingMaxMemories => {
+                "单次 Jev 预选最多注入的跨会话记忆条数，范围 [0, 16]（默认 3）"
+            }
             Self::RoutingTimeoutSeconds => {
                 "单次路由评估硬超时秒数，范围 [1, 60]（超时自动静默降级，默认 15）"
             }

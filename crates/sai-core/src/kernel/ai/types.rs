@@ -196,7 +196,11 @@ pub struct ModelSpec {
     #[serde(default = "default_context_window")]
     pub context_window: u64,
     /// 用户配置的生效上下文甜点上限（`None` 表示使用模型原始最大容量 `context_window`）
-    #[serde(default, rename = "contextLimit", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "contextLimit",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub context_limit: Option<u64>,
     #[serde(default = "default_max_tokens")]
     pub max_tokens: u32,
@@ -412,7 +416,11 @@ pub enum ContentBlock {
         name: String,
         arguments: Value,
         /// 模型原始流式产出的参数 JSON 字符串（同协议回放时原样复现，避免 BTreeMap 重排破坏 decode-to-prefill 复用）
-        #[serde(default, skip_serializing_if = "Option::is_none", rename = "rawArguments")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            rename = "rawArguments"
+        )]
         raw_arguments: Option<String>,
     },
 }

@@ -67,20 +67,26 @@ impl DiffBlockHighlighter {
         // 2. `--- a/...` / `+++ b/...` 文件头：推断目标语言并对路径分层着色
         if let Some(rest) = line.strip_prefix("--- ") {
             self.update_lang_from_diff_path(rest);
-            let mut pieces = vec![Piece::new("--- ", theme::removed().add_modifier(Modifier::BOLD))];
+            let mut pieces = vec![Piece::new(
+                "--- ",
+                theme::removed().add_modifier(Modifier::BOLD),
+            )];
             pieces.extend(style_diff_header_path(rest));
             return (pieces, None);
         }
         if let Some(rest) = line.strip_prefix("+++ ") {
             self.update_lang_from_diff_path(rest);
-            let mut pieces = vec![Piece::new("+++ ", theme::added().add_modifier(Modifier::BOLD))];
+            let mut pieces = vec![Piece::new(
+                "+++ ",
+                theme::added().add_modifier(Modifier::BOLD),
+            )];
             pieces.extend(style_diff_header_path(rest));
             return (pieces, None);
         }
 
         // 3. `@@ -10,4 +10,6 @@ fn context()` Hunk 范围与函数上下文拆分着色
-        if line.starts_with("@@") {
-            if let Some(end_rel) = line[2..].find("@@") {
+        if let Some(rest) = line.strip_prefix("@@") {
+            if let Some(end_rel) = rest.find("@@") {
                 let split = 2 + end_rel + 2;
                 let mut pieces = vec![Piece::new(&line[..split], theme::code_macro())];
                 if split < line.len() {
@@ -127,7 +133,10 @@ impl DiffBlockHighlighter {
 
         // 6. 删除行 `-...`：使用独立的 old_hl，防止影响新增行或上下文行状态
         if let Some(body) = line.strip_prefix('-') {
-            let mut pieces = vec![Piece::new("-", theme::removed().add_modifier(Modifier::BOLD))];
+            let mut pieces = vec![Piece::new(
+                "-",
+                theme::removed().add_modifier(Modifier::BOLD),
+            )];
             if let Some(hl) = &mut self.old_hl {
                 pieces.extend(lift_comment_contrast(hl.line(body)));
             } else {

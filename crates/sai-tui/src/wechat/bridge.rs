@@ -245,9 +245,9 @@ async fn run_bridge_loop(
                 Err(err) => {
                     consecutive_failures = consecutive_failures.saturating_add(1);
                     if !ever_connected || consecutive_failures >= RECONNECT_ERROR_NOTIFY_THRESHOLD {
-                        let _ = event_tx.send(WechatEvent::StatusChanged(WechatBridgeState::Error(
-                            format!("{err:#}"),
-                        )));
+                        let _ = event_tx.send(WechatEvent::StatusChanged(
+                            WechatBridgeState::Error(format!("{err:#}")),
+                        ));
                     }
                     let delay = compute_reconnect_backoff(consecutive_failures);
                     sleep_or_shutdown(&mut shutdown_rx, delay).await;
@@ -507,9 +507,7 @@ async fn connect_or_spawn_broker(
     shutdown_rx: &mut watch::Receiver<bool>,
 ) -> Result<Option<(TcpStream, String)>> {
     let previous_ep = load_broker_endpoint(state_dir).ok().flatten();
-    if !force_respawn
-        && let Some(pair) = try_connect_existing(state_dir, None).await
-    {
+    if !force_respawn && let Some(pair) = try_connect_existing(state_dir, None).await {
         return Ok(Some(pair));
     }
 
@@ -554,13 +552,10 @@ async fn try_connect_existing(
     if !is_pid_alive(ep.pid) {
         return None;
     }
-    let stream = tokio::time::timeout(
-        CONNECT_TIMEOUT,
-        TcpStream::connect(("127.0.0.1", ep.port)),
-    )
-    .await
-    .ok()?
-    .ok()?;
+    let stream = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(("127.0.0.1", ep.port)))
+        .await
+        .ok()?
+        .ok()?;
     Some((stream, ep.token))
 }
 

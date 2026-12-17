@@ -35,7 +35,10 @@ pub struct AuthzCheckRequest<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthzDecision {
     Allow,
-    Deny { dimension: &'static str, reason: String },
+    Deny {
+        dimension: &'static str,
+        reason: String,
+    },
 }
 
 /// 按 fail-closed 原则执行 Channel × Workspace × Connector 三向正交校验。

@@ -9,10 +9,10 @@ use crate::i18n::{is_en, t};
 use crate::kernel::config_store::{load_acp_config, save_acp_config};
 use crate::ui::{HoverTarget, OverlayFooterAction};
 
+use super::App;
 pub use super::acp_config_state::{
     ACP_PICKER_OPEN_CONFIG_ID, AcpConfigFocus, AcpConfigModalState, AcpListItem,
 };
-use super::App;
 use super::mouse::rect_contains;
 
 impl App {
@@ -72,7 +72,11 @@ impl App {
         let tail = parts.next().unwrap_or("").trim();
         let Some(path) = crate::paths::kernel_models_path() else {
             self.toast(
-                t(lang, "无法定位 acp.json 配置路径", "Cannot locate acp.json path"),
+                t(
+                    lang,
+                    "无法定位 acp.json 配置路径",
+                    "Cannot locate acp.json path",
+                ),
                 true,
             );
             return;
@@ -116,7 +120,11 @@ impl App {
                 }
                 match save_acp_config(&path, &cfg) {
                     Ok(()) => self.toast(
-                        t(lang, "已重置 ACP 配置并写入 acp.json", "Reset ACP config in acp.json"),
+                        t(
+                            lang,
+                            "已重置 ACP 配置并写入 acp.json",
+                            "Reset ACP config in acp.json",
+                        ),
                         false,
                     ),
                     Err(err) => self.toast(err.to_string(), true),
@@ -493,10 +501,7 @@ impl App {
 
     fn acp_config_save_current(&mut self) {
         let lang = self.tool_labels;
-        let outcome = self
-            .acp_config_modal
-            .as_mut()
-            .map(|m| m.save_current(lang));
+        let outcome = self.acp_config_modal.as_mut().map(|m| m.save_current(lang));
         if let Some(res) = outcome {
             match res {
                 Ok((_, msg)) => self.toast(msg, false),

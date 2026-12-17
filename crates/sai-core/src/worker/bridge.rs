@@ -16,7 +16,8 @@ impl WorkerHostBridge for SessionWorkers {
     /// 【子代理】【分发】接收工具请求 request，返回附带可信权限的派发结果或原控制结果
     fn dispatch(&self, request: WorkerRpcRequest) -> WorkerBridgeFuture<'_, WorkerRpcResponse> {
         if matches!(request, WorkerRpcRequest::Spawn { .. }) {
-            self.bridge.spawn_for_session(request, self.permissions.clone())
+            self.bridge
+                .spawn_for_session(request, self.permissions.clone())
         } else {
             self.bridge.dispatch(request)
         }
@@ -40,7 +41,12 @@ pub struct SessionPermissions {
 /// - `sai-tui` 宿主控制通道适配器（复用于终端 TUI 现有 Worker 管理器与右侧栏状态）
 pub trait WorkerHostBridge: Send + Sync {
     /// 【子任务】【注册回报】为内置父会话 session_id 注册内部消息通道 tx，自行处理回报的宿主无需注册。
-    fn bind_parent(&self, _session_id: &str, _tx: tokio::sync::mpsc::UnboundedSender<(String, String)>) {}
+    fn bind_parent(
+        &self,
+        _session_id: &str,
+        _tx: tokio::sync::mpsc::UnboundedSender<(String, String)>,
+    ) {
+    }
 
     /// 【子代理】【继承权限】将父会话权限 permissions 应用于派发请求 request，返回宿主响应
     fn spawn_for_session(
@@ -48,16 +54,37 @@ pub trait WorkerHostBridge: Send + Sync {
         mut request: WorkerRpcRequest,
         permissions: SessionPermissions,
     ) -> WorkerBridgeFuture<'_, WorkerRpcResponse> {
-        if let WorkerRpcRequest::Spawn { mode, permission, readonly, .. } = &mut request {
-            *mode = Some(if *readonly { "plan" } else { permissions.mode.as_str() }.into());
+        if let WorkerRpcRequest::Spawn {
+            mode,
+            permission,
+            readonly,
+            ..
+        } = &mut request
+        {
+            *mode = Some(
+                if *readonly {
+                    "plan"
+                } else {
+                    permissions.mode.as_str()
+                }
+                .into(),
+            );
             *permission = Some(super::WorkerPermissionPolicy::Ask);
         }
         self.dispatch(request)
     }
 
     /// 【个人助手】【继承授权】接收派发请求与父级权限，返回启动结果。无法传递权限的宿主必须拒绝派发。
-    fn spawn_for_bot<'a>(&'a self, _request: WorkerRpcRequest, _guard: std::sync::Arc<crate::kernel::personal::BotExecutionGuard>) -> WorkerBridgeFuture<'a,WorkerRpcResponse>{
-        Box::pin(async {WorkerRpcResponse::Err{message:"当前宿主无法传递 Bot 权限，请使用支持权限继承的内置后端".into()}})
+    fn spawn_for_bot<'a>(
+        &'a self,
+        _request: WorkerRpcRequest,
+        _guard: std::sync::Arc<crate::kernel::personal::BotExecutionGuard>,
+    ) -> WorkerBridgeFuture<'a, WorkerRpcResponse> {
+        Box::pin(async {
+            WorkerRpcResponse::Err {
+                message: "当前宿主无法传递 Bot 权限，请使用支持权限继承的内置后端".into(),
+            }
+        })
     }
 
     /// 异步派发一条 Worker 控制请求并等待结构化结果返回。
@@ -67,5 +94,8 @@ pub trait WorkerHostBridge: Send + Sync {
     ///
     /// 返回:
     /// - 结构化 `WorkerRpcResponse`
-    fn dispatch<'a>(&'a self, request: WorkerRpcRequest) -> WorkerBridgeFuture<'a, WorkerRpcResponse>;
+    fn dispatch<'a>(
+        &'a self,
+        request: WorkerRpcRequest,
+    ) -> WorkerBridgeFuture<'a, WorkerRpcResponse>;
 }

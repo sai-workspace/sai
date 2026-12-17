@@ -384,7 +384,10 @@ impl Tracker {
         let is_sync_worker_wait = matches!(
             lower_name.as_str(),
             "worker" | "spawn_worker" | "agy_worker"
-        ) && raw_args.get("wait").and_then(Value::as_bool).unwrap_or(false);
+        ) && raw_args
+            .get("wait")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
 
         // 2. 将临时启动记录绑定到返回的会话或 Worker ID，多代理调用允许一个条目关联多个会话
         if !self
@@ -481,7 +484,10 @@ impl Tracker {
 
     /// 根据 `worker close` / `worker cancel` 工具回执将对应已登记的 Worker 记录收敛为 `Stopped`。
     fn mark_worker_stopped_from_tool(&mut self, tool: &ToolSnapshot<'_>, raw_args: &Value) {
-        let stop_all = raw_args.get("all").and_then(Value::as_bool).unwrap_or(false);
+        let stop_all = raw_args
+            .get("all")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let target = field(raw_args, &["target", "worker_id", "name"]);
         let title_target = if target.is_empty() {
             tool.title

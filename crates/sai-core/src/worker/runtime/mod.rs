@@ -11,8 +11,8 @@ mod state;
 #[cfg(test)]
 pub(crate) mod tests;
 
-use std::path::PathBuf;
 use crate::worker::bridge::SessionPermissions;
+use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
 use anyhow::Result;
@@ -22,9 +22,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::acp::{AcpEvent, BackendHandle, PermissionRequest, ResolvedAcpSpec, merge_acp_env};
 use crate::kernel::BuiltinLaunchConfig;
 use crate::worker::bridge::{WorkerBridgeFuture, WorkerHostBridge};
-use crate::worker::{
-    DEFAULT_MAX_DEPTH, DEFAULT_MAX_WORKERS, WorkerRpcRequest, WorkerRpcResponse,
-};
+use crate::worker::{DEFAULT_MAX_DEPTH, DEFAULT_MAX_WORKERS, WorkerRpcRequest, WorkerRpcResponse};
 
 pub use session_convert::{DetachedWorkerTransfer, SessionRegistryBridge};
 pub use state::{WorkerDetailSnapshot, WorkerTranscriptLine, build_worker_recent_lines};
@@ -199,7 +197,12 @@ impl WorkerRuntimeHandle {
     }
 
     /// 【子代理】【受限派发】接收请求和可选父级权限，通过内部信箱返回操作结果。
-    async fn dispatch_guarded(&self, request: WorkerRpcRequest, guard: Option<Arc<crate::kernel::personal::BotExecutionGuard>>, permissions: Option<SessionPermissions>) -> WorkerRpcResponse {
+    async fn dispatch_guarded(
+        &self,
+        request: WorkerRpcRequest,
+        guard: Option<Arc<crate::kernel::personal::BotExecutionGuard>>,
+        permissions: Option<SessionPermissions>,
+    ) -> WorkerRpcResponse {
         let (tx, rx) = oneshot::channel();
         if self
             .cmd_tx
@@ -285,10 +288,7 @@ impl WorkerRuntimeHandle {
     /// 返回:
     /// - 按创建顺序排列的 `WorkerDetailSnapshot` 列表
     pub fn snapshots(&self) -> Vec<WorkerDetailSnapshot> {
-        self.snapshots
-            .read()
-            .map(|g| g.clone())
-            .unwrap_or_default()
+        self.snapshots.read().map(|g| g.clone()).unwrap_or_default()
     }
 
     /// 优雅通知运行时关闭全部存活 Worker 并清理关联隔离 Worktree。
@@ -300,20 +300,34 @@ impl WorkerRuntimeHandle {
 impl WorkerHostBridge for WorkerRuntimeHandle {
     /// 【子任务】【注册回报】将父会话 session_id 和回报通道 tx 交给编排循环维护。
     fn bind_parent(&self, session_id: &str, tx: mpsc::UnboundedSender<(String, String)>) {
-        let _ = self.cmd_tx.send(RuntimeCmd::BindParent { session_id: session_id.into(), tx });
+        let _ = self.cmd_tx.send(RuntimeCmd::BindParent {
+            session_id: session_id.into(),
+            tx,
+        });
     }
 
     /// 【子代理】【绑定权限】接收派发请求和父会话权限，返回运行时处理结果
-    fn spawn_for_session(&self, request: WorkerRpcRequest, permissions: SessionPermissions) -> WorkerBridgeFuture<'_, WorkerRpcResponse> {
+    fn spawn_for_session(
+        &self,
+        request: WorkerRpcRequest,
+        permissions: SessionPermissions,
+    ) -> WorkerBridgeFuture<'_, WorkerRpcResponse> {
         Box::pin(self.dispatch_guarded(request, None, Some(permissions)))
     }
 
     /// 【子代理】【继承授权】接收派发请求和权限上限，返回附带权限的运行时结果。
-    fn spawn_for_bot<'a>(&'a self, request: WorkerRpcRequest, guard: Arc<crate::kernel::personal::BotExecutionGuard>) -> WorkerBridgeFuture<'a, WorkerRpcResponse> {
+    fn spawn_for_bot<'a>(
+        &'a self,
+        request: WorkerRpcRequest,
+        guard: Arc<crate::kernel::personal::BotExecutionGuard>,
+    ) -> WorkerBridgeFuture<'a, WorkerRpcResponse> {
         Box::pin(self.dispatch_guarded(request, Some(guard), None))
     }
 
-    fn dispatch<'a>(&'a self, request: WorkerRpcRequest) -> WorkerBridgeFuture<'a, WorkerRpcResponse> {
+    fn dispatch<'a>(
+        &'a self,
+        request: WorkerRpcRequest,
+    ) -> WorkerBridgeFuture<'a, WorkerRpcResponse> {
         Box::pin(async move { self.dispatch_rpc(request).await })
     }
 }

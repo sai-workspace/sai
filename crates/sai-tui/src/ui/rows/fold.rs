@@ -10,12 +10,22 @@ use crate::{theme, transcript::FoldSection};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InlineAction {
     /// 【终端】【预览】切换指定块的显示模式，或复制该块源码
-    Preview { block: usize, source: bool },
-    CopySource { block: usize },
+    Preview {
+        block: usize,
+        source: bool,
+    },
+    CopySource {
+        block: usize,
+    },
     /// 增量展开指定步长（仅在剩余行数大于步长时展示）
-    RevealStep { section: FoldSection, step: usize },
+    RevealStep {
+        section: FoldSection,
+        step: usize,
+    },
     /// 一次性展开该分区全部剩余行
-    RevealAll { section: FoldSection },
+    RevealAll {
+        section: FoldSection,
+    },
     /// 将局部读取工具切换为查看完整本地文件
     ReadFullFile,
     /// 收起当前展开条目（等效于点击顶部标题行）
@@ -23,11 +33,15 @@ pub enum InlineAction {
     /// 切换用户消息下方附带小图的展开/收起状态
     ToggleUserImages,
     /// 使用系统看图器（xdg-open）打开用户消息中的指定图片（无本地路径时自动落盘临时文件）
-    OpenUserImage { image_index: usize },
+    OpenUserImage {
+        image_index: usize,
+    },
     /// 切换工具条目下方附带小图的展开/收起状态
     ToggleToolImages,
     /// 使用系统看图器（xdg-open）打开工具条目中的指定图片（无本地路径时自动落盘临时文件）
-    OpenToolImage { image_index: usize },
+    OpenToolImage {
+        image_index: usize,
+    },
 }
 
 /// 单个行内操作按钮在当前行内的列范围（相对正文左边界 `body.x`）。
@@ -62,7 +76,12 @@ pub(super) struct ActionBarOptions {
 /// 返回:
 /// - 若存在任意需渲染的操作项则返回 `Some(RenderRow)`，否则返回 `None`
 pub(super) fn action_bar(entry_id: u64, opts: ActionBarOptions) -> Option<RenderRow> {
-    let build = |compact: bool| -> (Vec<Span<'static>>, Vec<InlineButton>, Option<FoldSection>, usize) {
+    let build = |compact: bool| -> (
+        Vec<Span<'static>>,
+        Vec<InlineButton>,
+        Option<FoldSection>,
+        usize,
+    ) {
         let mut spans: Vec<Span<'static>> = Vec::new();
         let mut buttons: Vec<InlineButton> = Vec::new();
         let mut col: usize = 0;
@@ -97,7 +116,8 @@ pub(super) fn action_bar(entry_id: u64, opts: ActionBarOptions) -> Option<Render
             push_plain(
                 &mut spans,
                 &mut col,
-                opts.tool_labels.fold_omitted_prefix(section, omitted, compact),
+                opts.tool_labels
+                    .fold_omitted_prefix(section, omitted, compact),
             );
             push_plain(&mut spans, &mut col, " · ".to_string());
 

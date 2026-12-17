@@ -62,9 +62,14 @@ pub(super) fn draw(frame: &mut Frame, full: Rect, view: &ViewState<'_>) -> Frame
     };
     let inner_w = box_w.saturating_sub(2).max(1);
     let text_w = input_text_width(box_w);
-    let max_total_inner = full.height.saturating_sub(11).clamp(1, HOME_INPUT_MAX_ROWS + 4);
+    let max_total_inner = full
+        .height
+        .saturating_sub(11)
+        .clamp(1, HOME_INPUT_MAX_ROWS + 4);
     let strip_h = image_strip_height(view.pending_images, box_w, max_total_inner);
-    let max_text_rows = max_total_inner.saturating_sub(strip_h).clamp(1, HOME_INPUT_MAX_ROWS);
+    let max_text_rows = max_total_inner
+        .saturating_sub(strip_h)
+        .clamp(1, HOME_INPUT_MAX_ROWS);
     let text_rows = (view.editor.visual_lines(text_w).len() as u16).clamp(1, max_text_rows);
     let inner_rows = strip_h.saturating_add(text_rows);
     let box_h = inner_rows + 2;
@@ -79,7 +84,7 @@ pub(super) fn draw(frame: &mut Frame, full: Rect, view: &ViewState<'_>) -> Frame
         select_home_sessions(view.recent_sessions, view.cwd, lang);
     let header_h: u16 = if full.height >= 14 { 3 } else { 2 };
     let active_center_h = if let Some((req, _)) = view.permission {
-        let max_dh = full.height.saturating_sub(header_h + 2).min(18).max(1);
+        let max_dh = full.height.saturating_sub(header_h + 2).clamp(1, 18);
         overlay::permission_drawer_height(req, box_w, max_dh)
     } else if let Some(el) = view.elicitation {
         elicitation::drawer_height(el, box_w, full.height, view.tool_labels)
@@ -117,7 +122,7 @@ pub(super) fn draw(frame: &mut Frame, full: Rect, view: &ViewState<'_>) -> Frame
     let mask = super::zorder::OverlayMask::from_view(view);
     let mut overlay_hits = OverlayHits::default();
     let (mut input_layout, active_box_bottom) = if let Some((req, sel)) = view.permission {
-        let max_dh = full.bottom().saturating_sub(box_y).min(18).max(1);
+        let max_dh = full.bottom().saturating_sub(box_y).clamp(1, 18);
         let dh = overlay::permission_drawer_height(req, box_w, max_dh);
         overlay_hits.permission = overlay::draw_permission_drawer(
             frame,
@@ -184,7 +189,11 @@ pub(super) fn draw(frame: &mut Frame, full: Rect, view: &ViewState<'_>) -> Frame
     if hint_y < full.bottom() {
         if let Some((msg, is_err)) = view.toast {
             let prefix = if is_err { "✕ " } else { "✓ " };
-            let style = if is_err { theme::error() } else { theme::good() };
+            let style = if is_err {
+                theme::error()
+            } else {
+                theme::good()
+            };
             let formatted = format!("{prefix}{msg}");
             frame.render_widget(
                 Paragraph::new(Line::styled(linebreak::clip(&formatted, inner_w), style)),
@@ -210,7 +219,12 @@ pub(super) fn draw(frame: &mut Frame, full: Rect, view: &ViewState<'_>) -> Frame
         let recent_y = hint_y.saturating_add(hint_rows_h).saturating_add(1);
         draw_recent_sessions(
             frame,
-            Rect::new(inner_x, recent_y, inner_w, full.bottom().saturating_sub(recent_y)),
+            Rect::new(
+                inner_x,
+                recent_y,
+                inner_w,
+                full.bottom().saturating_sub(recent_y),
+            ),
             recent_title,
             &recent_list,
             scoped_total,
@@ -339,11 +353,12 @@ fn draw_header(frame: &mut Frame, area: Rect, view: &ViewState<'_>) {
             Span::styled(crate::i18n::t(lang, "目录 ", "Dir "), theme::faint()),
             Span::styled(short_cwd, theme::md_url()),
         ];
-        if show_branch
-            && let Some(branch) = branch_label
-        {
+        if show_branch && let Some(branch) = branch_label {
             left_spans.push(Span::styled(" (", theme::faint()));
-            left_spans.push(Span::styled(branch, Style::new().fg(theme::palette().picked)));
+            left_spans.push(Span::styled(
+                branch,
+                Style::new().fg(theme::palette().picked),
+            ));
             left_spans.push(Span::styled(")", theme::faint()));
         }
         frame.render_widget(Paragraph::new(Line::from(left_spans)), row1);
@@ -372,7 +387,8 @@ fn draw_meta_row(frame: &mut Frame, area: Rect, view: &ViewState<'_>, hits: &mut
         }
         let w = u16::try_from(label.width()).unwrap_or(0);
         let idx = hits.actions.len();
-        let hovered = matches!(view.hover, HoverTarget::HomeAction(i, a) if *i == idx && *a == action);
+        let hovered =
+            matches!(view.hover, HoverTarget::HomeAction(i, a) if *i == idx && *a == action);
         let style = if hovered {
             base.bg(hover_bg).add_modifier(Modifier::UNDERLINED)
         } else {
@@ -405,7 +421,11 @@ fn draw_meta_row(frame: &mut Frame, area: Rect, view: &ViewState<'_>, hits: &mut
     push_chip(view.mode_label, mode_style, HomeAction::Mode);
 
     if view.queued_mode == QueuedMode::SendImmediately {
-        push_chip(view.queued_mode.short_label_styled(lang), theme::warn(), HomeAction::Queue);
+        push_chip(
+            view.queued_mode.short_label_styled(lang),
+            theme::warn(),
+            HomeAction::Queue,
+        );
     }
 
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
@@ -555,7 +575,8 @@ fn draw_shortcut_rows(
             let w = u16::try_from(chip.width()).unwrap_or(0);
             if cursor_x < x.saturating_add(width) && w > 0 {
                 let hit_w = w.min(x.saturating_add(width).saturating_sub(cursor_x));
-                hits.actions.push((Rect::new(cursor_x, y, hit_w, 1), chip.action));
+                hits.actions
+                    .push((Rect::new(cursor_x, y, hit_w, 1), chip.action));
             }
             spans.push(Span::styled(chip.key, key_style));
             spans.push(Span::styled(" ", bg));
@@ -609,7 +630,11 @@ fn draw_recent_sessions(
     let header_area = Rect::new(area.x, area.y, area.width, 1);
     let right_meta = crate::i18n::ui_copy::home_recent_count(
         lang,
-        if scoped_total < all_total { scoped_total } else { 0 },
+        if scoped_total < all_total {
+            scoped_total
+        } else {
+            0
+        },
         all_total,
     );
     frame.render_widget(

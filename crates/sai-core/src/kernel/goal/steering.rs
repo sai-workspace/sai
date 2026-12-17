@@ -258,11 +258,19 @@ fn extract_xml_tag<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
 mod tests {
     use super::*;
     use crate::acp::{SessionUpdate, ThreadGoalStatus};
-    use crate::kernel::ai::{AssistantMessage, ContentBlock, LlmMessage, LlmUsage, StopReason, WireApi};
+    use crate::kernel::ai::{
+        AssistantMessage, ContentBlock, LlmMessage, LlmUsage, StopReason, WireApi,
+    };
     use crate::kernel::session::{SessionEntryKind, SessionTree};
     use crate::transcript::{EntryKind, Transcript};
 
-    fn sample_goal(id: &str, objective: &str, used: u64, budget: Option<u64>, secs: u64) -> ThreadGoal {
+    fn sample_goal(
+        id: &str,
+        objective: &str,
+        used: u64,
+        budget: Option<u64>,
+        secs: u64,
+    ) -> ThreadGoal {
         ThreadGoal {
             goal_id: id.into(),
             objective: objective.into(),
@@ -320,7 +328,13 @@ mod tests {
             message: asst_msg("第一轮完成。"),
         });
 
-        let g1_r2 = sample_goal("goal-1", "修复 <edge> & 回归测试", 42_000, Some(200_000), 84);
+        let g1_r2 = sample_goal(
+            "goal-1",
+            "修复 <edge> & 回归测试",
+            42_000,
+            Some(200_000),
+            84,
+        );
         tree.append(SessionEntryKind::GoalSnapshot {
             goal: Some(g1_r2.clone()),
         });

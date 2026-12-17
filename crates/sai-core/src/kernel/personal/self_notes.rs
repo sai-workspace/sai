@@ -18,9 +18,15 @@ pub(crate) enum Section {
 #[derive(Debug)]
 pub(crate) enum Change {
     Read,
-    OwnerEdit { expected: Option<String>, next: String },
+    OwnerEdit {
+        expected: Option<String>,
+        next: String,
+    },
     Append(String),
-    Replace { old: String, new: String },
+    Replace {
+        old: String,
+        new: String,
+    },
     Forget(String),
     Undo,
 }

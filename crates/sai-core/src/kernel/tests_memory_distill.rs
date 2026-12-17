@@ -204,8 +204,7 @@ fn dual_scope_memory_store_isolates_projects_and_shares_global() {
     assert_eq!(sub_list[0].name, "build-guide");
 
     // 3. repo-b 看不到 repo-a 的项目记忆，但共享全部全局记忆
-    let b_proj =
-        list_scoped_memory_summaries(&mem_root, Some(&cwd_b), Some(MemoryScope::Project));
+    let b_proj = list_scoped_memory_summaries(&mem_root, Some(&cwd_b), Some(MemoryScope::Project));
     assert!(b_proj.is_empty());
     let b_all = list_scoped_memory_summaries(&mem_root, Some(&cwd_b), None);
     assert_eq!(b_all.len(), 2);
@@ -233,12 +232,24 @@ fn dual_scope_memory_store_isolates_projects_and_shares_global() {
     assert_eq!(proj_hits.len(), 1);
     assert_eq!(proj_hits[0].0.scope, MemoryScope::Project);
 
-    let (del_scope, del_name) =
-        delete_scoped_memory(&mem_root, Some(&cwd_a), Some(MemoryScope::Project), "build-guide")
-            .unwrap();
+    let (del_scope, del_name) = delete_scoped_memory(
+        &mem_root,
+        Some(&cwd_a),
+        Some(MemoryScope::Project),
+        "build-guide",
+    )
+    .unwrap();
     assert_eq!(del_scope, MemoryScope::Project);
     assert_eq!(del_name, "build-guide");
-    assert!(read_scoped_memory(&mem_root, Some(&cwd_a), "build-guide", Some(MemoryScope::Global)).is_ok());
+    assert!(
+        read_scoped_memory(
+            &mem_root,
+            Some(&cwd_a),
+            "build-guide",
+            Some(MemoryScope::Global)
+        )
+        .is_ok()
+    );
 
     let _ = std::fs::remove_dir_all(&ws);
 }
@@ -267,7 +278,11 @@ async fn memory_tools_support_project_and_global_scopes() {
             ctx.clone(),
         )
         .await;
-    assert!(!out_p.is_error, "project write failed: {}", out_p.display_output);
+    assert!(
+        !out_p.is_error,
+        "project write failed: {}",
+        out_p.display_output
+    );
 
     let out_g = write_tool
         .execute(
@@ -280,7 +295,11 @@ async fn memory_tools_support_project_and_global_scopes() {
             ctx.clone(),
         )
         .await;
-    assert!(!out_g.is_error, "global write failed: {}", out_g.display_output);
+    assert!(
+        !out_g.is_error,
+        "global write failed: {}",
+        out_g.display_output
+    );
 
     let list_proj = list_tool
         .execute("c3", json!({ "scope": "project" }), ctx.clone())
@@ -289,19 +308,31 @@ async fn memory_tools_support_project_and_global_scopes() {
     assert!(!list_proj.display_output.contains("\"toolchain\""));
 
     let search_all = search_tool
-        .execute("c4", json!({ "query": "cpui_render pnpm", "scope": "all" }), ctx.clone())
+        .execute(
+            "c4",
+            json!({ "query": "cpui_render pnpm", "scope": "all" }),
+            ctx.clone(),
+        )
         .await;
     assert!(search_all.display_output.contains("\"arch\""));
     assert!(search_all.display_output.contains("\"toolchain\""));
 
     let read_glob = read_tool
-        .execute("c5", json!({ "name": "toolchain", "scope": "global" }), ctx.clone())
+        .execute(
+            "c5",
+            json!({ "name": "toolchain", "scope": "global" }),
+            ctx.clone(),
+        )
         .await;
     assert!(!read_glob.is_error);
     assert!(read_glob.display_output.contains("pnpm"));
 
     let del_proj = write_tool
-        .execute("c6", json!({ "name": "arch", "scope": "project", "action": "delete" }), ctx)
+        .execute(
+            "c6",
+            json!({ "name": "arch", "scope": "project", "action": "delete" }),
+            ctx,
+        )
         .await;
     assert!(!del_proj.is_error);
 
@@ -415,11 +446,21 @@ async fn compaction_triggers_async_sidecar_distillation_for_project_and_global()
         match ev {
             AcpEvent::PromptFinished { prompt_id: 3, .. } => saw_compact_done = true,
             AcpEvent::Update {
-                update: SessionUpdate::ToolCall { name, title, status, output, .. },
+                update:
+                    SessionUpdate::ToolCall {
+                        name,
+                        title,
+                        status,
+                        output,
+                        ..
+                    },
                 ..
             } if name == MEMORY_DISTILL_TOOL_KIND => {
                 assert_eq!(status, "completed");
-                assert!(title.contains("项目 +1") && title.contains("全局 +1"), "unexpected title: {title}");
+                assert!(
+                    title.contains("项目 +1") && title.contains("全局 +1"),
+                    "unexpected title: {title}"
+                );
                 let out = output.unwrap_or_default();
                 assert!(out.contains("build-conventions") && out.contains("reply-style"));
                 saw_distill_card = true;
@@ -432,14 +473,22 @@ async fn compaction_triggers_async_sidecar_distillation_for_project_and_global()
 
     // 验证旁路提炼请求完全独立（空工具面、无会话缓存键、关闭推理思考、使用指定轻量模型）
     let calls = llm.calls();
-    assert_eq!(calls.len(), 4, "应产生 2 轮主对话 + 1 次压缩 + 1 次旁路提炼");
+    assert_eq!(
+        calls.len(),
+        4,
+        "应产生 2 轮主对话 + 1 次压缩 + 1 次旁路提炼"
+    );
     let distill_call = &calls[3];
     assert_eq!(distill_call.model_key, "openai/gpt-4o-mini");
     assert_eq!(distill_call.tools_len, 0);
     assert!(distill_call.session_id.is_none());
     assert_eq!(distill_call.cache_retention, CacheRetention::None);
     assert_eq!(distill_call.thinking_level, ThinkingLevel::Off);
-    assert!(distill_call.system_prompt.contains("cross-session memory distiller"));
+    assert!(
+        distill_call
+            .system_prompt
+            .contains("cross-session memory distiller")
+    );
 
     // 验证项目记忆与全局记忆均已按正确目录与溯源标记落盘
     let cwd_str = repo.to_string_lossy().into_owned();
@@ -541,10 +590,22 @@ async fn memory_slash_commands_manage_scopes_and_disable_distillation() {
 
     // 2. 通过 `/memory add` 写入项目与全局记忆，并用 `/memory list` 与 `/memory delete` 校验
     for (pid, cmd, expect) in [
-        (11, "/memory add --project test-cmd Run cargo check", "项目记忆 `test-cmd`"),
-        (12, "/memory add --global editor Prefer neovim", "全局记忆 `editor`"),
+        (
+            11,
+            "/memory add --project test-cmd Run cargo check",
+            "项目记忆 `test-cmd`",
+        ),
+        (
+            12,
+            "/memory add --global editor Prefer neovim",
+            "全局记忆 `editor`",
+        ),
         (13, "/memory list", "test-cmd"),
-        (14, "/memory delete global:editor", "已删除全局记忆 `editor`"),
+        (
+            14,
+            "/memory delete global:editor",
+            "已删除全局记忆 `editor`",
+        ),
     ] {
         run_slash(pid, cmd);
         let mut out = String::new();
@@ -558,7 +619,10 @@ async fn memory_slash_commands_manage_scopes_and_disable_distillation() {
                 _ => {}
             }
         }
-        assert!(out.contains(expect), "cmd `{cmd}` expected `{expect}`, got `{out}`");
+        assert!(
+            out.contains(expect),
+            "cmd `{cmd}` expected `{expect}`, got `{out}`"
+        );
     }
 
     // 3. 发送两轮对话并执行 `/compact`，确认关闭自动提炼后压缩成功但不再发起第 4 次旁路提炼调用
@@ -586,7 +650,11 @@ async fn memory_slash_commands_manage_scopes_and_disable_distillation() {
     }
     assert!(compact_out.contains("上下文压缩完成"), "got: {compact_out}");
     tokio::time::sleep(Duration::from_millis(120)).await;
-    assert_eq!(llm.calls().len(), 3, "关闭自动提炼后压缩不应再发起旁路提炼调用");
+    assert_eq!(
+        llm.calls().len(),
+        3,
+        "关闭自动提炼后压缩不应再发起旁路提炼调用"
+    );
 
     backend.send(AcpCommand::Shutdown);
     let _ = std::fs::remove_dir_all(&ws);

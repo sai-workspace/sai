@@ -354,7 +354,10 @@ async fn user_ctrl_s_steer_immediately_unblocks_manage_task_wait() {
         }),
         _ => false,
     });
-    assert!(wait_yielded, "manage_task(wait) 结果应标明因用户实时插话提前结束等待");
+    assert!(
+        wait_yielded,
+        "manage_task(wait) 结果应标明因用户实时插话提前结束等待"
+    );
 
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&ws);

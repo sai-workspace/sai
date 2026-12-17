@@ -91,11 +91,31 @@ pub(super) fn push_memory_controls_chips(
     };
 
     for (label, act, active) in [
-        (t(lang, "[+新建 n]", "[+New n]"), KnowledgeManagerAction::NewMemory, false),
-        (t(lang, "[编辑 e]", "[Edit e]"), KnowledgeManagerAction::EditMemory, false),
-        (t(lang, "[删除 d]", "[Delete d]"), KnowledgeManagerAction::RequestDeleteMemory, false),
-        (distill_lbl, KnowledgeManagerAction::ToggleMemoryAutoDistill, distill_on),
-        (t(lang, "[复制路径 y]", "[Copy Path y]"), KnowledgeManagerAction::CopyPath, false),
+        (
+            t(lang, "[+新建 n]", "[+New n]"),
+            KnowledgeManagerAction::NewMemory,
+            false,
+        ),
+        (
+            t(lang, "[编辑 e]", "[Edit e]"),
+            KnowledgeManagerAction::EditMemory,
+            false,
+        ),
+        (
+            t(lang, "[删除 d]", "[Delete d]"),
+            KnowledgeManagerAction::RequestDeleteMemory,
+            false,
+        ),
+        (
+            distill_lbl,
+            KnowledgeManagerAction::ToggleMemoryAutoDistill,
+            distill_on,
+        ),
+        (
+            t(lang, "[复制路径 y]", "[Copy Path y]"),
+            KnowledgeManagerAction::CopyPath,
+            false,
+        ),
     ] {
         let w = UnicodeWidthStr::width(label) as u16;
         if cur_x.saturating_add(w + 18) > area.right() {

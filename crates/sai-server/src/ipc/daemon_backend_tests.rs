@@ -51,19 +51,27 @@ impl LlmClient for FixedRepliesLlm {
         _cancel: tokio::sync::watch::Receiver<bool>,
     ) -> StreamFuture<'a> {
         // 1. 【原生客户端】【图片投递】检查最终协议中的真实图片，而非仅检查会话存储
-        if context.messages.iter().any(|msg| matches!(msg,
+        if context.messages.iter().any(|msg| {
+            matches!(msg,
             sai_core::kernel::ai::LlmMessage::User {content,..}
-            if content.iter().any(|b| matches!(b, ContentBlock::Image {..})))) {
+            if content.iter().any(|b| matches!(b, ContentBlock::Image {..})))
+        }) {
             let sanitized = LlmContext {
                 messages: sai_core::kernel::ai::transform::transform_messages(
-                    &context.messages, &model.provider, model.api,
+                    &context.messages,
+                    &model.provider,
+                    model.api,
                 ),
                 system_prompt: context.system_prompt.clone(),
                 tools: context.tools.clone(),
             };
-            let wire = sai_core::kernel::ai::openai_chat::build_request_body(model, &sanitized, options);
+            let wire =
+                sai_core::kernel::ai::openai_chat::build_request_body(model, &sanitized, options);
             if let Some(last) = wire["messages"].as_array().and_then(|items| items.last()) {
-                self.received_images.lock().unwrap().push(last["content"].clone());
+                self.received_images
+                    .lock()
+                    .unwrap()
+                    .push(last["content"].clone());
             }
         }
         let reply = self
@@ -189,13 +197,19 @@ async fn daemon_backend_persists_across_client_detach_and_daemon_restart() {
     });
     tokio::time::timeout(Duration::from_secs(5), async {
         while let Some(event) = ev_rx1.recv().await {
-            if let AcpEvent::PromptRejected { prompt_id: 41, message } = event {
+            if let AcpEvent::PromptRejected {
+                prompt_id: 41,
+                message,
+            } = event
+            {
                 assert!(message.contains("32 MiB"));
                 return;
             }
         }
         panic!("超限消息导致连接断开");
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
 
     // 【原生客户端】【大图回归】模拟超过原 1 MiB 消息上限的 Base64 附件
     use base64::Engine;
@@ -233,13 +247,25 @@ async fn daemon_backend_persists_across_client_detach_and_daemon_restart() {
         let messages = llm1.received_images.lock().unwrap();
         let parts = messages.first().expect("模型未收到多模态消息");
         assert_eq!(parts[0]["type"], "text");
-        assert!(parts[0]["text"].as_str().unwrap().contains("请帮我值守发布流水线"));
+        assert!(
+            parts[0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("请帮我值守发布流水线")
+        );
         assert_eq!(parts[1]["type"], "image_url");
         assert!(parts[1]["image_url"]["url"] == format!("data:image/png;base64,{png}"));
     }
     assert!(!echoed_user, "本地发送的消息不应回显重复 UserMessageChunk");
-    assert!(reply_buf.contains("已记录第一轮问题"), "实际回复: {reply_buf}");
-    assert_eq!(finished_pid, Some(42), "PromptFinished 应匹配前端 prompt_id");
+    assert!(
+        reply_buf.contains("已记录第一轮问题"),
+        "实际回复: {reply_buf}"
+    );
+    assert_eq!(
+        finished_pid,
+        Some(42),
+        "PromptFinished 应匹配前端 prompt_id"
+    );
 
     // 3. 关闭前端连接，验证后台 BotActor 依然在线并持续响应微信消息
     backend1.shutdown().await;
@@ -602,7 +628,8 @@ async fn native_bot_reviews_show_only_approved_executions() {
             BotPreflightOutcome::QueuedToInbox { .. }
         ));
     }
-    let (server, client) = start_test_server(&root, Arc::new(FixedRepliesLlm::new(vec!["完成"]))).await;
+    let (server, client) =
+        start_test_server(&root, Arc::new(FixedRepliesLlm::new(vec!["完成"]))).await;
     let (tx, mut rx) = mpsc::unbounded_channel();
     let backend = spawn_daemon_backend(client, tx);
     backend.send(AcpCommand::LoadSession {
@@ -619,7 +646,10 @@ async fn native_bot_reviews_show_only_approved_executions() {
             match event {
                 AcpEvent::ElicitationRequested(_) => panic!("审批不应显示为提问"),
                 AcpEvent::Update {
-                    update: SessionUpdate::ToolCall { call_id, raw_input, .. },
+                    update:
+                        SessionUpdate::ToolCall {
+                            call_id, raw_input, ..
+                        },
                     ..
                 } => {
                     assert!(call_id.starts_with("bot_exec_"));
@@ -627,7 +657,10 @@ async fn native_bot_reviews_show_only_approved_executions() {
                     assert!(executed.replace(call_id).is_none());
                 }
                 AcpEvent::Update {
-                    update: SessionUpdate::ToolCallUpdate { call_id, status, .. },
+                    update:
+                        SessionUpdate::ToolCallUpdate {
+                            call_id, status, ..
+                        },
                     ..
                 } => {
                     assert_eq!(executed.as_ref(), Some(&call_id));
@@ -656,10 +689,15 @@ async fn native_bot_reviews_show_only_approved_executions() {
         while !scheduler.inbox.list_pending_now(None).unwrap().is_empty() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
     assert_eq!(decisions, 2);
     assert!(finished);
-    assert_eq!(std::fs::read_to_string(root.join("allowed")).unwrap(), "accepted\n");
+    assert_eq!(
+        std::fs::read_to_string(root.join("allowed")).unwrap(),
+        "accepted\n"
+    );
     assert!(!root.join("denied").exists());
     backend.shutdown().await;
     server.shutdown().await;

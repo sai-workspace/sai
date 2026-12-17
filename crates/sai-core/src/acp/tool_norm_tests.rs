@@ -2,10 +2,10 @@
 
 use serde_json::json;
 
+use crate::acp::ToolDiff;
 use crate::acp::tool_norm::{
     extract_locations, extract_raw_tool_name, is_non_shell_tool, normalize_tool_call,
 };
-use crate::acp::ToolDiff;
 
 #[test]
 fn normalizes_claude_acp_meta_tool_names_and_mcp_acp_wrappers() {
@@ -134,7 +134,10 @@ fn normalizes_codex_acp_shell_array_mcp_and_file_change() {
     );
     assert_eq!(mnorm.name, "context7/get-library-docs");
     assert_eq!(mnorm.kind, "mcp");
-    assert_eq!(mnorm.title, "context7/get-library-docs · ratatui".replace("ratatui", "acp"));
+    assert_eq!(
+        mnorm.title,
+        "context7/get-library-docs · ratatui".replace("ratatui", "acp")
+    );
     assert!(is_non_shell_tool(&mnorm.name, &mnorm.kind));
 
     let diffs = vec![ToolDiff {

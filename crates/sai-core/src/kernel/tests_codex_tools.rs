@@ -276,7 +276,11 @@ async fn apply_patch_atomic_rollback_on_failed_hunk() {
 *** End Patch";
 
     let out = ApplyPatchTool
-        .execute("c2", json!({ "patch": bad_patch }), make_ctx(ws.clone(), None))
+        .execute(
+            "c2",
+            json!({ "patch": bad_patch }),
+            make_ctx(ws.clone(), None),
+        )
         .await;
     assert!(out.is_error);
     assert_eq!(
@@ -301,16 +305,18 @@ async fn apply_patch_concurrent_overlapping_paths_no_deadlock() {
     let p2 = "*** Begin Patch\n*** Update File: f2.txt\n@@\n x1\n-y\n+y2\n*** Update File: f1.txt\n@@\n a1\n-b\n+b2\n*** End Patch";
 
     let t1 = tokio::spawn(async move {
-        ApplyPatchTool.execute("p1", json!({ "patch": p1 }), ctx1).await
+        ApplyPatchTool
+            .execute("p1", json!({ "patch": p1 }), ctx1)
+            .await
     });
     let t2 = tokio::spawn(async move {
-        ApplyPatchTool.execute("p2", json!({ "patch": p2 }), ctx2).await
+        ApplyPatchTool
+            .execute("p2", json!({ "patch": p2 }), ctx2)
+            .await
     });
-    let (r1, r2) = tokio::time::timeout(Duration::from_secs(5), async {
-        tokio::join!(t1, t2)
-    })
-    .await
-    .expect("concurrent apply_patch deadlocked");
+    let (r1, r2) = tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(t1, t2) })
+        .await
+        .expect("concurrent apply_patch deadlocked");
     assert!(r1.is_ok() && r2.is_ok());
     let _ = std::fs::remove_dir_all(&ws);
 }
@@ -500,7 +506,11 @@ async fn skills_clock_and_context_remaining_tools_work_end_to_end() {
     let llm = Arc::new(ScriptedMockLlm::new(vec![
         ScriptedMockLlm::tool_calls(vec![
             ("s1", "tool_search", json!({ "query": "skill" })),
-            ("s2", "tool_search", json!({ "query": "clock context budget" })),
+            (
+                "s2",
+                "tool_search",
+                json!({ "query": "clock context budget" }),
+            ),
         ]),
         ScriptedMockLlm::tool_calls(vec![
             (

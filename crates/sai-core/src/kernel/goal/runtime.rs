@@ -16,9 +16,7 @@ use crate::kernel::session::SessionEntryKind;
 use crate::kernel::session::jsonl_store::JsonlSessionStore;
 use crate::kernel::tools::ToolRegistry;
 
-use super::accounting::{
-    ActiveGoalStopReason, BudgetLimitedGoalDisposition, GoalAccountingState,
-};
+use super::accounting::{ActiveGoalStopReason, BudgetLimitedGoalDisposition, GoalAccountingState};
 use super::steering::{build_budget_limit_message, build_continuation_message};
 
 /// 进度入账后的最新目标快照。
@@ -159,12 +157,9 @@ impl GoalRuntimeHandle {
             return Ok(None);
         };
 
-        self.inner.accounting.mark_progress_accounted(
-            turn_id,
-            &snapshot,
-            goal.status,
-            disposition,
-        );
+        self.inner
+            .accounting
+            .mark_progress_accounted(turn_id, &snapshot, goal.status, disposition);
         if persisted_change {
             self.emit_goal_updated(Some(goal.clone()));
         }
@@ -240,7 +235,10 @@ impl GoalRuntimeHandle {
         reason: ActiveGoalStopReason,
     ) -> Result<(), String> {
         let _goal_permit = self.goal_state_permit().await?;
-        let Some(accounting_goal_id) = self.inner.accounting.current_active_goal_id_for_turn(turn_id)
+        let Some(accounting_goal_id) = self
+            .inner
+            .accounting
+            .current_active_goal_id_for_turn(turn_id)
         else {
             return Ok(());
         };

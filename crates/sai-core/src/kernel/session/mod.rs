@@ -85,11 +85,23 @@ pub enum SessionEntryKind {
     /// 首轮冻结的静态系统提示词快照（持久化后 `/resume` 可严格复原相同前缀）
     SystemPromptSnapshot {
         text: String,
-        #[serde(default, rename = "basePromptHash", skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            rename = "basePromptHash",
+            skip_serializing_if = "Option::is_none"
+        )]
         base_prompt_hash: Option<String>,
-        #[serde(default, rename = "instructionHash", skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            rename = "instructionHash",
+            skip_serializing_if = "Option::is_none"
+        )]
         instruction_hash: Option<String>,
-        #[serde(default, rename = "skillsHash", skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            rename = "skillsHash",
+            skip_serializing_if = "Option::is_none"
+        )]
         skills_hash: Option<String>,
     },
     Compaction {
@@ -106,10 +118,18 @@ pub enum SessionEntryKind {
         #[serde(default)]
         incremental: bool,
         /// 本次归档覆盖的起始消息节点 ID
-        #[serde(default, rename = "archivedFromId", skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            rename = "archivedFromId",
+            skip_serializing_if = "Option::is_none"
+        )]
         archived_from_id: Option<String>,
         /// 本次归档覆盖的结束消息节点 ID
-        #[serde(default, rename = "archivedToId", skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            rename = "archivedToId",
+            skip_serializing_if = "Option::is_none"
+        )]
         archived_to_id: Option<String>,
         /// 是否为 L4 零 LLM Snip 急救检查点
         #[serde(default, rename = "isSnip")]
@@ -479,9 +499,7 @@ impl SessionTree {
                         if entry.id == *first_id {
                             started = true;
                         }
-                        if started
-                            && let SessionEntryKind::Message { message } = &entry.kind
-                        {
+                        if started && let SessionEntryKind::Message { message } = &entry.kind {
                             messages.push(project_entry_message(entry, message));
                         }
                     }

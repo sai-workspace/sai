@@ -148,10 +148,10 @@ fn run_kitty_query(response: &mut ProbeResponse) -> io::Result<bool> {
         if !event::poll(remaining)? {
             break;
         }
-        if let Some(reply) = response.push(event::read()?) {
-            if let ProbeReply::Kitty(supported) = reply {
-                return Ok(supported);
-            }
+        if let Some(reply) = response.push(event::read()?)
+            && let ProbeReply::Kitty(supported) = reply
+        {
+            return Ok(supported);
         }
     }
     Ok(false)
@@ -189,37 +189,37 @@ pub fn detect_protocol() -> ImageProtocol {
     #[cfg(not(test))]
     {
         static CACHED_ENV_PROTO: OnceLock<ImageProtocol> = OnceLock::new();
-        if let Some(caps) = PROBED.get() {
-            if caps.kitty == Some(true) {
-                return ImageProtocol::Kitty;
-            }
+        if let Some(caps) = PROBED.get()
+            && caps.kitty == Some(true)
+        {
+            return ImageProtocol::Kitty;
         }
         let env_proto = *CACHED_ENV_PROTO.get_or_init(detect_protocol_from_env);
         if env_proto != ImageProtocol::Halfblock {
             return env_proto;
         }
-        if let Some(caps) = PROBED.get() {
-            if caps.sixel == Some(true) {
-                return ImageProtocol::Sixel;
-            }
+        if let Some(caps) = PROBED.get()
+            && caps.sixel == Some(true)
+        {
+            return ImageProtocol::Sixel;
         }
-        return ImageProtocol::Halfblock;
+        ImageProtocol::Halfblock
     }
     #[cfg(test)]
     {
-        if let Some(caps) = PROBED.get() {
-            if caps.kitty == Some(true) {
-                return ImageProtocol::Kitty;
-            }
+        if let Some(caps) = PROBED.get()
+            && caps.kitty == Some(true)
+        {
+            return ImageProtocol::Kitty;
         }
         let env_proto = detect_protocol_from_env();
         if env_proto != ImageProtocol::Halfblock {
             return env_proto;
         }
-        if let Some(caps) = PROBED.get() {
-            if caps.sixel == Some(true) {
-                return ImageProtocol::Sixel;
-            }
+        if let Some(caps) = PROBED.get()
+            && caps.sixel == Some(true)
+        {
+            return ImageProtocol::Sixel;
         }
         ImageProtocol::Halfblock
     }
@@ -279,10 +279,7 @@ pub fn known_kitty_graphics_from_env(
     // 3. 识别 Kitty / Ghostty 专用 terminfo（注意：foot 仅支持 Sixel，不支持 Kitty Graphics）
     if let Some(term) = term.map(str::trim).filter(|s| !s.is_empty()) {
         let lower = term.to_ascii_lowercase();
-        if lower == "kitty"
-            || lower.contains("xterm-kitty")
-            || lower.starts_with("xterm-ghostty")
-        {
+        if lower == "kitty" || lower.contains("xterm-kitty") || lower.starts_with("xterm-ghostty") {
             return true;
         }
     }

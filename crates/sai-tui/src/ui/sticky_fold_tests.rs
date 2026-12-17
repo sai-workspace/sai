@@ -49,7 +49,8 @@ fn sticky_fold_pins_long_thought_below_sticky_prompt_and_collapses_on_click() {
     // 1. 构造：用户提问 + 短思考（<10 行不吸顶）+ 超长展开思考（36 行）+ 末尾回复
     app.transcript
         .push_user("请分析 TUI 超长思考块的吸顶折叠交互细节".into(), Vec::new());
-    app.transcript.append_thought("短思考第 1 行\n短思考第 2 行");
+    app.transcript
+        .append_thought("短思考第 1 行\n短思考第 2 行");
     app.transcript.finish_open_thoughts();
     let short_id = app.transcript.entries.last().unwrap().id;
     app.transcript.set_entry_expanded(short_id, true);
@@ -81,9 +82,15 @@ fn sticky_fold_pins_long_thought_below_sticky_prompt_and_collapses_on_click() {
 
     assert!(app.last_hits.sticky_prompt.entry_id.is_some());
     assert_eq!(app.last_hits.sticky_prompt.area.y, 1);
-    assert_eq!(app.last_hits.sticky_fold.action, Some(StickyFoldAction::Entry(long_id)));
+    assert_eq!(
+        app.last_hits.sticky_fold.action,
+        Some(StickyFoldAction::Entry(long_id))
+    );
     let fold_area = app.last_hits.sticky_fold.area;
-    assert_eq!(fold_area.y, 2, "有黏性提问条时吸顶折叠栏应自然落在第 2 行空位");
+    assert_eq!(
+        fold_area.y, 2,
+        "有黏性提问条时吸顶折叠栏应自然落在第 2 行空位"
+    );
     assert_eq!(app.last_hits.body.y, 3, "正文起点保持第 3 行零跳变");
 
     let text = row_text(&app, fold_area.y, fold_area.x, fold_area.right());
@@ -221,9 +228,11 @@ fn sticky_fold_handles_long_tool_and_nested_turn_fold_and_read_group() {
     app.transcript.toggle_turn_fold(anchor_id);
     app.transcript.toggle_read_group(group_id);
     app.transcript.set_entry_expanded(child_id, true);
-    app.transcript.reveal_fold(child_id, FoldSection::ToolOutput, true);
+    app.transcript
+        .reveal_fold(child_id, FoldSection::ToolOutput, true);
     app.transcript.set_entry_expanded(web_id, true);
-    app.transcript.reveal_fold(web_id, FoldSection::ToolOutput, true);
+    app.transcript
+        .reveal_fold(web_id, FoldSection::ToolOutput, true);
     term.draw(|f| app.render(f)).unwrap();
 
     // 3. 滚入探索组内展开子文件 r2 中部：最内层 depth=2 优先，且剥离前导 `│ ` 树轨
@@ -318,7 +327,8 @@ fn sticky_fold_collapses_expanded_long_user_message_and_supports_transparent_eng
     app.transcript.push_user(long_user, Vec::new());
     let uid = app.transcript.entries[0].id;
     app.transcript.reveal_fold(uid, FoldSection::UserText, true);
-    app.transcript.append_assistant("Short ack reply.\n\nSecond paragraph.");
+    app.transcript
+        .append_assistant("Short ack reply.\n\nSecond paragraph.");
 
     // 2. 滚入超长用户消息中部：透明主题 + 英文风格下显示 `[▴ Collapse]` 且不重复用户消息首行
     app.scroll = 12;

@@ -83,7 +83,11 @@ fn formatting_is_bilingual_and_hides_epoch_zero() {
     let (en_reset, en_idle) = format_reset_summary(g5h, now, UiLang::Semantic);
     assert!(!en_idle);
     assert!(en_reset.contains("in 4h 55m"), "got: {en_reset}");
-    assert!(!en_reset.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)));
+    assert!(
+        !en_reset
+            .chars()
+            .any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
+    );
 
     let c5h = &parsed.groups[1].buckets[1];
     let (zh_full, is_idle) = format_reset_summary(c5h, now, UiLang::Zh);
@@ -94,7 +98,10 @@ fn formatting_is_bilingual_and_hides_epoch_zero() {
     assert_eq!(en_full, "Full · idle");
 
     assert_eq!(format_freshness(Duration::from_secs(2), UiLang::Zh), "刚刚");
-    assert_eq!(format_freshness(Duration::from_secs(18), UiLang::Semantic), "18s ago");
+    assert_eq!(
+        format_freshness(Duration::from_secs(18), UiLang::Semantic),
+        "18s ago"
+    );
 
     let snap = UsageSnapshot {
         groups: parsed.groups,
@@ -141,8 +148,14 @@ fn usage_modal_renders_loading_cached_narrow_and_english_cleanly() {
     assert!(app.usage_modal.is_some());
     assert!(app.usage_cache.loading);
     let loading_screen = render_screen(&mut app, 100, 28);
-    assert!(loading_screen.contains("AGY 账号额度"), "got:\n{loading_screen}");
-    assert!(loading_screen.contains("正在查询 AGY 账号额度"), "got:\n{loading_screen}");
+    assert!(
+        loading_screen.contains("AGY 账号额度"),
+        "got:\n{loading_screen}"
+    );
+    assert!(
+        loading_screen.contains("正在查询 AGY 账号额度"),
+        "got:\n{loading_screen}"
+    );
 
     // 2. 注入解析快照后立即渲染模型分组、进度条与「满额 · 未计周期」，严禁暴露 1970
     let parsed = parse_usage_json(SAMPLE_JSON).expect("parse sample");
@@ -169,7 +182,10 @@ fn usage_modal_renders_loading_cached_narrow_and_english_cleanly() {
     ));
     let narrow_bottom = render_screen(&mut app, 52, 18);
     assert!(narrow_bottom.contains("100%"), "got:\n{narrow_bottom}");
-    assert!(narrow_bottom.contains("满额 · 未计周期"), "got:\n{narrow_bottom}");
+    assert!(
+        narrow_bottom.contains("满额 · 未计周期"),
+        "got:\n{narrow_bottom}"
+    );
 
     // 4. 关闭后 60s 内再次 `/usage` 命中 SWR 缓存（loading 保持 false）
     app.handle_key(crossterm::event::KeyEvent::new(
@@ -179,7 +195,10 @@ fn usage_modal_renders_loading_cached_narrow_and_english_cleanly() {
     assert!(app.usage_modal.is_none());
     app.submit_text("/usage".into());
     assert!(app.usage_modal.is_some());
-    assert!(!app.usage_cache.loading, "fresh SWR cache should not refetch");
+    assert!(
+        !app.usage_cache.loading,
+        "fresh SWR cache should not refetch"
+    );
 
     // 5. 英文界面零中文泄漏
     app.tool_labels = UiLang::Semantic;
@@ -196,7 +215,9 @@ fn usage_modal_renders_loading_cached_narrow_and_english_cleanly() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(
-        !popup_lines.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)),
+        !popup_lines
+            .chars()
+            .any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)),
         "unexpected CJK in English usage modal:\n{popup_lines}"
     );
 }
@@ -216,7 +237,9 @@ fn usage_slash_completion_and_force_refresh_work() {
 
     app.editor.clear();
     app.editor.insert_str("/usage ");
-    let sub = app.active_completion_menu().expect("subcommand menu for /usage ");
+    let sub = app
+        .active_completion_menu()
+        .expect("subcommand menu for /usage ");
     assert!(sub.items.iter().any(|i| i.label == "/usage refresh"));
     assert!(sub.items.iter().any(|i| i.label == "/usage copy"));
 
@@ -253,4 +276,3 @@ async fn live_agy_usage_query_smoke() {
         }
     }
 }
-

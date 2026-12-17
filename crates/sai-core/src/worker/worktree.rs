@@ -194,7 +194,10 @@ pub fn merge_worktree(handle: &WorktreeHandle, worker_name: &str, squash: bool) 
         ],
     )?;
     if rev_count.trim() == "0" {
-        return Ok(format!("分支 {} 相对基准提交无变更，无需合并", handle.branch));
+        return Ok(format!(
+            "分支 {} 相对基准提交无变更，无需合并",
+            handle.branch
+        ));
     }
 
     // 3. 在源仓库执行合并或 squash 合并（遇冲突立即报错并提示处理）
@@ -246,7 +249,10 @@ pub fn merge_worktree(handle: &WorktreeHandle, worker_name: &str, squash: bool) 
 /// - `handle`: 待清理的 Worktree 句柄
 pub fn remove_worktree(handle: &WorktreeHandle) {
     let wt_str = handle.worktree_path.to_string_lossy().into_owned();
-    let _ = run_git(&handle.source_repo, &["worktree", "remove", "--force", &wt_str]);
+    let _ = run_git(
+        &handle.source_repo,
+        &["worktree", "remove", "--force", &wt_str],
+    );
     let _ = std::fs::remove_dir_all(&handle.worktree_path);
     let _ = run_git(&handle.source_repo, &["branch", "-D", &handle.branch]);
 }
@@ -267,7 +273,11 @@ fn run_git(cwd: &Path, args: &[&str]) -> Result<String> {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
         let detail = if !stderr.is_empty() { stderr } else { stdout };
-        bail!("git {} 退出码 {:?}: {detail}", args.join(" "), output.status.code());
+        bail!(
+            "git {} 退出码 {:?}: {detail}",
+            args.join(" "),
+            output.status.code()
+        );
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }

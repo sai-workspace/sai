@@ -56,20 +56,37 @@ pub(super) async fn run_preflight_with_session(
 ) -> Result<ToolPermit, ToolOutput> {
     let (signals, mut permit) = {
         let guard = session.lock().await;
-        let signals = guard.active_turn.as_ref().filter(|_| guard.bot_guard.is_some()).map(|turn| {
-            let queues = &turn.queues;
-            let steer = UserSteerSignal::new(queues.subscribe_user_steer(), queues.has_pending_user_steer());
-            (steer, turn.cancel_tx.subscribe())
-        });
+        let signals = guard
+            .active_turn
+            .as_ref()
+            .filter(|_| guard.bot_guard.is_some())
+            .map(|turn| {
+                let queues = &turn.queues;
+                let steer = UserSteerSignal::new(
+                    queues.subscribe_user_steer(),
+                    queues.has_pending_user_steer(),
+                );
+                (steer, turn.cancel_tx.subscribe())
+            });
         let permit = ToolPermit {
             bot_guard: guard.bot_guard.clone(),
             ..Default::default()
         };
         (signals, permit)
     };
-    let check = check_permission(runtime, session, session_id, call_id, tool, args, &mut permit);
+    let check = check_permission(
+        runtime,
+        session,
+        session_id,
+        call_id,
+        tool,
+        args,
+        &mut permit,
+    );
     let decision = if let Some((steer, cancel)) = signals {
-        super::bot_execution::responsive(check, steer, cancel, std::time::Duration::from_secs(300)).await.map_err(ToolOutput::err_text)?
+        super::bot_execution::responsive(check, steer, cancel, std::time::Duration::from_secs(300))
+            .await
+            .map_err(ToolOutput::err_text)?
     } else {
         check.await
     };
@@ -127,12 +144,15 @@ async fn check_permission(
     } else {
         None
     };
-    if bot_guard.is_some() && mode == super::hooks::ExecutionMode::Plan && tool.effective_risk(args).is_mutating() {
+    if bot_guard.is_some()
+        && mode == super::hooks::ExecutionMode::Plan
+        && tool.effective_risk(args).is_mutating()
+    {
         return PreflightDecision::Block("当前为只读模式，禁止修改或执行命令".into());
     }
     if let Some(bg) = bot_guard {
         use crate::kernel::personal::BotPreflightOutcome;
-        match bg.preflight_at(cwd.as_ref(),session_id, tool, args) {
+        match bg.preflight_at(cwd.as_ref(), session_id, tool, args) {
             BotPreflightOutcome::Allow => {
                 // 【个人助手】【命令隔离】受限请求自动通过时只能使用隔离副本，显式批准走原命令
                 permit.isolated_shell = tool.name() == "bash" && !bg.direct_shell(cwd.as_ref());
@@ -151,9 +171,14 @@ async fn check_permission(
                     return confirm_file_send(runtime, session_id, call_id, file).await;
                 }
                 // 【个人助手】【明确审批】按策略要求逐次确认，不能被会话的通用自动放行模式覆盖
-                let request = super::bot_approval::permission_request(session_id, call_id, tool, args);
-                return if runtime.host.request_permission(request).await.as_deref() == Some("allow_once") {
-                    PreflightDecision::Allow { remember_kind: None }
+                let request =
+                    super::bot_approval::permission_request(session_id, call_id, tool, args);
+                return if runtime.host.request_permission(request).await.as_deref()
+                    == Some("allow_once")
+                {
+                    PreflightDecision::Allow {
+                        remember_kind: None,
+                    }
                 } else {
                     PreflightDecision::Block("未获得本次操作的授权".into())
                 };
@@ -163,7 +188,10 @@ async fn check_permission(
     // 【文件工具】【本次授权】只读会话不探测文件，Bot 沿用独立权限检查及默认工作区限制
     if mode != super::hooks::ExecutionMode::Plan {
         permit.write_scope = match super::write_permission::inspect(
-            cwd.as_ref(), tool.name(), args, runtime.worker_depth,
+            cwd.as_ref(),
+            tool.name(),
+            args,
+            runtime.worker_depth,
         ) {
             Ok(scope) => scope,
             Err(reason) => return PreflightDecision::Block(reason),
@@ -171,15 +199,16 @@ async fn check_permission(
     }
     let mut effective_audit_cfg = jev_cfg.audit;
     effective_audit_cfg.enabled = audit_enabled;
-    let jev_audit = evaluator.as_deref().filter(|_| audit_enabled).map(|eval| {
-        JevAuditContext {
+    let jev_audit = evaluator
+        .as_deref()
+        .filter(|_| audit_enabled)
+        .map(|eval| JevAuditContext {
             evaluator: eval,
             config: &effective_audit_cfg,
             cwd: &cwd,
             recent_dialogue: &recent_dialogue,
             event_tx: Some(&runtime.event_tx),
-        }
-    });
+        });
     let decision = preflight_tool_call_with_audit(
         session_id,
         call_id,
@@ -298,7 +327,11 @@ pub(super) async fn run_approved_tool(
     if name == "update_plan" {
         capture_latest_plan(session, &args).await;
     }
-    let ToolPermit { bot_guard, isolated_shell, write_scope } = permit;
+    let ToolPermit {
+        bot_guard,
+        isolated_shell,
+        write_scope,
+    } = permit;
     if !write_scope.external().is_empty() {
         let state = session.lock().await;
         if state.bot_guard.is_some() || state.mode == super::hooks::ExecutionMode::Plan {
@@ -310,9 +343,13 @@ pub(super) async fn run_approved_tool(
     if matches!(name, "bot_self" | "bot_items") {
         // 【个人助手】【复核绑定】等待审批或排队期间若已解绑或切换，旧工具不得继续使用其捕获的档案
         let state = session.lock().await;
-        let current = bot_guard.as_ref().is_some_and(|g| {
-            g.owner_request && state.active_bot_id.as_ref() == Some(&g.bot_id)
-        }) && state.tool_router.get(name).is_some_and(|entry| Arc::ptr_eq(&entry.tool, &tool));
+        let current = bot_guard
+            .as_ref()
+            .is_some_and(|g| g.owner_request && state.active_bot_id.as_ref() == Some(&g.bot_id))
+            && state
+                .tool_router
+                .get(name)
+                .is_some_and(|entry| Arc::ptr_eq(&entry.tool, &tool));
         if !current {
             let out = ToolOutput::err_text("Bot 绑定或权限已变化，请重新发起操作");
             emit_tool_finish(&runtime.event_tx, session_id, call_id, &out);
@@ -322,8 +359,15 @@ pub(super) async fn run_approved_tool(
     // 【个人助手】【开始执行】只有通过预检的 Bot 调用才显示工具卡，异步批准后也从这里开始
     if bot_guard.is_some() {
         emit_tool_start(
-            &runtime.event_tx, session_id, call_id, name, &tool.title_for_args(&args),
-            tool.acp_kind(), "in_progress", &args, None,
+            &runtime.event_tx,
+            session_id,
+            call_id,
+            name,
+            &tool.title_for_args(&args),
+            tool.acp_kind(),
+            "in_progress",
+            &args,
+            None,
         );
     }
     let mut ctx = build_tool_context(
@@ -339,11 +383,19 @@ pub(super) async fn run_approved_tool(
     );
     ctx.write_scope = write_scope;
     if let Some(ref bg) = bot_guard {
-        if name == "worker" && let Some(bridge) = ctx.worker_bridge.take() {
+        if name == "worker"
+            && let Some(bridge) = ctx.worker_bridge.take()
+        {
             let readonly = session.lock().await.mode == super::hooks::ExecutionMode::Plan;
-            ctx.worker_bridge = Some(Arc::new(crate::kernel::personal::worker_access::ScopedWorkers {
-                bridge, guard: Arc::clone(bg), parent: session_id.to_owned(), cwd: ctx.cwd.clone(), readonly,
-            }));
+            ctx.worker_bridge = Some(Arc::new(
+                crate::kernel::personal::worker_access::ScopedWorkers {
+                    bridge,
+                    guard: Arc::clone(bg),
+                    parent: session_id.to_owned(),
+                    cwd: ctx.cwd.clone(),
+                    readonly,
+                },
+            ));
         }
         for (k, v) in bg.resolve_injected_env() {
             if !ctx.extra_env.iter().any(|(ek, _)| ek == &k) {
@@ -351,7 +403,10 @@ pub(super) async fn run_approved_tool(
             }
         }
     }
-    if name == "worker" && bot_guard.is_none() && let Some(bridge) = ctx.worker_bridge.take() {
+    if name == "worker"
+        && bot_guard.is_none()
+        && let Some(bridge) = ctx.worker_bridge.take()
+    {
         // 1. 【子代理】【读取授权】从派发会话读取当前权限，避免共享宿主沿用其他标签的启动模式
         use crate::worker::bridge::{SessionPermissions, SessionWorkers};
         let parent = session.lock().await;
@@ -377,24 +432,39 @@ pub(super) async fn run_approved_tool(
         let search_guard = bot_guard.clone();
         let id = call_id.to_owned();
         let input = args.clone();
-        runtime.background_tasks.wait_search(
-            session_id, call_id, tool.as_ref(), args, ctx.cwd.clone(), cancel, steer,
-            Box::pin(async move {
-                let _lifetime = lifetime;
-                let search = search_tool.execute(&id, input, ctx);
-                let Some(guard) = search_guard else { return search.await };
-                // 【个人助手】【搜索回报】后台日志和完成通知写入前脱敏，移交不重置原执行时限
-                let mut result = tokio::time::timeout(std::time::Duration::from_secs(30), search)
-                    .await
-                    .unwrap_or_else(|_| ToolOutput::err_text("操作等待超时，请检查状态，勿重复提交"));
-                guard.redact_tool_output(&mut result);
-                result
-            }),
-        ).await
+        runtime
+            .background_tasks
+            .wait_search(
+                session_id,
+                call_id,
+                tool.as_ref(),
+                args,
+                ctx.cwd.clone(),
+                cancel,
+                steer,
+                Box::pin(async move {
+                    let _lifetime = lifetime;
+                    let search = search_tool.execute(&id, input, ctx);
+                    let Some(guard) = search_guard else {
+                        return search.await;
+                    };
+                    // 【个人助手】【搜索回报】后台日志和完成通知写入前脱敏，移交不重置原执行时限
+                    let mut result =
+                        tokio::time::timeout(std::time::Duration::from_secs(30), search)
+                            .await
+                            .unwrap_or_else(|_| {
+                                ToolOutput::err_text("操作等待超时，请检查状态，勿重复提交")
+                            });
+                    guard.redact_tool_output(&mut result);
+                    result
+                }),
+            )
+            .await
     } else if bot_guard.is_some() {
         super::bot_execution::execute(tool.as_ref(), call_id, args, ctx, isolated_shell).await
     } else {
-        if name == "bash" && !call_id.contains("__cm_")
+        if name == "bash"
+            && !call_id.contains("__cm_")
             && let Some(manager) = ctx.background_tasks.as_mut()
         {
             manager.manual_shell = true;
@@ -402,8 +472,11 @@ pub(super) async fn run_approved_tool(
         tool.execute(call_id, args, ctx).await
     };
     if let Some(ref bg) = bot_guard {
-        if update_profile && !out.is_error
-            && crate::kernel::personal::session_binding::refresh_after_edit(session, bg).await.is_err()
+        if update_profile
+            && !out.is_error
+            && crate::kernel::personal::session_binding::refresh_after_edit(session, bg)
+                .await
+                .is_err()
         {
             out = ToolOutput::ok_text("档案已保存，当前会话刷新失败，请重新连接，勿重复写入");
         }
@@ -524,11 +597,7 @@ pub(super) fn emit_tool_finish(
     if out.keep_open {
         return;
     }
-    let status = if out.is_error {
-        "failed"
-    } else {
-        "completed"
-    };
+    let status = if out.is_error { "failed" } else { "completed" };
     let _ = tx.send(AcpEvent::Update {
         session_id: session_id.to_string(),
         update: SessionUpdate::ToolCallUpdate {

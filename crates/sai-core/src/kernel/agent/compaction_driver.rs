@@ -260,7 +260,16 @@ pub async fn force_compact_now(
         compacted_anything = true;
     }
 
-    let (model, thinking, frozen_sp, tools, fixed_prefix_tokens, snapshot, active_goal, active_plan) = {
+    let (
+        model,
+        thinking,
+        frozen_sp,
+        tools,
+        fixed_prefix_tokens,
+        snapshot,
+        active_goal,
+        active_plan,
+    ) = {
         let mut guard = session.lock().await;
         ensure_frozen_system_prompt(&mut guard, runtime);
         let direct_tools = guard.tool_router.direct_schemas();
@@ -450,9 +459,7 @@ pub async fn commit_compaction_output(
     };
 
     // 常驻个人 Bot 压缩落盘时自动执行 Pre-Compaction Memory Flush，把检查点摘要落入当日分片日记
-    if !distill_is_snip
-        && let Some(bot_id) = active_bot_id
-    {
+    if !distill_is_snip && let Some(bot_id) = active_bot_id {
         let note = crate::kernel::personal::format_pre_compaction_memory_note(
             &distill_summary,
             &distill_read_files,

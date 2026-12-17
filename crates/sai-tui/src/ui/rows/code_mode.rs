@@ -214,10 +214,16 @@ fn extract_code_mode_header_meta(
             .filter(|s| !s.is_empty())
             .unwrap_or("cell");
         let mut params = vec![format!("cell={cell_id}")];
-        if let Some(ms) = raw_input.and_then(|v| v.get("yield_time_ms")).and_then(Value::as_u64) {
+        if let Some(ms) = raw_input
+            .and_then(|v| v.get("yield_time_ms"))
+            .and_then(Value::as_u64)
+        {
             params.push(format!("yield={ms}ms"));
         }
-        if let Some(tok) = raw_input.and_then(|v| v.get("max_tokens")).and_then(Value::as_u64) {
+        if let Some(tok) = raw_input
+            .and_then(|v| v.get("max_tokens"))
+            .and_then(Value::as_u64)
+        {
             params.push(format!("max_tokens={tok}"));
         }
         if is_terminate {
@@ -278,7 +284,8 @@ fn extract_code_mode_header_meta(
     if let Some(tok) = max_tok {
         param_parts.push(format!("max_tokens={tok}"));
     }
-    let pragma_line = (!param_parts.is_empty()).then(|| format!("@exec · {}", param_parts.join(" · ")));
+    let pragma_line =
+        (!param_parts.is_empty()).then(|| format!("@exec · {}", param_parts.join(" · ")));
     (
         sanitize::sanitize_inline(first_line),
         Some(meta_parts.join(" · ")),

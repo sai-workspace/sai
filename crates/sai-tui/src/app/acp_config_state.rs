@@ -193,7 +193,10 @@ impl AcpConfigModalState {
     /// 判断当前右侧是否允许编辑外部 ACP 表单字段。
     pub fn can_edit_form(&self) -> bool {
         self.adding_custom
-            || matches!(self.items.get(self.selected_idx), Some(AcpListItem::External(_)))
+            || matches!(
+                self.items.get(self.selected_idx),
+                Some(AcpListItem::External(_))
+            )
     }
 
     /// 返回当前编辑表单可参与 Tab 轮转的焦点序列。
@@ -394,4 +397,3 @@ impl AcpConfigModalState {
         Ok(())
     }
 }
-

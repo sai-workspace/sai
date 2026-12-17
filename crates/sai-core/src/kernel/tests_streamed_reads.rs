@@ -58,7 +58,9 @@ fn dummy_model(api: WireApi) -> ModelSpec {
     }
 }
 
-fn drain_ready_deltas(rx: &mut mpsc::UnboundedReceiver<StreamDelta>) -> Vec<(String, String, Value)> {
+fn drain_ready_deltas(
+    rx: &mut mpsc::UnboundedReceiver<StreamDelta>,
+) -> Vec<(String, String, Value)> {
     let mut out = Vec::new();
     while let Ok(delta) = rx.try_recv() {
         if let StreamDelta::ToolCallReady {
@@ -110,7 +112,10 @@ fn four_wire_protocols_emit_tool_call_ready_deltas() {
             Some(&tx),
         );
         let ready = drain_ready_deltas(&mut rx);
-        assert_eq!(ready, vec![("anth_1".into(), "read".into(), json!({ "path": "a.rs" }))]);
+        assert_eq!(
+            ready,
+            vec![("anth_1".into(), "read".into(), json!({ "path": "a.rs" }))]
+        );
     }
 
     // 2. OpenAI Responses SSE: output_item.added -> function_call_arguments.done
@@ -141,7 +146,11 @@ fn four_wire_protocols_emit_tool_call_ready_deltas() {
         let ready = drain_ready_deltas(&mut rx);
         assert_eq!(
             ready,
-            vec![("resp_1".into(), "grep".into(), json!({ "pattern": "fn main" }))]
+            vec![(
+                "resp_1".into(),
+                "grep".into(),
+                json!({ "pattern": "fn main" })
+            )]
         );
     }
 
@@ -235,7 +244,10 @@ fn four_wire_protocols_emit_tool_call_ready_deltas() {
 }
 
 type SlowStreamStep = Box<
-    dyn Fn(&ModelSpec, Option<mpsc::UnboundedSender<StreamDelta>>) -> BoxFuture<'static, AssistantMessage>
+    dyn Fn(
+            &ModelSpec,
+            Option<mpsc::UnboundedSender<StreamDelta>>,
+        ) -> BoxFuture<'static, AssistantMessage>
         + Send
         + Sync,
 >;
@@ -275,7 +287,9 @@ impl LlmClient for SlowStreamMockLlm {
                 let model = model.clone();
                 Box::pin(async move {
                     AssistantMessage {
-                        content: vec![ContentBlock::Text { text: "done".into() }],
+                        content: vec![ContentBlock::Text {
+                            text: "done".into(),
+                        }],
                         api: model.api,
                         provider: model.provider,
                         model: model.id,
@@ -333,8 +347,8 @@ async fn streamed_prefetch_executes_during_stream_and_seals_at_first_write() {
     let stream_mutated = Arc::new(AtomicBool::new(false));
     let stream_mutated_c = Arc::clone(&stream_mutated);
 
-    let llm = Arc::new(SlowStreamMockLlm::new(vec![
-        Box::new(move |model, delta_tx| {
+    let llm = Arc::new(SlowStreamMockLlm::new(vec![Box::new(
+        move |model, delta_tx| {
             let model = model.clone();
             let first_p = first_path_for_stream.clone();
             let second_p = second_path_for_stream.clone();
@@ -393,8 +407,8 @@ async fn streamed_prefetch_executes_during_stream_and_seals_at_first_write() {
                     timestamp: 1,
                 }
             })
-        }),
-    ]));
+        },
+    )]));
 
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
     let backend = BuiltinBackend::spawn_with_clients(
@@ -468,36 +482,34 @@ async fn streamed_prefetch_drops_cleanly_on_max_tokens_truncation() {
     let ws = temp_ws("prefetch-trunc");
     std::fs::write(ws.join("doc.txt"), "DOC_BODY").unwrap();
 
-    let llm = Arc::new(SlowStreamMockLlm::new(vec![
-        Box::new(|model, delta_tx| {
-            let model = model.clone();
-            Box::pin(async move {
-                if let Some(tx) = delta_tx {
-                    let _ = tx.send(StreamDelta::ToolCallReady {
-                        id: "c_trunc".into(),
-                        name: "read".into(),
-                        arguments: json!({ "path": "doc.txt" }),
-                    });
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                }
-                AssistantMessage {
-                    content: vec![ContentBlock::ToolCall {
-                        id: "c_trunc".into(),
-                        name: "read".into(),
-                        arguments: json!({ "path": "doc.txt" }),
-                        raw_arguments: None,
-                    }],
-                    api: model.api,
-                    provider: model.provider,
-                    model: model.id,
-                    usage: LlmUsage::default(),
-                    stop_reason: StopReason::Length,
-                    error_message: None,
-                    timestamp: 1,
-                }
-            })
-        }),
-    ]));
+    let llm = Arc::new(SlowStreamMockLlm::new(vec![Box::new(|model, delta_tx| {
+        let model = model.clone();
+        Box::pin(async move {
+            if let Some(tx) = delta_tx {
+                let _ = tx.send(StreamDelta::ToolCallReady {
+                    id: "c_trunc".into(),
+                    name: "read".into(),
+                    arguments: json!({ "path": "doc.txt" }),
+                });
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            AssistantMessage {
+                content: vec![ContentBlock::ToolCall {
+                    id: "c_trunc".into(),
+                    name: "read".into(),
+                    arguments: json!({ "path": "doc.txt" }),
+                    raw_arguments: None,
+                }],
+                api: model.api,
+                provider: model.provider,
+                model: model.id,
+                usage: LlmUsage::default(),
+                stop_reason: StopReason::Length,
+                error_message: None,
+                timestamp: 1,
+            }
+        })
+    })]));
 
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
     let backend = BuiltinBackend::spawn_with_clients(
@@ -529,7 +541,8 @@ async fn streamed_prefetch_drops_cleanly_on_max_tokens_truncation() {
 
     let seen = llm.seen_contexts();
     assert_eq!(seen.len(), 2);
-    let truncated_err = seen[1].messages.iter().any(|m| match m {
+    let truncated_err = seen[1].messages.iter().any(|m| {
+        match m {
         LlmMessage::ToolResult {
             tool_call_id,
             is_error: true,
@@ -539,6 +552,7 @@ async fn streamed_prefetch_drops_cleanly_on_max_tokens_truncation() {
             matches!(b, ContentBlock::Text { text } if text.contains("truncated by max_tokens"))
         }),
         _ => false,
+    }
     });
     assert!(
         truncated_err,

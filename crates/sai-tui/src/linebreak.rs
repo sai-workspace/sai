@@ -214,7 +214,11 @@ mod tests {
             .into_iter()
             .map(|r| cells[r].concat())
             .collect();
-        assert_eq!(got.len(), 3, "multi-space placeholder should wrap onto its own row: {got:?}");
+        assert_eq!(
+            got.len(),
+            3,
+            "multi-space placeholder should wrap onto its own row: {got:?}"
+        );
         assert_eq!(got[0].trim_end(), "ab");
         assert!(
             got[1].starts_with(&placeholder),

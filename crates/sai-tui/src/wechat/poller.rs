@@ -150,7 +150,9 @@ pub(super) async fn run_poll_loop(
                     log_info(
                         &state_dir,
                         "超时适配",
-                        &format!("服务端建议长轮询超时 {server_ms}ms，已调整客户端超时为 {next_ms}ms"),
+                        &format!(
+                            "服务端建议长轮询超时 {server_ms}ms，已调整客户端超时为 {next_ms}ms"
+                        ),
                     );
                 }
 
@@ -217,7 +219,11 @@ pub(super) async fn run_poll_loop(
                                 "微信登录会话已过期（{}），请重新扫码（守护将持续尝试自动恢复）",
                                 account.account_id
                             );
-                            health.mark_failure("session_expired", alert_msg.clone(), consecutive_failures);
+                            health.mark_failure(
+                                "session_expired",
+                                alert_msg.clone(),
+                                consecutive_failures,
+                            );
                             let _ = save_daemon_health(&state_dir, &health);
                             broadcast_alert_once(&state, true, alert_msg);
                             let delay = compute_expired_backoff(session_expired_attempts);
@@ -234,10 +240,18 @@ pub(super) async fn run_poll_loop(
                     let _ = save_daemon_health(&state_dir, &health);
                     if consecutive_failures.is_multiple_of(CLIENT_REBUILD_FAILURE_THRESHOLD) {
                         client = rebuild_shared_client(&shared_client, &client);
-                        log_info(&state_dir, "连接池自愈", "连续业务错误达到阈值，已重建 HTTP 连接池");
+                        log_info(
+                            &state_dir,
+                            "连接池自愈",
+                            "连续业务错误达到阈值，已重建 HTTP 连接池",
+                        );
                     }
                     if consecutive_failures == ERROR_BROADCAST_THRESHOLD {
-                        broadcast_alert_once(&state, false, format!("微信长轮询连续异常：{err_summary}"));
+                        broadcast_alert_once(
+                            &state,
+                            false,
+                            format!("微信长轮询连续异常：{err_summary}"),
+                        );
                     }
                     let delay = compute_retry_backoff(consecutive_failures);
                     sleep_interruptible(&mut shutdown_rx, &reload_notify, delay).await;
@@ -305,7 +319,11 @@ pub(super) async fn run_poll_loop(
                     );
                 }
                 if consecutive_failures == ERROR_BROADCAST_THRESHOLD {
-                    broadcast_alert_once(&state, false, format!("微信网络连接中断，正在重试：{err_summary}"));
+                    broadcast_alert_once(
+                        &state,
+                        false,
+                        format!("微信网络连接中断，正在重试：{err_summary}"),
+                    );
                 }
                 let delay = compute_retry_backoff(consecutive_failures);
                 sleep_interruptible(&mut shutdown_rx, &reload_notify, delay).await;
@@ -316,7 +334,11 @@ pub(super) async fn run_poll_loop(
     // 9. 守护优雅退出时向服务端发送 notifyStop 通知下线
     match client.notify_stop().await {
         Ok(_) => log_info(&state_dir, "守护停止", "已调用 notifyStop 通知服务端下线"),
-        Err(err) => log_error(&state_dir, "守护停止", &format!("notifyStop 调用失败：{err:#}")),
+        Err(err) => log_error(
+            &state_dir,
+            "守护停止",
+            &format!("notifyStop 调用失败：{err:#}"),
+        ),
     }
 }
 
@@ -379,7 +401,9 @@ async fn handle_inbound_raw_message(
     // 3. 经由路由器分发：管理指令/暂存回执直接回微信，用户正文原样送达目标实例
     let decision = {
         let mut guard = state.lock().expect("broker state lock poisoned");
-        guard.router.route_inbound(&parsed.from_user_id, parsed.text, images)
+        guard
+            .router
+            .route_inbound(&parsed.from_user_id, parsed.text, images)
     };
     match decision {
         RouteDecision::ReplyUser(reply) => {
@@ -431,7 +455,7 @@ async fn handle_inbound_raw_message(
 /// 【微信接入】【凭证热更新检查】检测磁盘 `account.json` 是否发生变化，必要时重建客户端并调用 `notifyStart`。
 #[allow(clippy::too_many_arguments)]
 async fn try_hot_reload_account(
-    state_dir: &PathBuf,
+    state_dir: &Path,
     current_account: &mut WechatAccount,
     current_client: &mut WechatClient,
     shared_client: &Arc<RwLock<WechatClient>>,
@@ -455,7 +479,7 @@ async fn try_hot_reload_account(
             current_account.account_id, disk_account.account_id
         ),
     );
-    let new_client = WechatClient::from_account(&disk_account, Some(state_dir.clone()));
+    let new_client = WechatClient::from_account(&disk_account, Some(state_dir.to_path_buf()));
     {
         let mut guard = shared_client.write().expect("wechat client lock poisoned");
         *guard = new_client.clone();
@@ -482,7 +506,11 @@ async fn try_hot_reload_account(
     let _ = save_daemon_health(state_dir, health);
 
     notify_start_best_effort(state_dir, current_client, "凭证热更新").await;
-    broadcast_recovery_always(state, &current_account.account_id, "已热加载最新微信登录凭证");
+    broadcast_recovery_always(
+        state,
+        &current_account.account_id,
+        "已热加载最新微信登录凭证",
+    );
     true
 }
 
@@ -557,11 +585,7 @@ fn broadcast_alert_once(state: &Arc<Mutex<BrokerState>>, expired: bool, message:
 }
 
 /// 若此前存在异常告警，则在恢复正常后清除告警并通知所有在线 TUI 实例恢复 `Running` 状态。
-fn broadcast_recovery_if_needed(
-    state: &Arc<Mutex<BrokerState>>,
-    account_id: &str,
-    message: &str,
-) {
+fn broadcast_recovery_if_needed(state: &Arc<Mutex<BrokerState>>, account_id: &str, message: &str) {
     let clients = {
         let mut guard = state.lock().expect("broker state lock poisoned");
         if guard.active_alert.take().is_none() {

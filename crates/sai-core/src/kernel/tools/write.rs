@@ -49,9 +49,18 @@ impl KernelTool for WriteTool {
             .to_string()
     }
 
-    fn execute<'a>(&'a self, _call_id: &'a str, args: Value, ctx: ToolContext) -> BoxFuture<'a, ToolOutput> {
+    fn execute<'a>(
+        &'a self,
+        _call_id: &'a str,
+        args: Value,
+        ctx: ToolContext,
+    ) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
-            let Some(raw_path) = args["path"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            let Some(raw_path) = args["path"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
                 return ToolOutput::err_text("write 参数缺失: path 不能为空");
             };
             let Some(content) = args["content"].as_str() else {

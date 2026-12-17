@@ -181,7 +181,8 @@ async fn upload_media(
         .await?;
 
     let encrypted = encrypt_aes_ecb(bytes, &aes_key);
-    let download_param = upload_encrypted_bytes(client, &upload_resp, &file_key, &encrypted).await?;
+    let download_param =
+        upload_encrypted_bytes(client, &upload_resp, &file_key, &encrypted).await?;
     Ok(UploadedMedia {
         download_param,
         aes_key,
@@ -235,7 +236,11 @@ async fn upload_encrypted_bytes(
     Err(last_err.unwrap_or_else(|| anyhow::anyhow!("微信 CDN 上传失败")))
 }
 
-fn resolve_upload_url(client: &WechatClient, upload_resp: &Value, file_key: &str) -> Result<String> {
+fn resolve_upload_url(
+    client: &WechatClient,
+    upload_resp: &Value,
+    file_key: &str,
+) -> Result<String> {
     if let Some(full) = upload_resp
         .get("upload_full_url")
         .and_then(Value::as_str)

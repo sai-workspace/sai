@@ -62,7 +62,8 @@ impl WriteScope {
         } else if !target.starts_with(&root) {
             return Err(format!(
                 "拒绝写入工作区之外的路径 `{raw}`（解析结果 `{}` 超出工作区 `{}`）",
-                target.display(), root.display()
+                target.display(),
+                root.display()
             ));
         }
         Ok(target)
@@ -92,11 +93,16 @@ fn resolve_target(cwd: &Path, raw: &str) -> Result<(PathBuf, PathBuf), String> {
     let resolved = resolve_components_following_symlinks(&candidate, 0)?;
 
     // 3. 工作区内的链接不能隐式取得外部写权限，外部目标必须显式指定
-    if !resolved.starts_with(&canon_root) && normalize_lexical(&candidate).starts_with(&canon_root) {
-        return Err(format!("路径 `{raw}` 通过符号链接指向工作区外，请明确指定目标文件"));
+    if !resolved.starts_with(&canon_root) && normalize_lexical(&candidate).starts_with(&canon_root)
+    {
+        return Err(format!(
+            "路径 `{raw}` 通过符号链接指向工作区外，请明确指定目标文件"
+        ));
     }
     if resolved == canon_root {
-        return Err(format!("目标路径 `{raw}` 指向工作区根目录本身，无法作为文件写入"));
+        return Err(format!(
+            "目标路径 `{raw}` 指向工作区根目录本身，无法作为文件写入"
+        ));
     }
     if resolved.file_name().is_none() || resolved.is_dir() {
         return Err(format!("目标路径 `{raw}` 不是文件路径"));
@@ -124,7 +130,10 @@ fn expand_tilde_path(trimmed: &str) -> PathBuf {
 /// 逐段解析路径分量：遇到已存在路径或符号链接（含悬空符号链接）即展开真实目标，再处理后续 `..`。
 fn resolve_components_following_symlinks(path: &Path, depth: usize) -> Result<PathBuf, String> {
     if depth > MAX_SYMLINK_HOPS {
-        return Err(format!("符号链接嵌套层级过深或存在循环: {}", path.display()));
+        return Err(format!(
+            "符号链接嵌套层级过深或存在循环: {}",
+            path.display()
+        ));
     }
     let mut cur = PathBuf::new();
     for comp in path.components() {
@@ -144,13 +153,14 @@ fn resolve_components_following_symlinks(path: &Path, depth: usize) -> Result<Pa
                 if let Ok(meta) = std::fs::symlink_metadata(&cur)
                     && meta.file_type().is_symlink()
                 {
-                    let link_target = std::fs::read_link(&cur).map_err(|e| {
-                        format!("无法读取符号链接 `{}`: {e}", cur.display())
-                    })?;
+                    let link_target = std::fs::read_link(&cur)
+                        .map_err(|e| format!("无法读取符号链接 `{}`: {e}", cur.display()))?;
                     let next = if link_target.is_absolute() {
                         link_target
                     } else {
-                        cur.parent().unwrap_or_else(|| Path::new("")).join(link_target)
+                        cur.parent()
+                            .unwrap_or_else(|| Path::new(""))
+                            .join(link_target)
                     };
                     cur = resolve_components_following_symlinks(&next, depth + 1)?;
                 }

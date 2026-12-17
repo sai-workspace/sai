@@ -523,8 +523,10 @@ fn serialize_user_content(
     supports_images: bool,
     preserve_checkpoint_blocks: bool,
 ) -> Value {
-    let has_images =
-        supports_images && content.iter().any(|b| matches!(b, ContentBlock::Image { .. }));
+    let has_images = supports_images
+        && content
+            .iter()
+            .any(|b| matches!(b, ContentBlock::Image { .. }));
     let has_checkpoint = preserve_checkpoint_blocks
         && content.iter().any(|b| match b {
             ContentBlock::Text { text } => is_compaction_checkpoint_text(text),

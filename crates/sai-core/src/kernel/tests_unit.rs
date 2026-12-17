@@ -241,7 +241,10 @@ fn openai_responses_and_anthropic_and_gemini_accumulators_parse_all_blocks() {
             ..StreamOptions::default()
         },
     );
-    assert_eq!(g_body["generationConfig"]["thinkingConfig"]["includeThoughts"], true);
+    assert_eq!(
+        g_body["generationConfig"]["thinkingConfig"]["includeThoughts"],
+        true
+    );
 }
 
 #[test]
@@ -282,7 +285,10 @@ fn transform_messages_sanitizes_cross_provider_thinking_and_repairs_orphan_calls
     );
     // 1. 应插入一条合成错误 ToolResult 补齐孤立 ToolCall
     assert_eq!(out.len(), 3);
-    assert!(matches!(&out[1], LlmMessage::ToolResult { is_error: true, .. }));
+    assert!(matches!(
+        &out[1],
+        LlmMessage::ToolResult { is_error: true, .. }
+    ));
     // 2. 跨供应商后原签名被剥离，思考转为文本块
     if let LlmMessage::Assistant(a) = &out[0] {
         assert!(matches!(&a.content[0], ContentBlock::Text { text } if text.contains("secret")));
@@ -416,7 +422,9 @@ async fn core_tools_read_write_edit_bash_and_search_work_end_to_end() {
         .await;
     assert!(f_out.display_output.contains("src/demo.txt"));
 
-    let l_out = LsTool.execute("c6", json!({ "path": "." }), ctx.clone()).await;
+    let l_out = LsTool
+        .execute("c6", json!({ "path": "." }), ctx.clone())
+        .await;
     assert!(l_out.display_output.contains("src/"));
 
     // 6. Bash 执行与实时流式输出增量
@@ -518,7 +526,11 @@ fn tree_session_jsonl_branching_fork_and_compaction_cut_work() {
     let (reads, mods) = extract_file_operations(&active_path[..cut]);
     assert_eq!(reads, vec!["Cargo.toml".to_string()]);
     assert!(mods.is_empty());
-    assert!(should_auto_compact(170_000, 200_000, CompactionSettings::default()));
+    assert!(should_auto_compact(
+        170_000,
+        200_000,
+        CompactionSettings::default()
+    ));
 
     // 2. 写入压缩节点后 build_context 应以摘要 + e4 构成，跳过 e1..e3
     let comp = tree.append(SessionEntryKind::Compaction {
@@ -549,18 +561,22 @@ fn tree_session_jsonl_branching_fork_and_compaction_cut_work() {
     });
     store.append(&path, &branch_b).unwrap();
 
-    let (_, reloaded) = store.load(&tree.header.id, Some("/repo/sai-agent")).unwrap();
+    let (_, reloaded) = store
+        .load(&tree.header.id, Some("/repo/sai-agent"))
+        .unwrap();
     assert_eq!(reloaded.leaf_id.as_deref(), Some(branch_b.id.as_str()));
     assert_eq!(reloaded.build_context().messages.len(), 2);
     assert!(reloaded.render_tree_outline().contains("[active]"));
 
     // 4. Fork 新会话与 list_sessions 检索
     let forked = reloaded.fork_from(None, "/repo/sai-agent".into()).unwrap();
-    assert_eq!(forked.header.parent_session.as_deref(), Some(tree.header.id.as_str()));
+    assert_eq!(
+        forked.header.parent_session.as_deref(),
+        Some(tree.header.id.as_str())
+    );
     store.create(&forked).unwrap();
     let listed = store.list(Some("/repo/sai-agent"));
     assert_eq!(listed.len(), 2);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
-

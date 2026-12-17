@@ -55,10 +55,7 @@ pub struct ResolveInboxRequest {
 }
 
 /// 列出全部已配置 Bot（`GET /api/v1/bots`）。
-pub async fn list_bots(
-    State(state): State<Arc<ServerAppState>>,
-    headers: HeaderMap,
-) -> Response {
+pub async fn list_bots(State(state): State<Arc<ServerAppState>>, headers: HeaderMap) -> Response {
     if let Err(resp) = authenticate_business_request(&state, &headers) {
         return resp;
     }
@@ -137,13 +134,16 @@ pub async fn list_inbox(
             let Ok(scopes) = state.personal.scheduler.inbox.review_options() else {
                 return json_error(StatusCode::INTERNAL_SERVER_ERROR, "无法读取待办授权范围");
             };
-            let rows: Vec<_> = items.into_iter().map(|item| {
-                let mut row = json!(item);
-                if let Some(options) = scopes.get(&item.id) {
-                    row["approval_scopes"] = json!(options);
-                }
-                row
-            }).collect();
+            let rows: Vec<_> = items
+                .into_iter()
+                .map(|item| {
+                    let mut row = json!(item);
+                    if let Some(options) = scopes.get(&item.id) {
+                        row["approval_scopes"] = json!(options);
+                    }
+                    row
+                })
+                .collect();
             Json(json!({ "items": rows })).into_response()
         }
         Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
@@ -210,12 +210,20 @@ pub async fn resolve_inbox(
     };
     let actor = format!("remote:{}", caller.device_id);
     // 【个人助手】【审批唤醒】仅执行已绑定原操作的授权，离线 Bot 按需恢复，拒绝和普通待办不启动 Bot
-    if pending && matches!(kind, InboxResolutionKind::ApproveOnce | InboxResolutionKind::ApproveScoped { .. }) {
+    if pending
+        && matches!(
+            kind,
+            InboxResolutionKind::ApproveOnce | InboxResolutionKind::ApproveScoped { .. }
+        )
+    {
         let Ok(Some(item)) = store.get(&id) else {
             return json_error(StatusCode::BAD_REQUEST, "审批单已失效");
         };
         let supervisor = state.bot_supervisor.clone();
-        if !matches!(tokio::task::spawn_blocking(move || supervisor.start_bot(&item.bot_id)).await, Ok(Ok(_))) {
+        if !matches!(
+            tokio::task::spawn_blocking(move || supervisor.start_bot(&item.bot_id)).await,
+            Ok(Ok(_))
+        ) {
             return json_error(StatusCode::CONFLICT, "无法启动 Bot，申请仍待处理");
         }
     }
@@ -269,11 +277,10 @@ pub async fn ingest_webhook(
         .get("x-sai-signature")
         .or_else(|| headers.get("x-hub-signature-256"))
         .and_then(|v| v.to_str().ok());
-    let ts_header = headers
-        .get("x-sai-timestamp")
-        .and_then(|v| v.to_str().ok());
+    let ts_header = headers.get("x-sai-timestamp").and_then(|v| v.to_str().ok());
     let now = Utc::now();
-    if let Err(msg) = verify_webhook_request(secret, sig_header, ts_header, &body, now.timestamp()) {
+    if let Err(msg) = verify_webhook_request(secret, sig_header, ts_header, &body, now.timestamp())
+    {
         return json_error(StatusCode::UNAUTHORIZED, msg);
     }
 
@@ -309,7 +316,10 @@ pub async fn ingest_webhook(
     })
     .is_some()
     {
-        return (StatusCode::ACCEPTED, Json(json!({ "accepted": true, "ignored": true })))
+        return (
+            StatusCode::ACCEPTED,
+            Json(json!({ "accepted": true, "ignored": true })),
+        )
             .into_response();
     }
 

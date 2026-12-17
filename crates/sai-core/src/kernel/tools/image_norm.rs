@@ -150,7 +150,10 @@ fn decode_raster(raw_bytes: &[u8]) -> Option<DecodedRaster> {
         && let Some(r) = custom(raw_bytes)
         && r.width > 0
         && r.height > 0
-        && r.rgba.len() == (r.width as usize).saturating_mul(r.height as usize).saturating_mul(4)
+        && r.rgba.len()
+            == (r.width as usize)
+                .saturating_mul(r.height as usize)
+                .saturating_mul(4)
     {
         return Some(r);
     }

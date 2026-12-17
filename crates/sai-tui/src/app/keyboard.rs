@@ -32,7 +32,11 @@ impl App {
         if !ctrl_c {
             self.last_ctrl_c = None;
         }
-        if self.picker.as_ref().is_some_and(|p| p.kind == PickerKind::Quit) {
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|p| p.kind == PickerKind::Quit)
+        {
             self.handle_picker_key(key);
             return;
         }
@@ -197,8 +201,7 @@ impl App {
 
         // 3. 全局快捷键
         if is_ctrl_char(key.code, key.modifiers, 'g')
-            || (matches!(key.code, KeyCode::Char('g' | 'G'))
-                && key.modifiers == KeyModifiers::ALT)
+            || (matches!(key.code, KeyCode::Char('g' | 'G')) && key.modifiers == KeyModifiers::ALT)
         {
             self.windows_paste.reset();
             self.selection = None;
@@ -226,8 +229,7 @@ impl App {
             return;
         }
         if is_ctrl_char(key.code, key.modifiers, 'v')
-            || (matches!(key.code, KeyCode::Char('v' | 'V'))
-                && key.modifiers == KeyModifiers::ALT)
+            || (matches!(key.code, KeyCode::Char('v' | 'V')) && key.modifiers == KeyModifiers::ALT)
         {
             self.windows_paste.reset();
             self.paste_from_clipboard(false);
@@ -247,7 +249,10 @@ impl App {
         }
         match (key.code, key.modifiers) {
             _ if ctrl_c => {
-                if self.last_ctrl_c.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+                if self
+                    .last_ctrl_c
+                    .is_some_and(|t| t.elapsed() < Duration::from_secs(2))
+                {
                     self.request_quit();
                 } else if self.is_generating() {
                     self.cancel_turn();
@@ -267,7 +272,11 @@ impl App {
                 } else {
                     self.last_ctrl_c = Some(Instant::now());
                     self.toast(
-                        crate::i18n::t(self.tool_labels, "再按一次 Ctrl+C 退出", "Press Ctrl+C again to quit"),
+                        crate::i18n::t(
+                            self.tool_labels,
+                            "再按一次 Ctrl+C 退出",
+                            "Press Ctrl+C again to quit",
+                        ),
                         false,
                     );
                 }
@@ -278,9 +287,10 @@ impl App {
                 if self.editor.is_empty() {
                     self.request_quit();
                 } else if let Some(atom) = self.editor.delete()
-                    && atom.kind == AtomKind::Image {
-                        self.prune_pending_images();
-                    }
+                    && atom.kind == AtomKind::Image
+                {
+                    self.prune_pending_images();
+                }
                 return;
             }
             (KeyCode::Char('b'), KeyModifiers::CONTROL) => {
@@ -301,9 +311,17 @@ impl App {
                 let lang = self.tool_labels;
                 self.toast(
                     if self.all_expanded {
-                        crate::i18n::t(lang, "已展开全部思考与工具详情", "Expanded all thinking & tool details")
+                        crate::i18n::t(
+                            lang,
+                            "已展开全部思考与工具详情",
+                            "Expanded all thinking & tool details",
+                        )
                     } else {
-                        crate::i18n::t(lang, "已折叠全部思考与工具详情", "Collapsed all thinking & tool details")
+                        crate::i18n::t(
+                            lang,
+                            "已折叠全部思考与工具详情",
+                            "Collapsed all thinking & tool details",
+                        )
                     },
                     false,
                 );
@@ -318,7 +336,11 @@ impl App {
                     self.submit_message(expanded, true);
                 } else if !self.send_queued_head_immediately() {
                     self.toast(
-                        crate::i18n::t(self.tool_labels, "输入框与待发队列均为空", "Input and queue are both empty"),
+                        crate::i18n::t(
+                            self.tool_labels,
+                            "输入框与待发队列均为空",
+                            "Input and queue are both empty",
+                        ),
                         false,
                     );
                 }
@@ -450,10 +472,8 @@ impl App {
                         }
                         CompletionKind::Skill | CompletionKind::File => {
                             if let Some(item) = menu.items.get(sel) {
-                                self.editor.replace_before_cursor(
-                                    menu.replace_start,
-                                    &item.insert_text,
-                                );
+                                self.editor
+                                    .replace_before_cursor(menu.replace_start, &item.insert_text);
                                 self.completion_selected = 0;
                             }
                             return;
@@ -461,8 +481,7 @@ impl App {
                     },
                     _ => {}
                 }
-            } else if menu.loading
-                && matches!(key.code, KeyCode::Up | KeyCode::Down | KeyCode::Tab)
+            } else if menu.loading && matches!(key.code, KeyCode::Up | KeyCode::Down | KeyCode::Tab)
             {
                 return;
             }
@@ -483,8 +502,7 @@ impl App {
             {
                 self.editor.insert_char('\n');
             }
-            (KeyCode::Char('\n'), _)
-            | (KeyCode::Char('j' | 'J'), KeyModifiers::CONTROL) => {
+            (KeyCode::Char('\n'), _) | (KeyCode::Char('j' | 'J'), KeyModifiers::CONTROL) => {
                 self.editor.insert_char('\n');
             }
             (KeyCode::Enter, KeyModifiers::NONE) => {
@@ -496,15 +514,17 @@ impl App {
             }
             (KeyCode::Backspace, _) => {
                 if let Some(atom) = self.editor.backspace()
-                    && atom.kind == AtomKind::Image {
-                        self.prune_pending_images();
-                    }
+                    && atom.kind == AtomKind::Image
+                {
+                    self.prune_pending_images();
+                }
             }
             (KeyCode::Delete, _) => {
                 if let Some(atom) = self.editor.delete()
-                    && atom.kind == AtomKind::Image {
-                        self.prune_pending_images();
-                    }
+                    && atom.kind == AtomKind::Image
+                {
+                    self.prune_pending_images();
+                }
             }
             (KeyCode::Left, _)
                 if self.editor.text().trim().is_empty()

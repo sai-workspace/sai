@@ -96,9 +96,11 @@ fn map_daemon_worker_status(worker: &WorkerSummary) -> (SessionLiveStatus, bool,
         }
         "running" | "starting" | "connecting" => (SessionLiveStatus::Running, false, false),
         "closed" => (SessionLiveStatus::Inactive, true, has_error),
-        "error" | "timeout" | "failed" | "rejected" | "disconnected" => {
-            (SessionLiveStatus::ActiveIdle { unread_done: false }, false, true)
-        }
+        "error" | "timeout" | "failed" | "rejected" | "disconnected" => (
+            SessionLiveStatus::ActiveIdle { unread_done: false },
+            false,
+            true,
+        ),
         _ => (
             SessionLiveStatus::ActiveIdle { unread_done: false },
             false,
@@ -320,7 +322,12 @@ impl App {
                 if !parent_matches_bot(&w.parent_session_id, &bot_id) {
                     continue;
                 }
-                if let Some(sid) = w.session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(sid) = w
+                    .session_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
                     sids.insert(sid.to_owned());
                 }
             }
@@ -382,7 +389,10 @@ impl App {
                     model_label: w.model.clone(),
                     role: w.role.clone(),
                     group: w.group.clone(),
-                    is_current: self.child_tabs.current().and_then(|tab| tab.worker_id.as_ref())
+                    is_current: self
+                        .child_tabs
+                        .current()
+                        .and_then(|tab| tab.worker_id.as_ref())
                         == Some(&w.worker_id),
                     closed,
                     has_error,

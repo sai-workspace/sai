@@ -102,7 +102,10 @@ pub(super) fn draw_codemode_field_action_bar(
             return;
         }
         actions.push((Rect::new(cur_x, area.y, w, 1), act));
-        spans.push(Span::styled(label.to_string(), chip_style(false, hover, act)));
+        spans.push(Span::styled(
+            label.to_string(),
+            chip_style(false, hover, act),
+        ));
         spans.push(Span::raw(" "));
         cur_x = cur_x.saturating_add(w + 1);
     };
@@ -177,8 +180,14 @@ pub(super) fn draw_codemode_field_editor_pane(
         ed.field.json_path()
     );
     let btns = [
-        (t(lang, "[保存 Enter]", "[Save Enter]"), KnowledgeManagerAction::CodeModeSaveEdit),
-        (t(lang, "[取消 Esc]", "[Cancel Esc]"), KnowledgeManagerAction::CodeModeCancelEdit),
+        (
+            t(lang, "[保存 Enter]", "[Save Enter]"),
+            KnowledgeManagerAction::CodeModeSaveEdit,
+        ),
+        (
+            t(lang, "[取消 Esc]", "[Cancel Esc]"),
+            KnowledgeManagerAction::CodeModeCancelEdit,
+        ),
     ];
     let btns_w: u16 = btns
         .iter()
@@ -204,8 +213,11 @@ pub(super) fn draw_codemode_field_editor_pane(
 
     // 2. 字段说明
     frame.render_widget(
-        Paragraph::new(Line::styled(ed.field.description_styled(lang), theme::dim()))
-            .wrap(ratatui::widgets::Wrap { trim: false }),
+        Paragraph::new(Line::styled(
+            ed.field.description_styled(lang),
+            theme::dim(),
+        ))
+        .wrap(ratatui::widgets::Wrap { trim: false }),
         desc_row,
     );
 
@@ -235,7 +247,12 @@ pub(super) fn draw_codemode_field_editor_pane(
         .iter()
         .skip(scroll_y)
         .take(vis_h)
-        .map(|vl| Line::styled(raw.get(vl.start..vl.end).unwrap_or("").to_string(), theme::text()))
+        .map(|vl| {
+            Line::styled(
+                raw.get(vl.start..vl.end).unwrap_or("").to_string(),
+                theme::text(),
+            )
+        })
         .collect();
     frame.render_widget(Paragraph::new(lines), inner);
 

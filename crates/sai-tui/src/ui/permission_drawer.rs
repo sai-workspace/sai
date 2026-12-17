@@ -128,9 +128,7 @@ pub fn draw_permission_drawer(
     };
     let (visible_detail_rows, add_blank_sep) = if detail_total == 0 {
         (0, false)
-    } else if detail_total + 1 + opt_total <= inner_h {
-        (detail_total, true)
-    } else if detail_total + min_opt_rows + 1 <= inner_h {
+    } else if detail_total + 1 + opt_total <= inner_h || detail_total + min_opt_rows < inner_h {
         (detail_total, true)
     } else {
         let cap = inner_h.saturating_sub(min_opt_rows);
@@ -162,9 +160,15 @@ pub fn draw_permission_drawer(
         footer_segs.push((t(lang, "PgUp/PgDn 滚览 · ", "PgUp/PgDn Scroll · "), None));
     }
     footer_segs.push((t(lang, "↑↓/点击 选择 · ", "↑↓/Click Select · "), None));
-    footer_segs.push((t(lang, "Enter 确认", "Enter Confirm"), Some(OverlayFooterAction::Confirm)));
+    footer_segs.push((
+        t(lang, "Enter 确认", "Enter Confirm"),
+        Some(OverlayFooterAction::Confirm),
+    ));
     footer_segs.push((" · ", None));
-    footer_segs.push((t(lang, "Esc 拒绝", "Esc Deny"), Some(OverlayFooterAction::Close)));
+    footer_segs.push((
+        t(lang, "Esc 拒绝", "Esc Deny"),
+        Some(OverlayFooterAction::Close),
+    ));
     let (hint_line, footer_actions) = build_right_hint_line(area, bottom_y, &footer_segs, hover);
     hits.footer_actions = footer_actions;
 
@@ -191,7 +195,11 @@ pub fn draw_permission_drawer(
     } else if opt_total > 3 {
         block = block.title_top(
             Line::styled(
-                format!(" {}/{} ", selected.min(opt_total.saturating_sub(1)) + 1, opt_total),
+                format!(
+                    " {}/{} ",
+                    selected.min(opt_total.saturating_sub(1)) + 1,
+                    opt_total
+                ),
                 theme::dim(),
             )
             .right_aligned(),
@@ -305,7 +313,15 @@ fn resolve_header_and_detail(req: &PermissionRequest) -> ResolvedPermissionConte
             let head_lower = head.to_ascii_lowercase();
             if matches!(
                 head_lower.as_str(),
-                "run" | "execute" | "exec" | "shell" | "bash" | "edit" | "write" | "delete" | "read"
+                "run"
+                    | "execute"
+                    | "exec"
+                    | "shell"
+                    | "bash"
+                    | "edit"
+                    | "write"
+                    | "delete"
+                    | "read"
             ) {
                 let rest_stem = normalize_stem(rest);
                 if !rest_stem.is_empty() && stems_overlap(&detail_norm, &rest_stem) {
@@ -347,7 +363,10 @@ fn resolve_header_and_detail(req: &PermissionRequest) -> ResolvedPermissionConte
     }
 
     // 无 Shell/Path 详情时（仅有 RawJson 或纯文本标题）
-    if matches!(detail, PermissionDetail::RawJson(_)) && !title.is_empty() && is_compact_tool_badge(title) {
+    if matches!(detail, PermissionDetail::RawJson(_))
+        && !title.is_empty()
+        && is_compact_tool_badge(title)
+    {
         return ResolvedPermissionContent {
             badge: Some(title.to_string()),
             audit_note,
@@ -396,7 +415,10 @@ fn extract_permission_detail(req: &PermissionRequest) -> PermissionDetail {
 }
 
 /// 将解析后的标题与详情按 `inner_width` 折行为完整视觉行列表（保留多行 Shell 换行与语法高亮）。
-fn build_detail_lines(resolved: &ResolvedPermissionContent, inner_width: u16) -> Vec<Line<'static>> {
+fn build_detail_lines(
+    resolved: &ResolvedPermissionContent,
+    inner_width: u16,
+) -> Vec<Line<'static>> {
     let mut out = Vec::new();
     let max_w = usize::from(inner_width.max(1));
 
@@ -510,9 +532,7 @@ fn is_compact_tool_badge(s: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use crossterm::event::{
-        KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind,
-    };
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use serde_json::json;
@@ -586,12 +606,16 @@ mod tests {
             "工具名应收入顶栏徽标:\n{screen}"
         );
         assert_eq!(
-            screen.matches("cd /home/snemc/workspace/tmp/sandbox").count(),
+            screen
+                .matches("cd /home/snemc/workspace/tmp/sandbox")
+                .count(),
             1,
             "命令前缀只能出现一次，严禁标题行与命令行双份重复:\n{screen}"
         );
         assert!(
-            screen.contains("sai-context-demo") && screen.contains("ls -la") && screen.contains("done"),
+            screen.contains("sai-context-demo")
+                && screen.contains("ls -la")
+                && screen.contains("done"),
             "长命令必须完整折行显示至结尾，不得单行截断:\n{screen}"
         );
         assert!(

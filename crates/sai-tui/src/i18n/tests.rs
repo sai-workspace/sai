@@ -19,7 +19,10 @@ fn done_line_and_banner_localize_cleanly_in_english() {
     let done_en = localize_done_line(done, UiLang::Semantic);
     assert!(done_en.contains("TTFT 1.2s"), "got: {done_en}");
     assert!(done_en.contains("Cancelled"), "got: {done_en}");
-    assert!(!contains_cjk(&done_en), "unexpected CJK in done line: {done_en}");
+    assert!(
+        !contains_cjk(&done_en),
+        "unexpected CJK in done line: {done_en}"
+    );
 
     for raw in [
         "sai-kernel (内置内核)",
@@ -29,7 +32,10 @@ fn done_line_and_banner_localize_cleanly_in_english() {
         "正在连接 Codex…",
     ] {
         let out = localize_banner(raw, UiLang::Semantic);
-        assert!(!contains_cjk(&out), "unexpected CJK in banner `{raw}` -> `{out}`");
+        assert!(
+            !contains_cjk(&out),
+            "unexpected CJK in banner `{raw}` -> `{out}`"
+        );
     }
 }
 
@@ -48,12 +54,18 @@ fn builtin_choice_descriptions_and_command_lists_have_no_cjk_in_english() {
         "openai [openai-responses] · 400k ctx · 未配置凭据",
     ] {
         let out = localize_builtin_choice_desc(raw, UiLang::Semantic);
-        assert!(!contains_cjk(&out), "unexpected CJK in choice desc `{raw}` -> `{out}`");
+        assert!(
+            !contains_cjk(&out),
+            "unexpected CJK in choice desc `{raw}` -> `{out}`"
+        );
     }
 
     for (cmd, desc) in local_commands(UiLang::Semantic) {
         assert!(!contains_cjk(cmd), "unexpected CJK in cmd `{cmd}`");
-        assert!(!contains_cjk(desc), "unexpected CJK in cmd `{cmd}` desc: `{desc}`");
+        assert!(
+            !contains_cjk(desc),
+            "unexpected CJK in cmd `{cmd}` desc: `{desc}`"
+        );
     }
     assert!(
         local_commands(UiLang::Semantic)
@@ -78,12 +90,19 @@ fn builtin_choice_descriptions_and_command_lists_have_no_cjk_in_english() {
 
     for &owner in super::command_args::ALL_SUBCOMMAND_OWNERS {
         if let Some(cat) = super::command_args::command_category_badge(owner, UiLang::Semantic) {
-            assert!(!contains_cjk(cat), "unexpected CJK in EN category `{cat}` for `{owner}`");
+            assert!(
+                !contains_cjk(cat),
+                "unexpected CJK in EN category `{cat}` for `{owner}`"
+            );
         }
         let specs = super::command_args::command_subcommands(owner);
         assert!(!specs.is_empty(), "expected subcommands for `{owner}`");
         for spec in specs {
-            assert!(!contains_cjk(spec.args), "unexpected CJK in arg `{}`", spec.args);
+            assert!(
+                !contains_cjk(spec.args),
+                "unexpected CJK in arg `{}`",
+                spec.args
+            );
             assert!(
                 !contains_cjk(spec.description(UiLang::Semantic)),
                 "unexpected CJK in EN arg desc for `{owner} {}`: `{}`",
@@ -170,7 +189,10 @@ fn english_home_chat_and_drawers_render_without_cjk_leaks() {
         parent_session_id: None,
     }];
     let home_idle = render_app_text(&mut home_app, 110, 34);
-    assert!(!contains_cjk(&home_idle), "CJK leaked on English home:\n{home_idle}");
+    assert!(
+        !contains_cjk(&home_idle),
+        "CJK leaked on English home:\n{home_idle}"
+    );
 
     home_app.connecting = true;
     let home_conn = render_app_text(&mut home_app, 110, 34);
@@ -192,7 +214,9 @@ fn english_home_chat_and_drawers_render_without_cjk_leaks() {
     // 3. 对话时间线（含用户消息、思考、工具卡片、中断结束行、侧边栏、底栏与待发队列）
     let mut chat_app = make_english_app();
     chat_app.transcript.title = Some("Fix TUI i18n".into());
-    chat_app.transcript.push_user("Please verify tests".into(), Vec::new());
+    chat_app
+        .transcript
+        .push_user("Please verify tests".into(), Vec::new());
     chat_app.transcript.append_thought("Checking module layout");
     chat_app.transcript.upsert_tool(
         "call-1".into(),
@@ -204,7 +228,9 @@ fn english_home_chat_and_drawers_render_without_cjk_leaks() {
         Some("fn main() {}".into()),
         Vec::new(),
     );
-    chat_app.transcript.append_assistant("All checks are green.");
+    chat_app
+        .transcript
+        .append_assistant("All checks are green.");
     chat_app
         .transcript
         .finish_turn("claude-sonnet-4", "cancelled", None);

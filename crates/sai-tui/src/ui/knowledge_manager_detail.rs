@@ -2,6 +2,7 @@
 //! 1. 复用 Markdown 语法着色缓存与可拖拽竖向滚动条渲染 `SKILL.md` 及 `memories/*.md` 正文；
 //! 2. 渲染 Skills 4 态暴露档位快捷切换条（支持键盘 `1-4`/`0` 与鼠标点击）；
 //! 3. 渲染 Memory 内联新建/编辑双字段表单（名称 + Markdown 正文）与精确硬件光标定位。
+//!
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -35,6 +36,7 @@ use super::pulse_line::draw_scrollbar_styled;
 /// - `mgr`: 当前知识与能力管理状态
 /// - `hover`: 当前鼠标悬停目标
 /// - `hits`: 输出本帧鼠标热区与滚动元数据
+///
 /// 返回:
 /// - 可见原生公式/Mermaid/SVG 图像放置列表
 pub(super) fn draw_preview_pane(
@@ -81,7 +83,10 @@ pub(super) fn draw_preview_pane(
                 draw_skill_exposure_bar(frame, meta_row_2, item, hover, &mut hits.actions, lang);
             } else {
                 frame.render_widget(
-                    Paragraph::new(Line::styled(t(lang, "未选中技能", "No skill selected"), theme::dim())),
+                    Paragraph::new(Line::styled(
+                        t(lang, "未选中技能", "No skill selected"),
+                        theme::dim(),
+                    )),
                     meta_row_1,
                 );
             }
@@ -148,7 +153,10 @@ pub(super) fn draw_preview_pane(
                             theme::text().add_modifier(Modifier::BOLD),
                         ),
                         Span::styled(format!("  [{}]  ", field.json_path()), theme::dim()),
-                        Span::styled(field.short_value_styled(&mgr.jev.config, lang), theme::accent()),
+                        Span::styled(
+                            field.short_value_styled(&mgr.jev.config, lang),
+                            theme::accent(),
+                        ),
                     ])),
                     meta_row_1,
                 );
@@ -199,7 +207,11 @@ pub(super) fn draw_preview_pane(
             } else {
                 frame.render_widget(
                     Paragraph::new(Line::styled(
-                        t(lang, "未选中 Code Mode 配置项", "No Code Mode setting selected"),
+                        t(
+                            lang,
+                            "未选中 Code Mode 配置项",
+                            "No Code Mode setting selected",
+                        ),
                         theme::dim(),
                     )),
                     meta_row_1,
@@ -272,12 +284,8 @@ pub(super) fn draw_preview_pane(
             scroll,
             highlighted,
         );
-        hits.preview_scrollbar = Rect::new(
-            bar_x.saturating_sub(1),
-            body_area.y,
-            2,
-            body_area.height,
-        );
+        hits.preview_scrollbar =
+            Rect::new(bar_x.saturating_sub(1), body_area.y, 2, body_area.height);
     }
     image_placements
 }
@@ -376,9 +384,21 @@ pub(super) fn draw_memory_editor_pane(
     };
     let mut header_spans = vec![Span::styled(title_text, theme::accent_bold())];
     let btns: [(&str, KnowledgeManagerAction, bool); 3] = [
-        (scope_chip.as_str(), KnowledgeManagerAction::ToggleMemoryEditorScope, true),
-        (t(lang, "[保存 Ctrl+S]", "[Save Ctrl+S]"), KnowledgeManagerAction::SaveMemory, false),
-        (t(lang, "[取消 Esc]", "[Cancel Esc]"), KnowledgeManagerAction::CancelEditor, false),
+        (
+            scope_chip.as_str(),
+            KnowledgeManagerAction::ToggleMemoryEditorScope,
+            true,
+        ),
+        (
+            t(lang, "[保存 Ctrl+S]", "[Save Ctrl+S]"),
+            KnowledgeManagerAction::SaveMemory,
+            false,
+        ),
+        (
+            t(lang, "[取消 Esc]", "[Cancel Esc]"),
+            KnowledgeManagerAction::CancelEditor,
+            false,
+        ),
     ];
     let btns_w: u16 = btns
         .iter()
@@ -392,7 +412,10 @@ pub(super) fn draw_memory_editor_pane(
         for (lbl, act, active) in btns {
             let w = UnicodeWidthStr::width(lbl) as u16;
             actions.push((Rect::new(bx, title_row.y, w, 1), act));
-            header_spans.push(Span::styled(lbl.to_string(), chip_style(active, hover, act)));
+            header_spans.push(Span::styled(
+                lbl.to_string(),
+                chip_style(active, hover, act),
+            ));
             header_spans.push(Span::raw(" "));
             bx = bx.saturating_add(w + 1);
         }
@@ -413,7 +436,10 @@ pub(super) fn draw_memory_editor_pane(
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(name_border)
-        .title(Span::styled(t(lang, " 名称 (slug) ", " Name (slug) "), name_border));
+        .title(Span::styled(
+            t(lang, " 名称 (slug) ", " Name (slug) "),
+            name_border,
+        ));
     let name_inner = name_block.inner(name_box);
     frame.render_widget(name_block, name_box);
     frame.render_widget(

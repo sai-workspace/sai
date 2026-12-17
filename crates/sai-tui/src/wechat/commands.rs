@@ -570,7 +570,10 @@ mod tests {
             Some(WechatCommand::Resume("all".into()))
         );
         assert_eq!(parse_wechat_command("/停止"), Some(WechatCommand::Stop));
-        assert_eq!(parse_wechat_command("/last 2"), Some(WechatCommand::Last(2)));
+        assert_eq!(
+            parse_wechat_command("/last 2"),
+            Some(WechatCommand::Last(2))
+        );
     }
 
     #[test]
@@ -635,7 +638,11 @@ mod tests {
             WorkspaceResolution::Found(_)
         ));
         assert!(matches!(
-            resolve_workspace_input("/definitely/does/not/exist/xyz_999", "/work/agy-tui", &known),
+            resolve_workspace_input(
+                "/definitely/does/not/exist/xyz_999",
+                "/work/agy-tui",
+                &known
+            ),
             WorkspaceResolution::NotFound(_)
         ));
     }

@@ -112,7 +112,8 @@ async fn rapid_stop_and_send_do_not_drop_or_duplicate_messages() {
                     {
                         received.push("停止".into())
                     }
-                    ServerSessionEvent::AgentMessageChunk { text } if text == "下一条已处理" => {
+                    ServerSessionEvent::AgentMessageChunk { text } if text == "下一条已处理" =>
+                    {
                         break;
                     }
                     _ => {}

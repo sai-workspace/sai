@@ -53,8 +53,8 @@ pub fn browse_subdirectories(
     dir: &Path,
     allowed_roots: &[PathBuf],
 ) -> Result<Vec<DirectoryEntryDto>> {
-    let canonical = fs::canonicalize(dir)
-        .with_context(|| format!("目标目录不可访问: {}", dir.display()))?;
+    let canonical =
+        fs::canonicalize(dir).with_context(|| format!("目标目录不可访问: {}", dir.display()))?;
     if !is_within_allowed_roots(&canonical, allowed_roots) {
         anyhow::bail!("拒绝访问工作区边界之外的目录");
     }
@@ -217,7 +217,8 @@ mod tests {
         fs::write(ws.join("main.rs"), "fn main() {}\n").unwrap();
         fs::write(&outside, "top-secret").unwrap();
 
-        let ok = read_file_scoped(&ws, "main.rs", std::slice::from_ref(&ws)).expect("工作区内文件应可读");
+        let ok = read_file_scoped(&ws, "main.rs", std::slice::from_ref(&ws))
+            .expect("工作区内文件应可读");
         assert_eq!(ok.path, "main.rs");
         assert!(ok.content.contains("fn main"));
 

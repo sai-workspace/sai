@@ -139,7 +139,7 @@ pub(super) fn extract_request(
                 raw_input,
                 &["path", "Path", "directory", "dir", "Directory"],
             )
-            .map(|s| sanitize::sanitize_inline(s))
+            .map(sanitize::sanitize_inline)
             .or_else(|| {
                 (!pref.is_empty() && !pref.eq_ignore_ascii_case(name)).then_some(pref.clone())
             });
@@ -193,9 +193,9 @@ pub(super) fn extract_request(
                     "filePath",
                 ],
             )
-            .map(|s| sanitize::sanitize_inline(s));
+            .map(sanitize::sanitize_inline);
             let glob = input_str(raw_input, &["glob", "Glob", "glob_filter", "globFilter"])
-                .map(|s| sanitize::sanitize_inline(s));
+                .map(sanitize::sanitize_inline);
             let pattern_clean = sanitize::sanitize_inline(&pattern);
             let mut target = if pattern_clean.is_empty() {
                 pref

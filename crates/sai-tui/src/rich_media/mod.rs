@@ -19,6 +19,9 @@ use crate::theme;
 const MEDIA_CACHE_MAX: usize = 96;
 const DISK_CACHE_MAX: usize = 64;
 
+type MediaCacheEntry = (u64, Option<Arc<RenderedMedia>>);
+type MediaCache = VecDeque<MediaCacheEntry>;
+
 /// 富媒体资产类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MediaKind {
@@ -83,13 +86,28 @@ impl MediaThemeColors {
         };
         let bg = to_rgb(
             p.background,
-            if is_light { [248, 249, 252] } else { [24, 24, 37] },
+            if is_light {
+                [248, 249, 252]
+            } else {
+                [24, 24, 37]
+            },
         );
-        let fg = to_rgb(p.text, if is_light { [36, 40, 56] } else { [220, 226, 244] });
+        let fg = to_rgb(
+            p.text,
+            if is_light {
+                [36, 40, 56]
+            } else {
+                [220, 226, 244]
+            },
+        );
         let math_fg = to_rgb(p.md_math, fg);
         let surface = to_rgb(
             p.surface,
-            if is_light { [238, 240, 248] } else { [36, 39, 58] },
+            if is_light {
+                [238, 240, 248]
+            } else {
+                [36, 39, 58]
+            },
         );
         let accent = to_rgb(p.accent, [137, 180, 250]);
         Self {
@@ -124,7 +142,7 @@ pub fn render_cached(kind: MediaKind, source: &str) -> Option<Arc<RenderedMedia>
     // 使用跨进程确定性 FNV-1a 64 位哈希，确保磁盘 PNG 缓存在重启后可复用
     let key = stable_media_key(kind, trimmed, (kind != MediaKind::Svg).then_some(colors));
 
-    static CACHE: OnceLock<Mutex<VecDeque<(u64, Option<Arc<RenderedMedia>>)>>> = OnceLock::new();
+    static CACHE: OnceLock<Mutex<MediaCache>> = OnceLock::new();
     let lock = CACHE.get_or_init(|| Mutex::new(VecDeque::new()));
     if let Ok(guard) = lock.lock()
         && let Some((_, cached)) = guard.iter().find(|(k, _)| *k == key)
@@ -145,9 +163,7 @@ pub fn render_cached(kind: MediaKind, source: &str) -> Option<Arc<RenderedMedia>
         let (width_px, height_px) = png_dimensions(&bytes)?;
         let disk_path = save_rendered_png(kind, key, &bytes);
         let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-        let open_path = disk_path
-            .as_ref()
-            .map(|p| p.to_string_lossy().into_owned());
+        let open_path = disk_path.as_ref().map(|p| p.to_string_lossy().into_owned());
         Some(Arc::new(RenderedMedia {
             source: ImageSource::Base64 {
                 mime_type: "image/png".to_string(),
@@ -222,10 +238,7 @@ fn prune_disk_cache(dir: &std::path::Path, max_keep: usize) {
             if !meta.is_file() {
                 return None;
             }
-            Some((
-                meta.modified().unwrap_or(std::time::UNIX_EPOCH),
-                e.path(),
-            ))
+            Some((meta.modified().unwrap_or(std::time::UNIX_EPOCH), e.path()))
         })
         .collect();
     if files.len() <= max_keep {

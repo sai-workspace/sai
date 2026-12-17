@@ -67,7 +67,11 @@ pub(super) fn append_bots_section(
 
     // 2. 逐条渲染 Bot 行（统一 2 列图标槽 + 名称 + 右对齐在线/Worker 状态标签）
     let transparent_hover = hover_bg == Color::Reset;
-    let bg_sym_padded = if bg_cell.glyph == "•" { "• " } else { "∙ " };
+    let bg_sym_padded = if bg_cell.glyph == "•" {
+        "• "
+    } else {
+        "∙ "
+    };
     let content_room = usize::from(w.saturating_sub(2));
     for bot in bots.iter().take(8) {
         let row_idx = lines.len();
@@ -84,7 +88,11 @@ pub(super) fn append_bots_section(
             SessionLiveStatus::WaitingInput => (
                 "◈ ",
                 theme::warn().add_modifier(Modifier::BOLD).patch(row_bg),
-                if en { "Wait".into() } else { "待输入".into() },
+                if en {
+                    "Wait".into()
+                } else {
+                    "待输入".into()
+                },
                 theme::warn().add_modifier(Modifier::BOLD).patch(row_bg),
             ),
             SessionLiveStatus::Running => (

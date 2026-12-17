@@ -111,7 +111,11 @@ mod tests {
             let response = client.get(format!("{base}{path}")).send().await.unwrap();
             assert_eq!(response.text().await.unwrap(), text);
         }
-        let icon = client.get(format!("{base}/favicon.ico")).send().await.unwrap();
+        let icon = client
+            .get(format!("{base}/favicon.ico"))
+            .send()
+            .await
+            .unwrap();
         assert_eq!(icon.status(), 200);
         assert_eq!(icon.headers()["content-type"], "image/svg+xml");
         assert!(icon.text().await.unwrap().starts_with("<svg"));

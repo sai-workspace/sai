@@ -338,10 +338,7 @@ fn apply_structured_output(items: &mut [QuestionRecordItem], trimmed_out: &str) 
     };
 
     // 1. 兼容 `{ "answers": [ { "question": ..., "answer": ... } ] }` 或 `{ "answers": { ... } }`
-    let map_source = obj
-        .get("answers")
-        .and_then(Value::as_object)
-        .unwrap_or(obj);
+    let map_source = obj.get("answers").and_then(Value::as_object).unwrap_or(obj);
     let mut matched = 0usize;
 
     if let Some(arr) = obj.get("answers").and_then(Value::as_array) {
@@ -352,7 +349,10 @@ fn apply_structured_output(items: &mut [QuestionRecordItem], trimmed_out: &str) 
                 .or((idx < items.len()).then_some(idx));
             if let Some(i) = target_idx
                 && let Some(ans) = value_to_question_answer(
-                    entry.get("answer").or_else(|| entry.get("answers")).unwrap_or(entry),
+                    entry
+                        .get("answer")
+                        .or_else(|| entry.get("answers"))
+                        .unwrap_or(entry),
                     None,
                 )
             {
@@ -635,8 +635,13 @@ mod tests {
             }]
         });
         let output = "User answered:\n{\n  \"q0\": \"重新接管\"\n}";
-        let rec = QuestionRecord::from_tool_fallback("向用户提问 (1 题)", "completed", Some(&input), output)
-            .expect("应成功还原 ask_user 问答记录");
+        let rec = QuestionRecord::from_tool_fallback(
+            "向用户提问 (1 题)",
+            "completed",
+            Some(&input),
+            output,
+        )
+        .expect("应成功还原 ask_user 问答记录");
         assert!(!rec.cancelled);
         assert!(!rec.pending);
         assert_eq!(rec.items.len(), 1);
@@ -655,8 +660,9 @@ mod tests {
             }]
         });
         let output = "用户取消或拒绝了提问（action=cancel）";
-        let rec = QuestionRecord::from_tool_fallback("向用户提问 (1 题)", "failed", Some(&input), output)
-            .expect("应识别取消输出");
+        let rec =
+            QuestionRecord::from_tool_fallback("向用户提问 (1 题)", "failed", Some(&input), output)
+                .expect("应识别取消输出");
         assert!(rec.cancelled);
         assert!(!rec.pending);
         assert_eq!(rec.items.len(), 1);

@@ -229,10 +229,7 @@ impl InputEditor {
         self.snap_cursor_out_of_atom(true);
         self.history_idx = None;
         // 紧贴另一个原子块右侧插入时补一个空格分隔，单个原子块末尾不留尾随空格以便一键退格删除
-        let touches_prev_atom = self
-            .atom_spans()
-            .iter()
-            .any(|s| s.end == self.cursor);
+        let touches_prev_atom = self.atom_spans().iter().any(|s| s.end == self.cursor);
         if touches_prev_atom {
             self.text.insert(self.cursor, ' ');
             self.cursor += 1;
@@ -356,9 +353,7 @@ impl InputEditor {
     }
 
     pub fn delete_to_start(&mut self) {
-        let mut start = self.text[..self.cursor]
-            .rfind('\n')
-            .map_or(0, |i| i + 1);
+        let mut start = self.text[..self.cursor].rfind('\n').map_or(0, |i| i + 1);
         for span in self.atom_spans() {
             if start > span.start && start < span.end {
                 start = span.start;
@@ -411,9 +406,7 @@ impl InputEditor {
     }
 
     pub fn move_home(&mut self) {
-        self.cursor = self.text[..self.cursor]
-            .rfind('\n')
-            .map_or(0, |i| i + 1);
+        self.cursor = self.text[..self.cursor].rfind('\n').map_or(0, |i| i + 1);
     }
 
     pub fn move_end(&mut self) {
@@ -504,8 +497,7 @@ impl InputEditor {
             let is_last = row + 1 == lines.len();
             let ends_with_nl = self.text.as_bytes().get(vl.end) == Some(&b'\n');
             if self.cursor >= vl.start
-                && (self.cursor < vl.end
-                    || (self.cursor == vl.end && (is_last || ends_with_nl)))
+                && (self.cursor < vl.end || (self.cursor == vl.end && (is_last || ends_with_nl)))
             {
                 let col = display_width(&self.text[vl.start..self.cursor]);
                 return (row, u16::try_from(col).unwrap_or(u16::MAX));
@@ -594,9 +586,10 @@ fn expand_atoms(raw: &str, atoms: &[AtomicToken]) -> String {
     for atom in atoms {
         if atom.kind == AtomKind::PastedText
             && let Some(payload) = &atom.payload
-                && out.contains(&atom.marker) {
-                    out = out.replacen(&atom.marker, payload, 1);
-                }
+            && out.contains(&atom.marker)
+        {
+            out = out.replacen(&atom.marker, payload, 1);
+        }
     }
     out
 }
@@ -671,7 +664,10 @@ mod tests {
         let _ = ed.insert_pasted_text("a\nb\nc\nd\ne");
         assert_eq!(ed.expanded_text(), "[图片 #1] a\nb\nc\nd\ne");
 
-        ed.replace_from_external("已修改 [图片 #1] 正文".into(), &["[图片 #1]".into(), "[图片 #2]".into()]);
+        ed.replace_from_external(
+            "已修改 [图片 #1] 正文".into(),
+            &["[图片 #1]".into(), "[图片 #2]".into()],
+        );
         assert_eq!(ed.text(), "已修改 [图片 #1] 正文");
         assert_eq!(ed.text_before_cursor(), "已修改 [图片 #1] 正文");
         assert_eq!(ed.atom_spans().len(), 1);

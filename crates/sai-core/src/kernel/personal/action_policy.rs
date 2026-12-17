@@ -409,12 +409,21 @@ mod tests {
         let mut restricted = guard.clone();
         let detach = json!({"action":"detach","target":"wa-1"});
         restricted.owner_request = false;
-        assert_ne!(restricted.assess(&work,"bot_coordinator",&tool,&detach),PolicyDecision::Allow);
+        assert_ne!(
+            restricted.assess(&work, "bot_coordinator", &tool, &detach),
+            PolicyDecision::Allow
+        );
         restricted.owner_request = true;
         restricted.policy.mode = BotPermissionMode::Ask;
-        assert_ne!(restricted.assess(&work,"bot_coordinator",&tool,&detach),PolicyDecision::Allow);
+        assert_ne!(
+            restricted.assess(&work, "bot_coordinator", &tool, &detach),
+            PolicyDecision::Allow
+        );
         restricted.policy.mode = BotPermissionMode::AcceptEdits;
-        assert_eq!(restricted.assess(&work,"bot_coordinator",&tool,&detach),PolicyDecision::Allow);
+        assert_eq!(
+            restricted.assess(&work, "bot_coordinator", &tool, &detach),
+            PolicyDecision::Allow
+        );
         let mut background = scheduler.build_guard_for_run(
             &profile,
             AutomationKind::Routine,

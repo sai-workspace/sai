@@ -1,7 +1,7 @@
 //! 模态选择器、权限审批抽屉、代理提问表单与输入补全浮层的鼠标交互分发。
 
-use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 
 use crate::clipboard;
 use crate::completion::CompletionKind;
@@ -25,7 +25,12 @@ impl App {
             self.context_mouse(mouse);
             return Some(true);
         }
-        if self.personal_hub.is_some() && !self.picker.as_ref().is_some_and(|p| p.kind == PickerKind::Quit) {
+        if self.personal_hub.is_some()
+            && !self
+                .picker
+                .as_ref()
+                .is_some_and(|p| p.kind == PickerKind::Quit)
+        {
             return Some(crate::personal::mouse::handle(self, mouse));
         }
         if self.prompt_viewer.is_some() {
@@ -293,30 +298,37 @@ impl App {
                 hover_changed || sel_changed
             }
             MouseEventKind::Up(MouseButton::Left) => {
-                let cleared_drag = self.dragging
-                    || self.dragging_scrollbar
-                    || self.selection.take().is_some();
+                let cleared_drag =
+                    self.dragging || self.dragging_scrollbar || self.selection.take().is_some();
                 self.dragging = false;
                 self.dragging_scrollbar = false;
                 self.hover = HoverTarget::None;
                 if let Some(action) = footer_hit {
                     match action {
                         OverlayFooterAction::Confirm => {
-                            self.handle_elicitation_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+                            self.handle_elicitation_key(KeyEvent::new(
+                                KeyCode::Enter,
+                                KeyModifiers::NONE,
+                            ));
                         }
                         OverlayFooterAction::OpenUrl => {
-                            if let Some(url) = self
-                                .elicitation
-                                .as_ref()
-                                .and_then(|s| s.req.url.clone())
+                            if let Some(url) =
+                                self.elicitation.as_ref().and_then(|s| s.req.url.clone())
                             {
                                 clipboard::open_target(&url);
-                                let msg = crate::i18n::t(self.tool_labels, "已在浏览器打开确认链接", "Opened verification URL in browser");
+                                let msg = crate::i18n::t(
+                                    self.tool_labels,
+                                    "已在浏览器打开确认链接",
+                                    "Opened verification URL in browser",
+                                );
                                 self.toast(msg, false);
                             }
                         }
                         OverlayFooterAction::Close => {
-                            self.handle_elicitation_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+                            self.handle_elicitation_key(KeyEvent::new(
+                                KeyCode::Esc,
+                                KeyModifiers::NONE,
+                            ));
                         }
                         _ => {}
                     }
@@ -348,13 +360,14 @@ impl App {
                 }
                 if let Some(url_rect) = hits.url_row
                     && rect_contains(url_rect, col, row)
-                    && let Some(url) = self
-                        .elicitation
-                        .as_ref()
-                        .and_then(|s| s.req.url.clone())
+                    && let Some(url) = self.elicitation.as_ref().and_then(|s| s.req.url.clone())
                 {
                     clipboard::open_target(&url);
-                    let msg = crate::i18n::t(self.tool_labels, "已在浏览器打开确认链接", "Opened verification URL in browser");
+                    let msg = crate::i18n::t(
+                        self.tool_labels,
+                        "已在浏览器打开确认链接",
+                        "Opened verification URL in browser",
+                    );
                     self.toast(msg, false);
                     return Some(true);
                 }
@@ -471,9 +484,7 @@ impl App {
             return None;
         }
 
-        let Some(menu) = self.active_completion_menu() else {
-            return None;
-        };
+        let menu = self.active_completion_menu()?;
         let len = menu.items.len();
         if len == 0 {
             return None;
@@ -604,7 +615,8 @@ impl App {
             }
             InlineAction::CopySource { .. } => unreachable!(),
             crate::ui::rows::InlineAction::RevealStep { section, step } => {
-                self.transcript.reveal_fold_by(entry_id, section, step, false);
+                self.transcript
+                    .reveal_fold_by(entry_id, section, step, false);
             }
             crate::ui::rows::InlineAction::RevealAll { section } => {
                 self.transcript.reveal_fold(entry_id, section, true);

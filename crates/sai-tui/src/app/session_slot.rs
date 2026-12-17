@@ -31,6 +31,7 @@ impl SessionLiveStatus {
     ///
     /// 返回:
     /// - 对应状态的简短标签文本
+    ///
     /// 按当前界面语言返回会话实时状态短徽标文案。
     pub const fn badge_label_styled(self, lang: crate::i18n::UiLang) -> &'static str {
         use crate::i18n::t;
@@ -236,7 +237,10 @@ impl SessionSlot {
             SessionLiveStatus::WaitingInput
         } else if self.is_generating()
             || self.connecting
-            || self.worker.as_ref().is_some_and(|w| w.pending_config_acks > 0)
+            || self
+                .worker
+                .as_ref()
+                .is_some_and(|w| w.pending_config_acks > 0)
             || self.background.has_running()
             || self.subagents.watching()
         {
@@ -330,8 +334,13 @@ impl SessionSlot {
         self.last_activity_at = Instant::now();
         self.updated_at = chrono::Utc::now().to_rfc3339();
         match update {
-            SessionUpdate::UserMessageChunk { text, images, sent_at_ms } => {
-                self.transcript.append_user_chunk_at(&text, images, sent_at_ms);
+            SessionUpdate::UserMessageChunk {
+                text,
+                images,
+                sent_at_ms,
+            } => {
+                self.transcript
+                    .append_user_chunk_at(&text, images, sent_at_ms);
             }
             SessionUpdate::AgentThoughtChunk(text) => {
                 if !text.is_empty() {
@@ -375,7 +384,13 @@ impl SessionSlot {
                 }
                 let is_active = !matches!(
                     status.trim().to_ascii_lowercase().as_str(),
-                    "completed" | "failed" | "error" | "cancelled" | "canceled" | "done" | "succeeded"
+                    "completed"
+                        | "failed"
+                        | "error"
+                        | "cancelled"
+                        | "canceled"
+                        | "done"
+                        | "succeeded"
                 );
                 if is_active {
                     self.mark_async_turn_activity();
@@ -417,9 +432,7 @@ impl SessionSlot {
                 diffs,
                 images,
             } => {
-                let matched_todo = name
-                    .as_deref()
-                    .is_some_and(crate::todo::is_todo_tool)
+                let matched_todo = name.as_deref().is_some_and(crate::todo::is_todo_tool)
                     || (!call_id.is_empty() && self.todo_call_ids.contains(&call_id));
                 if matched_todo {
                     if !call_id.is_empty() {
@@ -439,7 +452,13 @@ impl SessionSlot {
                 let is_terminal = status.as_deref().is_some_and(|st| {
                     matches!(
                         st.trim().to_ascii_lowercase().as_str(),
-                        "completed" | "failed" | "error" | "cancelled" | "canceled" | "done" | "succeeded"
+                        "completed"
+                            | "failed"
+                            | "error"
+                            | "cancelled"
+                            | "canceled"
+                            | "done"
+                            | "succeeded"
                     )
                 });
                 if !is_terminal {
@@ -553,7 +572,11 @@ impl SessionSlot {
         stop_reason: &str,
         usage: Option<&TurnUsage>,
     ) -> Option<QueuedMessage> {
-        if let Some(pos) = self.in_flight_prompts.iter().position(|p| p.id == prompt_id) {
+        if let Some(pos) = self
+            .in_flight_prompts
+            .iter()
+            .position(|p| p.id == prompt_id)
+        {
             self.in_flight_prompts.remove(pos);
         }
         self.busy = !self.in_flight_prompts.is_empty();
@@ -640,8 +663,7 @@ impl SessionSlot {
             && !self.busy
             && !self.background.has_foreground_tool()
         {
-            let limit =
-                async_turn_idle_limit(self.async_turn_saw_usage, &self.transcript.entries);
+            let limit = async_turn_idle_limit(self.async_turn_saw_usage, &self.transcript.entries);
             return Some(limit.saturating_sub(last_ev.elapsed()));
         }
         None

@@ -13,9 +13,17 @@ impl App {
         let en = is_en(lang);
         let state_label = self.wechat.state.label();
         let session_toggle_label = if self.wechat.enabled {
-            t(lang, "当前会话断开微信守护", "Disconnect WeChat daemon for this session")
+            t(
+                lang,
+                "当前会话断开微信守护",
+                "Disconnect WeChat daemon for this session",
+            )
         } else {
-            t(lang, "当前会话接入微信守护（异步连接或拉起）", "Connect WeChat daemon for this session")
+            t(
+                lang,
+                "当前会话接入微信守护（异步连接或拉起）",
+                "Connect WeChat daemon for this session",
+            )
         };
         let default_toggle_label = if self.wechat.persisted_enabled {
             t(
@@ -53,7 +61,11 @@ impl App {
             ),
             PickerItem::simple(
                 "login",
-                t(lang, "扫码登录 / 刷新微信二维码", "QR Login / Refresh WeChat QR"),
+                t(
+                    lang,
+                    "扫码登录 / 刷新微信二维码",
+                    "QR Login / Refresh WeChat QR",
+                ),
                 t(
                     lang,
                     "在终端弹窗渲染二维码接入微信；微信端支持 /help、/model、/new、/ws、/resume、/ls、/use",
@@ -63,7 +75,11 @@ impl App {
             ),
             PickerItem::simple(
                 "logout",
-                t(lang, "退出登录并清除微信凭证", "Log out and clear WeChat credentials"),
+                t(
+                    lang,
+                    "退出登录并清除微信凭证",
+                    "Log out and clear WeChat credentials",
+                ),
                 t(
                     lang,
                     "断开当前会话并删除本地 account.json / context.json",
@@ -89,7 +105,11 @@ impl App {
             .collect();
         self.picker = Some(PickerState::new(
             PickerKind::Help,
-            t(lang, "sai 快捷键与命令帮助", "sai Keybindings & Slash Commands"),
+            t(
+                lang,
+                "sai 快捷键与命令帮助",
+                "sai Keybindings & Slash Commands",
+            ),
             items,
             0,
         ));
@@ -170,7 +190,9 @@ impl App {
                 (true, Some(_)) if eff < capacity => {
                     format!("Effective {eff_s} (custom cap · model max {cap_s}) · Enter to edit")
                 }
-                (true, _) => format!("Using model max {cap_s} · 300k/400k recommended for long sessions"),
+                (true, _) => {
+                    format!("Using model max {cap_s} · 300k/400k recommended for long sessions")
+                }
                 (false, Some(_)) if eff < capacity => {
                     format!("当前生效 {eff_s}（甜点覆盖 · 模型最大 {cap_s}）· 回车调整")
                 }
@@ -178,7 +200,11 @@ impl App {
             };
             items.push(PickerItem::simple(
                 "context",
-                t(lang, "配置上下文窗口 (/context)", "Configure Context Window (/context)"),
+                t(
+                    lang,
+                    "配置上下文窗口 (/context)",
+                    "Configure Context Window (/context)",
+                ),
                 detail,
                 false,
             ));
@@ -191,7 +217,11 @@ impl App {
         ));
         items.push(PickerItem::simple(
             "usage",
-            format!("{} {} (/usage)", t(lang, "查看", "Check"), self.usage_provider().heading(lang)),
+            format!(
+                "{} {} (/usage)",
+                t(lang, "查看", "Check"),
+                self.usage_provider().heading(lang)
+            ),
             self.status_usage_detail(),
             false,
         ));
@@ -209,8 +239,16 @@ impl App {
         }
         items.push(PickerItem::simple(
             "context_info",
-            t(lang, "上下文详情 (/ctx info)", "Context details (/ctx info)"),
-            t(lang, "查看用量、提示词、工具及对话明细", "Inspect token usage, prompt, tools and messages"),
+            t(
+                lang,
+                "上下文详情 (/ctx info)",
+                "Context details (/ctx info)",
+            ),
+            t(
+                lang,
+                "查看用量、提示词、工具及对话明细",
+                "Inspect token usage, prompt, tools and messages",
+            ),
             false,
         ));
         self.picker = Some(PickerState::new(
@@ -268,7 +306,11 @@ impl App {
             ),
             PickerItem::simple(
                 "preview",
-                t(lang, "末尾 3 行预览 (preview·默认)", "Last 3 lines preview (default)"),
+                t(
+                    lang,
+                    "末尾 3 行预览 (preview·默认)",
+                    "Last 3 lines preview (default)",
+                ),
                 t(
                     lang,
                     "流式与完成后默认展示末尾 3 行思考，上方可步进展开",
@@ -279,14 +321,22 @@ impl App {
             PickerItem::simple(
                 "expanded",
                 t(lang, "展开全部 (expanded)", "Always expanded (expanded)"),
-                t(lang, "完整展示全部思考正文", "Show full thinking text without folding"),
+                t(
+                    lang,
+                    "完整展示全部思考正文",
+                    "Show full thinking text without folding",
+                ),
                 !self.thought_compact && cur == crate::transcript::ThoughtDisplay::Expanded,
             ),
         ];
         let selected = items.iter().position(|i| i.active).unwrap_or(0);
         self.picker = Some(PickerState::new(
             PickerKind::ThoughtDisplay,
-            t(lang, "思考展示形态 (/thought)", "Thinking Display (/thought)"),
+            t(
+                lang,
+                "思考展示形态 (/thought)",
+                "Thinking Display (/thought)",
+            ),
             items,
             selected,
         ));
@@ -298,7 +348,11 @@ impl App {
         let items = vec![
             PickerItem::simple(
                 "compact",
-                t(lang, "单行收起 (compact·默认)", "Compact single line (default)"),
+                t(
+                    lang,
+                    "单行收起 (compact·默认)",
+                    "Compact single line (default)",
+                ),
                 t(
                     lang,
                     "时间线与底部停靠待办条默认收为单行摘要，右侧边栏始终保持多行清单",
@@ -320,7 +374,11 @@ impl App {
         let selected = items.iter().position(|i| i.active).unwrap_or(0);
         self.picker = Some(PickerState::new(
             PickerKind::TodosDisplay,
-            t(lang, "待办 Todos 展示形态 (/todos)", "Todos Display (/todos)"),
+            t(
+                lang,
+                "待办 Todos 展示形态 (/todos)",
+                "Todos Display (/todos)",
+            ),
             items,
             selected,
         ));

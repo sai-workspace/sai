@@ -117,12 +117,16 @@ impl StreamedReadPrefetcher {
         let cwd_s = cwd.to_string();
         let cid = call_id.clone();
         // 【后台托管】【预读检索】预读句柄拥有独立取消通道，认领后由前台或后台等待者负责中止
-        let (lifetime, cancel) = if crate::kernel::tools::background::BackgroundTaskManager::supports_search(tool.name(), &cid) {
-            let (tx, rx) = watch::channel(false);
-            (Some(tx), rx)
-        } else {
-            (None, cancel)
-        };
+        let (lifetime, cancel) =
+            if crate::kernel::tools::background::BackgroundTaskManager::supports_search(
+                tool.name(),
+                &cid,
+            ) {
+                let (tx, rx) = watch::channel(false);
+                (Some(tx), rx)
+            } else {
+                (None, cancel)
+            };
         let handle = tokio::spawn(async move {
             let ctx = build_tool_context(
                 &rt,

@@ -1,4 +1,5 @@
 //! 【微信接入】【TUI 扫码弹窗】在终端模态浮层中以高对比度 Unicode 半块矩阵渲染微信登录二维码。
+//!
 
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Rect};
@@ -18,6 +19,7 @@ use crate::wechat::login::WechatLoginPhase;
 /// - `frame`: ratatui 渲染帧
 /// - `full`: 终端完整区域
 /// - `overlay`: 当前微信扫码登录浮层状态
+///
 /// 返回:
 /// - 处于验证码输入态且光标落在可见区内时返回硬件光标坐标 `(col, row)`
 pub fn draw(
@@ -66,20 +68,36 @@ pub fn draw(
         WechatLoginPhase::Loading | WechatLoginPhase::Waiting => theme::accent(),
     };
     let title = Line::from(vec![
-        Span::styled(t(lang, " 微信扫码接入 ", " WeChat QR Login "), theme::accent_bold()),
-        Span::styled(format!("· {} ", phase_badge(overlay.phase, lang)), phase_style),
+        Span::styled(
+            t(lang, " 微信扫码接入 ", " WeChat QR Login "),
+            theme::accent_bold(),
+        ),
+        Span::styled(
+            format!("· {} ", phase_badge(overlay.phase, lang)),
+            phase_style,
+        ),
     ]);
     let footer_hint = if overlay.phase == WechatLoginPhase::NeedVerifyCode {
-        t(lang, " 输入验证码后 Enter 提交 · Esc 关闭 ", " Enter code then Submit · Esc Close ")
+        t(
+            lang,
+            " 输入验证码后 Enter 提交 · Esc 关闭 ",
+            " Enter code then Submit · Esc Close ",
+        )
     } else {
-        t(lang, " R 刷新二维码 · C 复制链接 · Esc 关闭 ", " R Refresh QR · C Copy URL · Esc Close ")
+        t(
+            lang,
+            " R 刷新二维码 · C 复制链接 · Esc 关闭 ",
+            " R Refresh QR · C Copy URL · Esc Close ",
+        )
     };
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(phase_style)
         .title_top(title)
-        .title_bottom(Line::from(Span::styled(footer_hint, theme::faint())).alignment(Alignment::Right))
+        .title_bottom(
+            Line::from(Span::styled(footer_hint, theme::faint())).alignment(Alignment::Right),
+        )
         .style(Style::new().bg(p.panel_bg).fg(p.text));
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
@@ -131,7 +149,9 @@ pub fn draw(
             visual_rows += wrapped_rows;
         } else {
             for row in &overlay.qr_lines {
-                lines.push(Line::from(Span::styled(row.clone(), qr_style)).alignment(Alignment::Center));
+                lines.push(
+                    Line::from(Span::styled(row.clone(), qr_style)).alignment(Alignment::Center),
+                );
                 visual_rows += 1;
             }
         }
@@ -149,7 +169,9 @@ pub fn draw(
 
     if !overlay.qr_url.is_empty() && visual_rows < usize::from(inner.height) {
         let clipped_url = linebreak::clip(&overlay.qr_url, inner.width.saturating_sub(2));
-        lines.push(Line::from(Span::styled(clipped_url, theme::faint())).alignment(Alignment::Center));
+        lines.push(
+            Line::from(Span::styled(clipped_url, theme::faint())).alignment(Alignment::Center),
+        );
         visual_rows += 1;
     }
 
@@ -162,7 +184,12 @@ pub fn draw(
         let input_row = (visual_rows + 1) as u16;
         let cy = inner.y.saturating_add(input_row);
         let input_text = if overlay.verify_input.is_empty() {
-            t(lang, "请直接输入手机收到的验证码…", "Enter the SMS verification code…").to_string()
+            t(
+                lang,
+                "请直接输入手机收到的验证码…",
+                "Enter the SMS verification code…",
+            )
+            .to_string()
         } else {
             overlay.verify_input.clone()
         };

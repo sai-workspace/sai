@@ -40,7 +40,10 @@ pub fn render_graph(graph: &FlowGraph, width: usize) -> Option<Vec<Folded>> {
     if layers.is_empty() {
         return None;
     }
-    let reverse_order = matches!(graph.direction, Direction::RightToLeft | Direction::BottomUp);
+    let reverse_order = matches!(
+        graph.direction,
+        Direction::RightToLeft | Direction::BottomUp
+    );
     if reverse_order {
         layers.reverse();
     }
@@ -50,9 +53,7 @@ pub fn render_graph(graph: &FlowGraph, width: usize) -> Option<Vec<Folded>> {
         graph.direction,
         Direction::LeftToRight | Direction::RightToLeft
     );
-    if want_horizontal
-        && let Some(rows) = render_horizontal(graph, &layers, width, reverse_order)
-    {
+    if want_horizontal && let Some(rows) = render_horizontal(graph, &layers, width, reverse_order) {
         return Some(rows);
     }
     render_vertical(graph, &layers, width, reverse_order)
@@ -369,14 +370,18 @@ fn render_vertical(
         let inter_gap = if has_outgoing_label { 4 } else { 3 };
 
         for (si, sub) in sub_rows.iter().enumerate() {
-            let sub_w: usize = sub.iter().map(|(_, w)| *w).sum::<usize>()
-                + gap_x * sub.len().saturating_sub(1);
+            let sub_w: usize =
+                sub.iter().map(|(_, w)| *w).sum::<usize>() + gap_x * sub.len().saturating_sub(1);
             let mut x = max_width.saturating_sub(sub_w) / 2;
             for &(nid, bw) in sub {
                 pos[nid] = (x, cur_y, bw);
                 x += bw + gap_x;
             }
-            cur_y += 3 + if si + 1 < sub_rows.len() { 1 } else { inter_gap };
+            cur_y += 3 + if si + 1 < sub_rows.len() {
+                1
+            } else {
+                inter_gap
+            };
         }
     }
 

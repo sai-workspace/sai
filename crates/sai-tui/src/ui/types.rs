@@ -63,7 +63,10 @@ pub enum HoverTarget {
     StickyFold,
     TopMore,
     SidebarToggle,
-    Overview { row: u16, first: usize },
+    Overview {
+        row: u16,
+        first: usize,
+    },
     Scrollbar,
     HomeAction(usize, super::home::HomeAction),
     HomeSession(String),

@@ -318,7 +318,13 @@ pub(super) fn try_push_rich_media(
 /// - 带原子图形或着色回退文本的 `Piece`
 pub(super) fn build_inline_math_piece(tex: &str, max_cols: u16) -> Piece {
     let trimmed = tex.trim();
-    let fallback = || Piece::math_text(format!("${trimmed}$"), theme::md_math(), trimmed.to_string());
+    let fallback = || {
+        Piece::math_text(
+            format!("${trimmed}$"),
+            theme::md_math(),
+            trimmed.to_string(),
+        )
+    };
     if trimmed.is_empty() || !term_image::detect_protocol().uses_native_graphics() {
         return fallback();
     }
@@ -326,7 +332,7 @@ pub(super) fn build_inline_math_piece(tex: &str, max_cols: u16) -> Piece {
         return fallback();
     };
     let (cell_pw, cell_ph) = term_image::probe::cell_pixel_size();
-    let cap = usize::from(max_cols).min(INLINE_MATH_MAX_COLS).max(1);
+    let cap = usize::from(max_cols).clamp(1, INLINE_MATH_MAX_COLS);
     let cols = inline_one_row_cols(rendered.width_px, rendered.height_px, cell_pw, cell_ph, cap);
     let graphic = InlineGraphic {
         kind_label: MediaKind::InlineMath.label(),
@@ -335,7 +341,11 @@ pub(super) fn build_inline_math_piece(tex: &str, max_cols: u16) -> Piece {
         content_hash: rendered.source.cache_key(),
         source: rendered.source.clone(),
     };
-    Piece::with_graphic(graphic, rendered.open_path.clone(), Some(trimmed.to_string()))
+    Piece::with_graphic(
+        graphic,
+        rendered.open_path.clone(),
+        Some(trimmed.to_string()),
+    )
 }
 
 /// 估算表格纯公式单元格在列宽分配阶段期望占用的自然列宽（避免超宽公式挤垮其余列）。
@@ -369,7 +379,7 @@ pub(super) fn render_table_math_rows(tex: &str, cell_width: usize) -> Option<Vec
     }
     let rendered = rich_media::render_cached(MediaKind::TableMath, tex.trim())?;
     let cell_px = term_image::probe::cell_pixel_size();
-    let max_cols = cell_width.min(TABLE_MATH_MAX_COLS).max(1);
+    let max_cols = cell_width.clamp(1, TABLE_MATH_MAX_COLS);
     let (cols, rows) = term_image::decode::fit_inline_cells(
         rendered.width_px,
         rendered.height_px,

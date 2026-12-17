@@ -66,7 +66,8 @@ struct JsonUsageBucket {
 /// - 解析成功返回 [`ParsedUsage`]，若不含有效额度数据返回错误说明
 pub fn parse_usage_json(raw: &str) -> Result<ParsedUsage, String> {
     let cleaned = strip_ansi_and_cr(raw);
-    let json_slice = extract_json_object(&cleaned).ok_or_else(|| "响应中未找到有效 JSON 对象".to_string())?;
+    let json_slice =
+        extract_json_object(&cleaned).ok_or_else(|| "响应中未找到有效 JSON 对象".to_string())?;
     let root: JsonRoot =
         serde_json::from_str(json_slice).map_err(|e| format!("解析额度 JSON 失败：{e}"))?;
 
@@ -174,7 +175,10 @@ pub fn strip_ansi_and_cr(raw: &str) -> String {
             out.push('\n');
         }
         // `\r` 回车覆写行只取最后一个非空段，避免 spinner 覆盖前缀污染后续正文
-        let effective = line.rsplit('\r').find(|s| !s.trim().is_empty()).unwrap_or("");
+        let effective = line
+            .rsplit('\r')
+            .find(|s| !s.trim().is_empty())
+            .unwrap_or("");
         out.push_str(effective);
     }
     out
@@ -231,10 +235,7 @@ fn extract_group_models(desc: Option<&str>) -> Vec<String> {
     let Some(raw) = desc.map(str::trim).filter(|s| !s.is_empty()) else {
         return Vec::new();
     };
-    let list_part = raw
-        .split_once(':')
-        .map(|(_, rhs)| rhs)
-        .unwrap_or(raw);
+    let list_part = raw.split_once(':').map(|(_, rhs)| rhs).unwrap_or(raw);
     list_part
         .split(',')
         .map(str::trim)
@@ -249,7 +250,12 @@ fn classify_window(window: &str, name: &str) -> UsageWindow {
     let n = name.trim().to_ascii_lowercase();
     if w == "weekly" || n.contains("weekly") {
         UsageWindow::Weekly
-    } else if w == "5h" || w == "five_hour" || n.contains("five hour") || n.contains("5-hour") || n.contains("5h") {
+    } else if w == "5h"
+        || w == "five_hour"
+        || n.contains("five hour")
+        || n.contains("5-hour")
+        || n.contains("5h")
+    {
         UsageWindow::FiveHour
     } else if !w.is_empty() {
         UsageWindow::Other(window.trim().to_string())
@@ -361,7 +367,12 @@ fn split_group_and_bucket(left: &str) -> Option<(String, String)> {
     }
 
     // 2. 单空格退化兜底：识别常见英文额度桶后缀
-    for marker in ["Weekly Limit", "Five Hour Limit", "Daily Limit", "Hourly Limit"] {
+    for marker in [
+        "Weekly Limit",
+        "Five Hour Limit",
+        "Daily Limit",
+        "Hourly Limit",
+    ] {
         if let Some(idx) = left.find(marker) {
             let group = left[..idx].trim();
             let bucket = left[idx..].trim();

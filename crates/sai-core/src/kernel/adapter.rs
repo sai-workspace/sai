@@ -239,7 +239,13 @@ pub async fn run_builtin_kernel_with_clients(
                     }
                     runtime.config.with_registry(|reg| {
                         emit_session_ready_bundle(
-                            &event_tx, reg, &session_id, &model, thinking, &mode_str, true,
+                            &event_tx,
+                            reg,
+                            &session_id,
+                            &model,
+                            thinking,
+                            &mode_str,
+                            true,
                         );
                     });
                     continue;
@@ -514,12 +520,26 @@ pub async fn run_builtin_kernel_with_clients(
                     )));
                 }
             }
-            AcpCommand::AskBtw { btw_id, session_id, question } => {
+            AcpCommand::AskBtw {
+                btw_id,
+                session_id,
+                question,
+            } => {
                 if let Some(sess) = sessions.get(&session_id).cloned() {
-                    super::agent::btw_driver::spawn_btw_request(runtime.clone(), sess, session_id, btw_id, question);
+                    super::agent::btw_driver::spawn_btw_request(
+                        runtime.clone(),
+                        sess,
+                        session_id,
+                        btw_id,
+                        question,
+                    );
                 } else {
                     let _ = event_tx.send(AcpEvent::BtwFinished {
-                        btw_id, session_id, usage: None, error: Some("当前内置会话尚未就绪，无法发起旁路追问".into()), cancelled: false,
+                        btw_id,
+                        session_id,
+                        usage: None,
+                        error: Some("当前内置会话尚未就绪，无法发起旁路追问".into()),
+                        cancelled: false,
                     });
                 }
             }
@@ -530,12 +550,18 @@ pub async fn run_builtin_kernel_with_clients(
                     });
                 }
             }
-            AcpCommand::SetConfigOption { session_id, config_id, value } => {
+            AcpCommand::SetConfigOption {
+                session_id,
+                config_id,
+                value,
+            } => {
                 let Some(sess) = sessions.get(&session_id) else {
                     continue;
                 };
                 if config_id == "__background_tool__" {
-                    runtime.background_tasks.request_handoff(&session_id, &value);
+                    runtime
+                        .background_tasks
+                        .request_handoff(&session_id, &value);
                     continue;
                 }
                 let mut guard = sess.lock().await;
@@ -571,9 +597,8 @@ pub async fn run_builtin_kernel_with_clients(
                             updated = true;
                         }
                         Err(err) => {
-                            let _ = event_tx.send(AcpEvent::Error(format!(
-                                "切换 Personal Bot 失败：{err}"
-                            )));
+                            let _ = event_tx
+                                .send(AcpEvent::Error(format!("切换 Personal Bot 失败：{err}")));
                         }
                     }
                 } else if config_id == "__reload_models__" {
@@ -596,9 +621,7 @@ pub async fn run_builtin_kernel_with_clients(
                     );
                     updated = true;
                 } else if super::adapter_prompt_inspect::apply_runtime_reload_option(
-                    &config_id,
-                    &mut guard,
-                    &runtime,
+                    &config_id, &mut guard, &runtime,
                 ) {
                     // 磁盘配置原地热重载（skills / jev / prompt / tools）；切回 Direct 时清理活跃 JS Cell
                     if config_id == "__reload_tools__"
@@ -610,7 +633,9 @@ pub async fn run_builtin_kernel_with_clients(
                         continue;
                     }
                 } else if config_id == "model" {
-                    let found = runtime.config.with_registry(|reg| reg.find_or_derive(&value));
+                    let found = runtime
+                        .config
+                        .with_registry(|reg| reg.find_or_derive(&value));
                     if let Some(new_model) = found {
                         super::adapter_prompt_inspect::apply_session_model_switch(
                             &runtime,
@@ -623,9 +648,8 @@ pub async fn run_builtin_kernel_with_clients(
                         );
                         updated = true;
                     } else {
-                        let _ = event_tx.send(AcpEvent::Error(format!(
-                            "内置内核未找到模型: {value}"
-                        )));
+                        let _ =
+                            event_tx.send(AcpEvent::Error(format!("内置内核未找到模型: {value}")));
                     }
                 } else if config_id == "thought_level" || config_id == "reasoning_effort" {
                     if let Some(lvl) = ThinkingLevel::parse(&value) {
@@ -670,10 +694,7 @@ pub async fn run_builtin_kernel_with_clients(
                         }
                     }
                 } else if super::adapter_prompt_inspect::apply_session_title_option(
-                    &config_id,
-                    &value,
-                    &runtime,
-                    &event_tx,
+                    &config_id, &value, &runtime, &event_tx,
                 ) {
                     // `auto_title` / `title_model` 已在辅助函数内更新内存配置并持久化至 `models.json`
                 } else if config_id == "mode"
@@ -688,11 +709,7 @@ pub async fn run_builtin_kernel_with_clients(
                 }
                 if updated {
                     let opts = runtime.config.with_registry(|reg| {
-                        reg.build_config_options(
-                            &guard.model,
-                            guard.thinking,
-                            guard.mode.as_str(),
-                        )
+                        reg.build_config_options(&guard.model, guard.thinking, guard.mode.as_str())
                     });
                     let _ = event_tx.send(AcpEvent::ConfigUpdated(opts));
                 }
@@ -711,11 +728,7 @@ pub async fn run_builtin_kernel_with_clients(
                         update: SessionUpdate::CurrentMode(m.as_str().into()),
                     });
                     let opts = runtime.config.with_registry(|reg| {
-                        reg.build_config_options(
-                            &guard.model,
-                            guard.thinking,
-                            guard.mode.as_str(),
-                        )
+                        reg.build_config_options(&guard.model, guard.thinking, guard.mode.as_str())
                     });
                     let _ = event_tx.send(AcpEvent::ConfigUpdated(opts));
                 }

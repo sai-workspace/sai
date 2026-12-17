@@ -21,7 +21,14 @@ impl App {
         } else if let Some(width) = DisplayWidth::parse(arg) {
             width
         } else {
-            self.toast(t(self.tool_labels, "用法 /width 较窄|稍宽|铺满", "Usage /width narrow|wide|full"), true);
+            self.toast(
+                t(
+                    self.tool_labels,
+                    "用法 /width 较窄|稍宽|铺满",
+                    "Usage /width narrow|wide|full",
+                ),
+                true,
+            );
             return;
         };
         self.display_width = width;
@@ -92,7 +99,11 @@ impl App {
                 self.toast(msg, false);
             } else {
                 self.toast(
-                    t(lang, "无法解析自定义主题目录", "Could not resolve custom themes folder"),
+                    t(
+                        lang,
+                        "无法解析自定义主题目录",
+                        "Could not resolve custom themes folder",
+                    ),
                     true,
                 );
             }
@@ -221,7 +232,11 @@ impl App {
                     .apply_thought_display_all(crate::transcript::ThoughtDisplay::Expanded);
                 self.save_prefs();
                 self.toast(
-                    t(self.tool_labels, "已将思考块切换为展开全部", "Thinking set to expanded"),
+                    t(
+                        self.tool_labels,
+                        "已将思考块切换为展开全部",
+                        "Thinking set to expanded",
+                    ),
                     false,
                 );
             }
@@ -250,9 +265,17 @@ impl App {
         let lang = self.tool_labels;
         self.toast(
             if compact {
-                t(lang, "思考展示已切换为单行收起", "Thinking set to compact single line")
+                t(
+                    lang,
+                    "思考展示已切换为单行收起",
+                    "Thinking set to compact single line",
+                )
             } else {
-                t(lang, "思考展示已切换为末尾 3 行预览", "Thinking set to 3-line preview")
+                t(
+                    lang,
+                    "思考展示已切换为末尾 3 行预览",
+                    "Thinking set to 3-line preview",
+                )
             },
             false,
         );
@@ -293,9 +316,17 @@ impl App {
         let lang = self.tool_labels;
         self.toast(
             if compact {
-                t(lang, "待办 (Todos) 已切换为单行收起", "Todos set to compact")
+                t(
+                    lang,
+                    "待办 (Todos) 已切换为单行收起",
+                    "Todos set to compact",
+                )
             } else {
-                t(lang, "待办 (Todos) 已切换为展开清单", "Todos set to expanded")
+                t(
+                    lang,
+                    "待办 (Todos) 已切换为展开清单",
+                    "Todos set to expanded",
+                )
             },
             false,
         );

@@ -8,9 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crossterm::event::{
-    KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
-};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use tokio::sync::{mpsc, watch};
@@ -156,7 +154,10 @@ fn skill_policy_mutations_and_models_json_persistence_preserve_existing_fields()
 
     // 1. 解析中英文及别名
     assert_eq!(SkillExposure::parse("index"), Some(SkillExposure::Index));
-    assert_eq!(SkillExposure::parse("name-only"), Some(SkillExposure::NameOnly));
+    assert_eq!(
+        SkillExposure::parse("name-only"),
+        Some(SkillExposure::NameOnly)
+    );
     assert_eq!(SkillExposure::parse("jev"), Some(SkillExposure::JevRoute));
     assert_eq!(SkillExposure::parse("隐藏"), Some(SkillExposure::Hidden));
     assert_eq!(SkillExposure::Index.cycle_next(), SkillExposure::NameOnly);
@@ -254,11 +255,18 @@ async fn kernel_skills_and_memory_slash_commands_work_end_to_end() {
     let list_out = run_kernel_slash(&backend, &mut ev_rx, &sid, 1, "/skills").await;
     assert!(list_out.contains("sai-help") && list_out.contains("deploy-flow"));
 
-    let show_out = run_kernel_slash(&backend, &mut ev_rx, &sid, 2, "/skills show deploy-flow").await;
+    let show_out =
+        run_kernel_slash(&backend, &mut ev_rx, &sid, 2, "/skills show deploy-flow").await;
     assert!(show_out.contains("Run canary first."));
 
-    let set_out =
-        run_kernel_slash(&backend, &mut ev_rx, &sid, 3, "/skills set deploy-flow jev_route").await;
+    let set_out = run_kernel_slash(
+        &backend,
+        &mut ev_rx,
+        &sid,
+        3,
+        "/skills set deploy-flow jev_route",
+    )
+    .await;
     assert!(set_out.contains("jev_route"));
     let persisted = read_models_file(&models_path).unwrap().skills.unwrap();
     assert_eq!(
@@ -266,7 +274,8 @@ async fn kernel_skills_and_memory_slash_commands_work_end_to_end() {
         SkillExposure::JevRoute
     );
 
-    let reset_out = run_kernel_slash(&backend, &mut ev_rx, &sid, 4, "/skills reset deploy-flow").await;
+    let reset_out =
+        run_kernel_slash(&backend, &mut ev_rx, &sid, 4, "/skills reset deploy-flow").await;
     assert!(reset_out.contains("重置"));
 
     // 2. `/memory` 新增、追加、检索、查看与删除
@@ -290,8 +299,7 @@ async fn kernel_skills_and_memory_slash_commands_work_end_to_end() {
     .await;
     assert!(append_out.contains("追加"));
 
-    let search_out =
-        run_kernel_slash(&backend, &mut ev_rx, &sid, 7, "/memory search cargo").await;
+    let search_out = run_kernel_slash(&backend, &mut ev_rx, &sid, 7, "/memory search cargo").await;
     assert!(search_out.contains("rust-prefs"));
 
     let mem_show = run_kernel_slash(&backend, &mut ev_rx, &sid, 8, "/memory show rust-prefs").await;
@@ -368,7 +376,10 @@ fn tui_dual_mode_offscreen_manager_interactive_flows_and_wide_narrow_render() {
     let wide_frame = screen_text(&wide_term);
     assert!(wide_frame.contains("SAI · 管理"), "应渲染顶栏标题");
     assert!(wide_frame.contains("alpha-guide"), "应展示工作区技能");
-    assert!(wide_frame.contains("Alpha Guide"), "应展示右侧 Markdown 预览");
+    assert!(
+        wide_frame.contains("Alpha Guide"),
+        "应展示右侧 Markdown 预览"
+    );
 
     // 快捷键 `3` 将 alpha-guide 切到 JevRoute 并落盘
     app.handle_key(key(KeyCode::Char('3')));
@@ -380,7 +391,10 @@ fn tui_dual_mode_offscreen_manager_interactive_flows_and_wide_narrow_render() {
 
     // 鼠标拖拽右侧滚动条到底部
     let sb = app.last_hits.overlay.knowledge_manager.preview_scrollbar;
-    assert!(sb.width > 0 && sb.height > 2, "长文档应渲染右侧可交互滚动条");
+    assert!(
+        sb.width > 0 && sb.height > 2,
+        "长文档应渲染右侧可交互滚动条"
+    );
     app.handle_mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: sb.x,
@@ -533,7 +547,10 @@ fn offscreen_markdown_emits_native_math_images_and_draws_both_scrollbars() {
     // 3. 校验左右两栏均实际绘制了竖向滚动条 (`┃` / `│`) 且支持点击跳转
     let list_sb = app.last_hits.overlay.knowledge_manager.list_scrollbar;
     let prev_sb = app.last_hits.overlay.knowledge_manager.preview_scrollbar;
-    assert!(list_sb.width > 0 && prev_sb.width > 0, "双栏超长时均应具备滚动条热区");
+    assert!(
+        list_sb.width > 0 && prev_sb.width > 0,
+        "双栏超长时均应具备滚动条热区"
+    );
     assert!(
         frame.contains('┃'),
         "画面中应实际绘制出滚动条滑块 `┃`，修复 draw_scrollbar_styled 参数错位"
@@ -665,8 +682,24 @@ fn tui_memory_dual_scope_filter_rescope_auto_distill_and_english_ui() {
     app.handle_key(key(KeyCode::Char('e')));
     app.handle_key(ctrl_key('t'));
     app.handle_key(ctrl_key('s'));
-    assert!(read_scoped_memory(&mem_dir, Some(&cwd_s), "repo-build", Some(MemoryScope::Project)).is_err());
-    assert!(read_scoped_memory(&mem_dir, Some(&cwd_s), "repo-build", Some(MemoryScope::Global)).is_ok());
+    assert!(
+        read_scoped_memory(
+            &mem_dir,
+            Some(&cwd_s),
+            "repo-build",
+            Some(MemoryScope::Project)
+        )
+        .is_err()
+    );
+    assert!(
+        read_scoped_memory(
+            &mem_dir,
+            Some(&cwd_s),
+            "repo-build",
+            Some(MemoryScope::Global)
+        )
+        .is_ok()
+    );
 
     // 3. 按 `a` 翻转压缩后自动记忆提炼开关并验证持久化至 models.json
     assert!(

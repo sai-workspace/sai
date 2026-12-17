@@ -23,9 +23,17 @@ pub(super) struct ModelDirectory {
 
 impl ModelDirectory {
     /// 【模型接入】【恢复目录】按 key 读取内存或 dir 中非空缓存，返回可供表单修改的副本。
-    pub(super) fn cached_models(&self, key: &str, dir: Option<&std::path::Path>) -> Vec<DiscoveredModel> {
-        self.models.get(key).filter(|models| !models.is_empty()).cloned()
-            .or_else(|| dir.map(|dir| model_cache::read(dir, key))).unwrap_or_default()
+    pub(super) fn cached_models(
+        &self,
+        key: &str,
+        dir: Option<&std::path::Path>,
+    ) -> Vec<DiscoveredModel> {
+        self.models
+            .get(key)
+            .filter(|models| !models.is_empty())
+            .cloned()
+            .or_else(|| dir.map(|dir| model_cache::read(dir, key)))
+            .unwrap_or_default()
     }
 
     /// 【模型选择】【检查请求】无参数，返回当前连接中是否还有未完成的刷新。
@@ -87,7 +95,8 @@ fn model_items(option: &ConfigOption, directory: Option<&ModelDirectory>) -> Vec
     for item in &mut items {
         if let Some((_, model)) = item.id.split_once('/')
             && let Some((source, leaf)) = model.rsplit_once('/')
-            && !source.is_empty() && !leaf.is_empty()
+            && !source.is_empty()
+            && !leaf.is_empty()
         {
             item.meta = source.to_owned();
             if item.label == model || item.label == item.id {

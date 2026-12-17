@@ -125,7 +125,10 @@ pub(crate) fn rebuild_file_changes(entries: &[Entry]) -> Vec<FileChangeSummary> 
         .into_iter()
         .map(|acc| {
             let (added, removed) = if acc.chained_ok {
-                match (acc.chain_start_old.as_deref(), acc.chain_last_new.as_deref()) {
+                match (
+                    acc.chain_start_old.as_deref(),
+                    acc.chain_last_new.as_deref(),
+                ) {
                     (Some(old), Some(new)) => diff_line_counts(old, new),
                     _ => (acc.fallback_added, acc.fallback_removed),
                 }

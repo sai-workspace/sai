@@ -112,7 +112,15 @@ impl KernelTool for ClockNowTool {
     fn search_meta(&self) -> ToolSearchMeta {
         ToolSearchMeta {
             namespace: "utility",
-            keywords: &["clock", "time", "date", "timestamp", "timezone", "当前时间", "日期"],
+            keywords: &[
+                "clock",
+                "time",
+                "date",
+                "timestamp",
+                "timezone",
+                "当前时间",
+                "日期",
+            ],
         }
     }
 

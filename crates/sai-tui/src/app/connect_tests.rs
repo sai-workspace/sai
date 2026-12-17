@@ -48,34 +48,84 @@ async fn cached_connect_keeps_edits_and_ignores_late_results() {
     app.configure_connect_channel(tx);
     let url = "http://127.0.0.1:1/v1";
     app.open_connect_modal(url);
-    let Some(ConnectStep::EditForm(form)) = app.connect_modal.as_ref().map(|m| &m.step) else {panic!()};
-    let model = |id: &str| DiscoveredModel { id: id.into(), name: id.into(), context_window: 128_000, ..Default::default() };
+    let Some(ConnectStep::EditForm(form)) = app.connect_modal.as_ref().map(|m| &m.step) else {
+        panic!()
+    };
+    let model = |id: &str| DiscoveredModel {
+        id: id.into(),
+        name: id.into(),
+        context_window: 128_000,
+        ..Default::default()
+    };
     let mut found = DiscoveredProviderResult {
-        provider_id: form.provider_id.clone(), base_url: url.into(), api: form.protocol.resolve(url, &form.provider_id),
-        models: vec![model("alpha/old"), model("alpha/stay")], catalog_enriched_count: 0,
+        provider_id: form.provider_id.clone(),
+        base_url: url.into(),
+        api: form.protocol.resolve(url, &form.provider_id),
+        models: vec![model("alpha/old"), model("alpha/stay")],
+        catalog_enriched_count: 0,
     };
     let key = super::model_cache::connected_key(&found, "test");
     super::model_cache::write(&app.model_cache_dir().unwrap(), &key, &found.models).unwrap();
     let open = |app: &mut App| {
         app.open_connect_modal(&format!("{url} test"));
-        let Some(ConnectStep::SelectModels { probe_kind: ProbeSuccessKind::Cached {request_id: Some(id), ..}, .. }) = app.connect_modal.as_ref().map(|m| &m.step) else {panic!("应立即展示缓存")};
+        let Some(ConnectStep::SelectModels {
+            probe_kind:
+                ProbeSuccessKind::Cached {
+                    request_id: Some(id),
+                    ..
+                },
+            ..
+        }) = app.connect_modal.as_ref().map(|m| &m.step)
+        else {
+            panic!("应立即展示缓存")
+        };
         *id
     };
     // 1. 同一连接重新打开后，前一次请求的失败不应中断本次刷新
     let stale = open(&mut app);
     let current = open(&mut app);
-    let failure = |request_id| ConnectEvent::Fetched { request_id, result: Err(ProbeFailure {stage: ProbeFailureStage::Network, message:"timeout".into(), need_model:false}) };
+    let failure = |request_id| ConnectEvent::Fetched {
+        request_id,
+        result: Err(ProbeFailure {
+            stage: ProbeFailureStage::Network,
+            message: "timeout".into(),
+            need_model: false,
+        }),
+    };
     app.handle_connect_event(failure(stale));
     let screen = render_to_text(&mut app, 100, 22);
-    assert!(screen.contains("刷新中") && screen.contains("alpha/stay"), "{screen}");
+    assert!(
+        screen.contains("刷新中") && screen.contains("alpha/stay"),
+        "{screen}"
+    );
     // 2. 后台结果移除失效模型、补充新模型，保留正在操作的那一项
-    for code in [KeyCode::Down, KeyCode::Char('d'), KeyCode::Char('c'), KeyCode::Char('t'), KeyCode::Char('/'), KeyCode::Char('s')] {
+    for code in [
+        KeyCode::Down,
+        KeyCode::Char('d'),
+        KeyCode::Char('c'),
+        KeyCode::Char('t'),
+        KeyCode::Char('/'),
+        KeyCode::Char('s'),
+    ] {
         app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
     }
     found.models = vec![model("beta/new"), model("alpha/stay")];
-    app.handle_connect_event(ConnectEvent::Fetched {request_id: current, result: Ok(found)});
+    app.handle_connect_event(ConnectEvent::Fetched {
+        request_id: current,
+        result: Ok(found),
+    });
     let modal = app.connect_modal.as_ref().unwrap();
-    let ConnectStep::SelectModels {models, filter, filtering, selected_row, default_model_id, ..} = &modal.step else {panic!()};
+    let ConnectStep::SelectModels {
+        models,
+        filter,
+        filtering,
+        selected_row,
+        default_model_id,
+        ..
+    } = &modal.step
+    else {
+        panic!()
+    };
     assert_eq!(filter, "s");
     assert!(*filtering);
     assert_eq!(models[0].id, "beta/new");
@@ -86,7 +136,10 @@ async fn cached_connect_keeps_edits_and_ignores_late_results() {
     let retry = open(&mut app);
     app.handle_connect_event(failure(retry));
     let screen = render_to_text(&mut app, 100, 22);
-    assert!(screen.contains("使用缓存") && screen.contains("beta/new"), "{screen}");
+    assert!(
+        screen.contains("使用缓存") && screen.contains("beta/new"),
+        "{screen}"
+    );
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -179,11 +232,17 @@ fn connect_modal_full_flow_paste_tweak_save_and_render() {
     app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
     app.handle_paste("sk-secret-123456".into());
     let frame2_masked = render_to_text(&mut app, 110, 32);
-    assert!(!frame2_masked.contains("sk-secret-123456"), "默认应遮蔽 API Key");
+    assert!(
+        !frame2_masked.contains("sk-secret-123456"),
+        "默认应遮蔽 API Key"
+    );
 
     app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
     let frame2_shown = render_to_text(&mut app, 110, 32);
-    assert!(frame2_shown.contains("sk-secret-123456"), "Ctrl+R 后应明文显示 API Key");
+    assert!(
+        frame2_shown.contains("sk-secret-123456"),
+        "Ctrl+R 后应明文显示 API Key"
+    );
 
     // 4. 模拟进入 Fetching 阶段并验证渲染 + 过期 request_id 忽略
     if let Some(modal) = &mut app.connect_modal {
@@ -269,10 +328,15 @@ fn connect_modal_full_flow_paste_tweak_save_and_render() {
     assert!(frame3_compact.contains("deepseek-r1"));
     assert!(frame3_compact.contains("200k ctx"));
     assert!(frame3_compact.contains("[默认]"));
-    assert!(frame3_compact.contains("▣ deepseek-r1") && frame3_compact.contains("□ text-embedding"));
+    assert!(
+        frame3_compact.contains("▣ deepseek-r1") && frame3_compact.contains("□ text-embedding")
+    );
     assert!(!frame3_compact.contains("连接成功") && !frame3_compact.contains("myrelay.dev"));
     let narrow = render_to_text(&mut app, 33, 8);
-    assert!(narrow.contains("[默认]") && narrow.contains("deepseek-r1"), "{narrow}");
+    assert!(
+        narrow.contains("[默认]") && narrow.contains("deepseek-r1"),
+        "{narrow}"
+    );
     assert_eq!(app.last_hits.overlay.connect_modal.list_items.len(), 2);
 
     // 7. 回车保存写盘并关闭弹窗
@@ -356,7 +420,10 @@ fn connect_modal_miyu_flow_concise_need_model_save_anyway_catalog_and_delete() {
     app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
     let short = render_to_text(&mut app, 30, 5);
     assert!(short.contains("仍然保存"), "{short}");
-    assert_eq!(app.last_hits.overlay.connect_modal.form_slots[0].1, FormSlot::ActionSaveAnyway);
+    assert_eq!(
+        app.last_hits.overlay.connect_modal.form_slots[0].1,
+        FormSlot::ActionSaveAnyway
+    );
 
     // 3. 填入模型 ID 后通过 ManualEnriched (saved_anyway) 完成保存，再验证已配置列表与删除确认
     if let Some(modal) = &mut app.connect_modal
@@ -393,7 +460,12 @@ fn connect_modal_miyu_flow_concise_need_model_save_anyway_catalog_and_delete() {
         })
     ));
     app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    assert!(read_models_file(&models_path).unwrap().providers.contains_key("openai"));
+    assert!(
+        read_models_file(&models_path)
+            .unwrap()
+            .providers
+            .contains_key("openai")
+    );
 
     // 4. 重开 `/connect` 应置顶展示已配置的 `openai`，按 `d` -> `y` 可内联确认删除
     app.submit_text("/connect".into());
@@ -408,7 +480,10 @@ fn connect_modal_miyu_flow_concise_need_model_save_anyway_catalog_and_delete() {
     assert_eq!(saved_rows.count(), 1);
     app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     let saved = render_to_text(&mut app, 92, 24);
-    assert!(saved.contains("API Key") && saved.contains("展开高级选项"), "{saved}");
+    assert!(
+        saved.contains("API Key") && saved.contains("展开高级选项"),
+        "{saved}"
+    );
     assert!(!saved.contains("Base URL") && !saved.contains("sk-relay-only"));
     assert_eq!(app.last_hits.overlay.connect_modal.popup.height, 5);
     app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
@@ -466,7 +541,9 @@ fn connect_modal_miyu_flow_concise_need_model_save_anyway_catalog_and_delete() {
 /// 【供应商接入】【测试焦点】返回当前供应商的可见下标，断言选中项始终可操作。
 fn preset_focus(app: &App) -> usize {
     let modal = app.connect_modal.as_ref().unwrap();
-    let ConnectStep::ChoosePreset { rows, selected, .. } = &modal.step else { panic!() };
+    let ConnectStep::ChoosePreset { rows, selected, .. } = &modal.step else {
+        panic!()
+    };
     assert!(rows[modal.filtered_preset_row_indices()[*selected]].selectable());
     *selected
 }
@@ -476,7 +553,10 @@ fn preset_focus(app: &App) -> usize {
 fn connect_navigation_uses_visible_rows_and_skips_headers() {
     let mut app = App::new(None, "/tmp/sai".into(), None, true, true);
     app.open_connect_modal("");
-    let ConnectStep::ChoosePreset { rows, .. } = &mut app.connect_modal.as_mut().unwrap().step else { panic!() };
+    let ConnectStep::ChoosePreset { rows, .. } = &mut app.connect_modal.as_mut().unwrap().step
+    else {
+        panic!()
+    };
     let last = rows.len() - 1;
     for row in &mut *rows {
         if let ConnectRow::Provider(p) = row {
@@ -505,7 +585,12 @@ fn connect_navigation_uses_visible_rows_and_skips_headers() {
         assert_eq!(preset_focus(&app), expected, "{code:?}");
     }
     app.handle_paste("custom".into());
-    let total = app.connect_modal.as_ref().unwrap().filtered_preset_row_indices().len();
+    let total = app
+        .connect_modal
+        .as_ref()
+        .unwrap()
+        .filtered_preset_row_indices()
+        .len();
     assert!(total > 2);
     app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
     assert_eq!(preset_focus(&app), 1);
@@ -572,7 +657,10 @@ fn connect_compact_english_mouse_targets_follow_visible_rows() {
     app.tool_labels = crate::i18n::UiLang::Semantic;
     app.open_connect_modal("");
     let view = render_to_text(&mut app, 35, 9);
-    assert!(view.contains("Connect Provider") && view.contains("Search providers"), "{view}");
+    assert!(
+        view.contains("Connect Provider") && view.contains("Search providers"),
+        "{view}"
+    );
     let hits = &app.last_hits.overlay.connect_modal;
     let (rect, index) = hits.list_items[0];
     assert_eq!(index, 1);
@@ -586,12 +674,26 @@ fn connect_compact_english_mouse_targets_follow_visible_rows() {
     assert!(app.handle_connect_mouse(click(rect)));
     let form = render_to_text(&mut app, 35, 9);
     assert!(form.contains("Show advanced") && !form.contains("Base URL"));
-    let rect = app.last_hits.overlay.connect_modal.form_slots.iter()
-        .find(|(_, slot)| *slot == FormSlot::ToggleAdvanced).unwrap().0;
+    let rect = app
+        .last_hits
+        .overlay
+        .connect_modal
+        .form_slots
+        .iter()
+        .find(|(_, slot)| *slot == FormSlot::ToggleAdvanced)
+        .unwrap()
+        .0;
     assert!(app.handle_connect_mouse(click(rect)));
     let advanced = render_to_text(&mut app, 35, 9);
     assert!(advanced.contains("Base URL") && advanced.contains("Hide advanced"));
-    assert!(app.last_hits.overlay.connect_modal.form_slots.iter().all(|(r, _)| r.bottom() <= 9));
+    assert!(
+        app.last_hits
+            .overlay
+            .connect_modal
+            .form_slots
+            .iter()
+            .all(|(r, _)| r.bottom() <= 9)
+    );
 }
 
 #[test]

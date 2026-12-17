@@ -34,7 +34,7 @@ pub struct SidebarHits {
     pub context_area: Rect,
     pub todo_area: Rect,
     pub todo_entry_id: Option<u64>,
-    pub bg_rows: Vec<(u16, u64)>,         // (screen_y, entry_id)
+    pub bg_rows: Vec<(u16, u64)>, // (screen_y, entry_id)
     pub subagent_rows: Vec<(u16, u64)>,
     pub changes: SidebarChangesHits,
     pub bot_rows: Vec<(u16, String)>,     // (screen_y, bot_id)
@@ -96,7 +96,11 @@ pub fn draw(frame: &mut Frame, area: Rect, data: &SidebarData<'_>) -> SidebarHit
     let hover_bg = theme::palette().row_focus_bg;
     let transparent_hover = hover_bg == Color::Reset;
     let bg_cell = motion::background_indicator(motion::elapsed_ms(data.started_at.elapsed()));
-    let bg_sym_padded = if bg_cell.glyph == "•" { "• " } else { "∙ " };
+    let bg_sym_padded = if bg_cell.glyph == "•" {
+        "• "
+    } else {
+        "∙ "
+    };
     let divider_line = Line::styled("─".repeat(usize::from(w)), theme::faint());
 
     let mut lines: Vec<Line<'static>> = Vec::new();
@@ -205,10 +209,9 @@ pub fn draw(frame: &mut Frame, area: Rect, data: &SidebarData<'_>) -> SidebarHit
                 crate::subagent::Phase::Completed => ("✓ ", theme::good().patch(row_bg)),
                 crate::subagent::Phase::Stopped => ("○ ", theme::faint().patch(row_bg)),
                 crate::subagent::Phase::Launched => ("◌ ", theme::dim().patch(row_bg)),
-                crate::subagent::Phase::Launching | crate::subagent::Phase::Running => (
-                    bg_sym_padded,
-                    bg_cell.style.patch(row_bg),
-                ),
+                crate::subagent::Phase::Launching | crate::subagent::Phase::Running => {
+                    (bg_sym_padded, bg_cell.style.patch(row_bg))
+                }
             };
             let text_style = if hovered {
                 let s = theme::text().add_modifier(Modifier::BOLD).patch(row_bg);
@@ -234,7 +237,9 @@ pub fn draw(frame: &mut Frame, area: Rect, data: &SidebarData<'_>) -> SidebarHit
             let spans = if !elapsed_str.is_empty() && content_room > elapsed_w + 5 {
                 let title_room = (content_room - elapsed_w - 1) as u16;
                 let clipped = linebreak::clip(role_name, title_room);
-                let pad = content_room.saturating_sub(clipped.width() + elapsed_w).max(1);
+                let pad = content_room
+                    .saturating_sub(clipped.width() + elapsed_w)
+                    .max(1);
                 vec![
                     Span::styled(sym, sym_style),
                     Span::styled(clipped, text_style),
@@ -251,7 +256,8 @@ pub fn draw(frame: &mut Frame, area: Rect, data: &SidebarData<'_>) -> SidebarHit
         }
         if data.subagents.len() > 3 {
             lines.push(Line::styled(
-                data.tool_labels.sidebar_more_count(data.subagents.len() - 3),
+                data.tool_labels
+                    .sidebar_more_count(data.subagents.len() - 3),
                 theme::faint(),
             ));
         }
@@ -314,7 +320,10 @@ pub fn draw(frame: &mut Frame, area: Rect, data: &SidebarData<'_>) -> SidebarHit
             } else {
                 vec![
                     lead,
-                    Span::styled(linebreak::clip(&task.label, w.saturating_sub(2)), text_style),
+                    Span::styled(
+                        linebreak::clip(&task.label, w.saturating_sub(2)),
+                        text_style,
+                    ),
                 ]
             };
             lines.push(pad_hover_line(spans, w, is_hover, hover_bg));
@@ -338,13 +347,8 @@ pub fn draw(frame: &mut Frame, area: Rect, data: &SidebarData<'_>) -> SidebarHit
     let context_rows =
         super::sidebar_telemetry::append_context_section(&mut lines, data, w, hover_bg);
     super::sidebar_telemetry::append_usage_section(&mut lines, data, w);
-    let changes_marks = super::sidebar_changes::append_changes_section(
-        &mut lines,
-        data,
-        w,
-        inner.height,
-        hover_bg,
-    );
+    let changes_marks =
+        super::sidebar_changes::append_changes_section(&mut lines, data, w, inner.height, hover_bg);
 
     // 4. 跨会话切换区（发丝线隔开当前会话与切换面板：Bots + Workers + Sessions）
     let has_switch_sections = !data.sidebar_bots.is_empty()
@@ -634,7 +638,8 @@ pub fn draw(frame: &mut Frame, area: Rect, data: &SidebarData<'_>) -> SidebarHit
     }
     for (row_idx, eid) in bg_marks {
         if row_idx >= scroll && row_idx < visible_end {
-            hits.bg_rows.push((inner.y + (row_idx - scroll) as u16, eid));
+            hits.bg_rows
+                .push((inner.y + (row_idx - scroll) as u16, eid));
         }
     }
     hits.changes = changes_marks.project_to_hits(scroll, visible_end, inner.y);

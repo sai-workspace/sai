@@ -92,7 +92,10 @@ fn fold_marker_hover_left_right_and_reset() {
     ));
     terminal.draw(|frame| app.render(frame)).unwrap();
     let cell = &terminal.backend().buffer()[(step_col, row)];
-    assert_eq!(cell.bg, before_bg, "inline fold hover must not paint background");
+    assert_eq!(
+        cell.bg, before_bg,
+        "inline fold hover must not paint background"
+    );
     assert_ne!(cell.bg, crate::theme::palette().row_focus_bg);
     assert_eq!(
         cell.fg,
@@ -102,8 +105,18 @@ fn fold_marker_hover_left_right_and_reset() {
     );
 
     // 2. 点击「+20 行」两次：依次剩余 25 行、5 行；剩余 5 行时不再出现 `+20 行`
-    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), step_col, row);
-    mouse(&mut app, MouseEventKind::Up(MouseButton::Left), step_col, row);
+    mouse(
+        &mut app,
+        MouseEventKind::Down(MouseButton::Left),
+        step_col,
+        row,
+    );
+    mouse(
+        &mut app,
+        MouseEventKind::Up(MouseButton::Left),
+        step_col,
+        row,
+    );
     terminal.draw(|frame| app.render(frame)).unwrap();
     // 展开后底部追加 1 行「▴ 收起」
     assert_eq!(app.last_hits.total_body_rows, 5 + 20 + 1);
@@ -116,8 +129,18 @@ fn fold_marker_hover_left_right_and_reset() {
         .copied()
         .expect("second step button");
     let step_col2 = base_x + step_btn2.col_start;
-    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), step_col2, row2);
-    mouse(&mut app, MouseEventKind::Up(MouseButton::Left), step_col2, row2);
+    mouse(
+        &mut app,
+        MouseEventKind::Down(MouseButton::Left),
+        step_col2,
+        row2,
+    );
+    mouse(
+        &mut app,
+        MouseEventKind::Up(MouseButton::Left),
+        step_col2,
+        row2,
+    );
     terminal.draw(|frame| app.render(frame)).unwrap();
     let row3 = marker(&app, entry, FoldSection::Thought).unwrap();
     let bar_last = app
@@ -154,14 +177,34 @@ fn fold_marker_hover_left_right_and_reset() {
     assert_eq!(app.last_hits.total_body_rows, 1);
 
     let header_row = app.last_hits.body_rows[0].0;
-    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), base_x + 2, header_row);
-    mouse(&mut app, MouseEventKind::Up(MouseButton::Left), base_x + 2, header_row);
+    mouse(
+        &mut app,
+        MouseEventKind::Down(MouseButton::Left),
+        base_x + 2,
+        header_row,
+    );
+    mouse(
+        &mut app,
+        MouseEventKind::Up(MouseButton::Left),
+        base_x + 2,
+        header_row,
+    );
     terminal.draw(|frame| app.render(frame)).unwrap();
     assert_eq!(app.last_hits.total_body_rows, 5);
     assert!(marker(&app, entry, FoldSection::Thought).is_some());
 
-    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), base_x + 2, header_row);
-    mouse(&mut app, MouseEventKind::Up(MouseButton::Left), base_x + 2, header_row);
+    mouse(
+        &mut app,
+        MouseEventKind::Down(MouseButton::Left),
+        base_x + 2,
+        header_row,
+    );
+    mouse(
+        &mut app,
+        MouseEventKind::Up(MouseButton::Left),
+        base_x + 2,
+        header_row,
+    );
     terminal.draw(|frame| app.render(frame)).unwrap();
     assert_eq!(app.last_hits.total_body_rows, 1);
 }
@@ -219,17 +262,17 @@ fn tool_folds_are_independent_and_count_visual_lines() {
             crate::ui::rows::ToolLabelStyle::Zh,
             &mut cache,
         )
-            .rows
-            .into_iter()
-            .filter_map(|row| {
-                if let RowAction::Fold(section) = row.action {
-                    let full: String = row.spans.iter().map(|s| s.content.as_ref()).collect();
-                    Some(((row.entry_id, section), full))
-                } else {
-                    None
-                }
-            })
-            .collect::<std::collections::HashMap<_, _>>()
+        .rows
+        .into_iter()
+        .filter_map(|row| {
+            if let RowAction::Fold(section) = row.action {
+                let full: String = row.spans.iter().map(|s| s.content.as_ref()).collect();
+                Some(((row.entry_id, section), full))
+            } else {
+                None
+            }
+        })
+        .collect::<std::collections::HashMap<_, _>>()
     };
     let before = markers(&app);
     assert_eq!(before.len(), 5);
@@ -310,10 +353,7 @@ fn subagent_summary_survives_sparse_updates_and_narrow_layout() {
     assert!(app.last_hits.sidebar.bg_rows.is_empty());
     let (row, entry) = app.last_hits.sidebar.subagent_rows[0];
     let col = app.last_hits.sidebar.area.x + 2;
-    let side_subagent_row = app
-        .last_hits
-        .screen_snapshot
-        .slice_row_text(row, col, 140);
+    let side_subagent_row = app.last_hits.screen_snapshot.slice_row_text(row, col, 140);
     assert!(
         side_subagent_row.contains("资料检索") && !side_subagent_row.contains("已启动 · "),
         "sidebar subagent row should show clean role label without redundant state prefix: {side_subagent_row:?}"
@@ -342,7 +382,8 @@ fn agy_update_steps_renders_in_timeline_sidebar_and_narrow_todo_bar() {
     use crossterm::event::{KeyCode, KeyEvent};
 
     let (mut app, mut wide_term) = screen(140, 42);
-    app.transcript.push_user("请完成重构与测试".into(), Vec::new());
+    app.transcript
+        .push_user("请完成重构与测试".into(), Vec::new());
 
     // 1. 首次收到 agy `update_steps`：不应产生空白工具卡片或后台任务
     app.handle_acp_event(AcpEvent::Update {
@@ -416,10 +457,20 @@ fn agy_update_steps_renders_in_timeline_sidebar_and_narrow_todo_bar() {
         .iter()
         .filter(|e| matches!(e.kind, crate::transcript::EntryKind::Plan { .. }))
         .collect();
-    assert_eq!(plan_entries.len(), 1, "repeated update_steps in same turn must update in-place");
+    assert_eq!(
+        plan_entries.len(),
+        1,
+        "repeated update_steps in same turn must update in-place"
+    );
     // 正文滚动流里的任务记录默认保持单行折叠态，完整任务清单固定展示在底部
     assert!(
-        matches!(plan_entries[0].kind, crate::transcript::EntryKind::Plan { expanded: false, .. }),
+        matches!(
+            plan_entries[0].kind,
+            crate::transcript::EntryKind::Plan {
+                expanded: false,
+                ..
+            }
+        ),
         "timeline plan entry should default to single-line collapsed summary"
     );
 
@@ -431,10 +482,10 @@ fn agy_update_steps_renders_in_timeline_sidebar_and_narrow_todo_bar() {
         .join("\n");
     let todo_rect = app.last_hits.sidebar.todo_area;
     assert!(todo_rect.width > 0 && todo_rect.height >= 3);
-    let side_todo_hdr = app
-        .last_hits
-        .screen_snapshot
-        .slice_row_text(todo_rect.y, todo_rect.x, todo_rect.right());
+    let side_todo_hdr =
+        app.last_hits
+            .screen_snapshot
+            .slice_row_text(todo_rect.y, todo_rect.x, todo_rect.right());
     assert!(
         side_todo_hdr.contains("待办") && side_todo_hdr.contains("2/3"),
         "missing sidebar todo header: {side_todo_hdr:?}\n{wide_text}"
@@ -443,8 +494,16 @@ fn agy_update_steps_renders_in_timeline_sidebar_and_narrow_todo_bar() {
         wide_text.contains("待办 2/3") && wide_text.contains("Ctrl+T 展开"),
         "wide screen should dock single-line todo bar by default:\n{wide_text}"
     );
-    assert!(wide_text.contains("补充单元测试"), "missing active step in view:\n{wide_text}");
-    assert!(mouse(&mut app, MouseEventKind::Moved, todo_rect.x + 1, todo_rect.y));
+    assert!(
+        wide_text.contains("补充单元测试"),
+        "missing active step in view:\n{wide_text}"
+    );
+    assert!(mouse(
+        &mut app,
+        MouseEventKind::Moved,
+        todo_rect.x + 1,
+        todo_rect.y
+    ));
     assert_eq!(app.hover, HoverTarget::SidebarTodo);
 
     // 4. 窄屏（无侧栏）默认单行停靠在底部，按 Ctrl+T 展开后再点击标题行可收起并再展开
@@ -473,12 +532,38 @@ fn agy_update_steps_renders_in_timeline_sidebar_and_narrow_todo_bar() {
     );
     let toggle_rect = app.last_hits.todo_bar_toggle;
     assert!(toggle_rect.width > 0 && toggle_rect.height == 1);
-    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), toggle_rect.x + 1, toggle_rect.y);
-    mouse(&mut app, MouseEventKind::Up(MouseButton::Left), toggle_rect.x + 1, toggle_rect.y);
-    assert!(!app.todo_bar_expanded, "clicking docked todo bar should collapse it");
-    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), toggle_rect.x + 1, toggle_rect.y);
-    mouse(&mut app, MouseEventKind::Up(MouseButton::Left), toggle_rect.x + 1, toggle_rect.y);
-    assert!(app.todo_bar_expanded, "clicking docked todo bar again should expand it");
+    mouse(
+        &mut app,
+        MouseEventKind::Down(MouseButton::Left),
+        toggle_rect.x + 1,
+        toggle_rect.y,
+    );
+    mouse(
+        &mut app,
+        MouseEventKind::Up(MouseButton::Left),
+        toggle_rect.x + 1,
+        toggle_rect.y,
+    );
+    assert!(
+        !app.todo_bar_expanded,
+        "clicking docked todo bar should collapse it"
+    );
+    mouse(
+        &mut app,
+        MouseEventKind::Down(MouseButton::Left),
+        toggle_rect.x + 1,
+        toggle_rect.y,
+    );
+    mouse(
+        &mut app,
+        MouseEventKind::Up(MouseButton::Left),
+        toggle_rect.x + 1,
+        toggle_rect.y,
+    );
+    assert!(
+        app.todo_bar_expanded,
+        "clicking docked todo bar again should expand it"
+    );
 
     // 5. 矮终端（16 行高）展开 10 条长列表时，聚焦步骤与上下省略提示必须完整呈现且不丢项
     let long_steps: Vec<serde_json::Value> = (0..10)
@@ -554,34 +639,71 @@ fn overlay_popups_and_drawers_support_mouse_hover_click_and_dismiss() {
     app.transcript.session_id = Some("121fe1e7-7919-4e98-983d-03aa2520051e".into());
     app.transcript.context_used = 102_200;
     app.transcript.context_window = 1_000_000;
-    app.transcript.push_user("测试弹窗鼠标交互".into(), Vec::new());
+    app.transcript
+        .push_user("测试弹窗鼠标交互".into(), Vec::new());
 
     // 1. 点击底栏用量进入上下文，从阅读器切换到状态菜单
     term.draw(|f| app.render(f)).unwrap();
     let usage_rect = app.last_hits.footer.usage_cell;
     assert!(usage_rect.width > 0, "usage cell should be clickable");
-    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), usage_rect.x + 1, usage_rect.y);
-    mouse(&mut app, MouseEventKind::Up(MouseButton::Left), usage_rect.x + 1, usage_rect.y);
+    mouse(
+        &mut app,
+        MouseEventKind::Down(MouseButton::Left),
+        usage_rect.x + 1,
+        usage_rect.y,
+    );
+    mouse(
+        &mut app,
+        MouseEventKind::Up(MouseButton::Left),
+        usage_rect.x + 1,
+        usage_rect.y,
+    );
     assert!(app.context_inspector.is_some());
     app.handle_key(crossterm::event::KeyCode::Char('s').into());
-    assert!(app.picker.as_ref().is_some_and(|p| p.kind == PickerKind::Status));
+    assert!(
+        app.picker
+            .as_ref()
+            .is_some_and(|p| p.kind == PickerKind::Status)
+    );
     term.draw(|f| app.render(f)).unwrap();
     let status_items = app.last_hits.overlay.picker.items.clone();
-    assert_eq!(status_items.len(), 6, "status picker should include context details");
+    assert_eq!(
+        status_items.len(),
+        6,
+        "status picker should include context details"
+    );
     let third_row = status_items[2].0;
-    assert!(mouse(&mut app, MouseEventKind::Moved, third_row.x + 2, third_row.y));
+    assert!(mouse(
+        &mut app,
+        MouseEventKind::Moved,
+        third_row.x + 2,
+        third_row.y
+    ));
     assert_eq!(app.picker.as_ref().unwrap().selected, 2);
     // 点击弹窗外部空白处应直接关闭弹窗
     mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 0, 0);
     mouse(&mut app, MouseEventKind::Up(MouseButton::Left), 0, 0);
-    assert!(app.picker.is_none(), "clicking outside status picker should close it");
+    assert!(
+        app.picker.is_none(),
+        "clicking outside status picker should close it"
+    );
 
     // 2. 重新通过命令打开状态弹窗并单击「复制完整会话 ID」
     app.submit_text("/status".into());
     term.draw(|f| app.render(f)).unwrap();
     let copy_row = app.last_hits.overlay.picker.items[2].0;
-    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), copy_row.x + 2, copy_row.y);
-    mouse(&mut app, MouseEventKind::Up(MouseButton::Left), copy_row.x + 2, copy_row.y);
+    mouse(
+        &mut app,
+        MouseEventKind::Down(MouseButton::Left),
+        copy_row.x + 2,
+        copy_row.y,
+    );
+    mouse(
+        &mut app,
+        MouseEventKind::Up(MouseButton::Left),
+        copy_row.x + 2,
+        copy_row.y,
+    );
     assert!(app.picker.is_none());
     assert!(
         app.toast
@@ -621,8 +743,18 @@ fn overlay_popups_and_drawers_support_mouse_hover_click_and_dismiss() {
         .find(|(_, s)| *s == ResumeScope::All)
         .map(|(r, _)| *r)
         .expect("resume All tab hitbox");
-    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), all_tab.x + 1, all_tab.y);
-    mouse(&mut app, MouseEventKind::Up(MouseButton::Left), all_tab.x + 1, all_tab.y);
+    mouse(
+        &mut app,
+        MouseEventKind::Down(MouseButton::Left),
+        all_tab.x + 1,
+        all_tab.y,
+    );
+    mouse(
+        &mut app,
+        MouseEventKind::Up(MouseButton::Left),
+        all_tab.x + 1,
+        all_tab.y,
+    );
     assert_eq!(app.picker.as_ref().unwrap().scope, ResumeScope::All);
     app.picker = None;
 
@@ -654,11 +786,29 @@ fn overlay_popups_and_drawers_support_mouse_hover_click_and_dismiss() {
     term.draw(|f| app.render(f)).unwrap();
     let perm_opts = app.last_hits.overlay.permission.options.clone();
     assert_eq!(perm_opts.len(), 2);
-    assert!(mouse(&mut app, MouseEventKind::Moved, perm_opts[1].0.x + 2, perm_opts[1].0.y));
+    assert!(mouse(
+        &mut app,
+        MouseEventKind::Moved,
+        perm_opts[1].0.x + 2,
+        perm_opts[1].0.y
+    ));
     assert_eq!(app.permission.as_ref().unwrap().1, 1);
-    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), perm_opts[0].0.x + 2, perm_opts[0].0.y);
-    mouse(&mut app, MouseEventKind::Up(MouseButton::Left), perm_opts[0].0.x + 2, perm_opts[0].0.y);
-    assert!(app.permission.is_none(), "clicking permission option should answer and close drawer");
+    mouse(
+        &mut app,
+        MouseEventKind::Down(MouseButton::Left),
+        perm_opts[0].0.x + 2,
+        perm_opts[0].0.y,
+    );
+    mouse(
+        &mut app,
+        MouseEventKind::Up(MouseButton::Left),
+        perm_opts[0].0.x + 2,
+        perm_opts[0].0.y,
+    );
+    assert!(
+        app.permission.is_none(),
+        "clicking permission option should answer and close drawer"
+    );
 
     // 4. 代理提问表单抽屉：单击页签切题 + 单击多选勾选
     app.handle_acp_event(AcpEvent::ElicitationRequested(ElicitationRequest {
@@ -710,14 +860,37 @@ fn overlay_popups_and_drawers_support_mouse_hover_click_and_dismiss() {
     }));
     term.draw(|f| app.render(f)).unwrap();
     let tab2 = app.last_hits.overlay.elicitation.tabs[1].0;
-    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), tab2.x + 1, tab2.y);
-    mouse(&mut app, MouseEventKind::Up(MouseButton::Left), tab2.x + 1, tab2.y);
+    mouse(
+        &mut app,
+        MouseEventKind::Down(MouseButton::Left),
+        tab2.x + 1,
+        tab2.y,
+    );
+    mouse(
+        &mut app,
+        MouseEventKind::Up(MouseButton::Left),
+        tab2.x + 1,
+        tab2.y,
+    );
     assert_eq!(app.elicitation.as_ref().unwrap().active_field, 1);
     term.draw(|f| app.render(f)).unwrap();
     let opt_y = app.last_hits.overlay.elicitation.options[1].0;
-    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), opt_y.x + 2, opt_y.y);
-    mouse(&mut app, MouseEventKind::Up(MouseButton::Left), opt_y.x + 2, opt_y.y);
-    assert_eq!(app.elicitation.as_ref().unwrap().answers[1].checked, vec![false, true]);
+    mouse(
+        &mut app,
+        MouseEventKind::Down(MouseButton::Left),
+        opt_y.x + 2,
+        opt_y.y,
+    );
+    mouse(
+        &mut app,
+        MouseEventKind::Up(MouseButton::Left),
+        opt_y.x + 2,
+        opt_y.y,
+    );
+    assert_eq!(
+        app.elicitation.as_ref().unwrap().answers[1].checked,
+        vec![false, true]
+    );
     app.elicitation = None;
 
     // 5. 输入框 `/` 补全浮层：鼠标悬停切高亮、单击直接执行命令
@@ -726,12 +899,27 @@ fn overlay_popups_and_drawers_support_mouse_hover_click_and_dismiss() {
     }
     term.draw(|f| app.render(f)).unwrap();
     let comp_items = app.last_hits.overlay.completion.items.clone();
-    assert!(!comp_items.is_empty(), "completion menu should have clickable items");
-    let theme_row = comp_items[0].0;
-    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), theme_row.x + 2, theme_row.y);
-    mouse(&mut app, MouseEventKind::Up(MouseButton::Left), theme_row.x + 2, theme_row.y);
     assert!(
-        app.picker.as_ref().is_some_and(|p| p.kind == PickerKind::Theme),
+        !comp_items.is_empty(),
+        "completion menu should have clickable items"
+    );
+    let theme_row = comp_items[0].0;
+    mouse(
+        &mut app,
+        MouseEventKind::Down(MouseButton::Left),
+        theme_row.x + 2,
+        theme_row.y,
+    );
+    mouse(
+        &mut app,
+        MouseEventKind::Up(MouseButton::Left),
+        theme_row.x + 2,
+        theme_row.y,
+    );
+    assert!(
+        app.picker
+            .as_ref()
+            .is_some_and(|p| p.kind == PickerKind::Theme),
         "clicking /theme in completion menu should open theme picker"
     );
 }

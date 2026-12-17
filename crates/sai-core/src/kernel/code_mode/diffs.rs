@@ -109,10 +109,7 @@ impl CodeModeDiffCollector {
 /// 统一规范化路径分隔符，避免同一文件因相对前缀或反斜杠差异被重复建档。
 fn normalize_diff_path(path: &str) -> String {
     let unified = path.replace('\\', "/");
-    unified
-        .strip_prefix("./")
-        .unwrap_or(&unified)
-        .to_string()
+    unified.strip_prefix("./").unwrap_or(&unified).to_string()
 }
 
 #[cfg(test)]

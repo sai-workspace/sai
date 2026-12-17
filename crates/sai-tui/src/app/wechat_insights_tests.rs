@@ -114,10 +114,19 @@ fn parses_new_readonly_commands_and_preserves_goal_subcommand_passthrough() {
     assert_eq!(parse_wechat_command("/概览"), Some(WechatCommand::Now));
     assert_eq!(parse_wechat_command("/todos"), Some(WechatCommand::Todo));
     assert_eq!(parse_wechat_command("/tail"), Some(WechatCommand::Tail(8)));
-    assert_eq!(parse_wechat_command("/tail 3"), Some(WechatCommand::Tail(3)));
-    assert_eq!(parse_wechat_command("/末尾 99"), Some(WechatCommand::Tail(20)));
+    assert_eq!(
+        parse_wechat_command("/tail 3"),
+        Some(WechatCommand::Tail(3))
+    );
+    assert_eq!(
+        parse_wechat_command("/末尾 99"),
+        Some(WechatCommand::Tail(20))
+    );
     assert_eq!(parse_wechat_command("/进度"), Some(WechatCommand::Tail(8)));
-    assert_eq!(parse_wechat_command("/diff"), Some(WechatCommand::Diff(String::new())));
+    assert_eq!(
+        parse_wechat_command("/diff"),
+        Some(WechatCommand::Diff(String::new()))
+    );
     assert_eq!(
         parse_wechat_command("/改动 src/main.rs"),
         Some(WechatCommand::Diff("src/main.rs".into()))
@@ -125,14 +134,26 @@ fn parses_new_readonly_commands_and_preserves_goal_subcommand_passthrough() {
     assert_eq!(parse_wechat_command("/bg"), Some(WechatCommand::Bg));
     assert_eq!(parse_wechat_command("/workers"), Some(WechatCommand::Bg));
     assert_eq!(parse_wechat_command("/后台"), Some(WechatCommand::Bg));
-    assert_eq!(parse_wechat_command("/pending"), Some(WechatCommand::Pending));
+    assert_eq!(
+        parse_wechat_command("/pending"),
+        Some(WechatCommand::Pending)
+    );
     assert_eq!(parse_wechat_command("/审批"), Some(WechatCommand::Pending));
-    assert_eq!(parse_wechat_command("/goal"), Some(WechatCommand::GoalStatus));
-    assert_eq!(parse_wechat_command("/目标"), Some(WechatCommand::GoalStatus));
+    assert_eq!(
+        parse_wechat_command("/goal"),
+        Some(WechatCommand::GoalStatus)
+    );
+    assert_eq!(
+        parse_wechat_command("/目标"),
+        Some(WechatCommand::GoalStatus)
+    );
 
     // 带参 `/goal` 必须透传，不得被只读状态卡拦截
     assert_eq!(parse_wechat_command("/goal pause"), None);
-    assert_eq!(parse_wechat_command("/goal 修复全部测试 --budget 200k"), None);
+    assert_eq!(
+        parse_wechat_command("/goal 修复全部测试 --budget 200k"),
+        None
+    );
 
     for cmd in [
         WechatCommand::Now,
@@ -423,7 +444,8 @@ fn bg_pending_and_goal_work_safely_without_mutating_active_approval() {
         updated_at: String::new(),
     };
     bg_slot.has_unread_done = false;
-    app.parallel_sessions.insert("sess-worker-1".into(), bg_slot);
+    app.parallel_sessions
+        .insert("sess-worker-1".into(), bg_slot);
     app.permission = Some((sample_permission("bash: cargo test --release", true), 0));
     drain_direct_texts(&mut broker_rx);
 

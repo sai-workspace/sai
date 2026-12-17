@@ -49,7 +49,8 @@ fn click_cell(app: &mut App, col: u16, row: u16) {
 }
 
 #[test]
-fn parallel_sessions_switch_seamlessly_and_distinguish_running_waiting_active_and_inactive_states() {
+fn parallel_sessions_switch_seamlessly_and_distinguish_running_waiting_active_and_inactive_states()
+{
     theme::init(ThemePreset::CatppuccinMocha, true);
     let (tx, mut rx) = mpsc::unbounded_channel();
 
@@ -98,7 +99,10 @@ fn parallel_sessions_switch_seamlessly_and_distinguish_running_waiting_active_an
     assert!(app.busy);
 
     app.submit_text("/new".into());
-    assert!(matches!(rx.try_recv().unwrap(), AcpCommand::NewSession { .. }));
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        AcpCommand::NewSession { .. }
+    ));
     assert!(app.parallel_sessions.contains_key("sess-a"));
     assert_eq!(
         app.session_live_status_for("sess-a"),
@@ -159,7 +163,10 @@ fn parallel_sessions_switch_seamlessly_and_distinguish_running_waiting_active_an
         }],
         audit_escalation: None,
     }));
-    assert!(app.permission.is_none(), "foreground B must not hijack A's permission");
+    assert!(
+        app.permission.is_none(),
+        "foreground B must not hijack A's permission"
+    );
     assert_eq!(
         app.session_live_status_for("sess-a"),
         SessionLiveStatus::WaitingInput
@@ -177,8 +184,14 @@ fn parallel_sessions_switch_seamlessly_and_distinguish_running_waiting_active_an
     let mut term = Terminal::new(TestBackend::new(130, 32)).unwrap();
     term.draw(|f| app.render(f)).unwrap();
     let frame1 = screen_text(&term);
-    assert!(frame1.contains("1待输入"), "missing waiting summary:\n{frame1}");
-    assert!(frame1.contains("1运行"), "missing running summary:\n{frame1}");
+    assert!(
+        frame1.contains("1待输入"),
+        "missing waiting summary:\n{frame1}"
+    );
+    assert!(
+        frame1.contains("1运行"),
+        "missing running summary:\n{frame1}"
+    );
     assert!(
         frame1.contains("◈") && frame1.contains("待输入"),
         "missing WaitingInput badge:\n{frame1}"
@@ -203,7 +216,10 @@ fn parallel_sessions_switch_seamlessly_and_distinguish_running_waiting_active_an
         .expect("sess-a should be clickable in sidebar");
     let side_col = app.last_hits.sidebar.area.x + 4;
     click_cell(&mut app, side_col, row_a);
-    assert!(rx.try_recv().is_err(), "warm switch must not send LoadSession RPC");
+    assert!(
+        rx.try_recv().is_err(),
+        "warm switch must not send LoadSession RPC"
+    );
     assert_eq!(app.transcript.session_id.as_deref(), Some("sess-a"));
     assert!(
         app.permission.is_some(),
@@ -329,7 +345,10 @@ fn thought_level_preference_persists_and_auto_applies_on_session_ready_and_model
 
     // 2. 相同会话+模型再次收到 ConfigUpdated 不会重复循环下发
     app.handle_acp_event(AcpEvent::ConfigUpdated(make_opts("gemini-4", "high")));
-    assert!(rx.try_recv().is_err(), "same session+model must not loop SetConfigOption");
+    assert!(
+        rx.try_recv().is_err(),
+        "same session+model must not loop SetConfigOption"
+    );
 
     // 3. 切换到新模型后若后端重置为 high，应再次自动恢复为 xhigh
     app.handle_acp_event(AcpEvent::ConfigUpdated(make_opts("gemini-5", "high")));
@@ -525,7 +544,9 @@ fn model_switch_followups_open_effort_for_external_and_dual_modal_for_builtin() 
     app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
     app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     match rx.try_recv() {
-        Ok(AcpCommand::SetConfigOption { config_id, value, .. }) => {
+        Ok(AcpCommand::SetConfigOption {
+            config_id, value, ..
+        }) => {
             assert_eq!(config_id, "model");
             assert_eq!(value, "gemini-5");
         }
@@ -535,7 +556,10 @@ fn model_switch_followups_open_effort_for_external_and_dual_modal_for_builtin() 
 
     app.handle_acp_event(AcpEvent::ConfigUpdated(external_opts("gemini-5")));
     assert!(app.pending_model_config_followup.is_none());
-    let effort_picker = app.picker.as_ref().expect("外部后端切模型后应自动弹出思考等级选择器");
+    let effort_picker = app
+        .picker
+        .as_ref()
+        .expect("外部后端切模型后应自动弹出思考等级选择器");
     assert_eq!(effort_picker.kind, PickerKind::Effort);
     assert!(effort_picker.title.contains("Gemini 5"));
     assert_eq!(
@@ -544,11 +568,15 @@ fn model_switch_followups_open_effort_for_external_and_dual_modal_for_builtin() 
     );
     app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     match rx.try_recv() {
-        Ok(AcpCommand::SetConfigOption { config_id, value, .. }) => {
+        Ok(AcpCommand::SetConfigOption {
+            config_id, value, ..
+        }) => {
             assert_eq!(config_id, "thought_level");
             assert_eq!(value, "high");
         }
-        other => panic!("confirming follow-up effort picker must send thought_level, got: {other:?}"),
+        other => {
+            panic!("confirming follow-up effort picker must send thought_level, got: {other:?}")
+        }
     }
 
     // 2. 内置内核（提供 context_limit）：切模型后应弹出「思考等级 + 上下文窗口」双栏弹窗
@@ -672,23 +700,30 @@ fn model_switch_followups_open_effort_for_external_and_dual_modal_for_builtin() 
 
     let mut sent = Vec::new();
     while let Ok(cmd) = rx.try_recv() {
-        if let AcpCommand::SetConfigOption { config_id, value, .. } = cmd {
+        if let AcpCommand::SetConfigOption {
+            config_id, value, ..
+        } = cmd
+        {
             sent.push((config_id, value));
         }
     }
     assert!(
-        sent.iter().any(|(k, v)| k == "thought_level" && v == "high"),
+        sent.iter()
+            .any(|(k, v)| k == "thought_level" && v == "high"),
         "应下发思考等级配置，实际: {sent:?}"
     );
     assert!(
-        sent.iter().any(|(k, v)| k == "context_limit" && v == "350000"),
+        sent.iter()
+            .any(|(k, v)| k == "context_limit" && v == "350000"),
         "应下发自定义 350k 上下文配置，实际: {sent:?}"
     );
 
     // 3. `/context` 直接带参数与打开单栏弹窗均正常工作
     app.submit_text("/context 300k".into());
     match rx.try_recv() {
-        Ok(AcpCommand::SetConfigOption { config_id, value, .. }) => {
+        Ok(AcpCommand::SetConfigOption {
+            config_id, value, ..
+        }) => {
             assert_eq!(config_id, "context_limit");
             assert_eq!(value, "300000");
         }
@@ -696,14 +731,19 @@ fn model_switch_followups_open_effort_for_external_and_dual_modal_for_builtin() 
     }
     app.submit_text("/context max".into());
     match rx.try_recv() {
-        Ok(AcpCommand::SetConfigOption { config_id, value, .. }) => {
+        Ok(AcpCommand::SetConfigOption {
+            config_id, value, ..
+        }) => {
             assert_eq!(config_id, "context_limit");
             assert_eq!(value, "max");
         }
         other => panic!("/context max must send context_limit=max, got: {other:?}"),
     }
     app.submit_text("/context".into());
-    let ctx_modal = app.model_config_modal.as_ref().expect("/context 应打开单栏配置弹窗");
+    let ctx_modal = app
+        .model_config_modal
+        .as_ref()
+        .expect("/context 应打开单栏配置弹窗");
     assert!(!ctx_modal.has_thinking());
     terminal.draw(|f| app.render(f)).unwrap();
 }
@@ -711,11 +751,11 @@ fn model_switch_followups_open_effort_for_external_and_dual_modal_for_builtin() 
 #[test]
 fn tui_goal_commands_file_materialization_modal_and_paused_resume_prompt() {
     use crate::acp::{GoalCommandOp, ThreadGoal, ThreadGoalStatus};
+    use crate::app::PendingImage;
     use crate::app::goal::{GoalModalMode, format_goal_elapsed_seconds};
     use crate::app::goal_files::{
         GOAL_INLINE_MATERIALIZE_CHARS, load_objective_for_edit, materialize_goal_draft,
     };
-    use crate::app::PendingImage;
     use crate::clipboard::LoadedImage;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -726,7 +766,10 @@ fn tui_goal_commands_file_materialization_modal_and_paused_resume_prompt() {
         rand::random::<u32>()
     ));
     let _ = std::fs::create_dir_all(&tmp);
-    let huge_text = format!("重构整套渲染管线：{}", "A".repeat(GOAL_INLINE_MATERIALIZE_CHARS + 50));
+    let huge_text = format!(
+        "重构整套渲染管线：{}",
+        "A".repeat(GOAL_INLINE_MATERIALIZE_CHARS + 50)
+    );
     let img = PendingImage {
         label: "[Image #1]".into(),
         image: LoadedImage {
@@ -774,7 +817,11 @@ fn tui_goal_commands_file_materialization_modal_and_paused_resume_prompt() {
     match rx.try_recv() {
         Ok(AcpCommand::GoalOp {
             session_id,
-            op: GoalCommandOp::Set { objective, token_budget },
+            op:
+                GoalCommandOp::Set {
+                    objective,
+                    token_budget,
+                },
         }) => {
             assert_eq!(session_id, "sess-goal");
             assert_eq!(objective, "完成全量迁移");

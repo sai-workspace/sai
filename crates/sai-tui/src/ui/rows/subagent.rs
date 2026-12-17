@@ -2,7 +2,7 @@
 
 use ratatui::text::Span;
 
-use super::{fold, RenderRow, RowAction, RowCopyMeta, ToolLabelStyle};
+use super::{RenderRow, RowAction, RowCopyMeta, ToolLabelStyle, fold};
 use crate::subagent::{Agent, Phase};
 use crate::{linebreak, theme};
 

@@ -11,7 +11,9 @@ use serde_json::Value;
 
 use crate::acp::SessionUpdate;
 use crate::kernel::session::jsonl_store::JsonlSessionStore;
-use crate::paths::{agy_transcript_path, canonicalize_clean, is_safe_session_id, kernel_sessions_dir};
+use crate::paths::{
+    agy_transcript_path, canonicalize_clean, is_safe_session_id, kernel_sessions_dir,
+};
 use crate::transcript::Transcript;
 
 /// 单次加载子代理本地日志的字节读取上限（4 MiB），防止超大历史日志阻塞渲染线程。
@@ -94,7 +96,11 @@ pub fn load_local_agy_transcript(
                 let text = first_non_empty_str(&row, &["content", "text", "prompt", "message"]);
                 if !text.is_empty() {
                     transcript.begin_turn();
-                    transcript.push_user_at(text.to_owned(), Vec::new(), row["sent_at_ms"].as_i64());
+                    transcript.push_user_at(
+                        text.to_owned(),
+                        Vec::new(),
+                        row["sent_at_ms"].as_i64(),
+                    );
                 }
             }
             "PLANNER_RESPONSE" => {
@@ -148,7 +154,8 @@ pub fn load_local_agy_transcript(
                     last_call_id.clone()
                 };
                 if let Some(id) = target_id {
-                    let output = first_non_empty_str(&row, &["output", "content", "result", "text"]);
+                    let output =
+                        first_non_empty_str(&row, &["output", "content", "result", "text"]);
                     let is_err = row["is_error"].as_bool().unwrap_or(false)
                         || row["error"].as_str().is_some_and(|s| !s.trim().is_empty());
                     transcript.upsert_tool(
@@ -205,7 +212,9 @@ pub fn load_builtin_session_transcript(child_id: &str) -> Option<Transcript> {
 /// 将单条历史回放 `SessionUpdate` 写入只读 `Transcript`。
 fn apply_replay_update(transcript: &mut Transcript, update: SessionUpdate) {
     match update {
-        SessionUpdate::UserMessageChunk { text, sent_at_ms, .. } => {
+        SessionUpdate::UserMessageChunk {
+            text, sent_at_ms, ..
+        } => {
             transcript.push_user_at(text, Vec::new(), sent_at_ms);
         }
         SessionUpdate::AgentMessageChunk(text) => transcript.append_assistant(&text),
@@ -271,7 +280,16 @@ fn format_subagent_tool_title(name: &str, args: Option<&Value>) -> String {
     };
     let hint = first_non_empty_str(
         v,
-        &["Path", "path", "file_path", "CommandLine", "command", "cmd", "query", "Query"],
+        &[
+            "Path",
+            "path",
+            "file_path",
+            "CommandLine",
+            "command",
+            "cmd",
+            "query",
+            "Query",
+        ],
     );
     if hint.is_empty() {
         name.to_owned()
@@ -323,9 +341,21 @@ mod tests {
         assert!(can_load_local_agy_transcript(&canon_root, child_id));
         let tr = load_local_agy_transcript(&canon_root, child_id, SUBAGENT_TRANSCRIPT_READ_CAP)
             .expect("应成功还原本地子代理 Transcript");
-        assert!(tr.entries.iter().any(|e| matches!(e.kind, EntryKind::User { .. })));
-        assert!(tr.entries.iter().any(|e| matches!(e.kind, EntryKind::Thought { .. })));
-        assert!(tr.entries.iter().any(|e| matches!(e.kind, EntryKind::Tool { .. })));
+        assert!(
+            tr.entries
+                .iter()
+                .any(|e| matches!(e.kind, EntryKind::User { .. }))
+        );
+        assert!(
+            tr.entries
+                .iter()
+                .any(|e| matches!(e.kind, EntryKind::Thought { .. }))
+        );
+        assert!(
+            tr.entries
+                .iter()
+                .any(|e| matches!(e.kind, EntryKind::Tool { .. }))
+        );
         assert!(
             tr.entries
                 .iter()

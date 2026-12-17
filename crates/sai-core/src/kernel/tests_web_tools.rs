@@ -85,9 +85,10 @@ async fn deepseek_search_and_fetch_protocol_operators_and_429_retry() {
                 break;
             };
             let (first, head, body) = read_http_request(&mut stream).await;
-            let has_bearer = head
-                .lines()
-                .any(|l| l.to_ascii_lowercase().starts_with("authorization: bearer sk-ds-test"));
+            let has_bearer = head.lines().any(|l| {
+                l.to_ascii_lowercase()
+                    .starts_with("authorization: bearer sk-ds-test")
+            });
             if !has_bearer {
                 let resp = "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: 42\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"invalid bearer key\"}}";
                 let _ = stream.write_all(resp.as_bytes()).await;
@@ -139,7 +140,10 @@ async fn deepseek_search_and_fetch_protocol_operators_and_429_retry() {
                 let _ = stream.write_all(resp.as_bytes()).await;
             } else if first.starts_with("POST /v1/tools/fetch ") {
                 let parsed: Value = serde_json::from_str(&body).unwrap();
-                assert_eq!(parsed["url"], "https://api-docs.deepseek.com/guides/search/");
+                assert_eq!(
+                    parsed["url"],
+                    "https://api-docs.deepseek.com/guides/search/"
+                );
                 let ok_body = serde_json::to_string(&json!({
                     "title": "Search & Fetch | DeepSeek API Docs",
                     "content": "# Search & Fetch\n\nBoth Search and Fetch APIs use Bearer auth."
@@ -187,8 +191,16 @@ async fn deepseek_search_and_fetch_protocol_operators_and_429_retry() {
             make_web_ctx(Arc::clone(&runtime)),
         )
         .await;
-    assert!(!search_out.is_error, "search failed: {}", search_out.display_output);
-    assert_eq!(search_hits.load(Ordering::SeqCst), 2, "429 后必须自动重试 1 次");
+    assert!(
+        !search_out.is_error,
+        "search failed: {}",
+        search_out.display_output
+    );
+    assert_eq!(
+        search_hits.load(Ordering::SeqCst),
+        2,
+        "429 后必须自动重试 1 次"
+    );
     let parsed_search: Value = serde_json::from_str(&search_out.display_output).unwrap();
     assert_eq!(parsed_search["provider"], "deepseek");
     assert_eq!(parsed_search["results"][0]["authority"], 4);
@@ -205,8 +217,16 @@ async fn deepseek_search_and_fetch_protocol_operators_and_429_retry() {
             make_web_ctx(runtime),
         )
         .await;
-    assert!(!fetch_out.is_error, "fetch failed: {}", fetch_out.display_output);
-    assert!(fetch_out.display_output.contains("Title: Search & Fetch | DeepSeek API Docs"));
+    assert!(
+        !fetch_out.is_error,
+        "fetch failed: {}",
+        fetch_out.display_output
+    );
+    assert!(
+        fetch_out
+            .display_output
+            .contains("Title: Search & Fetch | DeepSeek API Docs")
+    );
     assert!(fetch_out.display_output.contains("Provider: deepseek"));
     assert!(fetch_out.display_output.contains("# Search & Fetch"));
 
@@ -268,10 +288,9 @@ async fn fetch_falls_back_to_direct_http_on_unconfigured_deepseek_and_guards_ssr
         },
     );
     let mut reg = WebProviderRegistry::from_config(cfg, None, BTreeMap::new());
-    reg.register_fetch_provider(Arc::new(DirectHttpFetchProvider::new_allow_loopback_for_test(
-        "direct_http",
-        Duration::from_secs(5),
-    )));
+    reg.register_fetch_provider(Arc::new(
+        DirectHttpFetchProvider::new_allow_loopback_for_test("direct_http", Duration::from_secs(5)),
+    ));
     let rt = Arc::new(WebRuntime::from_registry(reg));
 
     let out = WebFetchTool
@@ -281,8 +300,15 @@ async fn fetch_falls_back_to_direct_http_on_unconfigured_deepseek_and_guards_ssr
             make_web_ctx(rt),
         )
         .await;
-    assert!(!out.is_error, "fallback fetch failed: {}", out.display_output);
-    assert!(out.display_output.contains("Provider: direct_http (fallback)"));
+    assert!(
+        !out.is_error,
+        "fallback fetch failed: {}",
+        out.display_output
+    );
+    assert!(
+        out.display_output
+            .contains("Provider: direct_http (fallback)")
+    );
     assert!(out.display_output.contains("Title: Fallback Page"));
     assert!(out.display_output.contains("# Hello Direct"));
     assert!(!out.display_output.contains("bad()"));
@@ -401,7 +427,11 @@ async fn extensible_custom_provider_factory_and_fallback_chain_work_seamlessly()
             make_web_ctx(Arc::clone(&web_rt)),
         )
         .await;
-    assert!(!fb_out.is_error, "fallback search failed: {}", fb_out.display_output);
+    assert!(
+        !fb_out.is_error,
+        "fallback search failed: {}",
+        fb_out.display_output
+    );
     let fb_val: Value = serde_json::from_str(&fb_out.display_output).unwrap();
     assert_eq!(fb_val["provider"], "my_tavily");
     assert_eq!(fb_val["fallback_used"], true);
@@ -451,7 +481,9 @@ fn models_json_reuses_deepseek_key_and_exposes_web_namespace_in_code_mode() {
         ..BuiltinLaunchConfig::default()
     });
     assert_eq!(
-        shared.with_registry(|r| r.provider_api_key("deepseek")).as_deref(),
+        shared
+            .with_registry(|r| r.provider_api_key("deepseek"))
+            .as_deref(),
         Some("sk-inherited-from-models-json")
     );
 
@@ -466,8 +498,16 @@ fn models_json_reuses_deepseek_key_and_exposes_web_namespace_in_code_mode() {
         false,
     );
     let catalog = router.code_mode_catalog();
-    assert!(catalog.iter().any(|e| e.tool_name == "web_search" && e.namespace == "web"));
-    assert!(catalog.iter().any(|e| e.tool_name == "web_fetch" && e.namespace == "web"));
+    assert!(
+        catalog
+            .iter()
+            .any(|e| e.tool_name == "web_search" && e.namespace == "web")
+    );
+    assert!(
+        catalog
+            .iter()
+            .any(|e| e.tool_name == "web_fetch" && e.namespace == "web")
+    );
     assert!(!WebSearchTool.is_read_only_prefetch_safe());
     assert!(!WebFetchTool.is_read_only_prefetch_safe());
 

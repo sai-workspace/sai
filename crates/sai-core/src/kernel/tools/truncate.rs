@@ -327,7 +327,10 @@ impl RollingOutputCapture {
                 .map(|p| format!(" Full output: {}", p.display()))
                 .unwrap_or_default();
             let capped_note = if self.log_capped {
-                format!(" (log capped at {})", format_size(MAX_LOG_FILE_BYTES as usize))
+                format!(
+                    " (log capped at {})",
+                    format_size(MAX_LOG_FILE_BYTES as usize)
+                )
             } else {
                 String::new()
             };

@@ -231,7 +231,9 @@ impl BuiltinBackend {
         event_tx: mpsc::UnboundedSender<AcpEvent>,
     ) -> Result<Self> {
         let llm: Arc<dyn LlmClient> = Arc::new(HttpLlmClient::new());
-        Ok(Self::spawn_inner(cwd, extra_env, launch, llm, None, event_tx))
+        Ok(Self::spawn_inner(
+            cwd, extra_env, launch, llm, None, event_tx,
+        ))
     }
 
     /// 使用指定 `LlmClient` 实现启动内置内核（便于端到端单测注入确定性模拟模型）。

@@ -5,9 +5,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
 #[cfg(windows)]
 use std::time::{Duration, Instant};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 
@@ -254,14 +254,19 @@ mod tests {
 
     #[test]
     fn normalizes_bom_crlf_and_single_trailing_newline() {
-        assert_eq!(normalize_external_text("\u{feff}hello\r\nworld\r\n"), "hello\nworld");
+        assert_eq!(
+            normalize_external_text("\u{feff}hello\r\nworld\r\n"),
+            "hello\nworld"
+        );
         assert_eq!(normalize_external_text("single line\n"), "single line");
         assert_eq!(normalize_external_text("keep blank\n\n"), "keep blank\n");
     }
 
     #[test]
     fn splits_quoted_editor_command_with_args() {
-        let tokens = split_command_tokens(r#""C:\Program Files\Notepad++\notepad++.exe" -multiInst -nosession"#);
+        let tokens = split_command_tokens(
+            r#""C:\Program Files\Notepad++\notepad++.exe" -multiInst -nosession"#,
+        );
         assert_eq!(
             tokens,
             vec![

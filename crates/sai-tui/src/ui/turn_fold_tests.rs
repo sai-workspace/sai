@@ -54,7 +54,8 @@ fn finish_turn_collapses_everything_before_final_assistant_body_and_toggles_on_c
     app.scroll = 0;
 
     // 1. 构造仍在流式进行中的完整回合：用户提问 + 计划 + 思考 + 读取工具 + 中间回复 + 命令工具 + 最终正文
-    app.transcript.push_user("请检查配置并给出最终结论".into(), Vec::new());
+    app.transcript
+        .push_user("请检查配置并给出最终结论".into(), Vec::new());
     app.transcript.update_plan(vec![
         PlanItem {
             content: "读取配置文件".into(),
@@ -65,7 +66,8 @@ fn finish_turn_collapses_everything_before_final_assistant_body_and_toggles_on_c
             status: "completed".into(),
         },
     ]);
-    app.transcript.append_thought("先检查 Cargo.toml 与 main.rs 中的配置项");
+    app.transcript
+        .append_thought("先检查 Cargo.toml 与 main.rs 中的配置项");
     app.transcript.finish_open_thoughts();
     app.transcript.upsert_tool(
         "c_read_1".into(),
@@ -87,7 +89,8 @@ fn finish_turn_collapses_everything_before_final_assistant_body_and_toggles_on_c
         Some("fn main() {}".into()),
         Vec::new(),
     );
-    app.transcript.append_assistant("已读完两个关键文件，接下来运行编译校验。");
+    app.transcript
+        .append_assistant("已读完两个关键文件，接下来运行编译校验。");
     app.transcript.upsert_tool(
         "c_cmd".into(),
         Some("run_command".into()),
@@ -98,7 +101,8 @@ fn finish_turn_collapses_everything_before_final_assistant_body_and_toggles_on_c
         Some("Finished dev".into()),
         Vec::new(),
     );
-    app.transcript.append_assistant("最终结论：所有配置与编译检查均已通过。");
+    app.transcript
+        .append_assistant("最终结论：所有配置与编译检查均已通过。");
 
     // 2. 回合尚未结束（流式阶段）时不得提前折叠，过程与最终正文均应实时可见
     let live_view = render_text(&mut app, 120, 40);
@@ -139,7 +143,8 @@ fn finish_turn_collapses_everything_before_final_assistant_body_and_toggles_on_c
         "preceding interim assistant text and tools must be hidden when collapsed:\n{collapsed_view}"
     );
     assert!(
-        collapsed_view.contains("最终结论：所有配置与编译检查均已通过。") && collapsed_view.contains("▣"),
+        collapsed_view.contains("最终结论：所有配置与编译检查均已通过。")
+            && collapsed_view.contains("▣"),
         "final assistant reply and done line must remain visible:\n{collapsed_view}"
     );
 
@@ -405,7 +410,10 @@ fn async_goal_code_mode_turn_does_not_split_after_slow_exec_and_folds_all_nested
         },
     });
     app.async_turn_last_event = Some(Instant::now() - Duration::from_millis(600));
-    assert!(app.tick_timers(), "async Code Mode turn should settle after Usage + 500ms");
+    assert!(
+        app.tick_timers(),
+        "async Code Mode turn should settle after Usage + 500ms"
+    );
 
     let anchor_id = app.transcript.entries.last().unwrap().id;
     assert!(
@@ -458,7 +466,15 @@ fn partial_failure_in_turn_fold_uses_yellow_checkmark_instead_of_warning_icon() 
     tr.finish_turn("DeepSeek", "end_turn", None);
 
     let mut cache = MdCache::new();
-    let built = build_body(&tr, &[], 100, false, 0, ToolLabelStyle::default(), &mut cache);
+    let built = build_body(
+        &tr,
+        &[],
+        100,
+        false,
+        0,
+        ToolLabelStyle::default(),
+        &mut cache,
+    );
     let fold_row = built
         .rows
         .iter()
@@ -494,7 +510,8 @@ fn live_steer_mid_turn_collapses_both_pre_steer_and_post_steer_process_segments(
     app.scroll = 0;
 
     // 1. 首条请求执行多步思考、中间回复、提问与命令，随后在回合未收尾前收到用户并发插话（live steer）
-    app.transcript.push_user("安装并配置 Funnel".into(), Vec::new());
+    app.transcript
+        .push_user("安装并配置 Funnel".into(), Vec::new());
     app.transcript.append_thought("先检查本地服务状态");
     app.transcript.upsert_tool(
         "c1".into(),
@@ -506,7 +523,8 @@ fn live_steer_mid_turn_collapses_both_pre_steer_and_post_steer_process_segments(
         Some("ok".into()),
         Vec::new(),
     );
-    app.transcript.append_assistant("本地部分已就绪，需要确认 Funnel 是否开启。");
+    app.transcript
+        .append_assistant("本地部分已就绪，需要确认 Funnel 是否开启。");
     app.transcript.upsert_tool(
         "c_ask".into(),
         Some("ask_user".into()),
@@ -517,7 +535,8 @@ fn live_steer_mid_turn_collapses_both_pre_steer_and_post_steer_process_segments(
         Some("Custom: 你自己调查一下".into()),
         Vec::new(),
     );
-    app.transcript.append_thought("用户让我自行调查 Funnel 状态");
+    app.transcript
+        .append_thought("用户让我自行调查 Funnel 状态");
     app.transcript.upsert_tool(
         "c2".into(),
         Some("bash".into()),
@@ -530,7 +549,8 @@ fn live_steer_mid_turn_collapses_both_pre_steer_and_post_steer_process_segments(
     );
 
     // 并发插话落入当前未收尾回合，插话前并无 done_line
-    app.transcript.push_user("Tailscale Funnel is ready to use".into(), Vec::new());
+    app.transcript
+        .push_user("Tailscale Funnel is ready to use".into(), Vec::new());
     let steer_user_id = app.transcript.entries.last().unwrap().id;
 
     // 2. 插话后继续执行工具并给出最终答复
@@ -545,7 +565,8 @@ fn live_steer_mid_turn_collapses_both_pre_steer_and_post_steer_process_segments(
         Some("online".into()),
         Vec::new(),
     );
-    app.transcript.append_assistant("已完成：公网 MCP 端点已验证可用。");
+    app.transcript
+        .append_assistant("已完成：公网 MCP 端点已验证可用。");
     let final_asst_id = app.transcript.entries.last().unwrap().id;
 
     app.transcript.finish_turn("Gemini 4", "end_turn", None);
@@ -634,7 +655,8 @@ fn trailing_whitespace_chunks_and_post_prose_plan_still_collapse_process_before_
     );
 
     // 2. 最终正文后若紧跟 Plan 更新（导致 entries.last() 不再是 Assistant），finish_turn 仍应折叠最终正文前的过程
-    app.transcript.push_user("继续校验配置并更新计划".into(), Vec::new());
+    app.transcript
+        .push_user("继续校验配置并更新计划".into(), Vec::new());
     app.transcript.append_thought("读取配置文件");
     app.transcript.upsert_tool(
         "t2".into(),

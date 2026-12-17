@@ -57,7 +57,8 @@ impl WorkerHostBridge for ScopedWorkers {
                     };
                     *cwd = root.to_string_lossy().into_owned();
                     if let Some(sub) = scope {
-                        let Ok(subroot) = crate::paths::canonicalize_clean(&root.join(&*sub)) else {
+                        let Ok(subroot) = crate::paths::canonicalize_clean(&root.join(&*sub))
+                        else {
                             return reject("子代理范围不存在");
                         };
                         if !subroot.starts_with(&root) || !subroot.is_dir() {

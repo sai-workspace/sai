@@ -213,9 +213,9 @@ fn parse_tui_attach_args(
             }
             "--permission" => {
                 idx += 1;
-                let raw = args
-                    .get(idx)
-                    .ok_or_else(|| "--permission 缺少策略值（ask|readonly|auto|deny）".to_string())?;
+                let raw = args.get(idx).ok_or_else(|| {
+                    "--permission 缺少策略值（ask|readonly|auto|deny）".to_string()
+                })?;
                 permission = Some(parse_permission_policy(raw)?);
             }
             "--readonly" => readonly = true,
@@ -251,7 +251,9 @@ fn parse_tui_attach_args(
             }
             positional => {
                 if target_pos.is_some() {
-                    return Err(format!("多余的位置参数 `{positional}`（请用 --prompt 传入指令）"));
+                    return Err(format!(
+                        "多余的位置参数 `{positional}`（请用 --prompt 传入指令）"
+                    ));
                 }
                 target_pos = Some(positional.to_string());
             }

@@ -35,11 +35,7 @@ fn model_spec_effective_thinking_levels_and_nearest_clamp() {
         provider: "demo".into(),
         base_url: "https://example.com/v1".into(),
         reasoning: true,
-        thinking_levels: vec![
-            ThinkingLevel::Off,
-            ThinkingLevel::Low,
-            ThinkingLevel::High,
-        ],
+        thinking_levels: vec![ThinkingLevel::Off, ThinkingLevel::Low, ThinkingLevel::High],
         supports_images: false,
         context_window: 128_000,
         context_limit: None,
@@ -55,14 +51,23 @@ fn model_spec_effective_thinking_levels_and_nearest_clamp() {
         model.effective_thinking_levels(),
         vec![ThinkingLevel::Off, ThinkingLevel::Low, ThinkingLevel::High]
     );
-    assert_eq!(model.clamp_thinking(ThinkingLevel::Max), ThinkingLevel::High);
-    assert_eq!(model.clamp_thinking(ThinkingLevel::Minimal), ThinkingLevel::Low);
+    assert_eq!(
+        model.clamp_thinking(ThinkingLevel::Max),
+        ThinkingLevel::High
+    );
+    assert_eq!(
+        model.clamp_thinking(ThinkingLevel::Minimal),
+        ThinkingLevel::Low
+    );
     assert_eq!(model.clamp_thinking(ThinkingLevel::Off), ThinkingLevel::Off);
 
     model.reasoning = false;
     model.thinking_levels.clear();
     assert_eq!(model.effective_thinking_levels(), vec![ThinkingLevel::Off]);
-    assert_eq!(model.clamp_thinking(ThinkingLevel::High), ThinkingLevel::Off);
+    assert_eq!(
+        model.clamp_thinking(ThinkingLevel::High),
+        ThinkingLevel::Off
+    );
 }
 
 #[test]
@@ -184,8 +189,9 @@ async fn builtin_backend_hot_reloads_connected_models_without_losing_session() {
     let mut session_id = String::new();
     let ready_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while tokio::time::Instant::now() < ready_deadline {
-        if let Ok(Some(AcpEvent::SessionReady { session_id: sid, .. })) =
-            tokio::time::timeout(Duration::from_millis(500), ev_rx.recv()).await
+        if let Ok(Some(AcpEvent::SessionReady {
+            session_id: sid, ..
+        })) = tokio::time::timeout(Duration::from_millis(500), ev_rx.recv()).await
         {
             session_id = sid;
             break;
@@ -236,14 +242,21 @@ async fn builtin_backend_hot_reloads_connected_models_without_losing_session() {
         }
     }
     let opts = updated_opts.expect("热重载后应广播 AcpEvent::ConfigUpdated");
-    let model_opt = opts.iter().find(|c| c.id == "model").expect("应包含 model 配置项");
+    let model_opt = opts
+        .iter()
+        .find(|c| c.id == "model")
+        .expect("应包含 model 配置项");
     assert_eq!(model_opt.current_value, "myrelay/custom-r1");
 
     let effort_opt = opts
         .iter()
         .find(|c| c.id == "thought_level")
         .expect("应包含 thought_level 配置项");
-    let effort_values: Vec<&str> = effort_opt.options.iter().map(|o| o.value.as_str()).collect();
+    let effort_values: Vec<&str> = effort_opt
+        .options
+        .iter()
+        .map(|o| o.value.as_str())
+        .collect();
     assert_eq!(effort_values, vec!["off", "low", "high"]);
 
     backend.shutdown().await;
@@ -298,7 +311,11 @@ fn upsert_and_registry_preserve_per_model_api_and_base_url_overrides() {
             context_window: 1_048_576,
             max_tokens: 65_536,
             reasoning: true,
-            thinking_levels: vec![ThinkingLevel::Low, ThinkingLevel::Medium, ThinkingLevel::High],
+            thinking_levels: vec![
+                ThinkingLevel::Low,
+                ThinkingLevel::Medium,
+                ThinkingLevel::High,
+            ],
             supports_images: true,
             cost: ModelCost::default(),
             is_non_chat: false,
@@ -332,7 +349,10 @@ fn upsert_and_registry_preserve_per_model_api_and_base_url_overrides() {
 
     let gm = reg.find("opencode-go/gemini-4-argon").unwrap();
     assert_eq!(gm.api, WireApi::GoogleGenerativeAi);
-    assert_eq!(gm.base_url, "https://opencode.ai/inference/go/google/v1beta");
+    assert_eq!(
+        gm.base_url,
+        "https://opencode.ai/inference/go/google/v1beta"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -535,7 +555,9 @@ fn delete_provider_and_onboard_catalog_helpers_work_cleanly() {
     };
     let en_badge = model.metadata_badge_for_lang(true);
     assert!(
-        !en_badge.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)),
+        !en_badge
+            .chars()
+            .any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)),
         "英文元信息徽章不得包含中文: {en_badge}"
     );
     let _ = std::fs::remove_dir_all(&dir);

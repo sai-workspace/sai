@@ -75,14 +75,20 @@ pub fn parse_wechat_bot_directive(raw: &str, store: &BotStore) -> Option<WechatB
 impl App {
     /// 预设启动时待绑定的 Bot ID（来自 `sai --bot <id>`），待 `SessionReady` 后自动下发并刷新标题。
     pub fn set_initial_bot(&mut self, bot_id: Option<String>) {
-        let Some(raw) = bot_id.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) else {
+        let Some(raw) = bot_id
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+        else {
             return;
         };
         if let Ok(Some(profile)) = BotStore::default_store().load_bot(&raw) {
             self.active_bot = Some((profile.config.id.clone(), profile.config.name.clone()));
             self.pending_bot_bind = Some(profile.config.id);
         } else {
-            self.toast(format!("启动指定的 Bot `{raw}` 不存在，已以普通会话启动"), true);
+            self.toast(
+                format!("启动指定的 Bot `{raw}` 不存在，已以普通会话启动"),
+                true,
+            );
         }
     }
 
@@ -107,7 +113,10 @@ impl App {
     ///
     /// 返回:
     /// - 绑定成功返回 `Ok(Some((id, name)))`，解绑返回 `Ok(None)`，Bot 不存在时返回 `Err`
-    pub fn bind_active_bot(&mut self, bot_id: Option<&str>) -> Result<Option<(String, String)>, String> {
+    pub fn bind_active_bot(
+        &mut self,
+        bot_id: Option<&str>,
+    ) -> Result<Option<(String, String)>, String> {
         self.bind_active_bot_with_store(bot_id, &BotStore::default_store())
     }
 
@@ -137,7 +146,9 @@ impl App {
         let profile = store
             .load_bot(id)
             .map_err(|e| format!("读取 Bot `{id}` 失败：{e}"))?
-            .ok_or_else(|| format!("未找到 Bot `{id}`（可先执行 /bots 或 `sai bot create {id}` 创建）"))?;
+            .ok_or_else(|| {
+                format!("未找到 Bot `{id}`（可先执行 /bots 或 `sai bot create {id}` 创建）")
+            })?;
 
         let pair = (profile.config.id.clone(), profile.config.name.clone());
         self.active_bot = Some(pair.clone());

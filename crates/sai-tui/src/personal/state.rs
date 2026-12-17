@@ -99,9 +99,18 @@ impl PersonalHubState {
     pub fn refresh(&mut self) {
         // 1. 【个人助手】【同步列表】记住对象标识，后台新增请求时禁止沿用旧坐标裁决
         let targets = self.action_targets();
-        let bot = self.bots.get(self.selected_bot).map(|b| b.config.id.clone());
-        let item = self.inbox_items.get(self.selected_inbox).map(|i| i.id.clone());
-        let task = self.up_next.get(self.selected_schedule).map(|t| (t.bot_id.clone(), t.automation_id.clone()));
+        let bot = self
+            .bots
+            .get(self.selected_bot)
+            .map(|b| b.config.id.clone());
+        let item = self
+            .inbox_items
+            .get(self.selected_inbox)
+            .map(|i| i.id.clone());
+        let task = self
+            .up_next
+            .get(self.selected_schedule)
+            .map(|t| (t.bot_id.clone(), t.automation_id.clone()));
         let now = Utc::now();
         match self.scheduler.bots.list_bots() {
             Ok(list) => self.bots = list,
@@ -116,7 +125,9 @@ impl PersonalHubState {
             Err(err) => self.set_status(format!("计算 Up Next 失败: {err}"), true),
         }
         // 2. 重新定位选择，条目消失时回到邻近行
-        if let Some(id) = bot && let Some(i) = self.bots.iter().position(|b| b.config.id == id) {
+        if let Some(id) = bot
+            && let Some(i) = self.bots.iter().position(|b| b.config.id == id)
+        {
             self.selected_bot = i;
         }
         if let Some(id) = item {
@@ -127,7 +138,11 @@ impl PersonalHubState {
             }
         }
         if let Some((bot, id)) = task
-            && let Some(i) = self.up_next.iter().position(|t| t.bot_id == bot && t.automation_id == id) {
+            && let Some(i) = self
+                .up_next
+                .iter()
+                .position(|t| t.bot_id == bot && t.automation_id == id)
+        {
             self.selected_schedule = i;
         }
         self.clamp_selection();
@@ -141,9 +156,22 @@ impl PersonalHubState {
     /// 【个人助手】【点击保护】返回当前页有序的操作对象，忽略不改变操作含义的在线状态刷新
     fn action_targets(&self) -> Vec<String> {
         match self.active_tab {
-            PersonalTab::Bots => self.bots.iter().map(|b|format!("{}:{}:{:?}",b.config.id,b.config.enabled,b.config.permission_mode)).collect(),
-            PersonalTab::Inbox => self.inbox_items.iter().map(|i|i.id.clone()).collect(),
-            PersonalTab::Schedule => self.up_next.iter().map(|t|format!("{}:{}",t.bot_id,t.automation_id)).collect(),
+            PersonalTab::Bots => self
+                .bots
+                .iter()
+                .map(|b| {
+                    format!(
+                        "{}:{}:{:?}",
+                        b.config.id, b.config.enabled, b.config.permission_mode
+                    )
+                })
+                .collect(),
+            PersonalTab::Inbox => self.inbox_items.iter().map(|i| i.id.clone()).collect(),
+            PersonalTab::Schedule => self
+                .up_next
+                .iter()
+                .map(|t| format!("{}:{}", t.bot_id, t.automation_id))
+                .collect(),
         }
     }
 
@@ -180,7 +208,11 @@ impl PersonalHubState {
         match self.scheduler.bots.save_config(&mut profile.config) {
             Ok(()) => {
                 let id = profile.config.id.clone();
-                let label = if profile.config.enabled { "启用" } else { "停用" };
+                let label = if profile.config.enabled {
+                    "启用"
+                } else {
+                    "停用"
+                };
                 self.refresh();
                 self.set_status(format!("Bot `{id}` 已{label}"), false);
             }
@@ -242,7 +274,10 @@ impl PersonalHubState {
             Ok(updated) => {
                 self.refresh();
                 self.set_status(
-                    format!("已处理 #{} ({:?}): {}", short, updated.status, updated.title),
+                    format!(
+                        "已处理 #{} ({:?}): {}",
+                        short, updated.status, updated.title
+                    ),
                     false,
                 );
             }

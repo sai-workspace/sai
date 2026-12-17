@@ -293,4 +293,3 @@ async fn hot_cache_skips_pressure_microcompact_and_mid_turn_goal_op_uses_steer_q
     let steered = queues.drain_steering();
     assert_eq!(steered.len(), 1, "外部 /goal 事件应经由 steer 队列安全投递");
 }
-

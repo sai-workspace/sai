@@ -45,7 +45,10 @@ impl ChannelAdapter for WechatChannelAdapter<'_> {
     ) -> ChannelFuture<'a, Result<ChannelDeliveryReceipt>> {
         Box::pin(async move {
             let text = format_needs_you_card(item);
-            if !self.bridge.send_outbound(OutboundKind::PermissionCard, text) {
+            if !self
+                .bridge
+                .send_outbound(OutboundKind::PermissionCard, text)
+            {
                 bail!("【Personal Agent】【微信推送】微信桥接通道已关闭，无法投递 Needs You 卡片");
             }
             Ok(ChannelDeliveryReceipt {

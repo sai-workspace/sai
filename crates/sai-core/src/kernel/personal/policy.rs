@@ -229,7 +229,12 @@ impl ScopedGrant {
         match &self.scope {
             // 【个人助手】【授权消费】一次性许可只由收件箱按动作编号原子消费，不能作为长期模式
             GrantScope::Once => false,
-            GrantScope::Session { session_id: sid } => !sid.starts_with("bot_") && !sid.starts_with("bot:") && !sid.is_empty() && session_id == Some(sid.as_str()),
+            GrantScope::Session { session_id: sid } => {
+                !sid.starts_with("bot_")
+                    && !sid.starts_with("bot:")
+                    && !sid.is_empty()
+                    && session_id == Some(sid.as_str())
+            }
             GrantScope::Routine { routine_id: rid } => routine_id == Some(rid.as_str()),
             GrantScope::TimeBounded { expires_at } => self.granted_at <= now && now < *expires_at,
         }
@@ -372,14 +377,14 @@ impl PolicyEngine {
         }
 
         if self.mode == BotPermissionMode::ReadOnly && req.risk.is_mutating() {
-            return PolicyDecision::Deny { reason: "只读权限禁止修改和执行命令".into() };
+            return PolicyDecision::Deny {
+                reason: "只读权限禁止修改和执行命令".into(),
+            };
         }
         // 2. 显式 Deny 规则最高优先
-        if let Some(deny) = self
-            .rules
-            .iter()
-            .find(|r| r.action == PolicyAction::Deny && r.matches(req.tool_name, req.target_summary))
-        {
+        if let Some(deny) = self.rules.iter().find(|r| {
+            r.action == PolicyAction::Deny && r.matches(req.tool_name, req.target_summary)
+        }) {
             return PolicyDecision::Deny {
                 reason: if deny.reason.is_empty() {
                     format!("命中拒绝规则 {}", deny.id)
@@ -456,7 +461,10 @@ impl PolicyEngine {
                     PolicyDecision::Allow
                 } else {
                     PolicyDecision::RequireApproval {
-                        reason: format!("工具 {} 具有 {:?} 风险，默认需人工审批", req.tool_name, req.risk),
+                        reason: format!(
+                            "工具 {} 具有 {:?} 风险，默认需人工审批",
+                            req.tool_name, req.risk
+                        ),
                         irreversible: None,
                     }
                 }
@@ -499,9 +507,10 @@ fn contains_shell_delete(lower_cmd: &str) -> bool {
         }
         if *tok == "git"
             && matches!(tokens.get(idx + 1).copied(), Some("clean" | "reset"))
-            && tokens
-                .get(idx + 2..)
-                .is_some_and(|rest| rest.iter().any(|a| *a == "-fd" || *a == "-fdx" || *a == "--hard"))
+            && tokens.get(idx + 2..).is_some_and(|rest| {
+                rest.iter()
+                    .any(|a| *a == "-fd" || *a == "-fdx" || *a == "--hard")
+            })
         {
             return true;
         }
@@ -515,16 +524,11 @@ fn extract_host(input: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    let without_scheme = trimmed
-        .split_once("://")
-        .map_or(trimmed, |(_, rest)| rest);
+    let without_scheme = trimmed.split_once("://").map_or(trimmed, |(_, rest)| rest);
     let authority = without_scheme.split('/').next()?;
     let without_userinfo = authority.rsplit('@').next()?;
     let host = if without_userinfo.starts_with('[') {
-        without_userinfo
-            .trim_start_matches('[')
-            .split(']')
-            .next()?
+        without_userinfo.trim_start_matches('[').split(']').next()?
     } else {
         without_userinfo.split(':').next()?
     };
@@ -534,7 +538,11 @@ fn extract_host(input: &str) -> Option<String> {
 
 /// 判断主机名 `host` 是否精确匹配规则域名 `pattern` 或为其子域名。
 fn domain_matches(host: &str, pattern: &str) -> bool {
-    let p = pattern.trim().trim_start_matches("*.").trim_end_matches('.').to_ascii_lowercase();
+    let p = pattern
+        .trim()
+        .trim_start_matches("*.")
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
     if p.is_empty() {
         return false;
     }

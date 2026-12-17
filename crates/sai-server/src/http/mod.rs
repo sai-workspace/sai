@@ -8,13 +8,13 @@ pub mod routes_bot_control;
 pub mod routes_control;
 pub mod routes_files;
 pub mod routes_host_bridge;
+mod routes_items;
 pub mod routes_pair;
 pub mod routes_personal;
-mod routes_items;
-pub mod routes_wechat;
 pub mod routes_push;
 pub mod routes_sessions;
 mod routes_web;
+pub mod routes_wechat;
 pub mod routes_ws;
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -70,7 +70,10 @@ impl ServerAppState {
         let (pending, devices, active_pair_expires_at, active_pair_url) =
             self.auth.snapshot_views();
         let (active_sessions, pending_decisions) = self.hub.stats();
-        let lan_urls = ports.gateway_port.map(|port| self.lan_urls(port)).unwrap_or_default();
+        let lan_urls = ports
+            .gateway_port
+            .map(|port| self.lan_urls(port))
+            .unwrap_or_default();
         GatewayStatusSnapshot {
             enabled: ports.gateway_port.is_some(),
             gateway_port: ports.gateway_port,
@@ -105,7 +108,12 @@ impl ServerAppState {
 
     /// 【远程网关】【签发配对】无参数，返回首选地址和可选的局域网备用地址。
     pub fn preferred_pair_origins(&self) -> (String, Option<String>) {
-        let port = self.ports.lock().expect("BoundPorts 锁中毒").gateway_port.unwrap_or(0);
+        let port = self
+            .ports
+            .lock()
+            .expect("BoundPorts 锁中毒")
+            .gateway_port
+            .unwrap_or(0);
         let lan = self.lan_urls(port).into_iter().next();
         // 1. 【远程网关】【隧道入口】优先保留公网入口，回环监听时不附带局域网链接
         if let Some(public) = self.tunnel.snapshot().public_url {
@@ -135,7 +143,10 @@ pub fn build_gateway_router(state: Arc<ServerAppState>) -> Router {
     Router::new()
         .route("/", get(routes_web::home))
         .route("/health", get(routes_pair::health))
-        .route("/api/v1/public-access/session", get(routes_pair::session_status))
+        .route(
+            "/api/v1/public-access/session",
+            get(routes_pair::session_status),
+        )
         .route("/api/v1/public-access/pair", post(routes_pair::submit_pair))
         .route("/api/v1/public-access/claim", post(routes_pair::claim_pair))
         .route("/api/v1/public-access/locator", get(routes_pair::locator))
@@ -168,10 +179,7 @@ pub fn build_gateway_router(state: Arc<ServerAppState>) -> Router {
             "/api/v1/bots/{id}/start",
             post(routes_bot_control::start_bot),
         )
-        .route(
-            "/api/v1/bots/{id}/stop",
-            post(routes_bot_control::stop_bot),
-        )
+        .route("/api/v1/bots/{id}/stop", post(routes_bot_control::stop_bot))
         .route(
             "/api/v1/bots/{id}/workers",
             get(routes_bot_control::list_bot_workers),
@@ -208,7 +216,10 @@ pub fn build_gateway_router(state: Arc<ServerAppState>) -> Router {
             "/api/v1/bots/{id}/undo-memory",
             post(routes_personal::undo_bot_memory),
         )
-        .route("/api/v1/wechat", get(routes_wechat::status).post(routes_wechat::update))
+        .route(
+            "/api/v1/wechat",
+            get(routes_wechat::status).post(routes_wechat::update),
+        )
         .route("/api/v1/items", get(routes_items::list))
         .route("/api/v1/items/{bot}", post(routes_items::save))
         .route("/api/v1/inbox", get(routes_personal::list_inbox))
@@ -245,7 +256,10 @@ pub fn build_gateway_router(state: Arc<ServerAppState>) -> Router {
 pub fn build_control_router(state: Arc<ServerAppState>) -> Router {
     Router::new()
         .route("/api/v1/control/status", get(routes_control::status))
-        .route("/api/v1/control/pairing", post(routes_control::issue_pairing))
+        .route(
+            "/api/v1/control/pairing",
+            post(routes_control::issue_pairing),
+        )
         .route("/api/v1/control/approve", post(routes_control::approve))
         .route("/api/v1/control/reject", post(routes_control::reject))
         .route("/api/v1/control/revoke", post(routes_control::revoke))
@@ -261,10 +275,7 @@ pub fn build_control_router(state: Arc<ServerAppState>) -> Router {
             "/api/v1/control/host-bridge",
             get(routes_host_bridge::host_bridge_ws),
         )
-        .route(
-            "/api/v1/control/shutdown",
-            delete(routes_control::noop_ok),
-        )
+        .route("/api/v1/control/shutdown", delete(routes_control::noop_ok))
         .layer(middleware::from_fn(apply_security_headers))
         .with_state(state)
 }
@@ -302,7 +313,9 @@ pub fn authenticate_business_request(
         return Err(json_error(StatusCode::UNAUTHORIZED, "需要配对设备凭据"));
     };
     if !caller.is_local_control
-        && !state.auth.allow_rate(&format!("api:{}", caller.device_id), 1200)
+        && !state
+            .auth
+            .allow_rate(&format!("api:{}", caller.device_id), 1200)
     {
         return Err(json_error(StatusCode::TOO_MANY_REQUESTS, "请求过于频繁"));
     }
@@ -311,9 +324,7 @@ pub fn authenticate_business_request(
 
 /// 检查浏览器跨站请求（拒绝 `Sec-Fetch-Site: cross-site` 或与当前公网/局域网不匹配的 `Origin`）。
 pub fn check_cross_site_guard(state: &ServerAppState, headers: &HeaderMap) -> Option<Response> {
-    if let Some(site) = headers
-        .get("sec-fetch-site")
-        .and_then(|v| v.to_str().ok())
+    if let Some(site) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok())
         && matches!(site, "cross-site" | "same-site")
     {
         return Some(json_error(StatusCode::FORBIDDEN, "拒绝跨站请求"));
@@ -328,9 +339,8 @@ pub fn check_cross_site_guard(state: &ServerAppState, headers: &HeaderMap) -> Op
         let matches_public = allowed_public
             .as_deref()
             .is_some_and(|pub_origin| pub_origin == trimmed);
-        let matches_host = host_hdr.is_some_and(|h| {
-            trimmed == format!("http://{h}") || trimmed == format!("https://{h}")
-        });
+        let matches_host = host_hdr
+            .is_some_and(|h| trimmed == format!("http://{h}") || trimmed == format!("https://{h}"));
         if !matches_public && !matches_host {
             return Some(json_error(StatusCode::FORBIDDEN, "Origin 校验未通过"));
         }

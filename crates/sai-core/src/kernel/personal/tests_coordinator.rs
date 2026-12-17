@@ -24,7 +24,9 @@ use crate::kernel::tools::{KernelTool, ToolContext, ToolRegistry, ToolRisk};
 use crate::worker::runtime::{
     DetachedWorkerTransfer, SessionRegistryBridge, WorkerRuntimeConfig, WorkerRuntimeHandle,
 };
-use crate::worker::{LiveSessionBrief, WorkerPermissionPolicy, WorkerRpcRequest, WorkerRpcResponse};
+use crate::worker::{
+    LiveSessionBrief, WorkerPermissionPolicy, WorkerRpcRequest, WorkerRpcResponse,
+};
 
 use super::{
     AutomationKind, BotConfig, BotRoleMode, BotRuntimeScheduler, BotStore, InboxStore,
@@ -199,7 +201,10 @@ fn coordinator_self_deny_blocks_heavy_tools_and_restores_on_unbind() {
     active.config.permission_mode = super::BotPermissionMode::FullAccess;
     super::session_binding::sync_bot_permission(&mut session, &active, &tools);
     assert_eq!(session.mode, ExecutionMode::Yolo);
-    assert_eq!(session.bot_guard.as_ref().unwrap().policy.mode, super::BotPermissionMode::FullAccess);
+    assert_eq!(
+        session.bot_guard.as_ref().unwrap().policy.mode,
+        super::BotPermissionMode::FullAccess
+    );
     for name in ["write", "edit", "apply_patch", "bash"] {
         assert!(session.tool_router.direct_names().contains(&name), "{name}");
     }
@@ -207,7 +212,10 @@ fn coordinator_self_deny_blocks_heavy_tools_and_restores_on_unbind() {
     super::session_binding::sync_bot_permission(&mut session, &active, &tools);
     assert_eq!(session.mode, ExecutionMode::Plan);
     assert!(!session.tool_router.direct_names().contains(&"edit"));
-    assert_eq!(session.bot_guard.as_ref().unwrap().policy.mode, super::BotPermissionMode::ReadOnly);
+    assert_eq!(
+        session.bot_guard.as_ref().unwrap().policy.mode,
+        super::BotPermissionMode::ReadOnly
+    );
 
     // 4. 解绑 Bot 后原样恢复基础工具策略
     apply_bot_to_session_with_tools(
@@ -447,7 +455,10 @@ fn reapplying_same_bot_on_resume_deduplicates_and_hides_runtime_context_from_rep
     );
     let mut cfg = BotConfig::new_safe("resume-bot", "ResumeBot", "恢复去重测试").unwrap();
     cfg.role_mode = BotRoleMode::Coordinator;
-    sched.bots.create_bot(cfg, "# SOUL\n严谨回答", "# MEMORY").unwrap();
+    sched
+        .bots
+        .create_bot(cfg, "# SOUL\n严谨回答", "# MEMORY")
+        .unwrap();
 
     // 1. 模拟已含旧版无属性 `<runtime-context>` 与真实用户消息的历史会话树
     let mut tree = SessionTree::new(dir.to_string_lossy().into_owned(), None);
@@ -516,16 +527,20 @@ fn reapplying_same_bot_on_resume_deduplicates_and_hides_runtime_context_from_rep
         "<coordinator-ledger>\nActive workers:\n- w-1 (coder) status=running\n</coordinator-ledger>\n\n汇总一下进展".into(),
         Vec::new(),
     );
-    session.tree.append(crate::kernel::session::SessionEntryKind::Message {
-        message: prefixed_user,
-    });
+    session
+        .tree
+        .append(crate::kernel::session::SessionEntryKind::Message {
+            message: prefixed_user,
+        });
     let worker_wakeup = crate::kernel::adapter_prompt_inspect::build_user_llm_message(
         "<worker-event worker_id=\"w-1\" name=\"coder\" kind=\"completed\">\nSummary:\n已完成\n</worker-event>".into(),
         Vec::new(),
     );
-    session.tree.append(crate::kernel::session::SessionEntryKind::Message {
-        message: worker_wakeup,
-    });
+    session
+        .tree
+        .append(crate::kernel::session::SessionEntryKind::Message {
+            message: worker_wakeup,
+        });
 
     // 5. 回放历史时间线时，旧版/新版 <runtime-context> 与 <worker-event> 均隐藏，<coordinator-ledger> 前缀被无痕剥离
     let updates = session.tree.replay_updates();

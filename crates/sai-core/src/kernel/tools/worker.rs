@@ -165,7 +165,10 @@ impl KernelTool for WorkerTool {
             .or_else(|| args["group"].as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        let acp = args["acp"].as_str().map(str::trim).filter(|s| !s.is_empty());
+        let acp = args["acp"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         match (target, acp) {
             (Some(t), Some(a)) => format!("worker {action} {t} ({a})"),
             (Some(t), None) => format!("worker {action} {t}"),
@@ -223,17 +226,29 @@ impl KernelTool for WorkerTool {
 /// 【子代理】【只读派发】根据角色参数 args 返回是否强制只读，禁止通过自报权限降低风险等级
 fn readonly_role(args: &Value) -> bool {
     matches!(
-        opt_str(args, "role").map(|s| s.to_ascii_lowercase()).as_deref(),
+        opt_str(args, "role")
+            .map(|s| s.to_ascii_lowercase())
+            .as_deref(),
         Some("researcher" | "reviewer" | "qa")
     )
 }
 
 /// 【子代理】【动作分级】根据工具参数 args 返回派发风险，创建工作树始终需要写权限
 fn classify_worker_action_risk(args: &Value) -> ToolRisk {
-    let action = args["action"].as_str().unwrap_or("").trim().to_ascii_lowercase();
+    let action = args["action"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
     match action.as_str() {
         "merge" => ToolRisk::Write,
-        "attach" if args["permission"].as_str().is_some_and(|p| p.trim().eq_ignore_ascii_case("auto")) => ToolRisk::Execute,
+        "attach"
+            if args["permission"]
+                .as_str()
+                .is_some_and(|p| p.trim().eq_ignore_ascii_case("auto")) =>
+        {
+            ToolRisk::Execute
+        }
         "attach" | "send" | "cancel" | "close" | "detach" => ToolRisk::Interactive,
         "spawn" if readonly_role(args) && args["worktree"] != true => ToolRisk::Read,
         "spawn" => ToolRisk::Execute,
@@ -334,8 +349,8 @@ fn build_worker_request(args: &Value, ctx: &ToolContext) -> Result<WorkerRpcRequ
             })
         }
         "spawn" => {
-            let cwd = opt_str(args, "cwd")
-                .unwrap_or_else(|| ctx.cwd.to_string_lossy().into_owned());
+            let cwd =
+                opt_str(args, "cwd").unwrap_or_else(|| ctx.cwd.to_string_lossy().into_owned());
             Ok(WorkerRpcRequest::Spawn {
                 cwd,
                 acp: opt_str(args, "acp"),

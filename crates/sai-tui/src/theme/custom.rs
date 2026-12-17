@@ -68,7 +68,11 @@ pub fn parse_color(raw: &str) -> Option<Color> {
             let v = (b as char).to_digit(16)? as u8;
             Some((v << 4) | v)
         };
-        return Some(Color::Rgb(expand(bytes[0])?, expand(bytes[1])?, expand(bytes[2])?));
+        return Some(Color::Rgb(
+            expand(bytes[0])?,
+            expand(bytes[1])?,
+            expand(bytes[2])?,
+        ));
     }
     if bytes.len() == 6 && bytes.iter().all(u8::is_ascii_hexdigit) {
         let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
@@ -151,10 +155,12 @@ pub fn load_custom_themes_from_dir(dir: &Path) -> Vec<CustomTheme> {
         let Ok(raw) = std::fs::read_to_string(&path) else {
             continue;
         };
-        if let Some(theme) = parse_custom_theme(&raw, &path) {
-            if !themes.iter().any(|existing: &CustomTheme| existing.id == theme.id) {
-                themes.push(theme);
-            }
+        if let Some(theme) = parse_custom_theme(&raw, &path)
+            && !themes
+                .iter()
+                .any(|existing: &CustomTheme| existing.id == theme.id)
+        {
+            themes.push(theme);
         }
     }
     themes.sort_by(|a, b| a.id.cmp(&b.id));
@@ -171,7 +177,10 @@ pub fn load_custom_themes_from_dir(dir: &Path) -> Vec<CustomTheme> {
 /// - 解析有效返回 `Some(CustomTheme)`，格式错误返回 `None`
 pub fn parse_custom_theme(raw: &str, path: &Path) -> Option<CustomTheme> {
     let spec: CustomThemeFile = serde_json::from_str(raw).ok()?;
-    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("custom");
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("custom");
     // 1. 归一化主题 ID；纯非 ASCII 名称附加确定性 4 位哈希后缀防冲突，撞名内置预设或别名时加 `custom-` 前缀
     let raw_id_src = spec.id.as_deref().unwrap_or(stem);
     let mut id = sanitize_theme_id(raw_id_src);
@@ -188,15 +197,15 @@ pub fn parse_custom_theme(raw: &str, path: &Path) -> Option<CustomTheme> {
     }
 
     // 2. 选择基底预设（未显式指定 `base` 且 `dark: false` 时回退浅色基底）并在指定 `seed` 时经 MD3 HCT 派生
-    let base_preset = spec
-        .base
-        .as_deref()
-        .and_then(ThemePreset::parse)
-        .unwrap_or(if spec.dark == Some(false) {
-            ThemePreset::MiyuDay
-        } else {
-            ThemePreset::MiyuNight
-        });
+    let base_preset =
+        spec.base
+            .as_deref()
+            .and_then(ThemePreset::parse)
+            .unwrap_or(if spec.dark == Some(false) {
+                ThemePreset::MiyuDay
+            } else {
+                ThemePreset::MiyuNight
+            });
     let mut palette = base_preset.base_palette();
     if let Some(seed_raw) = spec.seed.as_deref()
         && let Some(seed) = parse_seed_rgb(seed_raw)
@@ -276,7 +285,8 @@ pub fn export_theme_template(
         transparent: Some(transparent),
         colors,
     };
-    let json = serde_json::to_string_pretty(&file).map_err(|e| format!("序列化主题模板失败：{e}"))?;
+    let json =
+        serde_json::to_string_pretty(&file).map_err(|e| format!("序列化主题模板失败：{e}"))?;
     let target = dir.join(format!("{slug}.json"));
     std::fs::write(&target, format!("{json}\n")).map_err(|e| format!("写入主题文件失败：{e}"))?;
     Ok(target)

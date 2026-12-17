@@ -114,7 +114,8 @@ pub async fn start_bot(
     }
     // 【网页对话】【启动联系人】旧历史的读取与迁移放到阻塞线程池，避免阻塞其他 Bot 的消息
     let target = id.clone();
-    let started = tokio::task::spawn_blocking(move || state.bot_supervisor.start_bot(&target)).await;
+    let started =
+        tokio::task::spawn_blocking(move || state.bot_supervisor.start_bot(&target)).await;
     let Ok(result) = started else {
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, "无法启动 Bot");
     };
@@ -306,11 +307,17 @@ pub async fn bot_worker_action(
         }
         "cancel" | "stop" => {
             let parent = bot_session_key(&id);
-            if !bridge.list_worker_summaries(Some(&parent)).iter().any(|w| w.worker_id == worker_id) {
+            if !bridge
+                .list_worker_summaries(Some(&parent))
+                .iter()
+                .any(|w| w.worker_id == worker_id)
+            {
                 return json_error(StatusCode::NOT_FOUND, "该机器人下没有此任务");
             }
-            WorkerRpcRequest::Cancel {target: worker_id.clone()}
-        },
+            WorkerRpcRequest::Cancel {
+                target: worker_id.clone(),
+            }
+        }
         "close" => WorkerRpcRequest::Close {
             target: Some(worker_id.clone()),
             all: false,
@@ -421,8 +428,12 @@ pub async fn answer_bot_worker_permission(
     // 【网页对话】【任务审批】有请求编号的客户端只能答复当前展示的这张卡片
     if let Some(request_id) = req.request_id {
         let parent = bot_session_key(&id);
-        let permission = state.bot_supervisor.worker_bridge().detail_snapshots(Some(&parent))
-            .into_iter().find(|s| s.summary.worker_id == worker_id)
+        let permission = state
+            .bot_supervisor
+            .worker_bridge()
+            .detail_snapshots(Some(&parent))
+            .into_iter()
+            .find(|s| s.summary.worker_id == worker_id)
             .and_then(|s| s.pending_permission)
             .filter(|r| {
                 stable_request_id(&r.rpc_id, "perm") == request_id
@@ -445,15 +456,25 @@ pub async fn answer_bot_worker_permission(
                 return json_error(StatusCode::CONFLICT, "此任务没有单次授权选项");
             };
             Some(choice.option_id.clone())
-        } else { None };
-        let ok = state.bot_supervisor.answer_current_approval(&id, worker_id, request_id, option).await;
-        return if ok { Json(json!({"ok":true})).into_response() }
-            else { json_error(StatusCode::CONFLICT, "任务审批已处理或已失效") };
+        } else {
+            None
+        };
+        let ok = state
+            .bot_supervisor
+            .answer_current_approval(&id, worker_id, request_id, option)
+            .await;
+        return if ok {
+            Json(json!({"ok":true})).into_response()
+        } else {
+            json_error(StatusCode::CONFLICT, "任务审批已处理或已失效")
+        };
     }
-    match state
-        .bot_supervisor
-        .answer_worker_approval(&id, worker_id.clone(), req.allow, req.option_id)
-    {
+    match state.bot_supervisor.answer_worker_approval(
+        &id,
+        worker_id.clone(),
+        req.allow,
+        req.option_id,
+    ) {
         Ok(()) => Json(json!({
             "ok": true,
             "bot_id": id,

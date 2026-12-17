@@ -154,12 +154,7 @@ pub(super) fn build_jev_tool(
                 links: Vec::new(),
                 buttons: Vec::new(),
                 action: RowAction::Toggle,
-                copy_meta: RowCopyMeta::wrapped(
-                    2,
-                    line_idx > 0,
-                    wrap_core_width,
-                    wrap_trailing_ws,
-                ),
+                copy_meta: RowCopyMeta::wrapped(2, line_idx > 0, wrap_core_width, wrap_trailing_ws),
             });
         }
     }

@@ -3,8 +3,8 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use super::format::format_token_speed;
 use super::Transcript;
+use super::format::format_token_speed;
 
 const IDLE: Duration = Duration::from_secs(2);
 const WINDOW: Duration = Duration::from_secs(3);
@@ -141,9 +141,7 @@ impl Transcript {
     /// 返回当前窗口中的测速值，当前回合暂停或结束后返回空值。
     pub fn current_token_speed(&self) -> Option<String> {
         self.turn_started?;
-        self.live_rate
-            .speed(Instant::now())
-            .map(format_token_speed)
+        self.live_rate.speed(Instant::now()).map(format_token_speed)
     }
 
     /// 返回最近一次已完成测速窗口的值，供 ESC 或回合结束后保留展示。
@@ -214,10 +212,10 @@ mod tests {
         let mut transcript = Transcript::new();
         let now = Instant::now();
         transcript.turn_started = Some(now - Duration::from_secs(1));
-        transcript.live_rate.samples.push_back((
-            now - Duration::from_secs(1),
-            0,
-        ));
+        transcript
+            .live_rate
+            .samples
+            .push_back((now - Duration::from_secs(1), 0));
         transcript.live_rate.last = Some((now - Duration::from_millis(100), 400));
         assert!(matches!(
             transcript.token_speed_state(),

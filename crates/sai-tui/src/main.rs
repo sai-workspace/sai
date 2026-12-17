@@ -11,10 +11,10 @@ mod app;
 mod attach;
 mod attach_bot;
 mod cli_args;
-mod config_cli;
 mod clipboard;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod clipboard_unix;
+mod config_cli;
 mod diff;
 mod editor;
 mod i18n;
@@ -59,11 +59,11 @@ use crate::app::completion_async::CompletionIndexEvent;
 use crate::app::git_changes::GitChangesEvent;
 use crate::app::{App, ConnectEvent, UserPrefs};
 use crate::backend::BackendHandle;
+use crate::cli_args::{Cli, RootCommand};
 use crate::kernel::BuiltinLaunchConfig;
+use crate::personal::{run_bot_cli, run_inbox_cli, run_schedule_cli};
 use crate::term_input::{NONBLOCK_POLL_TIMEOUT, TerminalInputReader};
 use crate::ui::rows::ToolLabelStyle;
-use crate::cli_args::{Cli, RootCommand};
-use crate::personal::{run_bot_cli, run_inbox_cli, run_schedule_cli};
 use crate::wechat::WechatEvent;
 use crate::worker::{WorkerControlCall, server::WorkerControlServer};
 
@@ -82,10 +82,9 @@ async fn main() -> Result<()> {
                     default_bot_id: cli.bot.clone(),
                     ..BuiltinLaunchConfig::default()
                 };
-                let daemon_cwd = serve_args
-                    .cwd
-                    .clone()
-                    .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+                let daemon_cwd = serve_args.cwd.clone().unwrap_or_else(|| {
+                    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+                });
                 let wx_enabled = !cli.no_wechat;
                 let wx_launch = launch.clone();
                 sai_server::cli::run_serve_with_hook(serve_args, launch, move |handle| {
@@ -111,7 +110,11 @@ async fn main() -> Result<()> {
     let prefs = UserPrefs::load();
 
     let requested_theme = cli.theme.as_deref().unwrap_or(&prefs.theme);
-    let paint_bg = if cli.transparent { false } else { prefs.paint_bg };
+    let paint_bg = if cli.transparent {
+        false
+    } else {
+        prefs.paint_bg
+    };
     theme::init_by_id(requested_theme, paint_bg);
 
     let cwd = cli
@@ -126,7 +129,9 @@ async fn main() -> Result<()> {
     let mut worker_ctl = if cli.demo {
         None
     } else {
-        WorkerControlServer::start(worker_call_tx.clone()).await.ok()
+        WorkerControlServer::start(worker_call_tx.clone())
+            .await
+            .ok()
     };
     let primary_env = worker_ctl
         .as_ref()
@@ -147,7 +152,9 @@ async fn main() -> Result<()> {
         &acp_config,
     );
     let backend_id = backend_key(
-        requested_spec.filter(|s| !s.trim().is_empty()).unwrap_or(acp_config.effective_default_backend()),
+        requested_spec
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(acp_config.effective_default_backend()),
         &resolved,
     );
     let mut selected = BackendPrefs::load(&backend_id, &prefs);
@@ -170,9 +177,14 @@ async fn main() -> Result<()> {
     }
     // 【后端偏好】【隔离启动参数】外部 ACP 的模式不得传入内置内核或 Worker
     let builtin_mode = if resolved.is_builtin {
-        selected.execution_mode.as_deref().and_then(kernel::agent::hooks::ExecutionMode::parse)
+        selected
+            .execution_mode
+            .as_deref()
+            .and_then(kernel::agent::hooks::ExecutionMode::parse)
     } else {
-        BackendPrefs::load("builtin", &prefs).execution_mode.as_deref()
+        BackendPrefs::load("builtin", &prefs)
+            .execution_mode
+            .as_deref()
             .and_then(kernel::agent::hooks::ExecutionMode::parse)
     };
     let fallback_instruction_file = prefs
@@ -269,7 +281,11 @@ async fn main() -> Result<()> {
         app.workers.event_tx = Some(worker_event_tx);
     }
     app.queued_mode = prefs.queued_mode;
-    app.lang_override = cli.lang.as_deref().and_then(ToolLabelStyle::parse).is_some();
+    app.lang_override = cli
+        .lang
+        .as_deref()
+        .and_then(ToolLabelStyle::parse)
+        .is_some();
     app.bg_override = cli.transparent;
     app.tool_labels = cli
         .lang
@@ -279,8 +295,11 @@ async fn main() -> Result<()> {
     app.apply_display_prefs(prefs.thought_compact, prefs.todos_compact);
     app.bind_backend_prefs(backend_id, selected);
     app.instruction_file = prefs.instruction_file.clone();
-    app.completion_cache.set_include_agy_builtin_skills(local_agy);
-    if local_agy && let Some(root) = paths::agy_brain_dir() { app.subagents.enable_local(root); }
+    app.completion_cache
+        .set_include_agy_builtin_skills(local_agy);
+    if local_agy && let Some(root) = paths::agy_brain_dir() {
+        app.subagents.enable_local(root);
+    }
 
     // 1.5 挂载非阻塞工作区文件补全索引与 Git 改动探测通道并后台预热
     let (completion_tx, mut completion_rx) = mpsc::unbounded_channel::<CompletionIndexEvent>();
@@ -314,7 +333,8 @@ async fn main() -> Result<()> {
             app.enter_daemon_bot_session(bot_id);
         }
     }
-    let (mut personal_runner, mut personal_rx) = personal::live_sync::spawn_tui_personal_watcher(!cli.demo);
+    let (mut personal_runner, mut personal_rx) =
+        personal::live_sync::spawn_tui_personal_watcher(!cli.demo);
 
     // 终端初始化与 panic 还原保护
     let orig_hook = std::panic::take_hook();
@@ -519,7 +539,9 @@ async fn run_loop(
             }
         }
         while let Ok(ev) = git_changes_rx.try_recv() {
-            if app.handle_git_changes_event(ev) { dirty = true; }
+            if app.handle_git_changes_event(ev) {
+                dirty = true;
+            }
         }
         while let Ok(ev) = personal_rx.try_recv() {
             app.handle_personal_runtime_event(ev);
@@ -541,8 +563,8 @@ async fn run_loop(
             || app.is_usage_loading()
             || app.has_active_question();
         let anim_due = animating && last_anim_draw.elapsed() >= Duration::from_millis(32);
-        let bg_tick_due = app.has_background_tasks()
-            && last_bg_draw.elapsed() >= Duration::from_millis(250);
+        let bg_tick_due =
+            app.has_background_tasks() && last_bg_draw.elapsed() >= Duration::from_millis(250);
         let goal_tick_due = app.current_goal.as_ref().is_some_and(|g| {
             g.goal.status == acp::ThreadGoalStatus::Active
                 && !animating

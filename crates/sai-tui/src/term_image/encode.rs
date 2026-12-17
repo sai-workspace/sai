@@ -184,8 +184,10 @@ fn fit_rgb_for_sixel(
     rows: usize,
     cell_px: (usize, usize),
 ) -> RgbImage {
-    let target_w = (cols.saturating_mul(cell_px.0)).clamp(1, MAX_INLINE_NATIVE_EDGE as usize) as u32;
-    let target_h = (rows.saturating_mul(cell_px.1)).clamp(1, MAX_INLINE_NATIVE_EDGE as usize) as u32;
+    let target_w =
+        (cols.saturating_mul(cell_px.0)).clamp(1, MAX_INLINE_NATIVE_EDGE as usize) as u32;
+    let target_h =
+        (rows.saturating_mul(cell_px.1)).clamp(1, MAX_INLINE_NATIVE_EDGE as usize) as u32;
     if canvas.width() <= target_w && canvas.height() <= target_h {
         return canvas.clone();
     }
@@ -341,7 +343,11 @@ pub fn encode_halfblock_rows(
     let px_h = rows * 2;
     // 等比缩放并居中贴到透明画布，避免 resize_exact 拉伸变形
     let fitted = img
-        .resize(cols as u32, px_h as u32, image::imageops::FilterType::Triangle)
+        .resize(
+            cols as u32,
+            px_h as u32,
+            image::imageops::FilterType::Triangle,
+        )
         .to_rgba8();
     let mut resized = RgbaImage::from_pixel(cols as u32, px_h as u32, Rgba([0, 0, 0, 0]));
     let off_x = (cols as u32).saturating_sub(fitted.width()) / 2;

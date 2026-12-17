@@ -2,9 +2,7 @@
 
 use serde_json::Value;
 
-use super::types::{
-    ElicitationField, ElicitationFieldKind, ElicitationOption, ElicitationRequest,
-};
+use super::types::{ElicitationField, ElicitationFieldKind, ElicitationOption, ElicitationRequest};
 
 /// 解析服务端发起的 `elicitation/create` 请求及 JSON Schema 字段定义。
 ///
@@ -34,11 +32,13 @@ pub(super) fn parse_elicitation_request(req_id: &Value, params: &Value) -> Elici
         .as_str()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or(if url.is_some() && params.get("requestedSchema").is_none() {
-            "url"
-        } else {
-            "form"
-        })
+        .unwrap_or(
+            if url.is_some() && params.get("requestedSchema").is_none() {
+                "url"
+            } else {
+                "form"
+            },
+        )
         .to_string();
     let message = params["message"]
         .as_str()
@@ -188,7 +188,10 @@ fn parse_single_elicitation_field(key: &str, prop: &Value, required: bool) -> El
 
 /// 从 JSON Schema 属性或 `items` 中提取单选/多选候选项（兼容 `oneOf`、`anyOf` 及 `enum`+`enumNames`）。
 fn extract_schema_options(node: &Value) -> Vec<ElicitationOption> {
-    if let Some(arr) = node["oneOf"].as_array().or_else(|| node["anyOf"].as_array()) {
+    if let Some(arr) = node["oneOf"]
+        .as_array()
+        .or_else(|| node["anyOf"].as_array())
+    {
         let mut out = Vec::new();
         for item in arr {
             let Some(val) = item["const"].as_str() else {

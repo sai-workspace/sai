@@ -276,7 +276,9 @@ fn draw_mini_scrollbar(
     let thumb_top = if max_scroll == 0 {
         0
     } else {
-        (scroll.min(max_scroll) * track + max_scroll / 2) / max_scroll
+        (scroll.min(max_scroll) * track + max_scroll / 2)
+            .checked_div(max_scroll)
+            .unwrap_or_default()
     };
     let buf = frame.buffer_mut();
     for dy in 0..h {

@@ -116,9 +116,7 @@ pub fn find_language(name: &str) -> Option<&'static Language> {
 
 fn find_precompiled(language: &'static Language) -> Option<&'static PrecompiledLang> {
     let ptr = std::ptr::from_ref(language);
-    all_languages()
-        .iter()
-        .find(|p| std::ptr::eq(&p.lang, ptr))
+    all_languages().iter().find(|p| std::ptr::eq(&p.lang, ptr))
 }
 
 pub use super::shell_highlight::{detect_shell_language, highlight_shell_line};
@@ -253,14 +251,15 @@ impl Highlighter {
         let c = line.char(i).unwrap_or(' ');
         let prev = i.checked_sub(1).and_then(|p| line.char(p));
         if let Some([open, close]) = lang.and_then(|l| l.block_comment.as_ref())
-            && rest.starts_with(open.as_str()) {
-                let Some(at) = rest[open.len()..].find(close.as_str()) else {
-                    self.state = State::Comment;
-                    return None;
-                };
-                let stop = line.byte(i) + open.len() + at + close.len();
-                return Some((line.index(stop), theme::code_comment()));
-            }
+            && rest.starts_with(open.as_str())
+        {
+            let Some(at) = rest[open.len()..].find(close.as_str()) else {
+                self.state = State::Comment;
+                return None;
+            };
+            let stop = line.byte(i) + open.len() + at + close.len();
+            return Some((line.index(stop), theme::code_comment()));
+        }
         if let Some(l) = lang {
             let attribute = l.attributes && (rest.starts_with("#[") || rest.starts_with("#!["));
             let spaced = l.comment != "#" || prev.is_none_or(char::is_whitespace);
@@ -279,8 +278,7 @@ impl Highlighter {
         {
             return Some((line.word_end(i + 1), theme::code_macro()));
         }
-        if c == '@' && lang.is_some_and(|l| l.decorators) && line.char(i + 1).is_some_and(is_word)
-        {
+        if c == '@' && lang.is_some_and(|l| l.decorators) && line.char(i + 1).is_some_and(is_word) {
             return Some((line.word_end(i + 1), theme::code_macro()));
         }
         if c == '$' && lang.is_some_and(|l| l.variables) {

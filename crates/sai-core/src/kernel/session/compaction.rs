@@ -183,17 +183,14 @@ pub fn find_safe_cut_index(path: &[&SessionEntry], keep_recent_tokens: u64) -> O
         return Some(cut_idx);
     }
     // 2. 若尾部总 Token 未超过保留预算，手动压缩时退化为保留最后一条 User 回合
-    if let Some(last_user) = (start_after..path.len())
-        .rev()
-        .find(|&i| {
-            matches!(
-                path[i].kind,
-                SessionEntryKind::Message {
-                    message: LlmMessage::User { .. }
-                }
-            )
-        })
-        && has_earlier(last_user)
+    if let Some(last_user) = (start_after..path.len()).rev().find(|&i| {
+        matches!(
+            path[i].kind,
+            SessionEntryKind::Message {
+                message: LlmMessage::User { .. }
+            }
+        )
+    }) && has_earlier(last_user)
     {
         return Some(last_user);
     }
@@ -298,9 +295,9 @@ pub async fn run_compaction_with_context(
     cancel: watch::Receiver<bool>,
 ) -> Result<CompactionOutput, String> {
     let path = tree.path_to_leaf();
-    let fixed_prefix_tokens = run_ctx
-        .session_system_prompt
-        .map_or(0, |sp| estimate_fixed_prefix_tokens(sp, run_ctx.session_tools));
+    let fixed_prefix_tokens = run_ctx.session_system_prompt.map_or(0, |sp| {
+        estimate_fixed_prefix_tokens(sp, run_ctx.session_tools)
+    });
     let tokens_before = tree.estimate_context_tokens_with_overhead(fixed_prefix_tokens);
     let Some(cut_idx) = find_safe_cut_index(&path, settings.keep_recent_tokens) else {
         return Err("当前会话历史较短，暂无需压缩".into());
@@ -345,12 +342,12 @@ pub async fn run_compaction_with_context(
         prefer_zh,
     );
 
-    let base_session_messages = if run_ctx.allow_cache_sharing && run_ctx.session_system_prompt.is_some()
-    {
-        tree.build_context().messages
-    } else {
-        Vec::new()
-    };
+    let base_session_messages =
+        if run_ctx.allow_cache_sharing && run_ctx.session_system_prompt.is_some() {
+            tree.build_context().messages
+        } else {
+            Vec::new()
+        };
     let mut use_cache_sharing = run_ctx.allow_cache_sharing
         && run_ctx.session_system_prompt.is_some()
         && !base_session_messages.is_empty();
@@ -378,7 +375,9 @@ pub async fn run_compaction_with_context(
 
     while attempt <= MAX_SUMMARY_RETRIES {
         let base_text = if use_cache_sharing {
-            cache_sharing_prompt.as_deref().unwrap_or(&standalone_prompt)
+            cache_sharing_prompt
+                .as_deref()
+                .unwrap_or(&standalone_prompt)
         } else {
             standalone_prompt.as_str()
         };
@@ -398,7 +397,10 @@ pub async fn run_compaction_with_context(
             messages.push(trailing_user);
             (
                 LlmContext {
-                    system_prompt: run_ctx.session_system_prompt.unwrap_or_default().to_string(),
+                    system_prompt: run_ctx
+                        .session_system_prompt
+                        .unwrap_or_default()
+                        .to_string(),
                     messages,
                     tools: run_ctx.session_tools.to_vec(),
                 },
@@ -503,13 +505,13 @@ pub async fn run_compaction_with_context(
         }
 
         // 6. 非冲突覆盖遗漏直接走受控瞬时 `<pinned-source-rules>` 兜底，不浪费额外重试
-        let (final_with_pin, pinned_count) =
-            if let Some((pin_block, cnt)) = format_pinned_source_rules(&audit.missing_rules_for_pin)
-            {
-                (format!("{compiled_core}\n\n{pin_block}"), cnt)
-            } else {
-                (compiled_core, 0)
-            };
+        let (final_with_pin, pinned_count) = if let Some((pin_block, cnt)) =
+            format_pinned_source_rules(&audit.missing_rules_for_pin)
+        {
+            (format!("{compiled_core}\n\n{pin_block}"), cnt)
+        } else {
+            (compiled_core, 0)
+        };
 
         // 7. 拼接紧凑归档指针并执行双重严格缩小门禁（优先精简文件清单/指针，绝不反向压缩）
         let archive_footer = match (&archived_from_id, &archived_to_id) {
@@ -695,10 +697,9 @@ fn initial_standalone_thinking(
 /// 摘要为空或推理强度不受支持时的逐级降档策略。
 fn downgrade_thinking(level: ThinkingLevel) -> ThinkingLevel {
     match level {
-        ThinkingLevel::Max
-        | ThinkingLevel::XHigh
-        | ThinkingLevel::High
-        | ThinkingLevel::Medium => ThinkingLevel::Low,
+        ThinkingLevel::Max | ThinkingLevel::XHigh | ThinkingLevel::High | ThinkingLevel::Medium => {
+            ThinkingLevel::Low
+        }
         ThinkingLevel::Low => ThinkingLevel::Minimal,
         ThinkingLevel::Minimal | ThinkingLevel::Off => ThinkingLevel::Off,
     }

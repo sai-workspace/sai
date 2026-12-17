@@ -143,7 +143,11 @@ pub fn spawn_btw_request(
         // 5. 仅清理匹配自身 btw_id 的取消句柄，避免误删后续新发起的旁路追问
         {
             let mut guard = session.lock().await;
-            if guard.btw_cancel.as_ref().is_some_and(|(id, _)| *id == btw_id) {
+            if guard
+                .btw_cancel
+                .as_ref()
+                .is_some_and(|(id, _)| *id == btw_id)
+            {
                 guard.btw_cancel = None;
             }
         }
@@ -197,15 +201,18 @@ pub fn spawn_btw_request(
 /// - `btw_id`: 目标旁路追问 ID（`0` 表示取消当前任意在途旁路追问）
 pub async fn cancel_btw_request(session: &Arc<AsyncMutex<BuiltinSession>>, btw_id: u64) {
     let mut guard = session.lock().await;
-    if btw_id == 0 || guard.btw_cancel.as_ref().is_some_and(|(id, _)| *id == btw_id) {
+    if btw_id == 0
+        || guard
+            .btw_cancel
+            .as_ref()
+            .is_some_and(|(id, _)| *id == btw_id)
+    {
         guard.cancel_pending_btw();
     }
 }
 
 enum BtwStreamOutcome {
-    Done {
-        usage: crate::kernel::ai::LlmUsage,
-    },
+    Done { usage: crate::kernel::ai::LlmUsage },
     ToolOnlyNoText,
     Cancelled,
     Error(String),
@@ -317,10 +324,7 @@ fn build_btw_user_message(question: &str) -> LlmMessage {
 }
 
 /// 将含工具块的历史消息压平为纯文本对话摘要，供无工具兜底重试使用（避免 Anthropic/Gemini 协议报 400）。
-fn build_tool_free_fallback_messages(
-    history: &[LlmMessage],
-    question: &str,
-) -> Vec<LlmMessage> {
+fn build_tool_free_fallback_messages(history: &[LlmMessage], question: &str) -> Vec<LlmMessage> {
     let mut out = Vec::new();
     let ts = chrono::Utc::now().timestamp_millis();
     for msg in history {

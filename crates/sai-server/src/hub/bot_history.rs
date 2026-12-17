@@ -61,7 +61,8 @@ impl BotHistory {
                 let mut row: Record = serde_json::from_str(&line)?;
                 // 1. 【个人助手】【旧版消息】旧版仅在外层记录了毫秒时间，缺少有效记录时不补当前时间
                 if let TimelineItemDto::User { sent_at_ms, .. } = &mut row.message
-                    && sent_at_ms.is_none() && row.timestamp > 0
+                    && sent_at_ms.is_none()
+                    && row.timestamp > 0
                 {
                     *sent_at_ms = Some(row.timestamp);
                 }
@@ -95,7 +96,10 @@ impl BotHistory {
             for row in super::bridge::project_transcript_timeline(&mirror.transcript) {
                 match row {
                     TimelineItemDto::User {
-                        text, image_labels, sent_at_ms, ..
+                        text,
+                        image_labels,
+                        sent_at_ms,
+                        ..
                     } => chat.user_at(text, image_labels, sent_at_ms),
                     TimelineItemDto::Assistant { text, .. } => {
                         chat.chunk(&text);
@@ -175,7 +179,11 @@ impl BotHistory {
 
     /// 【个人助手】【用户消息】接收原始文本和图片标签，分配连续编号并提交，无返回值。
     pub(super) fn user(&mut self, text: String, image_labels: Vec<String>) {
-        self.user_at(text, image_labels, Some(chrono::Utc::now().timestamp_millis()));
+        self.user_at(
+            text,
+            image_labels,
+            Some(chrono::Utc::now().timestamp_millis()),
+        );
     }
 
     /// 【个人助手】【历史消息】接收正文、图片和原始时间，迁移记录时保留已知时间，无返回值。
@@ -528,7 +536,13 @@ mod tests {
         let restored = BotHistory::open(&dir, Some(&old)).unwrap();
         assert_eq!(restored.received, 2);
         assert_eq!(restored.records.len(), 4);
-        assert!(matches!(restored.page(None)[0], TimelineItemDto::User { sent_at_ms: Some(1700000000000), .. }));
+        assert!(matches!(
+            restored.page(None)[0],
+            TimelineItemDto::User {
+                sent_at_ms: Some(1700000000000),
+                ..
+            }
+        ));
         assert_eq!(body(&restored.records[2]), "下一条");
         drop(restored);
         let _ = std::fs::remove_dir_all(dir);

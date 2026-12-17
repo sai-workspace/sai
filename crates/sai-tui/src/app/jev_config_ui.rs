@@ -189,7 +189,11 @@ impl JevConfigPanelState {
         }
 
         let masked_key = mask_api_key_for_preview_styled(self.config.api_key.as_deref(), en);
-        let default_policy_tag = if en { "(built-in default policy)" } else { "(内置安全默认策略)" };
+        let default_policy_tag = if en {
+            "(built-in default policy)"
+        } else {
+            "(内置安全默认策略)"
+        };
         let preview_json = json!({
             "endpoint": self.config.endpoint.as_deref().unwrap_or(JEV_OFFICIAL_ENDPOINT),
             "apiKey": masked_key,

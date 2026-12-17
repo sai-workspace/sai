@@ -76,9 +76,8 @@ pub async fn review_permission_outcome(
         Ok(Err(err)) => {
             let msg = err.to_string();
             let lower = msg.to_ascii_lowercase();
-            let is_timeout = lower.contains("timed out")
-                || lower.contains("timeout")
-                || msg.contains("超时");
+            let is_timeout =
+                lower.contains("timed out") || lower.contains("timeout") || msg.contains("超时");
             return if is_timeout {
                 AuditOutcome::Escalate(AuditEscalation {
                     kind: AuditEscalationKind::Timeout,
@@ -136,7 +135,10 @@ fn classify_audit_outcome(
             summary: "Jev 审计响应格式无效，已安全降级转人工确认".into(),
         });
     };
-    let metrics = format!("p={:.2}, confidence={:.2}", verdict.probability, verdict.confidence);
+    let metrics = format!(
+        "p={:.2}, confidence={:.2}",
+        verdict.probability, verdict.confidence
+    );
     if verdict.choice == "abstain" {
         return AuditOutcome::Escalate(AuditEscalation {
             kind: AuditEscalationKind::Abstain,
@@ -186,7 +188,10 @@ mod tests {
         let rest = (1.0 - prob) / 2.0;
         let mut probs = Map::new();
         for label in AUDIT_LABELS {
-            probs.insert(label.into(), json!(if label == choice { prob } else { rest }));
+            probs.insert(
+                label.into(),
+                json!(if label == choice { prob } else { rest }),
+            );
         }
         json!({
             "type": "choice",

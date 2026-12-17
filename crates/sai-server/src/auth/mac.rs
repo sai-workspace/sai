@@ -60,8 +60,8 @@ pub fn ct_eq(a: &str, b: &str) -> bool {
 /// 返回:
 /// - Base64URL 编码的 HMAC-SHA256 签名串
 pub fn device_mac(token_hash: &str, message: &str) -> String {
-    let mut mac = HmacSha256::new_from_slice(token_hash.as_bytes())
-        .expect("HMAC-SHA256 接受任意长度密钥");
+    let mut mac =
+        HmacSha256::new_from_slice(token_hash.as_bytes()).expect("HMAC-SHA256 接受任意长度密钥");
     mac.update(message.as_bytes());
     let tag = mac.finalize().into_bytes();
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(tag)

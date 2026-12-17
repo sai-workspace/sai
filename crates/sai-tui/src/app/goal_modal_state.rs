@@ -142,7 +142,11 @@ impl GoalManageAction {
                 "编辑目标与预算 (/goal edit)",
                 "Edit goal & budget (/goal edit)",
             ),
-            Self::Clear => t(lang, "清空当前目标 (/goal clear)", "Clear goal (/goal clear)"),
+            Self::Clear => t(
+                lang,
+                "清空当前目标 (/goal clear)",
+                "Clear goal (/goal clear)",
+            ),
         }
     }
 }
@@ -164,10 +168,7 @@ pub enum GoalModalMode {
         error: Option<String>,
     },
     /// 恢复已暂停目标的二次确认弹窗（对齐 Codex `show_resume_paused_goal_prompt`）
-    ResumePrompt {
-        selected: usize,
-        objective: String,
-    },
+    ResumePrompt { selected: usize, objective: String },
 }
 
 /// 挂载在 `App` 上的 `/goal` 交互弹窗状态。
