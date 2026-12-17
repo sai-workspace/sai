@@ -609,19 +609,19 @@ mod tests {
     fn image_and_large_text_delete_atomically_and_skip_cursor() {
         let mut ed = InputEditor::new();
         ed.insert_str("请看 ");
-        ed.insert_image_atom("[图片 1]".into());
-        assert_eq!(ed.text(), "请看 [图片 1]");
+        ed.insert_image_atom("[图片 #1]".into());
+        assert_eq!(ed.text(), "请看 [图片 #1]");
 
         // 左移一次跳过整个图片芯片
         ed.move_left();
         assert_eq!(ed.text_before_cursor(), "请看 ");
         // 右移一次跳回芯片末尾
         ed.move_right();
-        assert_eq!(ed.text_before_cursor(), "请看 [图片 1]");
+        assert_eq!(ed.text_before_cursor(), "请看 [图片 #1]");
 
         // 一次 Backspace 整块删除图片芯片
         let removed = ed.backspace();
-        assert!(removed.is_some_and(|a| a.marker == "[图片 1]"));
+        assert!(removed.is_some_and(|a| a.marker == "[图片 #1]"));
         assert_eq!(ed.text(), "请看 ");
 
         // 大段粘贴自动折叠为原子块，提交时展开为完整原文
@@ -666,14 +666,14 @@ mod tests {
     #[test]
     fn external_editor_expands_paste_and_preserves_surviving_image_atoms() {
         let mut ed = InputEditor::new();
-        ed.insert_image_atom("[图片 1]".into());
+        ed.insert_image_atom("[图片 #1]".into());
         ed.insert_str(" ");
         let _ = ed.insert_pasted_text("a\nb\nc\nd\ne");
-        assert_eq!(ed.expanded_text(), "[图片 1] a\nb\nc\nd\ne");
+        assert_eq!(ed.expanded_text(), "[图片 #1] a\nb\nc\nd\ne");
 
-        ed.replace_from_external("已修改 [图片 1] 正文".into(), &["[图片 1]".into(), "[图片 2]".into()]);
-        assert_eq!(ed.text(), "已修改 [图片 1] 正文");
-        assert_eq!(ed.text_before_cursor(), "已修改 [图片 1] 正文");
+        ed.replace_from_external("已修改 [图片 #1] 正文".into(), &["[图片 #1]".into(), "[图片 #2]".into()]);
+        assert_eq!(ed.text(), "已修改 [图片 #1] 正文");
+        assert_eq!(ed.text_before_cursor(), "已修改 [图片 #1] 正文");
         assert_eq!(ed.atom_spans().len(), 1);
         assert_eq!(ed.atom_spans()[0].kind, AtomKind::Image);
     }

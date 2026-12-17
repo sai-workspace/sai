@@ -11,6 +11,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 use std::collections::HashMap;
 use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 #[derive(Clone, Debug)]
 pub(crate) struct Tick {
@@ -230,23 +231,22 @@ fn draw_preview(
     };
     let metrics = reply.and_then(|entry| transcript.turn_metrics.get(&entry.id));
     let width = area.width.saturating_sub(4);
-    let mut lines = vec![Line::styled(
-        linebreak::clip(title, width),
-        theme::accent_bold(),
-    )];
-    let mut metric_lines = 0usize;
-    if let Some(metrics) = metrics {
-        if let Some(time) = chrono::DateTime::from_timestamp_millis(metrics.finished_at_ms) {
-            lines.push(Line::styled(
-                linebreak::clip(
-                    &time.with_timezone(&chrono::Local).format("%H:%M").to_string(),
-                    width,
-                ),
-                theme::dim(),
-            ));
-            metric_lines = 1;
-        }
+    let time = metrics
+        .and_then(|value| chrono::DateTime::from_timestamp_millis(value.finished_at_ms))
+        .map(|value| value.with_timezone(&chrono::Local).format("%H:%M").to_string());
+    let time_width = time.as_deref().map_or(0, UnicodeWidthStr::width);
+    let reserved = u16::try_from(time_width.saturating_add(2)).unwrap_or(width);
+    let title = linebreak::clip(title, width.saturating_sub(reserved));
+    let gap = usize::from(width).saturating_sub(title.width() + time_width);
+    let mut title_line = vec![Span::styled(title, theme::accent_bold())];
+    if gap > 0 {
+        title_line.push(Span::raw(" ".repeat(gap)));
     }
+    if let Some(time) = time {
+        title_line.push(Span::styled(time, theme::dim()));
+    }
+    let mut lines = vec![Line::from(title_line)];
+    let metric_lines = 0usize;
     let cells: Vec<_> = body.graphemes(true).collect();
     let ranges = linebreak::lines(&cells, usize::from(width));
     let limit = usize::from(area.height.saturating_sub(2 + metric_lines as u16));

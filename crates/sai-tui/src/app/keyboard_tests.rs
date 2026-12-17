@@ -157,16 +157,16 @@ fn composer_image_reuses_number_after_keyboard_removal() {
     app.editor.set_text("说明 ");
     for _ in 0..12 {
         app.attach_images(vec![composer_image_fixture("AQID")]);
-        assert_eq!(app.editor.text(), "说明 [图片 1]");
+        assert_eq!(app.editor.text(), "说明 [图片 #1]");
         app.handle_key(KeyCode::Backspace.into());
         assert!(app.pending_images.is_empty());
     }
-    app.editor.set_text("引用 [图片 1] ");
+    app.editor.set_text("引用 [图片 #1] ");
     app.attach_images(vec![composer_image_fixture("AQID")]);
-    assert_eq!(app.editor.text(), "引用 [图片 1] [图片 2]");
+    assert_eq!(app.editor.text(), "引用 [图片 #1] [图片 #2]");
     app.handle_key(KeyCode::Left.into());
     app.handle_key(KeyCode::Delete.into());
-    assert_eq!(app.editor.text(), "引用 [图片 1] ");
+    assert_eq!(app.editor.text(), "引用 [图片 #1] ");
     assert!(app.pending_images.is_empty());
 }
 
@@ -187,9 +187,9 @@ fn composer_image_replacement_preserves_payload_order() {
         app.handle_key(code.into());
     }
     assert_eq!(app.pending_images.len(), 2);
-    assert_eq!(app.pending_images[1].label, "[图片 3]");
+    assert_eq!(app.pending_images[1].label, "[图片 #3]");
     app.attach_images(vec![composer_image_fixture("CgsM")]);
-    assert_eq!(app.editor.text(), "[图片 1] [图片 2] [图片 3]");
+    assert_eq!(app.editor.text(), "[图片 #1] [图片 #2] [图片 #3]");
     app.handle_key(KeyCode::Enter.into());
     let crate::acp::AcpCommand::Prompt { images, .. } = rx.try_recv().unwrap() else {
         panic!("未发送图片");
@@ -197,5 +197,14 @@ fn composer_image_replacement_preserves_payload_order() {
     let data: Vec<_> = images.iter().map(|img| img.base64_data.as_str()).collect();
     assert_eq!(data, ["AQID", "CgsM", "BwgJ"]);
     app.attach_images(vec![composer_image_fixture("AQID")]);
-    assert_eq!(app.editor.text(), "[图片 1]");
+    assert_eq!(app.editor.text(), "[图片 #1]");
+}
+
+/// 【TUI】【图片语言】验证英文界面生成 `[Image #N]` 占位文本。
+#[test]
+fn composer_image_uses_english_placeholder_in_english_ui() {
+    let mut app = App::new(None, "/tmp".into(), None, false, false);
+    app.tool_labels = crate::i18n::UiLang::Semantic;
+    app.attach_images(vec![composer_image_fixture("AQID")]);
+    assert_eq!(app.editor.text(), "[Image #1]");
 }

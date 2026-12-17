@@ -23,7 +23,10 @@ impl App {
         for image in images {
             // 1. 跳过已有附件和正文中的同名文字，避免把用户输入当成可删除的图片标签
             let label = loop {
-                let candidate = format!("[图片 {number}]");
+                let candidate = format!(
+                    "[{} #{number}]",
+                    crate::i18n::t(self.tool_labels, "图片", "Image")
+                );
                 number += 1;
                 if self
                     .pending_images

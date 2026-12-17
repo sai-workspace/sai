@@ -497,8 +497,8 @@ mod tests {
     #[test]
     fn bot_image_labels_stay_in_the_preview() {
         for (input, expected, count) in [
-            ("[图片 1]", "请查看并描述随消息附上的图片。", 1),
-            ("[图片 1] 对比两张图 [图片 2]", "对比两张图", 2),
+            ("[图片 #1]", "请查看并描述随消息附上的图片。", 1),
+            ("[图片 #1] 对比两张图 [图片 #2]", "对比两张图", 2),
         ] {
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
             let mut app = App::new(Some(BackendHandle::dummy_for_test(tx)), "/tmp".into(), None, false, false);
@@ -506,7 +506,8 @@ mod tests {
             app.transcript.session_id = Some("bot_studio".into());
             app.active_bot = Some(("studio".into(), "Studio".into()));
             for n in 1..=count {
-                app.pending_images.push(make_test_image(&format!("[图片 {n}]")));
+                app.pending_images
+                    .push(make_test_image(&format!("[图片 #{n}]")));
             }
             app.submit_text(input.into());
             let AcpCommand::Prompt { text, images, .. } = rx.try_recv().unwrap() else { panic!("未投递图文消息") };
@@ -572,8 +573,8 @@ mod tests {
         };
 
         // 即时插话直接并发发送第二条，保留图片附件载荷
-        app.pending_images.push(make_test_image("[图片 1]"));
-        app.submit_text("并发插话 [图片 1]".into());
+        app.pending_images.push(make_test_image("[图片 #1]"));
+        app.submit_text("并发插话 [图片 #1]".into());
         assert_eq!(app.in_flight_prompts.len(), 2);
         let p2 = match rx.try_recv().unwrap() {
             AcpCommand::Prompt { prompt_id, images, .. } => {
@@ -605,7 +606,7 @@ mod tests {
         assert!(app.queued_messages.is_empty());
         match rx.try_recv().unwrap() {
             AcpCommand::Prompt { text, images, .. } => {
-                assert_eq!(text, "并发插话 [图片 1]");
+                assert_eq!(text, "并发插话 [图片 #1]");
                 assert_eq!(images.len(), 1);
             }
             _ => panic!("expected flushed prompt"),

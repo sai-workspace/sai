@@ -410,9 +410,9 @@ mod tests {
         let mut app = App::new(None, "/tmp/agy-tui".into(), None, false, false);
         app.connecting = false;
         app.transcript.push_user(
-            "[图片 4] 这是啥".into(),
+            "[图片 #4] 这是啥".into(),
             vec![ImageChip {
-                label: "[图片 4]".into(),
+                label: "[图片 #4]".into(),
                 path: Some("/tmp/demo-screenshot.png".into()),
                 mime_type: Some("image/png".into()),
                 base64_data: Some(term_image::generate_demo_png_base64()),
@@ -422,10 +422,10 @@ mod tests {
 
         let mut term = Terminal::new(TestBackend::new(90, 28)).unwrap();
 
-        // 1. 默认展开态：消息正文保留 [图片 4] 打开原图链接，下方直接展示紧凑小图与收起按钮
+        // 1. 默认展开态：消息正文保留 [图片 #4] 打开原图链接，下方直接展示紧凑小图与收起按钮
         term.draw(|f| app.render(f)).unwrap();
         let initial = read_screen(&term);
-        assert!(initial.contains("[图片 4] 这是啥"), "missing user text:\n{initial}");
+        assert!(initial.contains("[图片 #4] 这是啥"), "missing user text:\n{initial}");
         assert!(initial.contains("▴ 收起小图"), "missing collapse button:\n{initial}");
         assert!(initial.contains("PNG 160×96"), "missing image size:\n{initial}");
         assert!(initial.contains('▀'), "default expanded state should show small thumbnail:\n{initial}");
@@ -437,7 +437,7 @@ mod tests {
         });
         assert!(
             chip_has_open_link,
-            "[图片 4] chip must preserve clickable path link for xdg-open"
+            "[图片 #4] chip must preserve clickable path link for xdg-open"
         );
 
         // 2. Kitty 协议下：默认小图产出 ToolInline 放置，并保留左侧 `┃ ` 竖线不中断
@@ -518,7 +518,7 @@ mod tests {
             session_id: String::new(),
             update: SessionUpdate::UserMessageChunk {
                 sent_at_ms: None,
-                text: "[图片 4] 这是啥".into(),
+                text: "[图片 #4] 这是啥".into(),
                 images: Vec::new(),
             },
         });
@@ -538,7 +538,7 @@ mod tests {
         let mut term = Terminal::new(TestBackend::new(90, 28)).unwrap();
         term.draw(|f| app.render(f)).unwrap();
         let screen = read_screen(&term);
-        assert!(screen.contains("[图片 4] 这是啥"), "resumed text missing:\n{screen}");
+        assert!(screen.contains("[图片 #4] 这是啥"), "resumed text missing:\n{screen}");
         assert!(screen.contains("▴ 收起小图"), "resumed thumbnail control missing:\n{screen}");
         assert!(screen.contains('▀'), "resumed thumbnail should render by default:\n{screen}");
 
