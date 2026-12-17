@@ -3,7 +3,8 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use super::{Transcript, format_token_speed};
+use super::format::format_token_speed;
+use super::Transcript;
 
 const IDLE: Duration = Duration::from_secs(2);
 const WINDOW: Duration = Duration::from_secs(3);
@@ -13,6 +14,7 @@ const STEP: Duration = Duration::from_millis(100);
 pub(super) struct LiveRate {
     samples: VecDeque<(Instant, u64)>,
     last: Option<(Instant, u64)>,
+    last_valid: Option<f64>,
 }
 
 impl LiveRate {
@@ -23,6 +25,9 @@ impl LiveRate {
             .last
             .is_some_and(|(at, _)| now.duration_since(at) >= IDLE)
         {
+            if let Some(rate) = self.speed(now) {
+                self.last_valid = Some(rate);
+            }
             self.samples.clear();
             self.last = None;
         }
@@ -47,6 +52,9 @@ impl LiveRate {
         {
             self.samples.push_back((now, total));
         }
+        if let Some(rate) = self.speed(now) {
+            self.last_valid = Some(rate);
+        }
     }
 
     /// 【会话】【速度估算】按 now 检查活跃度，返回最近窗口内每秒词元数，样本不足时返回空值。
@@ -59,11 +67,33 @@ impl LiveRate {
         }
         Some((total - base) as f64 / 4.0 / elapsed.as_secs_f64())
     }
+
+    /// 返回最近一次有效测速结果，供暂停或回合结束后继续展示。
+    fn last_speed(&self) -> Option<f64> {
+        let &(start, base) = self.samples.front()?;
+        let (end, total) = self.last?;
+        let elapsed = end.duration_since(start);
+        (elapsed >= Duration::from_millis(400))
+            .then(|| (total - base) as f64 / 4.0 / elapsed.as_secs_f64())
+    }
+
+    /// 返回当前测速器记录的最近有效数值。
+    pub(super) fn last_valid_rate(&self) -> Option<f64> {
+        self.last_valid.or_else(|| self.last_speed())
+    }
 }
 
 impl Transcript {
     /// 【会话】【生成增量】记录模型文本 chunk，历史回放不参与采样。
     pub(super) fn note_text_chunk(&mut self, chunk: &str) {
+        self.note_turn_token();
+        if self.turn_started.is_some() {
+            self.live_rate.record(Instant::now(), chunk);
+        }
+    }
+
+    /// 【会话】【工具参数测速】记录模型正在准备工具参数的字符串增量。
+    pub(super) fn note_tool_argument_chunk(&mut self, chunk: &str) {
         self.note_turn_token();
         if self.turn_started.is_some() {
             self.live_rate.record(Instant::now(), chunk);
@@ -76,6 +106,30 @@ impl Transcript {
         self.live_rate
             .speed(Instant::now())
             .map(|rate| format!("≈{}", format_token_speed(rate)))
+    }
+
+    /// 返回当前测速或最近一次有效测速结果，适合 ESC、暂停和完成状态行使用。
+    pub fn token_speed_status(&self) -> Option<String> {
+        self.live_rate
+            .speed(Instant::now())
+            .or(self.live_rate.last_valid)
+            .or_else(|| self.live_rate.last_speed())
+            .map(format_token_speed)
+    }
+
+    /// 返回当前窗口中的测速值，当前回合暂停或结束后返回空值。
+    pub fn current_token_speed(&self) -> Option<String> {
+        self.turn_started?;
+        self.live_rate
+            .speed(Instant::now())
+            .map(format_token_speed)
+    }
+
+    /// 返回最近一次已完成测速窗口的值，供 ESC 或回合结束后保留展示。
+    pub fn last_token_speed(&self) -> Option<String> {
+        self.last_turn_speed
+            .or_else(|| self.live_rate.last_valid_rate())
+            .map(format_token_speed)
     }
 }
 
@@ -119,5 +173,17 @@ mod tests {
         assert_eq!(b.live_token_speed(), None);
         a.finish_turn("", "", None);
         assert_eq!(a.live_token_speed(), None);
+    }
+
+    /// 【会话】【工具参数测速】验证工具参数流式增量与思考、正文共用同一测速器。
+    #[test]
+    fn tool_argument_chunks_participate_in_live_rate() {
+        let mut rate = LiveRate::default();
+        let t = Instant::now();
+        rate.record(t, "{");
+        for i in 1..=4 {
+            rate.record(t + Duration::from_millis(i * 100), "abcd");
+        }
+        assert_eq!(rate.speed(t + Duration::from_millis(400)), Some(10.0));
     }
 }

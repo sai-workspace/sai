@@ -1,0 +1,88 @@
+//! 【内置内核】【回合辅助】提供回合主循环使用的消息提取、Token 统计与会话落盘辅助。
+
+use crate::kernel::ai::{ContentBlock, LlmMessage, LlmUsage};
+use crate::kernel::session::SessionEntry;
+use crate::kernel::session::jsonl_store::JsonlSessionStore;
+
+use super::super::BuiltinSession;
+
+#[derive(Default)]
+pub(super) struct StreamTiming {
+    pub(super) first_token: Option<std::time::Instant>,
+}
+
+/// 根据用量字段推导本回合实际生成的 Token 数，兼容包含思考 Token 的不同后端口径。
+pub(super) fn generated_output_tokens(usage: &LlmUsage) -> u64 {
+    if usage.thought == 0 {
+        return usage.output;
+    }
+    let without_thought = usage.input.saturating_add(usage.output);
+    let with_cache = without_thought.saturating_add(usage.cache_read);
+    if usage.total_tokens > 0
+        && (usage.total_tokens == without_thought || usage.total_tokens == with_cache)
+    {
+        usage.output
+    } else {
+        usage.output.saturating_add(usage.thought)
+    }
+}
+
+/// 提取 `LlmMessage::User` 中的纯文本段落，供回合起点 Jev 路由使用。
+pub(super) fn extract_user_message_text(msg: &LlmMessage) -> String {
+    match msg {
+        LlmMessage::User { content, .. } => content
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// 当会话首次出现实质内容时创建 JSONL 文件，已有文件则追加当前节点。
+///
+/// 参数:
+/// - `store`: 可选持久化会话仓库
+/// - `session`: 目标内置会话可变引用
+/// - `entry`: 刚追加进会话树的实质节点
+///
+/// 返回:
+/// - 本次调用首次创建会话文件时返回 `true`
+pub fn persist_substantive_entry(
+    store: &Option<JsonlSessionStore>,
+    session: &mut BuiltinSession,
+    entry: &SessionEntry,
+) -> bool {
+    let Some(st) = store else {
+        return false;
+    };
+    if let Some(path) = session.file_path.as_deref() {
+        let _ = st.append(path, entry);
+        return false;
+    }
+    if let Ok(path) = st.create(&session.tree) {
+        session.file_path = Some(path);
+        return true;
+    }
+    false
+}
+
+/// 尽最大努力追加持久化节点，临时会话或未建档草稿会静默跳过。
+pub fn persist_entry_best_effort(
+    store: &Option<JsonlSessionStore>,
+    file_path: Option<&std::path::Path>,
+    entry: &SessionEntry,
+) {
+    if let (Some(st), Some(path)) = (store, file_path) {
+        let _ = st.append(path, entry);
+    }
+}
+
+/// 检查用户消息是否包含真实图片块。
+pub(super) fn contains_user_images(message: &LlmMessage) -> bool {
+    matches!(message, LlmMessage::User { content, .. }
+        if content.iter().any(|block| matches!(block, ContentBlock::Image { .. })))
+}

@@ -140,6 +140,24 @@ pub struct TurnUsageDto {
     pub total_tokens: u64,
 }
 
+/// 回合耗时、首字延迟与生成速度投影。
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnMetricsDto {
+    pub finished_at_ms: i64,
+    pub elapsed_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttft_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens_per_second: Option<f64>,
+    pub output_tokens: u64,
+    pub context_tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_hit_percent: Option<u64>,
+    pub model_label: String,
+    pub stop_reason: String,
+}
+
 /// 会话完整历史与实时挂起状态快照（冷同步 `GET /api/v1/sessions/:id/history` 或首次 WS 连接下发）。
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -239,12 +257,16 @@ pub enum ServerSessionEvent {
     },
     /// 工具流式终端输出增量
     ToolCallOutputDelta { call_id: String, chunk: String },
+    /// 模型准备工具参数的流式增量
+    ToolCallArgumentDelta { call_id: String, chunk: String },
     /// 待办计划更新
     Plan { items: Vec<PlanItemDto> },
     /// 会话标题变更
     SessionTitle { title: String },
     /// 上下文窗口用量更新
     Usage { used: u64, size: u64 },
+    /// 已完成回合的持久化展示统计
+    TurnMetrics { metrics: TurnMetricsDto },
     /// 配置项集合更新
     ConfigOptions { options: Vec<ConfigOptionDto> },
     /// 当前执行模式变更

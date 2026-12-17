@@ -120,6 +120,10 @@ impl GeminiAccumulator {
                             id: id.clone(),
                             name: name.to_string(),
                         });
+                        let _ = tx.send(StreamDelta::ToolCallArguments {
+                            id: id.clone(),
+                            chunk: serde_json::to_string(&args).unwrap_or_default(),
+                        });
                         let _ = tx.send(StreamDelta::ToolCallReady {
                             id: id.clone(),
                             name: name.to_string(),

@@ -166,6 +166,37 @@ pub struct TurnUsage {
     pub total_tokens: u64,
 }
 
+/// 已完成模型回合的展示统计，随会话树持久化并在历史回放时恢复。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnMetrics {
+    /// 回合结束时的 Unix 毫秒时间戳
+    pub finished_at_ms: i64,
+    /// 从回合开始到结束的墙钟时长
+    pub elapsed_ms: u64,
+    /// 从回合开始到首个模型输出的时长
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttft_ms: Option<u64>,
+    /// 本回合结束时最近一次有效的 Token 生成速度
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens_per_second: Option<f64>,
+    /// 用于计算速度的模型输出 Token 数
+    #[serde(default)]
+    pub output_tokens: u64,
+    /// 回合结束时的上下文占用 Token 数
+    #[serde(default)]
+    pub context_tokens: u64,
+    /// 输入缓存命中比例（百分数）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_hit_percent: Option<u64>,
+    /// 产生该回合的模型展示名
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model_label: String,
+    /// 回合结束原因
+    #[serde(default)]
+    pub stop_reason: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct PlanItem {
     pub content: String,
@@ -369,6 +400,11 @@ pub enum SessionUpdate {
         call_id: String,
         chunk: String,
     },
+    /// 模型流式准备工具参数的增量片段，仅用于实时 Token 速率采样。
+    ToolCallArgumentDelta {
+        call_id: String,
+        chunk: String,
+    },
     Plan(Vec<PlanItem>),
     AvailableCommands(Vec<SlashCommandInfo>),
     ConfigOptions(Vec<ConfigOption>),
@@ -393,6 +429,8 @@ pub enum SessionUpdate {
         /// 本轮开始前该目标累计已推进时长（秒）
         time_used_seconds: u64,
     },
+    /// 当前回合结束统计，紧接最后一条助手/工具记录发送。
+    TurnMetrics(TurnMetrics),
 }
 
 #[derive(Debug, Clone)]

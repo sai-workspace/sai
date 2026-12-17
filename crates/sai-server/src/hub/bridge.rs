@@ -6,7 +6,7 @@ use tokio::sync::mpsc;
 
 use sai_core::acp::{
     AuditEscalation, ConfigOption, ElicitationField, ElicitationFieldKind, ElicitationRequest,
-    ImagePayload, PermissionRequest, PlanItem, ToolDiff, TurnUsage,
+    ImagePayload, PermissionRequest, PlanItem, ToolDiff, TurnMetrics, TurnUsage,
 };
 use sai_core::transcript::{EntryKind, Transcript};
 
@@ -14,7 +14,7 @@ use crate::protocol::dto::{PlanItemDto, TimelineItemDto, ToolDiffDto};
 use crate::protocol::stream::{
     AuditEscalationDto, ClientImagePayload, ConfigChoiceDto, ConfigOptionDto,
     ElicitationFieldDto, ElicitationFieldKindDto, ElicitationOptionDto, ElicitationRequestDto,
-    PermissionOptionDto, PermissionRequestDto, TurnUsageDto,
+    PermissionOptionDto, PermissionRequestDto, TurnMetricsDto, TurnUsageDto,
 };
 
 /// 手机端通过嵌入式网关向桌面宿主（如 Winc `AgentHost`）下发的实时协同命令。
@@ -260,6 +260,21 @@ pub fn convert_usage(usage: &TurnUsage) -> TurnUsageDto {
     }
 }
 
+/// 转换回合展示统计，供移动端和 Winc 宿主保持同一份数据。
+pub fn convert_turn_metrics(metrics: &TurnMetrics) -> TurnMetricsDto {
+    TurnMetricsDto {
+        finished_at_ms: metrics.finished_at_ms,
+        elapsed_ms: metrics.elapsed_ms,
+        ttft_ms: metrics.ttft_ms,
+        tokens_per_second: metrics.tokens_per_second,
+        output_tokens: metrics.output_tokens,
+        context_tokens: metrics.context_tokens,
+        cache_hit_percent: metrics.cache_hit_percent,
+        model_label: metrics.model_label.clone(),
+        stop_reason: metrics.stop_reason.clone(),
+    }
+}
+
 /// 【远程网关】【历史投影】接收会话 transcript，返回带原始发送时间的时间线条目。
 pub fn project_transcript_timeline(transcript: &Transcript) -> Vec<TimelineItemDto> {
     transcript.entries
@@ -301,6 +316,7 @@ pub fn project_transcript_timeline(transcript: &Transcript) -> Vec<TimelineItemD
                 id: e.id,
                 text: e.text.clone(),
                 done_line: done_line.clone(),
+                metrics: transcript.turn_metrics.get(&e.id).cloned(),
             },
             EntryKind::Plan { items, .. } => TimelineItemDto::Plan {
                 id: e.id,

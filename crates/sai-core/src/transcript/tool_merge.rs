@@ -116,8 +116,6 @@ impl Transcript {
 
         // 2. 首次出现时归一化并新建工具条目（向用户提问类工具默认展开，便于直接查看问题与回答细则）
         let id = self.alloc_id();
-        self.note_turn_token();
-        self.live_rate = Default::default();
         let raw_name = name.unwrap_or_else(|| "tool".into());
         let raw_kind = kind.unwrap_or_else(|| "other".into());
         let raw_title = title.unwrap_or_else(|| raw_name.clone());
@@ -145,6 +143,13 @@ impl Transcript {
             self.refresh_file_changes();
         }
         id
+    }
+
+    /// 【会话】【工具参数测速】记录工具参数流式增量，不创建工具时间线条目。
+    pub fn append_tool_argument_delta(&mut self, chunk: &str) {
+        if !chunk.is_empty() {
+            self.note_tool_argument_chunk(chunk);
+        }
     }
 
     /// 根据 ACP `call_id` 读取已合并的工具条目快照。

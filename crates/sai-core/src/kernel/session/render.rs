@@ -106,6 +106,10 @@ impl SessionTree {
                 active_goal = goal.as_ref();
                 continue;
             }
+            if let SessionEntryKind::TurnMetrics { metrics } = &entry.kind {
+                updates.push(SessionUpdate::TurnMetrics(metrics.clone()));
+                continue;
+            }
             let SessionEntryKind::Message { message } = &entry.kind else {
                 continue;
             };
@@ -608,6 +612,7 @@ fn summarize_entry_label(entry: &SessionEntry) -> String {
             )
         }
         SessionEntryKind::GoalSnapshot { goal: None } => "[goal cleared]".into(),
+        SessionEntryKind::TurnMetrics { .. } => "turn metrics".into(),
     }
 }
 

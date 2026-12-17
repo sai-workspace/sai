@@ -459,6 +459,16 @@ fn describe_entry(
                 format!("## 长程目标快照\n\n{header_meta}\n已清除当前会话目标。"),
             ),
         },
+        SessionEntryKind::TurnMetrics { metrics } => {
+            let line = format!("回合统计 · {}", metrics.model_label);
+            let detail = format!(
+                "## 回合统计\n\n{header_meta}- **模型**: `{}`\n- **耗时**: {} ms\n- **TTFT**: {}",
+                metrics.model_label,
+                metrics.elapsed_ms,
+                metrics.ttft_ms.map_or_else(|| "N/A".into(), |ms| format!("{ms} ms")),
+            );
+            (SessionTreeNodeKind::Root, line, detail)
+        }
         SessionEntryKind::ModelChange { provider, model_id } => {
             let line = format!("切换模型 -> {provider}/{model_id}");
             let detail = format!("## 模型切换\n\n{header_meta}\n目标模型：`{provider}/{model_id}`");

@@ -13,6 +13,7 @@ use tokio::task::JoinHandle;
 
 use sai_core::acp::{
     AcpCommand, AcpEvent, BackendHandle, PlanItem, SessionSummary, SessionUpdate, ToolImage,
+    TurnMetrics,
 };
 
 use crate::protocol::dto::{CreateSessionRequest, TimelineItemDto};
@@ -402,6 +403,28 @@ async fn attach_ws_session(
                         update: SessionUpdate::ToolCallOutputDelta { call_id, chunk },
                     });
                 }
+                ServerSessionEvent::ToolCallArgumentDelta { call_id, chunk } => {
+                    let _ = tx_pump.send(AcpEvent::Update {
+                        session_id: sid_owned.clone(),
+                        update: SessionUpdate::ToolCallArgumentDelta { call_id, chunk },
+                    });
+                }
+                ServerSessionEvent::TurnMetrics { metrics } => {
+                    let _ = tx_pump.send(AcpEvent::Update {
+                        session_id: sid_owned.clone(),
+                        update: SessionUpdate::TurnMetrics(TurnMetrics {
+                            finished_at_ms: metrics.finished_at_ms,
+                            elapsed_ms: metrics.elapsed_ms,
+                            ttft_ms: metrics.ttft_ms,
+                            tokens_per_second: metrics.tokens_per_second,
+                            output_tokens: metrics.output_tokens,
+                            context_tokens: metrics.context_tokens,
+                            cache_hit_percent: metrics.cache_hit_percent,
+                            model_label: metrics.model_label,
+                            stop_reason: metrics.stop_reason,
+                        }),
+                    });
+                }
                 ServerSessionEvent::Plan { items } => {
                     let plan = items
                         .into_iter()
@@ -568,7 +591,29 @@ fn emit_snapshot_as_acp(
                 diffs: convert_diffs_from_dto(diffs),
                 images: Vec::new(),
             },
-            TimelineItemDto::Assistant { text, .. } => SessionUpdate::AgentMessageChunk(text),
+            TimelineItemDto::Assistant { text, metrics, .. } => {
+                let _ = tx.send(AcpEvent::Update {
+                    session_id: session_id.to_owned(),
+                    update: SessionUpdate::AgentMessageChunk(text),
+                });
+                if let Some(metrics) = metrics {
+                    let _ = tx.send(AcpEvent::Update {
+                        session_id: session_id.to_owned(),
+                        update: SessionUpdate::TurnMetrics(TurnMetrics {
+                            finished_at_ms: metrics.finished_at_ms,
+                            elapsed_ms: metrics.elapsed_ms,
+                            ttft_ms: metrics.ttft_ms,
+                            tokens_per_second: metrics.tokens_per_second,
+                            output_tokens: metrics.output_tokens,
+                            context_tokens: metrics.context_tokens,
+                            cache_hit_percent: metrics.cache_hit_percent,
+                            model_label: metrics.model_label,
+                            stop_reason: metrics.stop_reason,
+                        }),
+                    });
+                }
+                continue;
+            }
             TimelineItemDto::Plan { items, .. } => SessionUpdate::Plan(
                 items
                     .into_iter()

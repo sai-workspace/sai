@@ -25,7 +25,7 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::acp::ThreadGoal;
+use crate::acp::{ThreadGoal, TurnMetrics};
 use crate::kernel::ai::{ContentBlock, LlmMessage, ThinkingLevel};
 use crate::kernel::tools::exposure::SessionToolVisibility;
 
@@ -140,6 +140,10 @@ pub enum SessionEntryKind {
     GoalSnapshot {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         goal: Option<ThreadGoal>,
+    },
+    /// 已完成模型回合的展示统计，不进入后续模型上下文。
+    TurnMetrics {
+        metrics: TurnMetrics,
     },
     /// 会话级延迟工具与技能可见性快照（支持 `/resume` / `/tree` / `/fork` 无损还原）
     ToolVisibility {
@@ -377,6 +381,7 @@ impl SessionTree {
                 SessionEntryKind::GoalSnapshot { goal: g } => {
                     goal = g.clone();
                 }
+                SessionEntryKind::TurnMetrics { .. } => {}
             }
         }
         // 统一按 Manual > Auto > Fallback 优先级回填最终展示标题，避免异步回写顺序影响结果

@@ -413,4 +413,51 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// 【内置内核】【回合统计持久化】验证统计节点可写入 JSONL 并在会话上下文恢复时跳过模型消息。
+    #[test]
+    fn turn_metrics_round_trip_without_context_pollution() {
+        let dir = std::env::temp_dir().join(format!(
+            "sai-jsonl-metrics-test-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let store = JsonlSessionStore::new(dir.clone());
+        let mut tree = SessionTree::new("/workspace/metrics".into(), None);
+        tree.append(SessionEntryKind::Message {
+            message: crate::kernel::ai::LlmMessage::User {
+                content: vec![crate::kernel::ai::ContentBlock::Text {
+                    text: "统计测试".into(),
+                }],
+                timestamp: 1,
+            },
+        });
+        let metrics = crate::acp::TurnMetrics {
+            finished_at_ms: 1_700_000_000_000,
+            elapsed_ms: 2_400,
+            ttft_ms: Some(320),
+            tokens_per_second: Some(42.5),
+            output_tokens: 102,
+            context_tokens: 8_192,
+            cache_hit_percent: Some(75),
+            model_label: "test-model".into(),
+            stop_reason: "end_turn".into(),
+        };
+        tree.append(SessionEntryKind::TurnMetrics {
+            metrics: metrics.clone(),
+        });
+        let path = store.create(&tree).expect("create metrics session");
+        let restored = JsonlSessionStore::load_file(&path).expect("load metrics session");
+        let restored_metrics = restored
+            .entries
+            .iter()
+            .find_map(|entry| match &entry.kind {
+                SessionEntryKind::TurnMetrics { metrics } => Some(metrics),
+                _ => None,
+            })
+            .expect("metrics entry should survive round trip");
+        assert_eq!(restored_metrics, &metrics);
+        assert_eq!(restored.build_context().messages.len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

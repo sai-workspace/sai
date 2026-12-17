@@ -6,6 +6,7 @@ use crate::theme::{self, ThemePreset};
 use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{Terminal, backend::TestBackend, layout::Rect};
 use sai_core::prefs::UserPrefs;
+use sai_core::acp::TurnMetrics;
 use unicode_width::UnicodeWidthStr;
 
 /// 【终端】【速览夹具】构造含 count 轮消息的主会话，返回应用。
@@ -184,4 +185,41 @@ fn hide_for_small_views_and_modal_overlays() {
     app.submit_text("/help".into());
     term.draw(|f| app.render(f)).unwrap();
     assert!(app.last_hits.overview.ticks.is_empty());
+}
+
+/// 【终端】【速览统计】验证右侧卡片同时显示模型、TTFT、速度、耗时和上下文命中率。
+#[test]
+fn preview_card_renders_turn_metrics() {
+    let mut app = setup(1);
+    app.show_message_overview = true;
+    let assistant_id = app
+        .transcript
+        .entries
+        .iter()
+        .find(|entry| matches!(entry.kind, sai_core::transcript::EntryKind::Assistant { .. }))
+        .map(|entry| entry.id)
+        .unwrap();
+    app.transcript.turn_metrics.insert(
+        assistant_id,
+        TurnMetrics {
+            finished_at_ms: 1_700_000_000_000,
+            elapsed_ms: 2_400,
+            ttft_ms: Some(320),
+            tokens_per_second: Some(42.5),
+            output_tokens: 102,
+            context_tokens: 8_192,
+            cache_hit_percent: Some(75),
+            model_label: "test-model".into(),
+            stop_reason: "end_turn".into(),
+        },
+    );
+    let mut term = Terminal::new(TestBackend::new(120, 30)).unwrap();
+    term.draw(|f| app.render(f)).unwrap();
+    mouse(&mut app, 0, MouseEventKind::Moved);
+    term.draw(|f| app.render(f)).unwrap();
+    let card = capture(&term, app.last_hits.overview.popup.unwrap());
+    assert!(card.contains("test-model"), "{card}");
+    assert!(card.contains("TTFT"), "{card}");
+    assert!(card.contains("tok/s"), "{card}");
+    assert!(card.contains("ctx"), "{card}");
 }

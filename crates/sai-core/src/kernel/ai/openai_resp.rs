@@ -119,6 +119,14 @@ impl OpenAiResponsesAccumulator {
                 let delta = payload["delta"].as_str().unwrap_or("");
                 if let Some(entry) = self.fn_calls.get_mut(item_id) {
                     entry.args_buf.push_str(delta);
+                    if let Some(tx) = delta_tx
+                        && !delta.is_empty()
+                    {
+                        let _ = tx.send(StreamDelta::ToolCallArguments {
+                            id: entry.call_id.clone(),
+                            chunk: delta.to_string(),
+                        });
+                    }
                 }
             }
             "response.function_call_arguments.done" => {

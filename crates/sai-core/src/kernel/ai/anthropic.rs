@@ -163,10 +163,18 @@ impl AnthropicAccumulator {
                     }
                     "input_json_delta" => {
                         let partial = delta["partial_json"].as_str().unwrap_or("");
-                        if let Some(ActiveBlock::ToolUse { args_buf, .. }) =
+                        if let Some(ActiveBlock::ToolUse { id, args_buf, .. }) =
                             self.blocks.get_mut(&idx)
                         {
                             args_buf.push_str(partial);
+                            if let Some(tx) = delta_tx
+                                && !partial.is_empty()
+                            {
+                                let _ = tx.send(StreamDelta::ToolCallArguments {
+                                    id: id.clone(),
+                                    chunk: partial.to_string(),
+                                });
+                            }
                         }
                     }
                     _ => {}

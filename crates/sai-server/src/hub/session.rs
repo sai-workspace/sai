@@ -18,7 +18,8 @@ use crate::push::triggers::{self, PendingPushEvent};
 
 use super::bridge::{
     convert_config_options, convert_diffs, convert_elicitation, convert_permission,
-    convert_plan_items, convert_usage, project_transcript_timeline, stable_request_id,
+    convert_plan_items, convert_turn_metrics, convert_usage, project_transcript_timeline,
+    stable_request_id,
 };
 use super::workspace::summarize_tool_diffs;
 
@@ -100,6 +101,12 @@ impl LiveSessionState {
                 SessionUpdate::UserMessageChunk { text, images, sent_at_ms } => {
                     self.transcript.begin_turn();
                     self.transcript.append_user_chunk_at(text, images.clone(), *sent_at_ms);
+                }
+                SessionUpdate::TurnMetrics(metrics) => {
+                    self.transcript.apply_turn_metrics(metrics.clone());
+                    let _ = self.events_tx.send(ServerSessionEvent::TurnMetrics {
+                        metrics: convert_turn_metrics(metrics),
+                    });
                 }
                 SessionUpdate::AgentMessageChunk(chunk) => {
                     self.transcript.append_assistant(chunk);
@@ -598,12 +605,25 @@ impl LiveSessionState {
                     });
                 }
             }
+            SessionUpdate::ToolCallArgumentDelta { call_id, chunk } => {
+                self.transcript.append_tool_argument_delta(chunk);
+                let _ = self.events_tx.send(ServerSessionEvent::ToolCallArgumentDelta {
+                    call_id: call_id.clone(),
+                    chunk: chunk.clone(),
+                });
+            }
             SessionUpdate::Usage { used, size } => {
                 self.transcript.context_used = *used;
                 self.transcript.context_window = *size;
                 let _ = self
                     .events_tx
                     .send(ServerSessionEvent::Usage { used: *used, size: *size });
+            }
+            SessionUpdate::TurnMetrics(metrics) => {
+                self.transcript.apply_turn_metrics(metrics.clone());
+                let _ = self.events_tx.send(ServerSessionEvent::TurnMetrics {
+                    metrics: convert_turn_metrics(metrics),
+                });
             }
             _ => {}
         }

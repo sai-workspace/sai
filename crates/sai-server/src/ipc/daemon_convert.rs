@@ -237,8 +237,11 @@ pub fn convert_worker_detail_from_dto(dto: WorkerDetailDto) -> WorkerDetailSnaps
                     convert_diffs_from_dto(diffs),
                 );
             }
-            TimelineItemDto::Assistant { text, .. } => {
+            TimelineItemDto::Assistant { text, metrics, .. } => {
                 transcript.append_assistant(&text);
+                if let Some(metrics) = metrics {
+                    transcript.apply_turn_metrics(metrics);
+                }
             }
             TimelineItemDto::Plan { items, .. } => {
                 let core_items: Vec<PlanItem> = items

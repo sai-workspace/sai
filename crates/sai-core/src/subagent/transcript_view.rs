@@ -248,6 +248,10 @@ fn apply_replay_update(transcript: &mut Transcript, update: SessionUpdate) {
         SessionUpdate::ToolCallOutputDelta { call_id, chunk } => {
             transcript.append_tool_output_delta(&call_id, &chunk);
         }
+        SessionUpdate::ToolCallArgumentDelta { chunk, .. } => {
+            transcript.append_tool_argument_delta(&chunk);
+        }
+        SessionUpdate::TurnMetrics(metrics) => transcript.apply_turn_metrics(metrics),
         SessionUpdate::Plan(items) => transcript.update_plan(items),
         SessionUpdate::SessionTitle(t) => transcript.title = Some(t),
         _ => {}

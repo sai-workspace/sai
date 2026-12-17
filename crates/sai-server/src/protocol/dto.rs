@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sai_core::acp::TurnMetrics;
 
 use super::auth::{PairedDeviceView, PendingPairView};
 
@@ -237,6 +238,8 @@ pub enum TimelineItemDto {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         done_line: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        metrics: Option<TurnMetrics>,
     },
     /// 待办计划步骤列表
     Plan {

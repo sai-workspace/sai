@@ -217,6 +217,7 @@ impl BotHistory {
                 id,
                 text: text.into(),
                 done_line: None,
+                metrics: None,
             },
         }));
     }

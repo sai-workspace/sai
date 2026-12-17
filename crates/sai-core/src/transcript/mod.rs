@@ -3,15 +3,15 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use chrono::Local;
 use serde_json::Value;
 
-use crate::acp::{PlanItem, ToolDiff, ToolImage, TurnUsage};
+use crate::acp::{PlanItem, ToolDiff, ToolImage, TurnMetrics, TurnUsage};
 
 mod changes;
 mod fold;
 mod format;
 mod live_rate;
+mod metrics;
 mod question;
 pub mod tool_labels;
 #[cfg(test)]
@@ -29,7 +29,7 @@ pub use question::{
 };
 pub use tool_labels::{ToolLabelStyle, WorkStatusKind, is_code_mode_tool};
 pub use turn_fold::TurnProcessFold;
-use format::{format_latency, format_token_speed, generated_tokens};
+use metrics::format_turn_done_line;
 
 /// 工具条目的合并状态快照（供子代理追踪器读取完整入参、输出与状态）。
 #[derive(Debug, Clone)]
@@ -119,6 +119,8 @@ pub struct Transcript {
     pub total_cached_read: u64,
     pub turn_started: Option<Instant>,
     pub turn_first_token: Option<Instant>,
+    /// 当前回合最近测速值与上一回合最终测速值分离保存。
+    pub last_turn_speed: Option<f64>,
     turn_stream_chunks: usize,
     live_rate: live_rate::LiveRate,
     fold_reveals: HashMap<(u64, FoldSection), FoldReveal>,
@@ -132,6 +134,9 @@ pub struct Transcript {
     pub turn_elapsed: HashMap<u64, Duration>,
     /// 已完成最终答复的回合最终助手正文条目 ID 集合（含实时结束与历史恢复回合）
     pub completed_turns: HashSet<u64>,
+    /// 已完成回合的结构化统计，键为最终助手正文或收尾占位条目 ID。
+    pub turn_metrics: HashMap<u64, TurnMetrics>,
+    pending_turn_metrics: Option<TurnMetrics>,
     pub(crate) question_records: HashMap<u64, QuestionRecord>,
     next_id: u64,
 }
@@ -160,6 +165,7 @@ impl Transcript {
             total_cached_read: 0,
             turn_started: None,
             turn_first_token: None,
+            last_turn_speed: None,
             turn_stream_chunks: 0,
             live_rate: Default::default(),
             fold_reveals: HashMap::new(),
@@ -169,6 +175,8 @@ impl Transcript {
             file_changes: Vec::new(),
             turn_elapsed: HashMap::new(),
             completed_turns: HashSet::new(),
+            turn_metrics: HashMap::new(),
+            pending_turn_metrics: None,
             question_records: HashMap::new(),
             next_id: 1,
         }
@@ -187,6 +195,7 @@ impl Transcript {
         self.total_cached_read = 0;
         self.turn_started = None;
         self.turn_first_token = None;
+        self.last_turn_speed = None;
         self.turn_stream_chunks = 0;
         self.live_rate = Default::default();
         self.fold_reveals.clear();
@@ -196,11 +205,16 @@ impl Transcript {
         self.file_changes.clear();
         self.turn_elapsed.clear();
         self.completed_turns.clear();
+        self.turn_metrics.clear();
+        self.pending_turn_metrics = None;
         self.question_records.clear();
     }
 
     /// 标记新回合开始，重置首字延迟与流式输出块计数。
     pub fn begin_turn(&mut self) {
+        if let Some(rate) = self.live_rate.last_valid_rate() {
+            self.last_turn_speed = Some(rate);
+        }
         self.turn_started = Some(Instant::now());
         self.live_rate = Default::default();
         self.turn_first_token = None;
@@ -362,16 +376,25 @@ impl Transcript {
     pub fn finish_turn(&mut self, model_label: &str, stop_reason: &str, usage: Option<&TurnUsage>) {
         self.finish_open_thoughts();
         let finished_at = Instant::now();
+        let persisted_metrics = self.pending_turn_metrics.take();
+        if let Some(rate) = self.live_rate.last_valid_rate() {
+            self.last_turn_speed = Some(rate);
+        }
         let started = self.turn_started.take();
-        self.live_rate = Default::default();
         let first_token = self.turn_first_token.take();
         let stream_chunks = std::mem::take(&mut self.turn_stream_chunks);
-        let elapsed = started
+        let elapsed = persisted_metrics
+            .as_ref()
+            .map(|m| Duration::from_millis(m.elapsed_ms))
+            .unwrap_or_else(|| started
             .map(|t| finished_at.saturating_duration_since(t))
-            .unwrap_or_default();
-        let ttft = started
+            .unwrap_or_default());
+        let ttft = persisted_metrics
+            .as_ref()
+            .and_then(|m| m.ttft_ms.map(Duration::from_millis))
+            .or_else(|| started
             .zip(first_token)
-            .map(|(s, f)| f.saturating_duration_since(s));
+            .map(|(s, f)| f.saturating_duration_since(s)));
 
         if let Some(u) = usage {
             self.total_input = self.total_input.saturating_add(u.input_tokens);
@@ -379,57 +402,16 @@ impl Transcript {
             self.total_cached_read = self.total_cached_read.saturating_add(u.cached_read_tokens);
         }
 
-        let now = Local::now().format("%H:%M").to_string();
-        let mut parts = vec![now];
-        if !model_label.is_empty() {
-            parts.push(model_label.to_string());
-        }
-        if elapsed.as_millis() > 0 {
-            parts.push(format_duration(elapsed));
-        }
-        // 1. 首字延迟（TTFT）：过滤掉异步续答瞬时启动产生的 <1ms 伪零值
-        if let Some(latency) = ttft
-            && latency >= Duration::from_millis(1)
-        {
-            parts.push(format!("首字 {}", format_latency(latency)));
-        }
-        // 2. Token 生成速度：多流式块扣除首字等待时间，单块回退总耗时，避免分母过小失真
-        if let Some(u) = usage {
-            let gen_tokens = generated_tokens(u);
-            if gen_tokens > 0 {
-                let decode_dur = if stream_chunks >= 2 {
-                    let after_first = ttft
-                        .map(|t| elapsed.saturating_sub(t))
-                        .unwrap_or(elapsed);
-                    if after_first >= Duration::from_millis(50) {
-                        after_first
-                    } else {
-                        elapsed
-                    }
-                } else {
-                    elapsed
-                };
-                if decode_dur >= Duration::from_millis(50) {
-                    let tps = gen_tokens as f64 / decode_dur.as_secs_f64();
-                    parts.push(format_token_speed(tps));
-                }
-            }
-        }
-        if self.context_used > 0 {
-            let mut ctx = format_short(self.context_used);
-            if let Some(u) = usage {
-                let denom = u.input_tokens + u.cached_read_tokens;
-                if denom > 0 && u.cached_read_tokens > 0 {
-                    let pct = (u.cached_read_tokens * 100) / denom;
-                    ctx.push_str(&format!("(C{pct}%)"));
-                }
-            }
-            parts.push(ctx);
-        }
-        if stop_reason == "cancelled" {
-            parts.push("已中断".into());
-        }
-        let meta = format!("▣ {}", parts.join(" · "));
+        let meta = format_turn_done_line(
+            model_label,
+            stop_reason,
+            usage,
+            persisted_metrics.as_ref(),
+            elapsed,
+            ttft,
+            stream_chunks,
+            self.context_used,
+        );
         // 0. 定位本轮未闭合区间起点（紧接上一轮 done_line 之后），确保并发插话拆分的多段过程一并收起
         let mut turn_span_start = self.entries.len();
         while turn_span_start > 0 {
@@ -454,6 +436,9 @@ impl Transcript {
             self.collapse_unclosed_turn_segments(turn_span_start, end_idx, stop_reason);
             if stop_reason != "cancelled" && has_prose {
                 self.record_completed_turn(last_id, elapsed);
+            }
+            if let Some(metrics) = persisted_metrics {
+                self.turn_metrics.insert(last_id, metrics);
             }
             return;
         }
@@ -483,6 +468,9 @@ impl Transcript {
                     done_line: Some(meta),
                 },
             });
+            if let Some(metrics) = persisted_metrics {
+                self.turn_metrics.insert(id, metrics);
+            }
         }
     }
 

@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
+use std::sync::{Arc as StdArc, Mutex as StdMutex};
 
 use crate::acp::{AcpEvent, SessionUpdate, ThreadGoalStatus};
 use crate::kernel::ai::{
@@ -13,12 +14,10 @@ use crate::kernel::goal::accounting::{
     ActiveGoalStopReason, BudgetLimitedGoalDisposition, is_usage_limit_error,
 };
 use crate::kernel::session::compaction::is_context_overflow_error;
-use crate::kernel::session::jsonl_store::JsonlSessionStore;
 use crate::kernel::session::microcompact::is_image_request_error;
 use crate::kernel::session::title::build_fallback_title;
 use crate::kernel::session::{
-    SessionEntry, SessionEntryKind, SessionTitleSource, estimate_fixed_prefix_tokens,
-    generate_entry_id,
+    SessionEntryKind, SessionTitleSource, estimate_fixed_prefix_tokens, generate_entry_id,
 };
 use crate::kernel::tools::UserSteerSignal;
 
@@ -35,6 +34,9 @@ use super::tool_executor::{execute_tool_batch, fail_truncated_tool_calls};
 use super::{BuiltinSession, QueuedPromptEntry, TurnQueues};
 
 mod inbox;
+mod support;
+use support::{StreamTiming, contains_user_images, extract_user_message_text, generated_output_tokens};
+pub use support::{persist_entry_best_effort, persist_substantive_entry};
 
 /// 【内置内核】【执行双层 Agent 回合】处理一次用户输入、多轮工具调用、运行中插话与自动压缩，
 /// 并在结束时结算全部在途 `prompt_id`。
@@ -54,7 +56,6 @@ pub async fn run_agent_turn(
 ) {
     run_agent_turn_with_options(runtime, session, initial_prompt, queues, cancel, false).await;
 }
-
 /// 【内置内核】【带目标续跑标记执行双层 Agent 回合】支持普通用户回合与 Goal 自动续跑回合（`is_auto_goal_turn = true`）。
 ///
 /// 参数:
@@ -72,9 +73,13 @@ pub async fn run_agent_turn_with_options(
     cancel: watch::Receiver<bool>,
     is_auto_goal_turn: bool,
 ) {
+    let turn_started_at = std::time::Instant::now();
+    let stream_timing = StdArc::new(StdMutex::new(StreamTiming::default()));
     let mut settled_prompt_ids: Vec<u64> = vec![initial_prompt.prompt_id];
     let mut total_usage = LlmUsage::default();
     let mut final_stop_reason = "end_turn".to_string();
+    let mut last_model_label = String::new();
+    let mut last_context_tokens = 0u64;
     let turn_id = format!("turn-{}", generate_entry_id());
 
     let initial_user_text = extract_user_message_text(&initial_prompt.message);
@@ -329,6 +334,11 @@ pub async fn run_agent_turn_with_options(
                     guard.bot_guard.as_ref().map(|g| g.run_profile()),
                 )
             };
+            last_model_label = if model.name.trim().is_empty() {
+                model.id.clone()
+            } else {
+                model.name.clone()
+            };
             // 【内置内核】【图文输入】禁止把当前用户的附件静默降级成文本占位符
             if has_user_images && !model.supports_images {
                 final_stop_reason = "error".into();
@@ -382,6 +392,7 @@ pub async fn run_agent_turn_with_options(
             let fwd_steer =
                 UserSteerSignal::new(queues.subscribe_user_steer(), queues.has_pending_user_steer());
             let fwd_cancel = cancel.clone();
+            let fwd_timing = StdArc::clone(&stream_timing);
             let is_bot = bot_run_profile.is_some();
             let stream_steer = fwd_steer.clone();
             let mut fwd_task = tokio::spawn(async move {
@@ -390,9 +401,24 @@ pub async fn run_agent_turn_with_options(
                     if is_bot && fwd_steer.has_new_steer() {
                         break;
                     }
+                    if (matches!(
+                        &delta,
+                        StreamDelta::Text(text)
+                            | StreamDelta::Thinking(text)
+                            if !text.is_empty()
+                    ) || matches!(
+                        &delta,
+                        StreamDelta::ToolCallArguments { chunk, .. }
+                            if !chunk.is_empty()
+                    )) && let Ok(mut timing) = fwd_timing.lock() {
+                        timing.first_token.get_or_insert_with(std::time::Instant::now);
+                    }
                     let update = match delta {
                         StreamDelta::Text(t) => SessionUpdate::AgentMessageChunk(t),
                         StreamDelta::Thinking(t) => SessionUpdate::AgentThoughtChunk(t),
+                        StreamDelta::ToolCallArguments { id, chunk } => {
+                            SessionUpdate::ToolCallArgumentDelta { call_id: id, chunk }
+                        }
                         StreamDelta::ToolCallStart { .. } => continue,
                         StreamDelta::ToolCallReady {
                             id,
@@ -496,6 +522,7 @@ pub async fn run_agent_turn_with_options(
                         .tree
                         .estimate_context_tokens_with_overhead(fixed_prefix_tokens)
                 };
+                last_context_tokens = reported_used;
                 let _ = runtime.event_tx.send(AcpEvent::Update {
                     session_id: session_id.clone(),
                     update: SessionUpdate::Usage {
@@ -650,6 +677,45 @@ pub async fn run_agent_turn_with_options(
             gr.notify_idle();
         }
     }
+    let finished_at = std::time::Instant::now();
+    let elapsed = finished_at.saturating_duration_since(turn_started_at);
+    let ttft = stream_timing
+        .lock()
+        .ok()
+        .and_then(|timing| timing.first_token)
+        .map(|first| first.saturating_duration_since(turn_started_at));
+    let generated_tokens = generated_output_tokens(&total_usage);
+    let decode_duration = ttft
+        .map(|latency| elapsed.saturating_sub(latency))
+        .unwrap_or(elapsed);
+    let tokens_per_second = (generated_tokens > 0 && decode_duration >= std::time::Duration::from_millis(50))
+        .then(|| generated_tokens as f64 / decode_duration.as_secs_f64());
+    let cache_denominator = total_usage.input.saturating_add(total_usage.cache_read);
+    let cache_hit_percent = (cache_denominator > 0 && total_usage.cache_read > 0).then(|| {
+        total_usage.cache_read.saturating_mul(100) / cache_denominator
+    });
+    let metrics = crate::acp::TurnMetrics {
+        finished_at_ms: chrono::Utc::now().timestamp_millis(),
+        elapsed_ms: elapsed.as_millis() as u64,
+        ttft_ms: ttft.map(|duration| duration.as_millis() as u64),
+        tokens_per_second,
+        output_tokens: generated_tokens,
+        context_tokens: last_context_tokens,
+        cache_hit_percent,
+        model_label: last_model_label,
+        stop_reason: final_stop_reason.clone(),
+    };
+    {
+        let mut guard = session.lock().await;
+        let entry = guard.tree.append(SessionEntryKind::TurnMetrics {
+            metrics: metrics.clone(),
+        });
+        persist_entry_best_effort(&runtime.store, guard.file_path.as_deref(), &entry);
+        let _ = runtime.event_tx.send(AcpEvent::Update {
+            session_id: session_id.clone(),
+            update: SessionUpdate::TurnMetrics(metrics),
+        });
+    }
     let usage_opt = (total_usage.total_tokens > 0).then(|| total_usage.to_turn_usage());
     let real_prompt_ids: Vec<u64> = settled_prompt_ids
         .into_iter()
@@ -676,65 +742,4 @@ pub async fn run_agent_turn_with_options(
     {
         maybe_spawn_auto_title(runtime, session, session_id).await;
     }
-}
-
-/// 提取 `LlmMessage::User` 中的纯文本段落，供回合起点 Jev 路由使用。
-fn extract_user_message_text(msg: &LlmMessage) -> String {
-    match msg {
-        LlmMessage::User { content, .. } => content
-            .iter()
-            .filter_map(|b| match b {
-                ContentBlock::Text { text } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
-        _ => String::new(),
-    }
-}
-
-/// 【内置内核】【实质内容延迟落盘】当会话尚未在磁盘建档（`file_path` 为空）且收到首条实质消息
-/// 或目标时，一次性将完整会话头与前期累积的配置节点写入新 JSONL 文件；若已落盘则按常规增量追加。
-///
-/// 参数:
-/// - `store`: 可选持久化会话仓库（临时模式为 `None`）
-/// - `session`: 目标内置会话可变引用
-/// - `entry`: 刚刚追加进 `session.tree` 的实质节点
-///
-/// 返回:
-/// - 若本次调用首次在磁盘创建了会话文件返回 `true`，其余情况返回 `false`
-pub fn persist_substantive_entry(
-    store: &Option<JsonlSessionStore>,
-    session: &mut BuiltinSession,
-    entry: &SessionEntry,
-) -> bool {
-    let Some(st) = store else {
-        return false;
-    };
-    if let Some(path) = session.file_path.as_deref() {
-        let _ = st.append(path, entry);
-        return false;
-    }
-    if let Ok(path) = st.create(&session.tree) {
-        session.file_path = Some(path);
-        return true;
-    }
-    false
-}
-
-/// 尽最大努力追加持久化节点（内存临时会话或尚未发送首条消息的草稿会话无文件路径时静默跳过）。
-pub fn persist_entry_best_effort(
-    store: &Option<JsonlSessionStore>,
-    file_path: Option<&std::path::Path>,
-    entry: &SessionEntry,
-) {
-    if let (Some(st), Some(path)) = (store, file_path) {
-        let _ = st.append(path, entry);
-    }
-}
-
-/// 【内置内核】【检查附件】返回用户消息 message 是否包含真实图片块
-fn contains_user_images(message: &LlmMessage) -> bool {
-    matches!(message, LlmMessage::User { content, .. }
-        if content.iter().any(|block| matches!(block, ContentBlock::Image { .. })))
 }

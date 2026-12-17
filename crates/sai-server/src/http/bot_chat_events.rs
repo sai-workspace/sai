@@ -24,7 +24,11 @@ impl BotChatEvents {
             // 1. 工具的后续输出可能晚于本轮结束，不能因此重新显示运行状态
             AgentThoughtChunk { .. } => return self.transition("thinking"),
             ToolCall { .. } | Plan { .. } => return self.transition("working"),
-            ToolCallUpdate { .. } | ToolCallOutputDelta { .. } | Usage { .. } => return None,
+            ToolCallUpdate { .. }
+            | ToolCallOutputDelta { .. }
+            | ToolCallArgumentDelta { .. }
+            | TurnMetrics { .. }
+            | Usage { .. } => return None,
             // 2. 限定状态的生命周期，保留需要用户操作的原始审批信息
             UserMessage { .. }
             | AgentMessageChunk { .. }

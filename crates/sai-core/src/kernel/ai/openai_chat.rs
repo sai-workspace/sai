@@ -153,6 +153,17 @@ impl OpenAiChatAccumulator {
                 }
                 if let Some(args) = tc.pointer("/function/arguments").and_then(Value::as_str) {
                     entry.args_buf.push_str(args);
+                    if let Some(tx) = delta_tx {
+                        let id = if entry.id.is_empty() {
+                            format!("call_{idx}")
+                        } else {
+                            entry.id.clone()
+                        };
+                        let _ = tx.send(StreamDelta::ToolCallArguments {
+                            id,
+                            chunk: args.to_string(),
+                        });
+                    }
                 }
                 if !entry.announced && !entry.name.is_empty() {
                     entry.announced = true;

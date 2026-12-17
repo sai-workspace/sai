@@ -630,6 +630,8 @@ pub enum StreamDelta {
     Text(String),
     /// 思考推理增量
     Thinking(String),
+    /// 工具调用参数流式增量
+    ToolCallArguments { id: String, chunk: String },
     /// 工具调用刚开始流式产出（供 UI 尽早反馈正在准备调用）
     ToolCallStart { id: String, name: String },
     /// 单条工具调用参数已流式拼装完成（供内核对前导免审批只读工具做零副作用预执行）

@@ -480,6 +480,10 @@ impl SessionSlot {
                     self.mark_async_turn_activity();
                 }
             }
+            SessionUpdate::ToolCallArgumentDelta { chunk, .. } => {
+                self.transcript.append_tool_argument_delta(&chunk);
+                self.mark_async_turn_activity();
+            }
             SessionUpdate::Plan(items) => {
                 if !items.is_empty() {
                     self.mark_async_turn_activity();
@@ -512,6 +516,9 @@ impl SessionSlot {
             }
             SessionUpdate::GoalUpdated(goal) => {
                 self.current_goal = goal.map(super::GoalViewState::new);
+            }
+            SessionUpdate::TurnMetrics(metrics) => {
+                self.transcript.apply_turn_metrics(metrics);
             }
             SessionUpdate::GoalTurnStarted {
                 round,

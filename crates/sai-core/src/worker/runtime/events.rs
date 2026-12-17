@@ -304,6 +304,9 @@ impl WorkerActorState {
             SessionUpdate::ToolCallOutputDelta { call_id, chunk } => {
                 w.transcript.append_tool_output_delta(&call_id, &chunk);
             }
+            SessionUpdate::ToolCallArgumentDelta { chunk, .. } => {
+                w.transcript.append_tool_argument_delta(&chunk);
+            }
             SessionUpdate::Plan(items) => w.transcript.update_plan(items),
             SessionUpdate::GoalTurnStarted {
                 round,
@@ -320,6 +323,7 @@ impl WorkerActorState {
                     time_used_seconds,
                 );
             }
+            SessionUpdate::TurnMetrics(metrics) => w.transcript.apply_turn_metrics(metrics),
             SessionUpdate::ConfigOptions(opts) => {
                 if let Some(model) = opts
                     .iter()

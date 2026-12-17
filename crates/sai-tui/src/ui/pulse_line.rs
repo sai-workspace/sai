@@ -194,7 +194,7 @@ pub(super) fn draw_pulse_line(
                 let esc = crate::i18n::t(lang, "Esc 中断 · ", "Esc Stop · ");
                 let combined_w = u16::try_from(esc.width() + btn.width()).unwrap_or(u16::MAX);
                 if combined_w <= area.width {
-                    let (line, rw) = stop_line(area.width, view.transcript.live_token_speed(), "", esc, Some(Span::styled(btn, btn_style)));
+                    let (line, rw) = stop_line(area.width, view.transcript.token_speed_status().map(|s| format!("≈{s}")), "", esc, Some(Span::styled(btn, btn_style)));
                     (line, rw, hit)
                 } else {
                     (Line::styled(btn, btn_style).right_aligned(), btn_w, hit)
@@ -212,7 +212,7 @@ pub(super) fn draw_pulse_line(
                 ""
             };
             let esc = crate::i18n::t(lang, "Esc 中断", "Esc Stop");
-            let (line, rw) = stop_line(area.width, view.transcript.live_token_speed(), background, esc, None);
+            let (line, rw) = stop_line(area.width, view.transcript.token_speed_status().map(|s| format!("≈{s}")), background, esc, None);
             (line, rw, Rect::default())
         };
 

@@ -195,6 +195,7 @@ mod tests {
                     id: 4,
                     text: "完成".into(),
                     done_line: None,
+                    metrics: None,
                 },
             ],
             pending_permissions: vec![],
