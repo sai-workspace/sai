@@ -313,7 +313,7 @@ impl App {
                 self.windows_paste.reset();
                 self.completion_dismissed_text = None;
                 self.completion_selected = 0;
-                let (_raw, expanded) = self.editor.take_and_record();
+                let (_raw, expanded) = self.take_and_record_input();
                 if !expanded.trim().is_empty() || !self.pending_images.is_empty() {
                     self.submit_message(expanded, true);
                 } else if !self.send_queued_head_immediately() {
@@ -489,7 +489,7 @@ impl App {
             }
             (KeyCode::Enter, KeyModifiers::NONE) => {
                 self.windows_paste.reset();
-                let (_raw, expanded) = self.editor.take_and_record();
+                let (_raw, expanded) = self.take_and_record_input();
                 if !expanded.trim().is_empty() || !self.pending_images.is_empty() {
                     self.submit_text(expanded);
                 }
@@ -505,6 +505,13 @@ impl App {
                     && atom.kind == AtomKind::Image {
                         self.prune_pending_images();
                     }
+            }
+            (KeyCode::Left, _)
+                if self.editor.text().trim().is_empty()
+                    && self.pending_images.is_empty()
+                    && self.child_tabs.active.is_none() =>
+            {
+                self.handle_tree_command("");
             }
             (KeyCode::Left, _) => self.editor.move_left(),
             (KeyCode::Right, _) => self.editor.move_right(),

@@ -5,6 +5,19 @@ use super::{AtomKind, InputEditor, expand_atoms};
 pub(crate) const HISTORY_LIMIT: usize = 200;
 
 impl InputEditor {
+    /// 【终端】【恢复输入】载入跨重启保存的纯文本历史，超过上限时保留最新记录。
+    pub(crate) fn set_history(&mut self, entries: impl IntoIterator<Item = String>) {
+        let mut entries: Vec<(String, Vec<super::AtomicToken>)> = entries
+            .into_iter()
+            .filter(|text| !text.trim().is_empty())
+            .map(|text| (text, Vec::new()))
+            .collect();
+        let over = entries.len().saturating_sub(HISTORY_LIMIT);
+        entries.drain(..over);
+        self.history = entries;
+        self.history_idx = None;
+    }
+
     /// 【终端】【记录输入】无参数，清空输入并返回原始文本与展开粘贴块后的正文。
     pub fn take_and_record(&mut self) -> (String, String) {
         self.prune_atoms();
@@ -41,6 +54,14 @@ impl InputEditor {
             .enumerate()
             .rev()
             .map(|(index, (text, atoms))| (index, expand_atoms(text, atoms)))
+    }
+
+    /// 返回按时间正序排列的纯文本历史，供共享偏好文件持久化。
+    pub(crate) fn history_texts(&self) -> Vec<String> {
+        self.history
+            .iter()
+            .map(|(text, atoms)| expand_atoms(text, atoms))
+            .collect()
     }
 
     /// 【终端】【保留草稿】无参数，仅在首次进入历史时保留正文和原子块，无返回值。

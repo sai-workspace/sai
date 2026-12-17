@@ -315,7 +315,7 @@ impl App {
             .map(|n| format!("/{n}"))
             .unwrap_or_else(|| item.label.clone());
         self.editor.replace_before_cursor(menu.replace_start, &cmd);
-        let (_raw, expanded) = self.editor.take_and_record();
+        let (_raw, expanded) = self.take_and_record_input();
         self.completion_selected = 0;
         if !expanded.trim().is_empty() {
             self.submit_text(expanded);

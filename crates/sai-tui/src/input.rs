@@ -79,7 +79,7 @@ impl InputEditor {
         self.history_idx = None;
     }
 
-    #[cfg(test)]
+    /// 用外部正文替换当前输入，并清除旧的原子标记与历史浏览状态。
     pub fn set_text(&mut self, s: impl Into<String>) {
         self.text = s.into();
         self.cursor = self.text.len();

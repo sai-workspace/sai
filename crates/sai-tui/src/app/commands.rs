@@ -9,6 +9,13 @@ use crate::ui::overlay::PickerKind;
 use super::{App, PendingImage, QueuedMessage, QueuedMode};
 
 impl App {
+    /// 【终端】【记录输入】取出主输入框正文并同步保存输入历史，返回原始正文与展开后的正文。
+    pub(super) fn take_and_record_input(&mut self) -> (String, String) {
+        let result = self.editor.take_and_record();
+        self.save_input_history();
+        result
+    }
+
     pub(crate) fn submit_text(&mut self, text: String) {
         self.submit_message(text, false);
     }

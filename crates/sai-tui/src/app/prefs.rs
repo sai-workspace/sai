@@ -48,7 +48,18 @@ impl App {
             execution_mode: stored.execution_mode,
             wechat_enabled: self.wechat.persisted_enabled,
             instruction_file: self.instruction_file.clone(),
+            input_history: self.editor.history_texts(),
         };
+        prefs.save();
+    }
+
+    /// 【输入历史】【持久化】将当前主输入框历史同步到共享偏好文件，供重启后的 TUI 与 GUI 恢复。
+    pub(super) fn save_input_history(&self) {
+        if cfg!(test) {
+            return;
+        }
+        let mut prefs = UserPrefs::load();
+        prefs.input_history = self.editor.history_texts();
         prefs.save();
     }
 }

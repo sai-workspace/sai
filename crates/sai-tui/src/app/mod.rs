@@ -287,6 +287,8 @@ pub struct App {
     pub knowledge_manager: Option<KnowledgeManagerState>,
     /// `/tree` 全屏离屏交互会话分支树视图状态
     pub tree_viewer: Option<TreeViewerState>,
+    /// 等待分支树异步回放完成后带回输入框的用户正文。
+    pub(crate) pending_tree_input: Option<String>,
     /// `/bots`、`/inbox`、`/schedule` Personal Agent 全屏三标签控制中心状态
     pub personal_hub: Option<crate::personal::PersonalHubState>,
     /// 当前对话绑定的活跃 Personal Bot（`(id, name)`，`None` 表示普通交互会话）
@@ -421,6 +423,7 @@ impl App {
             prompt_viewer: None,
             knowledge_manager: None,
             tree_viewer: None,
+            pending_tree_input: None,
             personal_hub: None,
             active_bot: None,
             pending_bot_bind: None,

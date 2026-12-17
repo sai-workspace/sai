@@ -529,16 +529,19 @@ impl App {
             );
             return;
         }
-        let Some((target_id, is_active)) = self
+        let Some((target_id, is_active, user_text)) = self
             .tree_viewer
             .as_ref()
             .and_then(|v| v.selected_node())
-            .map(|n| (n.id.clone(), n.is_active_leaf))
+            .map(|n| (n.id.clone(), n.is_active_leaf, n.user_text.clone()))
         else {
             return;
         };
         if is_active {
             self.tree_viewer = None;
+            if let Some(text) = user_text.filter(|text| !text.trim().is_empty()) {
+                self.editor.set_text(text);
+            }
             self.toast(
                 crate::i18n::t(self.tool_labels, "已处于该分支节点", "Already on this branch node"),
                 false,
@@ -548,6 +551,7 @@ impl App {
         let Some(sid) = self.transcript.session_id.clone() else {
             return;
         };
+        self.pending_tree_input = user_text.filter(|text| !text.trim().is_empty());
         if let Some(client) = self.active_client() {
             client.send(AcpCommand::NavigateSessionTree {
                 session_id: sid,
@@ -616,6 +620,12 @@ impl App {
         }
         self.auto_follow = true;
         self.scroll = 0;
+
+        if let Some(text) = self.pending_tree_input.take() {
+            self.editor.set_text(text);
+            self.completion_selected = 0;
+            self.completion_dismissed_text = Some(self.editor.text().to_owned());
+        }
 
         let msg = match nav.target_leaf_id.as_deref() {
             Some(id) => format!("已切换分支至节点 #{}", short_id(id)),

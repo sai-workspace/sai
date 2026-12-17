@@ -1,4 +1,5 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crate::acp::AcpCommand;
 
 use super::*;
 
@@ -35,6 +36,28 @@ fn ctrl_a_ctrl_e_and_ctrl_g_shortcuts_work_on_multiline_input() {
         app.editor.text_before_cursor(),
         "外部编辑后的新内容\n第二行"
     );
+}
+
+#[test]
+fn empty_input_left_opens_tree_and_up_recalls_persistable_history() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let client = crate::backend::BackendHandle::dummy_for_test(tx);
+    let mut app = App::new(Some(client), "/tmp".into(), None, true, false);
+    app.connecting = false;
+    app.transcript.session_id = Some("session-input-shortcuts".into());
+
+    app.editor.set_text("第一条输入");
+    app.editor.take_and_record();
+    app.editor.set_text("");
+    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    assert_eq!(app.editor.text(), "第一条输入");
+
+    app.editor.set_text("");
+    app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    assert!(matches!(
+        rx.try_recv().expect("tree command should be sent"),
+        AcpCommand::InspectSessionTree { session_id } if session_id == "session-input-shortcuts"
+    ));
 }
 
 #[test]

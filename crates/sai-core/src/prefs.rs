@@ -153,6 +153,9 @@ pub struct AgentPrefs {
     /// 可选显式指定的单个系统指令文件路径（不配置时默认不注入任何指令文件）
     #[serde(default, alias = "instructionFile", skip_serializing_if = "Option::is_none")]
     pub instruction_file: Option<String>,
+    /// 最近提交的用户输入历史，供 TUI 与 GUI 的输入框跨重启恢复。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub input_history: Vec<String>,
 }
 
 fn default_theme_id() -> String {
@@ -179,6 +182,7 @@ impl Default for AgentPrefs {
             execution_mode: None,
             wechat_enabled: false,
             instruction_file: None,
+            input_history: Vec::new(),
         }
     }
 }

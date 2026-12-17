@@ -717,6 +717,7 @@ impl App {
         self.preferred_thought_level = selected.thought_level;
         self.preferred_mode = selected.execution_mode;
         self.instruction_file = prefs.instruction_file;
+        self.editor.set_history(prefs.input_history);
 
         // 3. 同步微信接入状态（已运行桥接时同步热刷登录凭证，开关变化时按需启停）
         self.wechat.persisted_enabled = prefs.wechat_enabled;

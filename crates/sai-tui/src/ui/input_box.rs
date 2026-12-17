@@ -381,6 +381,11 @@ pub(super) fn draw_input_box(
                 &atoms,
                 image_chip_style,
                 paste_chip_style,
+                if show_cursor {
+                    theme::text()
+                } else {
+                    theme::dim()
+                },
             )
         })
         .collect();
@@ -434,6 +439,7 @@ fn style_input_line(
     atoms: &[AtomSpan],
     image_chip_style: Style,
     paste_chip_style: Style,
+    text_style: Style,
 ) -> Line<'static> {
     let mut spans = Vec::new();
     let mut pos = line_start;
@@ -449,7 +455,7 @@ fn style_input_line(
         let seg_end = atom.end.min(line_end);
         if seg_start > pos {
             let plain = full_text[pos..seg_start].replace('\t', "    ");
-            spans.push(Span::styled(plain, theme::text()));
+            spans.push(Span::styled(plain, text_style));
         }
         let chip_style = match atom.kind {
             AtomKind::Image => image_chip_style,
@@ -462,7 +468,7 @@ fn style_input_line(
 
     if pos < line_end {
         let tail = full_text[pos..line_end].replace('\t', "    ");
-        spans.push(Span::styled(tail, theme::text()));
+        spans.push(Span::styled(tail, text_style));
     }
     if spans.is_empty() {
         spans.push(Span::raw(String::new()));

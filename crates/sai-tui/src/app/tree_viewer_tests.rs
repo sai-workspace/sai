@@ -70,6 +70,7 @@ fn make_sample_tree_snapshot() -> SessionTreeSnapshot {
                 timestamp: "2026-12-06T09:00:00Z".into(),
                 summary: "会话起点 · 排查分支跳转".into(),
                 detail_markdown: "## 会话起点".into(),
+                user_text: None,
                 is_active_leaf: false,
                 on_active_path: true,
                 child_count: 1,
@@ -83,6 +84,7 @@ fn make_sample_tree_snapshot() -> SessionTreeSnapshot {
                 timestamp: "2026-12-06T09:00:01Z".into(),
                 summary: "检查项目编译错误".into(),
                 detail_markdown: "## 用户消息\n\n检查项目编译错误".into(),
+                user_text: Some("检查项目编译错误".into()),
                 is_active_leaf: false,
                 on_active_path: true,
                 child_count: 2,
@@ -96,6 +98,7 @@ fn make_sample_tree_snapshot() -> SessionTreeSnapshot {
                 timestamp: "2026-12-06T09:00:02Z".into(),
                 summary: "分支 A：采用方案一修复".into(),
                 detail_markdown: "## 助手回复\n\n分支 A：采用方案一修复".into(),
+                user_text: None,
                 is_active_leaf: false,
                 on_active_path: false,
                 child_count: 1,
@@ -109,6 +112,7 @@ fn make_sample_tree_snapshot() -> SessionTreeSnapshot {
                 timestamp: "2026-12-06T09:00:03Z".into(),
                 summary: "bash (成功): ok".into(),
                 detail_markdown: "## 工具结果\n\nok".into(),
+                user_text: None,
                 is_active_leaf: false,
                 on_active_path: false,
                 child_count: 0,
@@ -122,6 +126,7 @@ fn make_sample_tree_snapshot() -> SessionTreeSnapshot {
                 timestamp: "2026-12-06T09:01:00Z".into(),
                 summary: "改用方案二重写".into(),
                 detail_markdown: "## 用户消息\n\n改用方案二重写".into(),
+                user_text: Some("改用方案二重写".into()),
                 is_active_leaf: false,
                 on_active_path: true,
                 child_count: 1,
@@ -135,6 +140,7 @@ fn make_sample_tree_snapshot() -> SessionTreeSnapshot {
                 timestamp: "2026-12-06T09:01:05Z".into(),
                 summary: "分支 B：已完成方案二实现".into(),
                 detail_markdown: "## 助手回复\n\n分支 B：已完成方案二实现".into(),
+                user_text: None,
                 is_active_leaf: true,
                 on_active_path: true,
                 child_count: 0,
@@ -527,6 +533,14 @@ async fn builtin_kernel_emits_jev_tui_events_and_navigates_tree_with_branch_repl
         .expect("should have first user node")
         .id
         .clone();
+    assert_eq!(
+        snap1
+            .nodes
+            .iter()
+            .find(|n| n.id == first_user_id)
+            .and_then(|n| n.user_text.as_deref()),
+        Some("请写入文件并查看时间")
+    );
     let branch1_leaf_id = snap1
         .active_leaf_id
         .clone()

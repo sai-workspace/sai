@@ -97,6 +97,7 @@ pub(super) fn build_session_tree_snapshot(guard: &BuiltinSession) -> SessionTree
             format!("会话起点 · {session_title}")
         },
         detail_markdown: root_detail,
+        user_text: None,
         is_active_leaf: active_leaf.is_none(),
         on_active_path: true,
         child_count: root_children,
@@ -252,7 +253,7 @@ fn collect_tree_nodes_dfs(
         let child_count = children.get(&Some(entry.id.as_str())).map_or(0, Vec::len);
         let is_active_leaf = active_leaf == Some(entry.id.as_str());
         let on_active_path = active_path_ids.contains(&entry.id);
-        let (kind, summary, detail_markdown) =
+        let (kind, summary, detail_markdown, user_text) =
             describe_entry(entry, &short_id, depth, child_count, is_active_leaf, on_active_path);
         out.push(SessionTreeNode {
             id: entry.id.clone(),
@@ -263,6 +264,7 @@ fn collect_tree_nodes_dfs(
             timestamp: entry.timestamp.clone(),
             summary,
             detail_markdown,
+            user_text,
             is_active_leaf,
             on_active_path,
             child_count,
@@ -286,7 +288,7 @@ fn describe_entry(
     child_count: usize,
     is_active_leaf: bool,
     on_active_path: bool,
-) -> (SessionTreeNodeKind, String, String) {
+) -> (SessionTreeNodeKind, String, String, Option<String>) {
     let status_tag = if is_active_leaf {
         "当前激活叶节点"
     } else if on_active_path {
@@ -332,7 +334,12 @@ fn describe_entry(
                     clip_markdown_body(&full_text, 4000)
                 };
                 let detail = format!("## 用户消息\n\n{header_meta}\n---\n\n{body}");
-                (SessionTreeNodeKind::User, summary, detail)
+                (
+                    SessionTreeNodeKind::User,
+                    summary,
+                    detail,
+                    Some(full_text),
+                )
             }
             LlmMessage::Assistant(asst) => {
                 let text = asst.joined_text();
@@ -371,7 +378,7 @@ fn describe_entry(
                         detail.push_str(&format!("\n- *(其余 {} 项调用已省略)*", calls.len() - 8));
                     }
                 }
-                (SessionTreeNodeKind::Assistant, summary, detail)
+                (SessionTreeNodeKind::Assistant, summary, detail, None)
             }
             LlmMessage::ToolResult {
                 tool_name,
@@ -393,7 +400,7 @@ fn describe_entry(
                 let detail = format!(
                     "## 工具结果 · `{tool_name}`\n\n{header_meta}- **执行结果**: {st}\n\n```text\n{body}\n```"
                 );
-                (SessionTreeNodeKind::ToolResult, summary, detail)
+                (SessionTreeNodeKind::ToolResult, summary, detail, None)
             }
         },
         SessionEntryKind::Compaction {
@@ -422,7 +429,7 @@ fn describe_entry(
             }
             detail.push_str("\n---\n\n");
             detail.push_str(&clip_markdown_body(summary, 3500));
-            (SessionTreeNodeKind::Compaction, line, detail)
+            (SessionTreeNodeKind::Compaction, line, detail, None)
         }
         SessionEntryKind::MicroCompact {
             folded_tool_results,
@@ -436,7 +443,7 @@ fn describe_entry(
                 offloaded_image_entries.len()
             );
             let detail = format!("## 微压缩叠加层\n\n{header_meta}\n{line}");
-            (SessionTreeNodeKind::MicroCompact, line, detail)
+            (SessionTreeNodeKind::MicroCompact, line, detail, None)
         }
         SessionEntryKind::GoalSnapshot { goal } => match goal {
             Some(g) => {
@@ -451,12 +458,13 @@ fn describe_entry(
                     g.tokens_used,
                     clip_markdown_body(&g.objective, 2400)
                 );
-                (SessionTreeNodeKind::Goal, line, detail)
+                (SessionTreeNodeKind::Goal, line, detail, None)
             }
             None => (
                 SessionTreeNodeKind::Goal,
                 "已清除长程目标".into(),
                 format!("## 长程目标快照\n\n{header_meta}\n已清除当前会话目标。"),
+                None,
             ),
         },
         SessionEntryKind::TurnMetrics { metrics } => {
@@ -467,22 +475,23 @@ fn describe_entry(
                 metrics.elapsed_ms,
                 metrics.ttft_ms.map_or_else(|| "N/A".into(), |ms| format!("{ms} ms")),
             );
-            (SessionTreeNodeKind::Root, line, detail)
+            (SessionTreeNodeKind::Root, line, detail, None)
         }
         SessionEntryKind::ModelChange { provider, model_id } => {
             let line = format!("切换模型 -> {provider}/{model_id}");
             let detail = format!("## 模型切换\n\n{header_meta}\n目标模型：`{provider}/{model_id}`");
-            (SessionTreeNodeKind::ModelChange, line, detail)
+            (SessionTreeNodeKind::ModelChange, line, detail, None)
         }
         SessionEntryKind::ThinkingLevelChange { level } => {
             let line = format!("思考等级 -> {}", level.as_str());
             let detail = format!("## 思考等级切换\n\n{header_meta}\n目标等级：`{}`", level.as_str());
-            (SessionTreeNodeKind::ThinkingChange, line, detail)
+            (SessionTreeNodeKind::ThinkingChange, line, detail, None)
         }
         SessionEntryKind::SessionInfo { title, .. } => (
             SessionTreeNodeKind::Root,
             title.clone(),
             format!("## 会话标题\n\n{header_meta}\n{title}"),
+            None,
         ),
         SessionEntryKind::SystemPromptSnapshot { .. }
         | SessionEntryKind::ToolVisibility { .. }
@@ -490,6 +499,7 @@ fn describe_entry(
             SessionTreeNodeKind::Root,
             "内部元数据".into(),
             format!("## 内部元数据\n\n{header_meta}"),
+            None,
         ),
     }
 }

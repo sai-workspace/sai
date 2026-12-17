@@ -243,6 +243,7 @@ async fn main() -> Result<()> {
         prefs.show_sidebar
     };
     let mut app = App::new(client, cwd, cli.resume, show_sidebar, cli.demo);
+    app.editor.set_history(prefs.input_history.clone());
     app.show_message_overview = prefs.show_message_overview;
     app.display_width = prefs.display_width;
     app.configure_connect_channel(connect_tx);

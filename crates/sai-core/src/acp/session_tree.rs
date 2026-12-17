@@ -67,6 +67,8 @@ pub struct SessionTreeNode {
     pub summary: String,
     /// 右侧详情面板使用的完整 Markdown 预览内容
     pub detail_markdown: String,
+    /// 用户消息节点对应的原始可编辑正文，其他节点为空。
+    pub user_text: Option<String>,
     /// 是否为当前激活叶节点
     pub is_active_leaf: bool,
     /// 是否位于从根到当前激活叶节点的路径上
