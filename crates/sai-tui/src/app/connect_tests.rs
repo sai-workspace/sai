@@ -518,6 +518,53 @@ fn connect_navigation_uses_visible_rows_and_skips_headers() {
     assert_eq!(preset_focus(&app), 0);
 }
 
+/// 【供应商接入】【选中行对比度】无参数，验证本地供应商操作文字和箭头在各内置主题下均可辨认，无返回值。
+#[test]
+fn focused_connection_action_uses_contrasting_text() {
+    use crate::i18n::UiLang;
+    use crate::theme::{self, ThemePreset};
+
+    // 1. 【供应商接入】【本地表单】复现仅有高级选项和测试连接的简洁表单
+    let mut app = App::new(None, "/tmp".into(), None, true, true);
+    app.open_connect_modal("http://localhost");
+    let ConnectStep::EditForm(form) = &mut app.connect_modal.as_mut().unwrap().step else {
+        unreachable!()
+    };
+    form.provider_name = "magpie".into();
+    form.is_local = true;
+    form.concise = true;
+    form.focus = FormSlot::ActionTest;
+
+    // 2. 【供应商接入】【终端配色】从实际缓冲区读取字符，避免仅检查文本时漏掉同色文字
+    for &preset in ThemePreset::ALL {
+        theme::init(preset, true);
+        let palette = theme::palette();
+        for (lang, width, label) in [
+            (UiLang::Semantic, 96, "Test connection"),
+            (UiLang::Zh, 32, "测试连接"),
+        ] {
+            app.tool_labels = lang;
+            let mut term = Terminal::new(TestBackend::new(width, 9)).unwrap();
+            term.draw(|frame| app.render(frame)).unwrap();
+            let hits = &app.last_hits.overlay.connect_modal;
+            let (rect, slot) = hits.form_slots[1];
+            assert_eq!(slot, FormSlot::ActionTest);
+            let buf = term.backend().buffer();
+            let mut text = String::new();
+            for x in rect.x..rect.right() {
+                let cell = &buf[(x, rect.y)];
+                if !cell.symbol().trim().is_empty() {
+                    assert_eq!(cell.fg, palette.on_accent, "{preset:?} {cell:?}");
+                    assert_eq!(cell.bg, palette.accent);
+                    assert_ne!(cell.fg, cell.bg);
+                    text.push_str(cell.symbol());
+                }
+            }
+            assert_eq!(text, format!("▸{}", label.replace(' ', "")));
+        }
+    }
+}
+
 /// 【供应商接入】【鼠标导航】根据实际渲染热区在窄屏英文界面选择预设并展开高级表单。
 #[test]
 fn connect_compact_english_mouse_targets_follow_visible_rows() {

@@ -158,9 +158,7 @@ pub(super) fn list(
     }
     let height = usize::from(area.height);
     let selected = selected.min(total - 1);
-    let start = selected
-        .saturating_sub(height / 2)
-        .min(total.saturating_sub(height));
+    let start = super::overlay::centered_start(selected, total, height);
     for (offset, index) in (start..total).take(height).enumerate() {
         let rect = Rect::new(area.x, area.y + offset as u16, area.width, 1);
         let (line, selectable) = render(index, selected == index);
@@ -175,7 +173,11 @@ pub(super) fn list(
 pub(super) fn highlighted(mut line: Line<'static>, focused: bool, width: u16) -> Line<'static> {
     if focused {
         line.push_span(" ".repeat(usize::from(width).saturating_sub(line.width())));
-        line = line.patch_style(theme::picked_bar());
+        // 【供应商接入】【焦点配色】各文本片段的前景色优先于行样式，逐段覆盖以免文字与底色相同
+        let picked = theme::picked_bar();
+        for span in &mut line.spans {
+            span.style = span.style.patch(picked);
+        }
     }
     line
 }

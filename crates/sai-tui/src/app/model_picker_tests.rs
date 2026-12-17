@@ -74,6 +74,46 @@ fn render(picker: &PickerState, w: u16, h: u16) -> (String, Vec<usize>) {
     (out, indices)
 }
 
+/// 【模型选择】【居中滚动】无参数，验证打开、导航及筛选时选中行的位置和点击索引，无返回值。
+#[test]
+fn model_picker_centers_focus_and_clamps_at_edges() {
+    let (mut app, _) = setup(Path::new("unused"), &[]);
+    app.primary_host.is_builtin = false;
+    let option = &mut app.config_options[0];
+    option.current_value = "a/10".into();
+    option.options = (0..32).map(|i| ConfigChoice {
+        value: format!("{}/{i}", if i < 16 { "a" } else { "b" }),
+        name: format!("Model {i:02}"),
+        description: String::new(),
+    }).collect();
+    app.open_config_picker("model", "Select Model", PickerKind::Model);
+
+    // 1. 【模型选择】【窗口变化】同一个当前模型在奇数和偶数行的列表中都靠近中间
+    let picker = app.picker.as_ref().unwrap();
+    for (w, h, visible) in [(34, 10, 3), (48, 13, 5), (100, 24, 14)] {
+        let (view, hits) = render(picker, w, h);
+        assert_eq!(hits.len(), visible);
+        assert_eq!(hits[visible / 2], 10, "{view}");
+        assert!(view.contains("● Model 10"));
+    }
+    // 2. 【模型选择】【导航定位】逐行移动和跳转供应商后，热区与高亮行同步移动
+    for (key, target) in [(KeyCode::Down, 11), (KeyCode::Tab, 16), (KeyCode::Up, 15)] {
+        app.handle_key(KeyEvent::new(key, KeyModifiers::NONE));
+        let (view, hits) = render(app.picker.as_ref().unwrap(), 48, 13);
+        assert_eq!(hits[2], target, "{view}");
+        assert!(view.contains(&format!("▸ Model {target}")), "{view}");
+    }
+    // 3. 【模型选择】【列表边界】筛选后按结果序号定位，首尾不空出多余行
+    let picker = app.picker.as_mut().unwrap();
+    picker.query = "Model 2".into();
+    for (selected, first) in [(0, 0), (5, 3), (9, 5)] {
+        picker.selected = selected;
+        let (view, hits) = render(picker, 48, 13);
+        assert_eq!(hits, (first..first + 5).collect::<Vec<_>>(), "{view}");
+        assert!(view.contains(&format!("▸ Model 2{selected}")), "{view}");
+    }
+}
+
 /// 【模型选择】【分组显示】无参数，验证按服务商分组、窄屏滚动与筛选结果的可点击索引，无返回值。
 #[test]
 fn groups_only_visible_models_and_keeps_selection() {

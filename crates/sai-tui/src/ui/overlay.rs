@@ -249,6 +249,13 @@ impl PickerState {
     }
 }
 
+/// 【模型选择】【居中滚动】根据选中序号 selected、候选总数 total 和可见行数 visible 返回首行序号。
+pub(super) fn centered_start(selected: usize, total: usize, visible: usize) -> usize {
+    selected
+        .saturating_sub(visible / 2)
+        .min(total.saturating_sub(visible))
+}
+
 pub fn draw_picker(
     frame: &mut Frame,
     area: Rect,
@@ -408,7 +415,11 @@ pub fn draw_picker(
         return (hits, cursor_pos);
     }
     let sel = picker.selected.min(filtered.len().saturating_sub(1));
-    let start = if sel >= visible { sel + 1 - visible } else { 0 };
+    let start = if picker.kind == PickerKind::Model {
+        centered_start(sel, filtered.len(), visible)
+    } else {
+        (sel + 1).saturating_sub(visible)
+    };
     let max_w = usize::from(list_area.width);
 
     // 1. 【模型选择】【分组列宽】服务商列最多占终端可用宽度的三分之一
