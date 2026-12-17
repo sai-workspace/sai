@@ -80,7 +80,8 @@ fn mixed_blocks_keep_focus_and_restore_kitty_images() {
     println!("{screen}");
     assert_eq!(app.last_hits.previews.len(), 5, "{screen}");
     assert_eq!(app.last_hits.image_placements.len(), 2);
-    assert!(screen.contains("Markdown · 全文") && !screen.contains("**重点**"));
+    assert!(!screen.contains("Markdown · 全文") && !screen.contains("Markdown · Message"));
+    assert!(!screen.contains("**重点**"));
     assert!(!screen.contains("复制源码") && app.last_hits.inline_buttons.is_empty());
     let row = app.last_hits.previews[2].visible.start + 1;
     let over = hover(&mut app, &mut term, row);

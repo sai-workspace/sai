@@ -148,7 +148,8 @@ pub(super) fn header(
     let room = width.saturating_sub(col + actions_width + 2);
     if room > 0 {
         let name = match &card.kind {
-            Kind::Document => t(lang, "Markdown · 全文", "Markdown · Message"),
+            // 【终端】【正文消息】正文不显示 Markdown 类型标签，保留富媒体和代码块的格式标识
+            Kind::Document => "",
             Kind::Code(language) if language.is_empty() => t(lang, "代码", "Code"),
             Kind::Code(language) => language.as_str(),
             Kind::Markdown => "Markdown",
@@ -162,10 +163,15 @@ pub(super) fn header(
             theme::text()
         };
         let label = crate::linebreak::clip(name, room as u16);
-        col += 2 + label.width();
-        spans.push(Span::styled(" ", muted));
-        spans.push(Span::styled(label, title.bg(bg)));
-        spans.push(Span::styled(" ", muted));
+        if label.is_empty() {
+            // 【终端】【正文消息】保留首行操作栏的起始列，避免悬停操作覆盖正文首字符
+            col += 1;
+        } else {
+            col += 2 + label.width();
+            spans.push(Span::styled(" ", muted));
+            spans.push(Span::styled(label, title.bg(bg)));
+            spans.push(Span::styled(" ", muted));
+        }
     }
     // 2. 从标签结束列开始登记热区，预览失败时保留位置但禁用切换
     for (label, current, action) in actions {
