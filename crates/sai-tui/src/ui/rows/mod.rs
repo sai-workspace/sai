@@ -169,6 +169,14 @@ pub fn build_body(
                     },
                     EntryKind::Tool { .. },
                 ) => *prev_exp || (!prev_imgs.is_empty() && !*prev_img_col),
+                // 【终端】【正文分隔】带文档顶栏分割线的助手消息自身已占 1 行分隔，避免与段前空行叠加成两行
+                (_, EntryKind::Assistant { .. }) => !cache
+                    .render(entries[idx].id, &entries[idx].text, width)
+                    .cards
+                    .first()
+                    .is_some_and(|card| {
+                        card.kind == crate::markdown::preview::Kind::Document && card.row == 0
+                    }),
                 _ => true,
             };
             if need_gap {

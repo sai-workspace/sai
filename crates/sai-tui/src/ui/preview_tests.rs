@@ -250,6 +250,51 @@ fn ordinary_code_places_controls_after_label_and_preserves_body() {
     }
 }
 
+/// 【终端】【正文分割线】验证过程折叠与正文间仅以单行半屏分割线分隔，悬停时左侧切换为操作栏。
+#[test]
+fn document_divider_replaces_double_gap_and_reveals_controls_on_hover() {
+    theme::init(ThemePreset::MiyuLavender, false);
+    let mut app = App::new(None, "workspace".into(), None, false, false);
+    app.connecting = false;
+    app.tool_labels = UiLang::Semantic;
+    app.transcript.session_id = Some("divider".into());
+    app.transcript.push_user("搜索资料".into(), Vec::new());
+    app.transcript.append_thought("先检索");
+    app.transcript.upsert_tool(
+        "call-1".into(),
+        Some("web_search".into()),
+        Some("搜索 browse-use".into()),
+        Some("search".into()),
+        Some("completed".into()),
+        None,
+        Some("ok".into()),
+        Vec::new(),
+    );
+    app.transcript
+        .append_assistant("这里有 `browse-use` 的说明：\n\n- 条目一");
+    app.transcript.finish_turn("test-model", "end_turn", None);
+
+    let mut term = Terminal::new(TestBackend::new(86, 30)).unwrap();
+    let idle = frame(&mut app, &mut term);
+    let lines: Vec<&str> = idle.lines().collect();
+    let fold_idx = lines
+        .iter()
+        .position(|line| line.contains("Collapsed process"))
+        .expect("collapsed process row");
+    let body_idx = lines
+        .iter()
+        .position(|line| line.contains("browse-use"))
+        .expect("assistant body row");
+    assert_eq!(body_idx, fold_idx + 2, "{idle}");
+    let divider = lines[fold_idx + 1];
+    assert!(!divider.is_empty() && divider.chars().all(|ch| ch == '─'), "{idle}");
+
+    let doc_row = app.last_hits.previews[0].visible.start;
+    let hovered = hover(&mut app, &mut term, doc_row);
+    let hovered_line = hovered.lines().nth(fold_idx + 1).expect("hovered divider");
+    assert!(hovered_line.starts_with("Preview Source Copy source ─"), "{hovered}");
+}
+
 /// 【终端】【会话隔离】不同会话复用消息编号时不共享模式，切回原会话恢复原模式。
 #[test]
 fn source_mode_is_local_to_session_and_worker() {

@@ -106,7 +106,12 @@ pub(super) fn header(
     let width = usize::from(width);
     let block = card.block;
     let palette = theme::palette();
-    let bg = palette.md_code_bg;
+    let is_doc_divider = card.kind == Kind::Document && !card.showing_source;
+    let bg = if is_doc_divider {
+        Color::Reset
+    } else {
+        palette.md_code_bg
+    };
     let muted = theme::dim().bg(bg);
     let active = if bg == Color::Reset {
         theme::accent_bold().add_modifier(Modifier::UNDERLINED)
@@ -121,6 +126,80 @@ pub(super) fn header(
     let mut copy = t(lang, " 复制源码", " Copy source");
     if preview.width() + raw.width() + copy.width() + 6 > available {
         copy = t(lang, " 复制", " Copy");
+    }
+
+    // 1.1 【终端】【正文分割线】全文消息以半屏细线分隔上文，悬停时分割线左侧切换为预览操作栏
+    if card.kind == Kind::Document {
+        let rule_style = if card.focused {
+            theme::accent().bg(bg)
+        } else {
+            theme::faint().bg(bg)
+        };
+        let rule_end = col + (available / 2).max(1);
+        if hovered {
+            let doc_actions = [
+                (
+                    preview.trim_start(),
+                    !source,
+                    InlineAction::Preview {
+                        block,
+                        source: false,
+                    },
+                ),
+                (
+                    raw.trim_start(),
+                    source,
+                    InlineAction::Preview {
+                        block,
+                        source: true,
+                    },
+                ),
+                (copy.trim_start(), false, InlineAction::CopySource { block }),
+            ];
+            let mut first = true;
+            for (label, current, action) in doc_actions {
+                let sep = usize::from(!first);
+                let end = col + sep + label.width();
+                if end > width {
+                    break;
+                }
+                if !first {
+                    spans.push(Span::styled(" ", muted));
+                    col += 1;
+                }
+                let style = if current { active } else { muted };
+                spans.push(Span::styled(label, style));
+                if !current {
+                    buttons.push(InlineButton {
+                        col_start: col as u16,
+                        col_end: end as u16,
+                        action,
+                    });
+                }
+                col = end;
+                first = false;
+            }
+            if col + 1 < rule_end {
+                spans.push(Span::styled(" ", muted));
+                col += 1;
+                spans.push(Span::styled("─".repeat(rule_end - col), rule_style));
+                col = rule_end;
+            }
+        } else if col < rule_end {
+            spans.push(Span::styled("─".repeat(rule_end - col), rule_style));
+            col = rule_end;
+        }
+        if bg != Color::Reset && col < width {
+            spans.push(Span::styled(" ".repeat(width - col), muted));
+        }
+        return RenderRow {
+            entry_id: card.entry,
+            spans,
+            links: Vec::new(),
+            buttons,
+            action: RowAction::None,
+            copy_meta: RowCopyMeta::decorative_line(0),
+        };
     }
     let actions = [
         (
@@ -148,8 +227,7 @@ pub(super) fn header(
     let room = width.saturating_sub(col + actions_width + 2);
     if room > 0 {
         let name = match &card.kind {
-            // 【终端】【正文消息】正文不显示 Markdown 类型标签，保留富媒体和代码块的格式标识
-            Kind::Document => "",
+            Kind::Document => unreachable!(),
             Kind::Code(language) if language.is_empty() => t(lang, "代码", "Code"),
             Kind::Code(language) => language.as_str(),
             Kind::Markdown => "Markdown",
@@ -163,15 +241,10 @@ pub(super) fn header(
             theme::text()
         };
         let label = crate::linebreak::clip(name, room as u16);
-        if label.is_empty() {
-            // 【终端】【正文消息】保留首行操作栏的起始列，避免悬停操作覆盖正文首字符
-            col += 1;
-        } else {
-            col += 2 + label.width();
-            spans.push(Span::styled(" ", muted));
-            spans.push(Span::styled(label, title.bg(bg)));
-            spans.push(Span::styled(" ", muted));
-        }
+        col += 2 + label.width();
+        spans.push(Span::styled(" ", muted));
+        spans.push(Span::styled(label, title.bg(bg)));
+        spans.push(Span::styled(" ", muted));
     }
     // 2. 从标签结束列开始登记热区，预览失败时保留位置但禁用切换
     for (label, current, action) in actions {
