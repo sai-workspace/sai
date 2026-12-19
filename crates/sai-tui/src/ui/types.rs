@@ -212,6 +212,8 @@ pub struct ViewState<'a> {
     pub queued_head_preview: Option<&'a str>,
     pub selection: Option<TextSelection>,
     pub hover: &'a HoverTarget,
+    /// 当前宿主终端窗口/窗格是否持有输入焦点
+    pub terminal_focused: bool,
     pub picker: Option<&'a PickerState>,
     pub model_config_modal: Option<&'a ModelConfigModalState>,
     pub acp_config_modal: Option<&'a AcpConfigModalState>,

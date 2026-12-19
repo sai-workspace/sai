@@ -43,7 +43,8 @@ use anyhow::Result;
 use clap::Parser;
 use crossterm::cursor;
 use crossterm::event::{
-    DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, KeyEventKind, poll, read,
+    DisableMouseCapture, EnableBracketedPaste, EnableFocusChange, EnableMouseCapture, Event,
+    KeyEventKind, poll, read,
 };
 use crossterm::terminal::{
     BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterAlternateScreen, enable_raw_mode,
@@ -351,7 +352,12 @@ async fn main() -> Result<()> {
     // 在开启鼠标/键盘增强协议与后台输入线程前完成一次有界终端图形能力探测（兼容 Herdr 等封装终端的 Kitty Graphics），
     // 并保留探测窗口内用户提前输入的普通事件交给主循环回放。
     let initial_events = term_image::probe::initialize_terminal_graphics();
-    execute!(stdout, EnableBracketedPaste, EnableMouseCapture)?;
+    execute!(
+        stdout,
+        EnableBracketedPaste,
+        EnableMouseCapture,
+        EnableFocusChange
+    )?;
     keyboard::enable(&mut stdout);
     // 使用 64KB 缓冲包裹 stdout，配合 DEC Mode 2026 同步更新，保证整帧原子提交不撕裂
     let backend = CrosstermBackend::new(BufWriter::with_capacity(64 * 1024, stdout));
@@ -468,19 +474,12 @@ async fn run_loop(
     let mut last_bg_draw = std::time::Instant::now();
     let mut dirty = true;
 
-    // 回放启动图形探测期间用户提前输入的普通事件
+    // 回放启动图形探测期间用户提前输入的普通事件（含窗口焦点切换事件）
     for (i, ev) in initial_events.iter().enumerate() {
         let has_more = initial_events[i + 1..]
             .iter()
             .any(|e| matches!(e, Event::Key(k) if k.kind != KeyEventKind::Release));
-        match ev {
-            Event::Key(key) => app.handle_key_queued(*key, has_more),
-            Event::Paste(text) => app.handle_paste(text.clone()),
-            Event::Mouse(mouse) => {
-                let _ = app.handle_mouse(*mouse);
-            }
-            _ => {}
-        }
+        let _ = app.handle_terminal_event(ev, has_more);
     }
 
     loop {
@@ -499,6 +498,7 @@ async fn run_loop(
                 let _ = read();
             }
             term_input.resume();
+            app.set_terminal_focused(true);
             app.apply_external_editor_result(edited);
             dirty = true;
         }
@@ -616,29 +616,8 @@ async fn run_loop(
                         matches!(ev, Event::Key(k) if k.kind != KeyEventKind::Release)
                     });
                     let has_more_keys = has_more_in_batch || !term_input.rx.is_empty();
-                    match &batch[i] {
-                        Event::Key(key) => {
-                            // 忽略 Release 与裸修饰键事件，避免 Kitty 键盘增强协议下每次按键触发双倍重绘
-                            if key.kind != KeyEventKind::Release
-                                && !matches!(key.code, crossterm::event::KeyCode::Modifier(_))
-                            {
-                                app.handle_key_queued(*key, has_more_keys);
-                                dirty = true;
-                            }
-                        }
-                        Event::Paste(text) => {
-                            app.handle_paste(text.clone());
-                            dirty = true;
-                        }
-                        Event::Mouse(mouse) => {
-                            if app.handle_mouse(*mouse) {
-                                dirty = true;
-                            }
-                        }
-                        Event::Resize(_, _) => {
-                            dirty = true;
-                        }
-                        _ => {}
+                    if app.handle_terminal_event(&batch[i], has_more_keys) {
+                        dirty = true;
                     }
                 }
             }

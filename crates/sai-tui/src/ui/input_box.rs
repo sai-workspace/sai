@@ -2,7 +2,7 @@
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use unicode_width::UnicodeWidthStr;
@@ -16,7 +16,7 @@ use crate::term_image::{
 };
 use crate::theme;
 
-use super::pulse_line::draw_scrollbar;
+use super::pulse_line::{draw_scrollbar, draw_scrollbar_muted};
 use super::{CHAT_INPUT_MAX_ROWS, ViewState, input_text_width};
 
 /// 输入框顶部单张缩略图卡片的屏幕命中热区。
@@ -45,6 +45,89 @@ pub(super) struct InputBoxStatus<'a> {
     pub queued_head_preview: Option<&'a str>,
     pub busy: bool,
     pub lang: crate::i18n::UiLang,
+}
+
+/// 【终端界面】【输入框配色表】统一收敛聚焦与失焦态下边框、标题、提示符、占位符、正文与芯片样式。
+struct InputBoxStyles {
+    border: Style,
+    prompt: Style,
+    placeholder: Style,
+    text: Style,
+    image_chip: Style,
+    paste_chip: Style,
+    title_dim: Style,
+    title_accent: Style,
+    title_warn: Style,
+    title_image: Style,
+    hidden_badge: Style,
+}
+
+/// 【终端界面】【解析输入框样式】按聚焦状态与即时插话态计算整套输入框配色，失焦时统一降暗并附加 `Modifier::DIM`。
+///
+/// 参数:
+/// - `focused`: 输入框当前是否持有输入焦点
+/// - `is_steer_busy`: 当前是否处于生成中即时插话模式
+///
+/// 返回:
+/// - 完整的 `InputBoxStyles` 配色表
+fn resolve_input_box_styles(focused: bool, is_steer_busy: bool) -> InputBoxStyles {
+    let p = theme::palette();
+    let transparent = p.surface == Color::Reset;
+    // 1. 失焦态统一叠加 Modifier::DIM 并下调高饱和前景色，兼顾支持 SGR 2 与对比度增强的终端
+    if !focused {
+        let chrome = theme::faint().add_modifier(Modifier::DIM);
+        let chip = if transparent {
+            theme::dim().add_modifier(Modifier::DIM | Modifier::UNDERLINED)
+        } else {
+            theme::dim().bg(p.surface).add_modifier(Modifier::DIM)
+        };
+        return InputBoxStyles {
+            border: chrome,
+            prompt: chrome,
+            placeholder: chrome,
+            text: theme::dim().add_modifier(Modifier::DIM),
+            image_chip: chip,
+            paste_chip: chip,
+            title_dim: chrome,
+            title_accent: chrome,
+            title_warn: chrome,
+            title_image: chrome,
+            hidden_badge: chrome,
+        };
+    }
+
+    // 2. 聚焦态保留既有主题层次与即时插话高亮提示
+    let image_chip = if transparent {
+        theme::md_image().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+    } else {
+        theme::md_image().bg(p.surface)
+    };
+    let paste_chip = if transparent {
+        theme::accent().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+    } else {
+        theme::accent().bg(p.surface)
+    };
+    InputBoxStyles {
+        border: if is_steer_busy {
+            theme::warn()
+        } else {
+            theme::faint()
+        },
+        prompt: if is_steer_busy {
+            theme::warn().add_modifier(Modifier::BOLD)
+        } else {
+            theme::accent_bold()
+        },
+        placeholder: theme::faint(),
+        text: theme::text(),
+        image_chip,
+        paste_chip,
+        title_dim: theme::dim(),
+        title_accent: theme::accent(),
+        title_warn: theme::warn(),
+        title_image: theme::md_image(),
+        hidden_badge: theme::md_image(),
+    }
 }
 
 /// 计算输入框顶部图片缩略图条所需额外内部行数（3 行缩略图 + 1 行分隔空行；空间不足时自动折叠为 0）。
@@ -143,17 +226,11 @@ pub(super) fn draw_input_box(
     let overflowing = total_lines > visible_h && visible_h > 0;
 
     let is_steer_busy = status.busy && status.queued_mode == QueuedMode::SendImmediately;
-    let border_style = if !show_cursor {
-        theme::faint()
-    } else if is_steer_busy {
-        theme::warn()
-    } else {
-        theme::faint()
-    };
+    let styles = resolve_input_box_styles(show_cursor, is_steer_busy);
     let mut block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(border_style);
+        .border_style(styles.border);
 
     // 先确定右标题及其占宽，再按剩余宽度计算左标题预算，杜绝中窄屏左右标题重叠
     let lang = status.lang;
@@ -163,7 +240,7 @@ pub(super) fn draw_input_box(
             status.pending_images.len(),
             strip_h > 0 && area.width >= 52,
         );
-        Some((badge, theme::md_image()))
+        Some((badge, styles.title_image))
     } else if status.queued_count > 1 && area.width >= 58 {
         Some((
             crate::i18n::t(
@@ -172,7 +249,7 @@ pub(super) fn draw_input_box(
                 " Ctrl+S Steer · ↑ Recall ",
             )
             .to_string(),
-            theme::dim(),
+            styles.title_dim,
         ))
     } else {
         None
@@ -190,7 +267,7 @@ pub(super) fn draw_input_box(
             status.queued_count,
         );
         left_title_w = u16::try_from(label.width()).unwrap_or(0);
-        block = block.title_top(Line::styled(label, theme::dim()).left_aligned());
+        block = block.title_top(Line::styled(label, styles.title_dim).left_aligned());
     } else if status.queued_count > 0 {
         let preview_budget = area
             .width
@@ -207,11 +284,11 @@ pub(super) fn draw_input_box(
         };
         let label = crate::i18n::ui_copy::input_queued_title(lang, status.queued_count, &head);
         left_title_w = u16::try_from(label.width()).unwrap_or(0);
-        block = block.title_top(Line::styled(label, theme::accent()).left_aligned());
+        block = block.title_top(Line::styled(label, styles.title_accent).left_aligned());
     } else if is_steer_busy {
         let label = crate::i18n::t(lang, " ▸ 即时插话 ", " ▸ Steer ");
         left_title_w = u16::try_from(label.width()).unwrap_or(0);
-        block = block.title_top(Line::styled(label, theme::warn()).left_aligned());
+        block = block.title_top(Line::styled(label, styles.title_warn).left_aligned());
     }
 
     if let Some((badge, style)) = right_title
@@ -265,13 +342,13 @@ pub(super) fn draw_input_box(
                         total_rows: tile_rect.height,
                     });
                 } else {
-                    draw_fallback_tile_box(frame, tile_rect);
+                    draw_fallback_tile_box(frame, tile_rect, show_cursor);
                 }
             } else if let Some(hb_rows) = term_image::composer_tile_halfblocks(&source) {
                 let lines: Vec<Line<'static>> = hb_rows.iter().cloned().map(Line::from).collect();
                 frame.render_widget(Paragraph::new(lines), tile_rect);
             } else {
-                draw_fallback_tile_box(frame, tile_rect);
+                draw_fallback_tile_box(frame, tile_rect, show_cursor);
             }
         }
 
@@ -279,7 +356,7 @@ pub(super) fn draw_input_box(
             let badge_x = strip_x.saturating_add((visible as u16).saturating_mul(step));
             if badge_x < inner.right() {
                 frame.render_widget(
-                    Paragraph::new(Line::styled(format!("+{hidden}"), theme::md_image())),
+                    Paragraph::new(Line::styled(format!("+{hidden}"), styles.hidden_badge)),
                     Rect::new(
                         badge_x,
                         inner.y + 1,
@@ -303,15 +380,8 @@ pub(super) fn draw_input_box(
     }
 
     // 2. 左侧提示符 `❯ `（随失焦与即时插话态变化）与正文输入区
-    let prompt_style = if !show_cursor {
-        theme::faint()
-    } else if is_steer_busy {
-        theme::warn().add_modifier(ratatui::style::Modifier::BOLD)
-    } else {
-        theme::accent_bold()
-    };
     frame.render_widget(
-        Paragraph::new(Line::styled(" ❯ ", prompt_style)),
+        Paragraph::new(Line::styled(" ❯ ", styles.prompt)),
         Rect::new(inner.x, text_top, 3, 1),
     );
 
@@ -333,7 +403,7 @@ pub(super) fn draw_input_box(
         frame.render_widget(
             Paragraph::new(Line::styled(
                 linebreak::clip(placeholder, text_area.width),
-                theme::faint(),
+                styles.placeholder,
             )),
             text_area,
         );
@@ -361,20 +431,6 @@ pub(super) fn draw_input_box(
 
     let text = editor.text();
     let atoms = editor.atom_spans();
-    let p = theme::palette();
-    let transparent = p.surface == ratatui::style::Color::Reset;
-    let image_chip_style = if transparent {
-        theme::md_image()
-            .add_modifier(ratatui::style::Modifier::BOLD | ratatui::style::Modifier::UNDERLINED)
-    } else {
-        theme::md_image().bg(p.surface)
-    };
-    let paste_chip_style = if transparent {
-        theme::accent()
-            .add_modifier(ratatui::style::Modifier::BOLD | ratatui::style::Modifier::UNDERLINED)
-    } else {
-        theme::accent().bg(p.surface)
-    };
     let lines: Vec<Line<'static>> = vlines
         .iter()
         .skip(scroll)
@@ -385,13 +441,9 @@ pub(super) fn draw_input_box(
                 vl.start,
                 vl.end,
                 &atoms,
-                image_chip_style,
-                paste_chip_style,
-                if show_cursor {
-                    theme::text()
-                } else {
-                    theme::dim()
-                },
+                styles.image_chip,
+                styles.paste_chip,
+                styles.text,
             )
         })
         .collect();
@@ -400,13 +452,12 @@ pub(super) fn draw_input_box(
     // 超过最大可见行数时，在输入框右侧留白列绘制迷你滚动条提示内部滚动位置
     if overflowing && inner.width >= 5 {
         let bar_x = inner.right().saturating_sub(1);
-        draw_scrollbar(
-            frame,
-            Rect::new(bar_x, text_top, 1, text_h),
-            total_lines,
-            visible_h,
-            scroll,
-        );
+        let bar_rect = Rect::new(bar_x, text_top, 1, text_h);
+        if show_cursor {
+            draw_scrollbar(frame, bar_rect, total_lines, visible_h, scroll);
+        } else {
+            draw_scrollbar_muted(frame, bar_rect, total_lines, visible_h, scroll);
+        }
     }
 
     let cursor_pos = if show_cursor {
@@ -429,11 +480,23 @@ pub(super) fn draw_input_box(
     }
 }
 
-fn draw_fallback_tile_box(frame: &mut Frame, rect: Rect) {
+/// 绘制待发图片解码失败时的字符占位框（失焦态同步施加 `Modifier::DIM`）。
+///
+/// 参数:
+/// - `frame`: 当前渲染帧
+/// - `rect`: 缩略图占位矩形
+/// - `focused`: 输入框当前是否持有输入焦点
+fn draw_fallback_tile_box(frame: &mut Frame, rect: Rect, focused: bool) {
+    let (border, label) = if focused {
+        (theme::faint(), theme::dim())
+    } else {
+        let dimmed = theme::faint().add_modifier(Modifier::DIM);
+        (dimmed, dimmed)
+    };
     let lines = vec![
-        Line::styled("╭────╮", theme::faint()),
-        Line::styled("│ -- │", theme::dim()),
-        Line::styled("╰────╯", theme::faint()),
+        Line::styled("╭────╮", border),
+        Line::styled("│ -- │", label),
+        Line::styled("╰────╯", border),
     ];
     frame.render_widget(Paragraph::new(lines), rect);
 }
@@ -480,77 +543,4 @@ fn style_input_line(
         spans.push(Span::raw(String::new()));
     }
     Line::from(spans)
-}
-
-#[cfg(test)]
-mod tests {
-    use ratatui::Terminal;
-    use ratatui::backend::TestBackend;
-    use unicode_width::UnicodeWidthStr;
-
-    use crate::app::{App, QueuedMode};
-    use crate::theme::{self, ThemePreset};
-
-    fn buffer_text(buf: &ratatui::buffer::Buffer, width: u16, height: u16) -> String {
-        let mut out = String::new();
-        for y in 0..height {
-            let mut x = 0;
-            while x < width {
-                let sym = buf[(x, y)].symbol();
-                out.push_str(sym);
-                x += u16::try_from(sym.width()).unwrap_or(1).max(1);
-            }
-            out.push('\n');
-        }
-        out
-    }
-
-    #[test]
-    fn queued_message_and_steer_mode_render_in_input_box_and_footer() {
-        theme::init(ThemePreset::MiyuLavender, true);
-        let mut app = App::new(None, "/tmp/demo".into(), None, false, true);
-        app.connecting = false;
-        app.transcript.session_id = Some("sess-1".into());
-        app.busy = true;
-        app.queued_mode = QueuedMode::Queue;
-        app.submit_text("后续再排查测试".into());
-
-        let backend = TestBackend::new(100, 30);
-        let mut terminal = Terminal::new(backend).unwrap();
-        terminal.draw(|f| app.render(f)).unwrap();
-        let single_queued_screen = buffer_text(terminal.backend().buffer(), 100, 30);
-        assert!(
-            single_queued_screen.contains("待发 1 条: 后续再排查测试"),
-            "input border should show queued preview:\n{single_queued_screen}"
-        );
-        assert!(
-            !single_queued_screen.contains("Ctrl+S 立即插话 · ↑ 撤回"),
-            "single queued message should not show top-right hint:\n{single_queued_screen}"
-        );
-        assert!(
-            single_queued_screen.contains("队列 1"),
-            "footer should show queued count:\n{single_queued_screen}"
-        );
-
-        // 存在多条队列时，输入框右上角才展示快捷操作提示
-        app.submit_text("第二条排队消息".into());
-        terminal.draw(|f| app.render(f)).unwrap();
-        let multi_queued_screen = buffer_text(terminal.backend().buffer(), 100, 30);
-        assert!(
-            multi_queued_screen.contains("待发 2 条: 后续再排查测试"),
-            "input border should update queued count:\n{multi_queued_screen}"
-        );
-        assert!(
-            multi_queued_screen.contains("Ctrl+S 立即插话 · ↑ 撤回"),
-            "multiple queued messages should show top-right hint:\n{multi_queued_screen}"
-        );
-
-        app.queued_mode = QueuedMode::SendImmediately;
-        terminal.draw(|f| app.render(f)).unwrap();
-        let steer_screen = buffer_text(terminal.backend().buffer(), 100, 30);
-        assert!(
-            steer_screen.contains("即时插话"),
-            "footer should show steer mode badge:\n{steer_screen}"
-        );
-    }
 }

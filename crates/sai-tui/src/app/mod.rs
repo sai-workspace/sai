@@ -85,6 +85,7 @@ mod sidebar_sessions;
 mod slash_completion;
 #[cfg(test)]
 mod startup_tests;
+mod term_events;
 mod title_commands;
 pub mod tree_viewer;
 mod tree_viewer_input;
@@ -246,6 +247,8 @@ pub struct App {
     pub tool_labels: ToolLabelStyle,
     pub mouse_capture: bool,
     pub mouse_toggle_pending: Option<bool>,
+    /// 宿主终端窗口或窗格当前是否持有输入焦点（配合 DECSET 1004 焦点上报）
+    pub terminal_focused: bool,
     pub external_editor_pending: bool,
     pub all_expanded: bool,
     pub started_at: Instant,
@@ -387,6 +390,7 @@ impl App {
             tool_labels: ToolLabelStyle::default(),
             mouse_capture: true,
             mouse_toggle_pending: None,
+            terminal_focused: true,
             external_editor_pending: false,
             all_expanded: false,
             started_at: Instant::now(),

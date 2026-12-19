@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Modifier;
@@ -13,8 +14,8 @@ use crate::term_image::{self, ImagePlacement};
 use crate::theme;
 
 use super::rows::{BodyImageBlock, RowCopyMeta};
-use super::selection::{TextSelection, apply_selection_highlight};
-use super::{HoverTarget, ViewState};
+use super::selection::{ScreenSnapshot, TextSelection, apply_selection_highlight};
+use super::{FrameHits, HoverTarget, ViewState};
 
 /// 当前帧各叠层的统一可见性与隔离掩码。
 #[derive(Debug, Clone, Copy)]
@@ -45,6 +46,7 @@ impl OverlayMask {
         let has_blocking_modal = view.prompt_viewer.is_some()
             || view.knowledge_manager.is_some()
             || view.tree_viewer.is_some()
+            || view.personal_hub.is_some()
             || view.picker.is_some()
             || view.model_config_modal.is_some()
             || view.acp_config_modal.is_some()
@@ -62,7 +64,7 @@ impl OverlayMask {
         let native_proto = term_image::detect_protocol().uses_native_graphics();
         Self {
             has_blocking_modal,
-            allow_cursor: !has_blocking_modal,
+            allow_cursor: view.terminal_focused && !has_blocking_modal,
             allow_body_hover: view.selection.is_none()
                 && !has_blocking_modal
                 && !has_drawer
@@ -304,4 +306,113 @@ pub(super) fn collect_body_image_placements(
         });
     }
     placements
+}
+
+/// 【界面层】【全屏视图分发】按优先级绘制全屏离屏独占视图并应用统一终端焦点光标策略。
+///
+/// 参数:
+/// - `frame`: 当前渲染帧
+/// - `full`: 终端整屏矩形
+/// - `view`: 当前渲染帧只读视图状态
+///
+/// 返回:
+/// - 命中全屏独占视图时返回 `Some(FrameHits)`，否则返回 `None`
+pub(super) fn try_draw_fullscreen_overlay(
+    frame: &mut Frame,
+    full: Rect,
+    view: &ViewState<'_>,
+) -> Option<FrameHits> {
+    if let Some(viewer) = view.prompt_viewer {
+        let (pv_hits, cursor_pos, imgs) = super::prompt_viewer::draw(
+            frame,
+            full,
+            viewer,
+            view.hover,
+            view.toast,
+            view.tool_labels,
+        );
+        let mut hits =
+            finish_fullscreen_overlay(frame, full, cursor_pos, imgs, view.terminal_focused);
+        hits.overlay.prompt_viewer = pv_hits;
+        return Some(hits);
+    }
+    if let Some(mgr) = view.knowledge_manager {
+        let (km_hits, cursor_pos, imgs) = super::knowledge_manager::draw(
+            frame,
+            full,
+            mgr,
+            view.hover,
+            view.toast,
+            view.tool_labels,
+        );
+        let mut hits =
+            finish_fullscreen_overlay(frame, full, cursor_pos, imgs, view.terminal_focused);
+        hits.overlay.knowledge_manager = km_hits;
+        return Some(hits);
+    }
+    if let Some(hub) = view.personal_hub {
+        let panel = crate::personal::view::draw(frame, full, hub, view.sidebar_bots);
+        let mut hits =
+            finish_fullscreen_overlay(frame, full, panel.cursor, Vec::new(), view.terminal_focused);
+        hits.personal_hub = panel;
+        if let Some(picker) = view
+            .picker
+            .filter(|p| p.kind == super::overlay::PickerKind::Quit)
+        {
+            hits.overlay.picker =
+                super::overlay::draw_picker(frame, full, picker, view.hover, view.tool_labels).0;
+        }
+        return Some(hits);
+    }
+    if let Some(tree) = view.tree_viewer {
+        let (tv_hits, cursor_pos, imgs) =
+            super::tree_viewer::draw(frame, full, tree, view.hover, view.toast, view.tool_labels);
+        let mut hits =
+            finish_fullscreen_overlay(frame, full, cursor_pos, imgs, view.terminal_focused);
+        hits.overlay.tree_viewer = tv_hits;
+        return Some(hits);
+    }
+    None
+}
+
+/// 【界面层】【全屏视图收口】统一完成全屏离屏视图的光标钳制、失焦抑制、宽字符清洗与屏幕快照采集。
+///
+/// 参数:
+/// - `frame`: 当前渲染帧
+/// - `full`: 终端整屏矩形
+/// - `cursor_pos`: 全屏视图期望的硬件光标坐标
+/// - `image_placements`: 全屏视图收集的原生图形放置列表
+/// - `allow_cursor`: 当前宿主终端是否持有输入焦点
+///
+/// 返回:
+/// - 组装完成的全屏视图 `FrameHits`
+fn finish_fullscreen_overlay(
+    frame: &mut Frame,
+    full: Rect,
+    cursor_pos: Option<(u16, u16)>,
+    image_placements: Vec<ImagePlacement>,
+    allow_cursor: bool,
+) -> FrameHits {
+    // 1. 宿主终端失焦时统一抑制硬件光标，聚焦时钳制至可见屏幕边界内
+    let clamped_cursor = if allow_cursor {
+        cursor_pos.filter(|&(cx, cy)| {
+            cx >= full.x && cx < full.right() && cy >= full.y && cy < full.bottom()
+        })
+    } else {
+        None
+    };
+    if let Some((cx, cy)) = clamped_cursor {
+        frame.set_cursor_position((cx, cy));
+    }
+    // 2. 清洗控制字符并捕获整屏纯文本快照供划词复制使用
+    crate::sanitize::sanitize_buffer(frame.buffer_mut());
+    let screen_snapshot = ScreenSnapshot::capture(frame.buffer_mut(), full);
+    FrameHits {
+        main_area: full,
+        body: full,
+        cursor_pos: clamped_cursor,
+        image_placements,
+        screen_snapshot,
+        ..FrameHits::default()
+    }
 }

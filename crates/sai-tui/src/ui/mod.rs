@@ -27,6 +27,8 @@ mod goal_modal;
 pub mod home;
 mod input_box;
 #[cfg(test)]
+mod input_box_tests;
+#[cfg(test)]
 mod interaction_tests;
 mod jev_config_panel;
 pub mod knowledge_manager;
@@ -122,41 +124,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     }
 
     // 0. 全屏离屏独占视图（/system-prompt、/skills、/memory、/jev、/bots、/tree）
-    if let Some(viewer) = view.prompt_viewer {
-        let (pv_hits, cursor_pos, imgs) = prompt_viewer::draw(
-            frame,
-            full,
-            viewer,
-            view.hover,
-            view.toast,
-            view.tool_labels,
-        );
-        let mut hits = finish_fullscreen_overlay(frame, full, cursor_pos, imgs);
-        hits.overlay.prompt_viewer = pv_hits;
-        return hits;
-    }
-    if let Some(mgr) = view.knowledge_manager {
-        let (km_hits, cursor_pos, imgs) =
-            knowledge_manager::draw(frame, full, mgr, view.hover, view.toast, view.tool_labels);
-        let mut hits = finish_fullscreen_overlay(frame, full, cursor_pos, imgs);
-        hits.overlay.knowledge_manager = km_hits;
-        return hits;
-    }
-    if let Some(hub) = view.personal_hub {
-        let panel = crate::personal::view::draw(frame, full, hub, view.sidebar_bots);
-        let mut hits = finish_fullscreen_overlay(frame, full, panel.cursor, Vec::new());
-        hits.personal_hub = panel;
-        if let Some(picker) = view.picker.filter(|p| p.kind == overlay::PickerKind::Quit) {
-            hits.overlay.picker =
-                overlay::draw_picker(frame, full, picker, view.hover, view.tool_labels).0;
-        }
-        return hits;
-    }
-    if let Some(tree) = view.tree_viewer {
-        let (tv_hits, cursor_pos, imgs) =
-            tree_viewer::draw(frame, full, tree, view.hover, view.toast, view.tool_labels);
-        let mut hits = finish_fullscreen_overlay(frame, full, cursor_pos, imgs);
-        hits.overlay.tree_viewer = tv_hits;
+    if let Some(hits) = zorder::try_draw_fullscreen_overlay(frame, full, view) {
         return hits;
     }
 
@@ -745,29 +713,4 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
 
 fn rects_intersect(a: Rect, b: Rect) -> bool {
     a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
-}
-
-/// 统一完成全屏离屏视图的光标钳制、宽字符清理与屏幕快照采集。
-fn finish_fullscreen_overlay(
-    frame: &mut Frame,
-    full: Rect,
-    cursor_pos: Option<(u16, u16)>,
-    image_placements: Vec<crate::term_image::ImagePlacement>,
-) -> FrameHits {
-    let clamped_cursor = cursor_pos.filter(|&(cx, cy)| {
-        cx >= full.x && cx < full.right() && cy >= full.y && cy < full.bottom()
-    });
-    if let Some((cx, cy)) = clamped_cursor {
-        frame.set_cursor_position((cx, cy));
-    }
-    crate::sanitize::sanitize_buffer(frame.buffer_mut());
-    let screen_snapshot = ScreenSnapshot::capture(frame.buffer_mut(), full);
-    FrameHits {
-        main_area: full,
-        body: full,
-        cursor_pos: clamped_cursor,
-        image_placements,
-        screen_snapshot,
-        ..FrameHits::default()
-    }
 }

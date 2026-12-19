@@ -149,6 +149,7 @@ impl App {
             queued_head_preview: queued_head_preview.as_deref().filter(|_| child.is_none()),
             selection: self.selection,
             hover: &self.hover,
+            terminal_focused: self.terminal_focused,
             picker: self.picker.as_ref(),
             model_config_modal: self.model_config_modal.as_ref(),
             acp_config_modal: self.acp_config_modal.as_ref(),

@@ -11,7 +11,8 @@ use std::sync::Mutex;
 use anyhow::Result;
 use crossterm::cursor;
 use crossterm::event::{
-    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
+    EnableFocusChange, EnableMouseCapture,
 };
 use crossterm::execute;
 use crossterm::terminal::{
@@ -52,6 +53,7 @@ pub fn restore_terminal() -> Result<()> {
         stdout,
         EndSynchronizedUpdate,
         cursor::Show,
+        DisableFocusChange,
         DisableMouseCapture,
         DisableBracketedPaste,
         LeaveAlternateScreen
@@ -75,7 +77,12 @@ pub fn restore_terminal() -> Result<()> {
 pub fn resume_terminal(mouse_capture: bool) -> Result<()> {
     enable_raw_mode()?;
     let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen, EnableBracketedPaste)?;
+    execute!(
+        stdout,
+        EnterAlternateScreen,
+        EnableBracketedPaste,
+        EnableFocusChange
+    )?;
     if mouse_capture {
         execute!(stdout, EnableMouseCapture)?;
     }

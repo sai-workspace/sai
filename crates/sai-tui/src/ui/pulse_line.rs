@@ -388,7 +388,25 @@ pub(super) fn draw_scrollbar(
     visible: usize,
     scroll: usize,
 ) {
-    draw_scrollbar_styled(frame, area, total, visible, scroll, false);
+    draw_scrollbar_inner(frame, area, total, visible, scroll, false, false);
+}
+
+/// 【终端界面】【失焦滚动条】在失焦态绘制降暗的极简竖向滚动条。
+///
+/// 参数:
+/// - `frame`: 当前渲染帧
+/// - `area`: 滚动条所在单列矩形
+/// - `total`: 文档总行数
+/// - `visible`: 当前视口可见行数
+/// - `scroll`: 当前垂直滚动偏移
+pub(super) fn draw_scrollbar_muted(
+    frame: &mut Frame,
+    area: Rect,
+    total: usize,
+    visible: usize,
+    scroll: usize,
+) {
+    draw_scrollbar_inner(frame, area, total, visible, scroll, false, true);
 }
 
 /// 绘制单列极简竖向滚动条，支持在鼠标悬停或拖拽时以主题强调色高亮滑块。
@@ -408,6 +426,18 @@ pub(super) fn draw_scrollbar_styled(
     scroll: usize,
     highlighted: bool,
 ) {
+    draw_scrollbar_inner(frame, area, total, visible, scroll, highlighted, false);
+}
+
+fn draw_scrollbar_inner(
+    frame: &mut Frame,
+    area: Rect,
+    total: usize,
+    visible: usize,
+    scroll: usize,
+    highlighted: bool,
+    muted: bool,
+) {
     let h = usize::from(area.height);
     if h == 0 || total <= visible {
         return;
@@ -417,17 +447,20 @@ pub(super) fn draw_scrollbar_styled(
     let thumb_top = (scroll * (h - thumb_h))
         .checked_div(max_scroll)
         .unwrap_or(0);
-    let thumb_style = if highlighted {
-        theme::accent_bold()
+    let (thumb_style, track_style) = if muted {
+        let dimmed = theme::faint().add_modifier(Modifier::DIM);
+        (dimmed, dimmed)
+    } else if highlighted {
+        (theme::accent_bold(), theme::faint())
     } else {
-        theme::dim()
+        (theme::dim(), theme::faint())
     };
     let lines: Vec<Line<'static>> = (0..h)
         .map(|row| {
             if row >= thumb_top && row < thumb_top + thumb_h {
                 Line::styled("┃", thumb_style)
             } else {
-                Line::styled("│", theme::faint())
+                Line::styled("│", track_style)
             }
         })
         .collect();

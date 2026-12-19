@@ -83,11 +83,15 @@ pub(super) fn draw_blocking_modal(
         return false;
     };
 
-    // 2. 阻断弹窗开启时清空底层原生图形并由顶层弹窗统一接管硬件光标
+    // 2. 阻断弹窗开启时清空底层原生图形并由顶层弹窗统一接管硬件光标（终端失焦时抑制光标）
     image_placements.clear();
-    *cursor_pos = modal_cursor.filter(|&(cx, cy)| {
-        cx >= full.x && cx < full.right() && cy >= full.y && cy < full.bottom()
-    });
+    *cursor_pos = if view.terminal_focused {
+        modal_cursor.filter(|&(cx, cy)| {
+            cx >= full.x && cx < full.right() && cy >= full.y && cy < full.bottom()
+        })
+    } else {
+        None
+    };
     if let Some((cx, cy)) = *cursor_pos {
         frame.set_cursor_position((cx, cy));
     }
