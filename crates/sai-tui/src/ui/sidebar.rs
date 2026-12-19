@@ -22,6 +22,7 @@ use crate::ui::activity;
 use crate::ui::format::format_compact_time_styled;
 use crate::ui::motion;
 use crate::ui::rows::ToolLabelStyle;
+use crate::ui::selection::{OffscreenRows, Selection, Viewport};
 use crate::ui::sidebar_changes::{SidebarChangesHits, SidebarChangesState};
 
 /// 最近会话默认展示条数上限（活跃/运行中会话不受此上限限制，超出时底部显示 `+N more`）。
@@ -41,6 +42,8 @@ pub struct SidebarHits {
     pub session_rows: Vec<(u16, String)>, // (screen_y, session_id)
     /// 侧边栏最大可滚动行数（`total_lines - visible_height`）
     pub max_scroll: usize,
+    pub(crate) viewport: Viewport,
+    pub(crate) offscreen: OffscreenRows,
 }
 
 pub struct SidebarData<'a> {
@@ -60,6 +63,7 @@ pub struct SidebarData<'a> {
     pub tool_labels: ToolLabelStyle,
     pub hover: &'a HoverTarget,
     pub sidebar_scroll: usize,
+    pub(crate) selection: Option<Selection>,
     pub changes_state: SidebarChangesState,
     pub changes_items: &'a [FileChangeSummary],
     pub current_goal: Option<&'a GoalViewState>,
@@ -591,6 +595,15 @@ pub fn draw(frame: &mut Frame, area: Rect, data: &SidebarData<'_>) -> SidebarHit
     let max_scroll = total_lines.saturating_sub(body_h);
     let scroll = data.sidebar_scroll.min(max_scroll);
     hits.max_scroll = max_scroll;
+    // 【划词复制】【侧栏视口】排除分隔线与底部滚动提示
+    hits.viewport = Viewport {
+        area: Rect {
+            height: body_h as u16,
+            ..inner
+        },
+        first: scroll,
+    };
+    hits.offscreen = OffscreenRows::sidebar(data.selection, hits.viewport, &mut lines);
 
     let visible_end = scroll + body_h;
     hits.subagent_rows.extend(

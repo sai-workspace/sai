@@ -1,6 +1,7 @@
 //! 【划词复制】【软折行无损还原回归测试】覆盖代码块、正文、用户气泡、工具命令/输出、Diff、思考块、
 //! 窄屏卡片表格以及临界列宽裁切与局部拖选场景，确保软折行既不丢空格也不误插空格。
 
+use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use serde_json::json;
@@ -30,6 +31,240 @@ fn render_and_copy_all_body(app: &mut App, width: u16, height: u16) -> String {
         zone: bz,
     };
     app.last_hits.extract_selection(sel)
+}
+
+/// 【划词复制】【滚轮事件】向 app 的指定坐标发送 kind，要求交互触发重绘，无返回值。
+fn mouse(app: &mut App, kind: MouseEventKind, column: u16, row: u16) {
+    assert!(app.handle_mouse(MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    }));
+}
+
+/// 【划词复制】【跨屏拖选】无参数，验证滚轮移动正文时保留起点、拖动状态和屏外文本，无返回值。
+#[test]
+fn wheel_during_drag_preserves_anchor_and_offscreen_text() {
+    let mut app = make_test_app();
+    app.auto_follow = false;
+    let lines: Vec<_> = (0..60).map(|i| format!("line {i:03}")).collect();
+    app.transcript
+        .append_assistant(&format!("```text\n{}\n```", lines.join("\n")));
+    let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
+    terminal.draw(|f| app.render(f)).unwrap();
+    let body = app.last_hits.body_text;
+    let start = (body.y..body.bottom())
+        .find(|&y| {
+            app.last_hits
+                .screen_snapshot
+                .slice_row_text(y, body.x, body.right())
+                .contains("line 001")
+        })
+        .unwrap();
+    let x = body.x + app.last_hits.row_copy_meta[&start].content_left;
+    let end = start + 2;
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, start);
+    mouse(
+        &mut app,
+        MouseEventKind::Drag(MouseButton::Left),
+        x + 7,
+        end,
+    );
+    assert_eq!(
+        app.last_hits.extract_selection(app.selection.unwrap()),
+        lines[1..=3].join("\n")
+    );
+
+    // 1. 【划词复制】【滚动正文】起点滚出屏幕后，拖选终点仍跟随鼠标
+    for _ in 0..6 {
+        mouse(&mut app, MouseEventKind::ScrollDown, x + 7, end);
+        terminal.draw(|f| app.render(f)).unwrap();
+        assert!(app.selection.is_some(), "wheel cleared the selection");
+        assert!(app.dragging, "wheel ended the drag");
+    }
+    assert_eq!(app.scroll, 18);
+    assert_eq!(
+        app.last_hits.extract_selection(app.selection.unwrap()),
+        lines[1..=21].join("\n")
+    );
+    // 2. 【划词复制】【跨屏回滚】松开后两端同时离屏，仍能复制完整正文
+    mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x + 7, end);
+    for _ in 0..3 {
+        mouse(&mut app, MouseEventKind::ScrollUp, x, end);
+    }
+    terminal.draw(|f| app.render(f)).unwrap();
+    assert_eq!(
+        app.last_hits.extract_selection(app.selection.unwrap()),
+        lines[1..=21].join("\n")
+    );
+    app.handle_key(crossterm::event::KeyEvent::new(
+        crossterm::event::KeyCode::Char('c'),
+        KeyModifiers::CONTROL,
+    ));
+    assert!(app.selection.is_none() && !app.should_quit);
+}
+
+/// 【划词复制】【独立滚动】无参数，验证侧栏滚动不移动正文选区，侧栏选区也能单独跨屏复制。
+#[test]
+fn sidebar_wheel_preserves_body_and_sidebar_selections() {
+    let mut app = make_test_app();
+    app.show_sidebar = true;
+    app.recent_sessions = (0..12)
+        .map(|i| crate::acp::SessionSummary {
+            session_id: format!("selection-{i}"),
+            cwd: app.cwd.clone(),
+            title: format!("会话 {i}"),
+            updated_at: String::new(),
+            backend: String::new(),
+            parent_session_id: None,
+        })
+        .collect();
+    app.transcript.append_assistant("正文内容");
+    let mut term = Terminal::new(TestBackend::new(130, 14)).unwrap();
+    term.draw(|f| app.render(f)).unwrap();
+    let side = app.last_hits.sidebar.viewport.area;
+    let body = app.last_hits.body_text;
+    assert!(app.last_hits.sidebar.max_scroll > 0);
+    mouse(
+        &mut app,
+        MouseEventKind::Down(MouseButton::Left),
+        body.x,
+        body.y,
+    );
+    mouse(
+        &mut app,
+        MouseEventKind::Drag(MouseButton::Left),
+        body.x + 7,
+        body.y,
+    );
+    mouse(&mut app, MouseEventKind::ScrollDown, side.x, side.y);
+    term.draw(|f| app.render(f)).unwrap();
+    assert_eq!(
+        app.last_hits.extract_selection(app.selection.unwrap()),
+        "正文内容"
+    );
+    mouse(&mut app, MouseEventKind::ScrollUp, side.x, side.y);
+    term.draw(|f| app.render(f)).unwrap();
+    let expected = app
+        .last_hits
+        .screen_snapshot
+        .slice_row_text(side.y, side.x, side.right());
+    assert!(!expected.trim().is_empty());
+    mouse(
+        &mut app,
+        MouseEventKind::Down(MouseButton::Left),
+        side.x,
+        side.y,
+    );
+    mouse(
+        &mut app,
+        MouseEventKind::Drag(MouseButton::Left),
+        side.right() - 1,
+        side.y,
+    );
+    mouse(
+        &mut app,
+        MouseEventKind::ScrollDown,
+        side.right() - 1,
+        side.y,
+    );
+    term.draw(|f| app.render(f)).unwrap();
+    let selected = app.last_hits.extract_selection(app.selection.unwrap());
+    assert!(selected.starts_with(expected.trim_end()), "{selected:?}");
+    assert!(!selected.contains("正文内容"));
+}
+
+/// 【划词复制】【松开后滚动】无参数，验证高亮随原文移动，离屏可复制，滚回后恢复，单击仍可取消。
+#[test]
+fn wheel_after_release_keeps_text_and_restores_highlight() {
+    use ratatui::style::Modifier;
+
+    let mut app = make_test_app();
+    app.auto_follow = false;
+    let lines: Vec<_> = (0..40).map(|i| format!("row {i:03}")).collect();
+    app.transcript
+        .append_assistant(&format!("```\n{}\n```", lines.join("\n")));
+    let mut term = Terminal::new(TestBackend::new(70, 22)).unwrap();
+    term.draw(|f| app.render(f)).unwrap();
+    let area = app.last_hits.body_text;
+    let y = (area.y..area.bottom())
+        .find(|&y| {
+            app.last_hits
+                .screen_snapshot
+                .slice_row_text(y, area.x, area.right())
+                .contains("row 004")
+        })
+        .unwrap();
+    let x = area.x + app.last_hits.row_copy_meta[&y].content_left + 4;
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
+    mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), x + 2, y);
+    mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x + 2, y);
+
+    // 1. 【划词复制】【离屏回滚】滚出视口时不高亮同一屏幕位置的新内容
+    for offset in [3, 6, 9, 6, 3, 0] {
+        let kind = if offset > app.scroll {
+            MouseEventKind::ScrollDown
+        } else {
+            MouseEventKind::ScrollUp
+        };
+        mouse(&mut app, kind, x, y);
+        term.draw(|f| app.render(f)).unwrap();
+        assert!(!app.dragging);
+        assert_eq!(app.scroll, offset);
+        assert_eq!(
+            app.last_hits.extract_selection(app.selection.unwrap()),
+            "004"
+        );
+        for row in area.y..area.bottom() {
+            assert_eq!(
+                term.backend().buffer()[(x, row)]
+                    .modifier
+                    .contains(Modifier::REVERSED),
+                usize::from(row) + offset == usize::from(y)
+            );
+        }
+    }
+    // 2. 【划词复制】【取消选区】单击时正常取消高亮
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
+    mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
+    assert!(app.selection.is_none());
+}
+
+/// 【划词复制】【反向拖选】无参数，按下后连续上滚，验证两端跨屏时保留宽字符和软折行空白。
+#[test]
+fn reverse_wheel_selection_joins_offscreen_wraps_and_cjk() {
+    let mut app = make_test_app();
+    let text = format!("开始 {}结束", "路径 /tmp/example  中文 ".repeat(56));
+    app.transcript
+        .append_assistant(&format!("```text\n{text}\n```"));
+    let mut term = Terminal::new(TestBackend::new(50, 18)).unwrap();
+    term.draw(|f| app.render(f)).unwrap();
+    let area = app.last_hits.body_text;
+    assert!(app.scroll > app.last_hits.visible_body_rows);
+    mouse(
+        &mut app,
+        MouseEventKind::Down(MouseButton::Left),
+        area.right() - 1,
+        area.bottom() - 1,
+    );
+    let release = crossterm::event::Event::Mouse(MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        column: area.x,
+        row: area.y,
+        modifiers: KeyModifiers::NONE,
+    });
+    // 1. 【划词复制】【连续滚动】模拟同一批次内多条滚轮事件，松开前只重绘一次
+    for _ in 0..app.scroll.div_ceil(3) {
+        mouse(&mut app, MouseEventKind::ScrollUp, area.x, area.y);
+    }
+    assert!(app.needs_selection_frame(&release));
+    term.draw(|f| app.render(f)).unwrap();
+    assert!(!app.needs_selection_frame(&release));
+    assert_eq!(
+        app.last_hits.extract_selection(app.selection.unwrap()),
+        text
+    );
 }
 
 #[test]

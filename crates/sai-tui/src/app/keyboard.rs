@@ -145,18 +145,10 @@ impl App {
 
         if ctrl_c {
             self.windows_paste.reset();
-            // 若存在鼠标划词选区，Ctrl+C 直接复制选区并取消高亮
+            // 【划词复制】【快捷键】Ctrl+C 复制完整选区并取消高亮
             if let Some(sel) = self.selection.take() {
-                let text = self.last_hits.extract_selection(sel);
-                if !text.is_empty() {
-                    let count = text.chars().count();
-                    clipboard::copy_text(&text);
-                    let msg = if crate::i18n::is_en(self.tool_labels) {
-                        format!("Copied selection ({count} chars)")
-                    } else {
-                        format!("已复制选中内容 ({count} 字符)")
-                    };
-                    self.toast(msg, false);
+                self.dragging = false;
+                if self.copy_selection(sel) {
                     return;
                 }
             }

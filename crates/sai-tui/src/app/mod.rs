@@ -161,7 +161,8 @@ use crate::paste::WindowsPasteState;
 use crate::transcript::Transcript;
 use crate::ui::overlay::PickerState;
 use crate::ui::rows::{MdCache, ToolLabelStyle};
-use crate::ui::{FrameHits, HoverTarget, TextSelection};
+use crate::ui::selection::Selection;
+use crate::ui::{FrameHits, HoverTarget};
 use crate::worker::worktree::WorktreeHandle;
 use completion_async::CompletionAsyncState;
 use git_changes::GitChangesAsyncState;
@@ -261,7 +262,7 @@ pub struct App {
     pub pending_images: Vec<PendingImage>,
     pub image_seq: usize,
     pub windows_paste: WindowsPasteState,
-    pub selection: Option<TextSelection>,
+    pub selection: Option<Selection>,
     pub hover: HoverTarget,
     pub dragging: bool,
     pub dragging_scrollbar: bool,

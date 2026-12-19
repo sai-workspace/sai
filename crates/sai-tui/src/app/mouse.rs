@@ -4,7 +4,8 @@ use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 
 use crate::clipboard;
 use crate::ui::overlay::PickerKind;
-use crate::ui::{HomeAction, HoverTarget, TextSelection};
+use crate::ui::selection::{Region, Selection, Viewport};
+use crate::ui::{HomeAction, HoverTarget};
 
 use super::App;
 
@@ -42,30 +43,29 @@ impl App {
                 }
                 false
             }
-            MouseEventKind::ScrollUp => {
-                self.selection = None;
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                 self.hover = HoverTarget::None;
-                self.dragging = false;
+                let up = mouse.kind == MouseEventKind::ScrollUp;
                 if rect_contains(self.last_hits.sidebar.area, mouse.column, mouse.row)
                     && self.last_hits.sidebar.max_scroll > 0
                 {
-                    self.sidebar_scroll = self.sidebar_scroll.saturating_sub(3);
+                    let old = self.sidebar_scroll;
+                    self.sidebar_scroll = old
+                        .saturating_add_signed(if up { -3 } else { 3 })
+                        .min(self.last_hits.sidebar.max_scroll);
+                    if old != self.sidebar_scroll {
+                        self.follow_wheel(Region::Sidebar, mouse);
+                    }
                 } else {
-                    self.scroll_up(3);
-                }
-                true
-            }
-            MouseEventKind::ScrollDown => {
-                self.selection = None;
-                self.hover = HoverTarget::None;
-                self.dragging = false;
-                if rect_contains(self.last_hits.sidebar.area, mouse.column, mouse.row)
-                    && self.last_hits.sidebar.max_scroll > 0
-                {
-                    self.sidebar_scroll =
-                        (self.sidebar_scroll + 3).min(self.last_hits.sidebar.max_scroll);
-                } else {
-                    self.scroll_down(3);
+                    let old = self.scroll;
+                    if up {
+                        self.scroll_up(3);
+                    } else {
+                        self.scroll_down(3);
+                    }
+                    if old != self.scroll {
+                        self.follow_wheel(Region::Body, mouse);
+                    }
                 }
                 true
             }
@@ -93,12 +93,7 @@ impl App {
                     self.scroll_to_scrollbar_row(row);
                     return true;
                 }
-                let zone = self.selection_zone(col, row);
-                self.selection = Some(TextSelection {
-                    anchor: (col, row),
-                    head: (col, row),
-                    zone,
-                });
+                self.selection = Some(self.begin_selection(col, row));
                 self.dragging = false;
                 self.dragging_scrollbar = false;
                 true
@@ -116,14 +111,10 @@ impl App {
                     self.scroll_to_scrollbar_row(row);
                     return true;
                 }
-                if let Some(sel) = &mut self.selection {
-                    if sel.head == (col, row) {
-                        return false;
-                    }
-                    if (col, row) != sel.anchor {
-                        self.dragging = true;
-                    }
-                    sel.head = (col, row);
+                if let Some(sel) = &mut self.selection
+                    && sel.drag((col, row))
+                {
+                    self.dragging = true;
                     return true;
                 }
                 false
@@ -140,21 +131,10 @@ impl App {
                 if self.dragging {
                     self.dragging = false;
                     if let Some(mut sel) = self.selection {
-                        sel.head = (col, row);
-                        self.selection = Some(sel);
-                        let extracted = self.last_hits.extract_selection(sel);
-                        if !extracted.is_empty() {
-                            let chars = extracted.chars().count();
-                            clipboard::copy_text(&extracted);
-                            let msg = if crate::i18n::is_en(self.tool_labels) {
-                                format!("Copied selection ({chars} chars)")
-                            } else {
-                                format!("已复制选中内容 ({chars} 字符)")
-                            };
-                            self.toast(msg, false);
-                        } else {
-                            self.selection = None;
-                        }
+                        let view = sel
+                            .viewport(self.last_hits.body_view(), self.last_hits.sidebar.viewport);
+                        sel.release(view, (col, row));
+                        self.selection = self.copy_selection(sel).then_some(sel);
                     }
                     return true;
                 }
@@ -315,43 +295,66 @@ impl App {
         HoverTarget::None
     }
 
-    fn selection_zone(&self, col: u16, row: u16) -> ratatui::layout::Rect {
-        // 1. 侧边栏区域（包含左侧分隔竖线列，均自动限定到纯文字区，不带入 `│`）
-        let side = self.last_hits.sidebar.area;
-        if side.width > 2 && col >= side.x && col < side.right() {
-            return ratatui::layout::Rect::new(
-                side.x + 2,
-                side.y,
-                side.width.saturating_sub(2),
-                side.height,
-            );
-        }
-        // 2. 输入框区域：仅选中内部纯文字区，不带入圆角边框 `│`/`╭`/`╰`、`❯` 与迷你滚动条
-        let input_box = self.last_hits.input_area;
-        if input_box.width > 0
-            && self.last_hits.input_text_area.width > 0
-            && rect_contains(input_box, col, row)
+    /// 【划词复制】【滚轮跟随】仅当选区所在区域滚动时，用 mouse 更新按住左键的终点，无返回值。
+    pub(super) fn follow_wheel(&mut self, region: Region, mouse: MouseEvent) {
+        if let Some(sel) = &mut self.selection
+            && sel.region == region
+            && sel.pressed()
         {
-            return self.last_hits.input_text_area;
+            sel.drag((mouse.column, mouse.row));
+            self.dragging = true;
         }
-        // 3. 主对话栏正文区（含左右留白边距、顶部空行与状态行起手拖拽），严格限定在纯文字区，绝不带入右侧滚动条 `┃`/`│` 与边栏竖线 `│`
-        let body_text = self.last_hits.body_text;
-        let main_area = self.last_hits.main_area;
-        let in_main_x = if main_area.width > 0 {
-            col >= main_area.x && col < main_area.right()
+    }
+
+    /// 【划词复制】【复制操作】复制选区 sel 并显示字符数，返回是否复制了非空内容。
+    pub(super) fn copy_selection(&mut self, sel: Selection) -> bool {
+        let text = self.last_hits.extract_selection(sel);
+        if text.is_empty() {
+            return false;
+        }
+        let count = text.chars().count();
+        clipboard::copy_text(&text);
+        let msg = if crate::i18n::is_en(self.tool_labels) {
+            format!("Copied selection ({count} chars)")
         } else {
-            side.width == 0 || col < side.x
+            format!("已复制选中内容 ({count} 字符)")
         };
-        if body_text.width > 0 && in_main_x && (input_box.height == 0 || row < input_box.y) {
-            return body_text;
+        self.toast(msg, false);
+        true
+    }
+
+    /// 【划词复制】【起选区域】根据按下位置 (col, row) 返回可滚动或固定的选区。
+    fn begin_selection(&self, col: u16, row: u16) -> Selection {
+        let point = (col, row);
+        let side = &self.last_hits.sidebar;
+        if !side.viewport.area.is_empty() && col >= side.area.x && col < side.area.right() {
+            return Selection::begin(Region::Sidebar, side.viewport, point);
         }
-        // 4. 其余区域兜底（如底栏/首页），同样横向限定在主栏内避免越过侧边栏竖线
-        if main_area.width > 0 && main_area.height > 0 {
-            return main_area;
+        let fixed = |area| Selection::begin(Region::Screen, Viewport { area, first: 0 }, point);
+        let input = self.last_hits.input_area;
+        if !self.last_hits.input_text_area.is_empty() && rect_contains(input, col, row) {
+            return fixed(self.last_hits.input_text_area);
         }
-        let rows = self.last_hits.screen_snapshot.height.max(1);
-        let cols = self.last_hits.screen_snapshot.width.max(1);
-        ratatui::layout::Rect::new(0, 0, cols, rows)
+        // 1. 【划词复制】【正文边距】允许从正文左右留白开始拖选，但禁止跨入侧栏或输入框
+        let main = self.last_hits.main_area;
+        if !self.last_hits.body_text.is_empty()
+            && col >= main.x
+            && col < main.right()
+            && (input.height == 0 || row < input.y)
+        {
+            return Selection::begin(Region::Body, self.last_hits.body_view(), point);
+        }
+        // 2. 【划词复制】【首页兜底】没有正文时使用主栏或屏幕范围
+        if !main.is_empty() {
+            return fixed(main);
+        }
+        let screen = &self.last_hits.screen_snapshot;
+        fixed(ratatui::layout::Rect::new(
+            0,
+            0,
+            screen.width.max(1),
+            screen.height.max(1),
+        ))
     }
 
     pub(super) fn handle_left_click(&mut self, col: u16, row: u16) {

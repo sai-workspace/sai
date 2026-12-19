@@ -26,7 +26,7 @@ use super::overlay_hits::{
     KnowledgeManagerAction, OverlayFooterAction, OverlayHits, PromptViewerAction, TreeViewerAction,
 };
 use super::rows::{InlineAction, InlineButton, RowCopyMeta, ToolLabelStyle};
-use super::selection::{self, ScreenSnapshot, TextSelection};
+use super::selection::{self, OffscreenRows, ScreenSnapshot, Selection, Viewport};
 use super::sidebar::SidebarHits;
 use super::sidebar_changes::SidebarChangesState;
 use super::sticky_fold::StickyFoldHit;
@@ -97,6 +97,8 @@ pub struct FrameHits {
     pub body: Rect,
     /// 正文区纯文字区域（不含右侧滚动条列）
     pub body_text: Rect,
+    pub(crate) body_scroll: usize,
+    pub(crate) offscreen: OffscreenRows,
     /// 正文右侧滚动条点击/拖动热区
     pub scrollbar: Rect,
     /// 正文右侧滚动条装饰列（用于划词复制兜底排除 `┃`/`│`）
@@ -147,22 +149,17 @@ pub struct FrameHits {
 }
 
 impl FrameHits {
-    /// 从当前帧快照中提取选区文字（跳过装饰列/语言标签行/右侧滚动条与边栏竖线、自动拼接软折行、不跨栏、去掉行尾补齐空格）。
-    ///
-    /// 参数:
-    /// - `sel`: 屏幕划词选区
-    ///
-    /// 返回:
-    /// - 清洗并拼接软折行后的纯文本
-    pub fn extract_selection(&self, sel: TextSelection) -> String {
-        selection::extract_selection(
-            &self.screen_snapshot,
-            sel,
-            self.body_text,
-            self.scrollbar_col,
-            self.sidebar_divider_col,
-            &self.row_copy_meta,
-        )
+    /// 【划词复制】【正文视口】无参数，返回实际绘制的正文范围和起始行。
+    pub(crate) fn body_view(&self) -> Viewport {
+        Viewport {
+            area: self.body_text,
+            first: self.body_scroll + usize::from(self.body_text.y.saturating_sub(self.body.y)),
+        }
+    }
+
+    /// 【划词复制】【复制入口】接收屏幕或跨屏选区 sel，返回去除装饰并还原软折行的文本。
+    pub(crate) fn extract_selection(&self, sel: impl Into<Selection>) -> String {
+        selection::extract_selection(self, sel.into())
     }
 }
 
@@ -210,7 +207,7 @@ pub struct ViewState<'a> {
     pub queued_mode: QueuedMode,
     pub queued_count: usize,
     pub queued_head_preview: Option<&'a str>,
-    pub selection: Option<TextSelection>,
+    pub selection: Option<Selection>,
     pub hover: &'a HoverTarget,
     /// 当前宿主终端窗口/窗格是否持有输入焦点
     pub terminal_focused: bool,

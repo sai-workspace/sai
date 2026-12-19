@@ -92,6 +92,7 @@ use crate::theme;
 pub use footer_hits::FooterChip;
 pub use home::{HomeAction, HomeHits};
 pub use overlay_hits::{OverlayFooterAction, OverlayHits};
+#[cfg(test)]
 pub use selection::TextSelection;
 pub use types::{FrameHits, HoverTarget, ViewState};
 
@@ -108,7 +109,7 @@ pub fn input_text_width(box_w: u16) -> u16 {
 use input_box::{InputBoxLayout, InputBoxStatus, draw_input_box};
 use pulse_line::{draw_pulse_line, draw_scrollbar};
 use rows::{MdCache, build_body};
-use selection::{ScreenSnapshot, apply_selection_highlight};
+use selection::{OffscreenRows, ScreenSnapshot, Viewport, apply_selection_highlight};
 use sidebar::{SidebarData, SidebarHits};
 
 pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> FrameHits {
@@ -149,7 +150,9 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
         hits.screen_snapshot = ScreenSnapshot::capture(frame.buffer_mut(), full);
         let mask = zorder::OverlayMask::from_view(view);
         if mask.allow_selection_highlight
-            && let Some(sel) = view.selection
+            && let Some(sel) = view
+                .selection
+                .and_then(|s| s.visible(Viewport::default(), Viewport::default()))
         {
             let empty_meta = HashMap::new();
             apply_selection_highlight(frame.buffer_mut(), full, sel, Rect::default(), &empty_meta);
@@ -375,6 +378,19 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     let overlaid_body_y =
         (sticky_fold_span.is_some() && sticky_data.is_none()).then_some(body_area.y);
 
+    // 【划词复制】【屏外正文】使用实际滚动量，避开顶部固定提示造成的视口偏移
+    let covered = u16::from(overlaid_body_y.is_some());
+    let body_text = Rect::new(
+        body_area.x,
+        body_area.y + covered,
+        text_room,
+        body_area.height - covered,
+    );
+    let body_view = Viewport {
+        area: body_text,
+        first: scroll + usize::from(covered),
+    };
+    let offscreen = OffscreenRows::body(view.selection, body_view, &mut built.rows);
     let mut body_hits = Vec::new();
     let mut fold_rows = HashMap::new();
     let mut read_group_rows = HashMap::new();
@@ -600,6 +616,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
                 tool_labels: view.tool_labels,
                 hover: view.hover,
                 sidebar_scroll: view.sidebar_scroll,
+                selection: view.selection,
                 changes_state: view.sidebar_changes,
                 changes_items: view.sidebar_changes_items,
                 current_goal: view.current_goal,
@@ -637,12 +654,6 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     // 帧缓冲兜底清洗控制字符，防止任何来源的裸 \r / ESC / C0 / C1 造成终端光标错位与残影
     crate::sanitize::sanitize_buffer(frame.buffer_mut());
     // 抓取扁平屏幕纯文本快照（整屏单块连续内存），再按统一 Z-Order 掩码叠加悬停与选区高亮
-    let body_text = Rect::new(
-        body_area.x,
-        body_area.y,
-        text_room.min(body_area.width.saturating_sub(2).max(1)),
-        body_area.height,
-    );
     let screen_snapshot = ScreenSnapshot::capture(frame.buffer_mut(), full);
     zorder::apply_hover_and_selection(
         frame.buffer_mut(),
@@ -650,7 +661,8 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
         body_text,
         mask,
         view.hover,
-        view.selection,
+        view.selection
+            .and_then(|s| s.visible(body_view, sidebar_hits.viewport)),
         &row_copy_meta,
     );
 
@@ -680,6 +692,8 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
         main_area,
         body: body_area,
         body_text,
+        body_scroll: scroll,
+        offscreen,
         scrollbar: scrollbar_hit,
         scrollbar_col,
         right_gutter_scrub,

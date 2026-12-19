@@ -11,6 +11,9 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::ui::rows::RowCopyMeta;
 
+mod scroll;
+pub(crate) use scroll::{OffscreenRows, Region, Selection, Viewport};
+
 #[derive(Debug, Clone, Copy)]
 pub struct TextSelection {
     pub anchor: (u16, u16),
@@ -164,92 +167,108 @@ impl ScreenSnapshot {
     }
 }
 
-/// 从屏幕快照中提取划词选区文字（跳过装饰列、滚动条与边栏竖线，自动拼接软折行）。
-///
-/// 参数:
-/// - `snapshot`: 本帧扁平屏幕快照
-/// - `sel`: 划词选区范围
-/// - `body_text`: 正文纯文字区域
-/// - `scrollbar_col`: 正文右侧滚动条所在列
-/// - `sidebar_divider_col`: 侧边栏分隔竖线所在列
-/// - `row_copy_meta`: 正文各行复制元信息
-///
-/// 返回:
-/// - 规范化后的复制文本
-pub fn extract_selection(
-    snapshot: &ScreenSnapshot,
-    sel: TextSelection,
-    body_text: Rect,
-    scrollbar_col: Option<u16>,
-    sidebar_divider_col: Option<u16>,
-    row_copy_meta: &HashMap<u16, RowCopyMeta>,
-) -> String {
-    let ((_, sy), (_, ey)) = sel.ordered();
+/// 【划词复制】【提取选区】从当前帧 hits 和选区 sel 还原可见与屏外正文，返回合并软折行后的文本。
+pub(super) fn extract_selection(hits: &super::FrameHits, sel: Selection) -> String {
+    let view = sel.viewport(hits.body_view(), hits.sidebar.viewport);
+    let zone = view.area;
+    if zone.is_empty() {
+        return String::new();
+    }
+    let ((sy, sx), (ey, ex)) = sel.bounds(view);
+    let in_body = zone == hits.body_text;
+    let offscreen = if in_body {
+        &hits.offscreen
+    } else {
+        &hits.sidebar.offscreen
+    };
     let multi_row = sy < ey;
-    let in_body = body_text.width > 0 && sel.zone == body_text;
     let mut lines: Vec<String> = Vec::new();
-    let mut prev_emitted_y: Option<u16> = None;
+    let mut prev_emitted_y = None;
     let mut prev_meta: Option<&RowCopyMeta> = None;
-    let mut prev_from_rel: u16 = 0;
+    let mut prev_from_rel = 0;
+    let mut scratch = None;
 
     for y in sy..=ey {
-        let Some((raw_from, to)) = sel.row_col_range(y) else {
-            continue;
+        // 1. 【划词复制】【还原行】可见行沿用屏幕快照，屏外行复用单行缓冲区处理宽字符与裁切
+        let screen_y = y
+            .checked_sub(view.first)
+            .filter(|&i| i < usize::from(zone.height))
+            .map(|i| zone.y + i as u16);
+        let cached = screen_y.is_none().then(|| offscreen.get(y, view)).flatten();
+        let meta = if in_body {
+            screen_y
+                .and_then(|row| hits.row_copy_meta.get(&row))
+                .or_else(|| cached.map(|(_, meta)| meta))
+        } else {
+            None
         };
-        let meta = if in_body { row_copy_meta.get(&y) } else { None };
-        // 1. 多行框选时自动跳过代码块语言标签、空竖线等纯装饰行
         if multi_row && meta.is_some_and(|m| m.decorative) {
             continue;
         }
-        let content_origin =
-            meta.map_or(body_text.x, |m| body_text.x.saturating_add(m.content_left));
-        let from = if meta.is_some() {
-            raw_from.max(content_origin)
+        let right = zone.right() - 1;
+        let raw_from = if y == sy {
+            sx.clamp(zone.x, right)
         } else {
-            raw_from
+            zone.x
         };
+        let to = if y == ey {
+            ex.clamp(zone.x, right)
+        } else {
+            right
+        };
+        let origin = zone.x.saturating_add(meta.map_or(0, |m| m.content_left));
+        let from = raw_from.max(origin);
         if from > to {
             continue;
         }
-        let from_rel = from.saturating_sub(content_origin);
         let mut line = String::new();
-        for (x, w, sym) in snapshot.row_cells(y) {
-            if x + w > from && x <= to {
-                // 2. 兜底过滤正文右侧滚动条（┃/│）与侧边栏分隔竖线（│）
-                let is_right_chrome = (scrollbar_col == Some(x) && matches!(sym, "┃" | "│"))
-                    || (sidebar_divider_col == Some(x) && sym == "│");
-                if !is_right_chrome {
+        if let Some(row) = screen_y {
+            for (x, w, sym) in hits.screen_snapshot.row_cells(row) {
+                if x + w > from && x <= to {
+                    let chrome = (hits.scrollbar_col == Some(x) && matches!(sym, "┃" | "│"))
+                        || (hits.sidebar_divider_col == Some(x) && sym == "│");
+                    if !chrome {
+                        line.push_str(sym);
+                    }
+                }
+            }
+        } else if let Some((source, _)) = cached {
+            let buf = scratch.get_or_insert_with(|| Buffer::empty(Rect::new(0, 0, zone.width, 1)));
+            buf.reset();
+            buf.set_line(0, 0, source, zone.width);
+            crate::sanitize::sanitize_buffer(buf);
+            let mut x = 0;
+            while x <= to - zone.x {
+                let sym = buf[(x, 0)].symbol();
+                x += sym.width().max(1) as u16;
+                if x > from - zone.x {
                     line.push_str(sym);
                 }
             }
+        } else {
+            continue;
         }
-        let trimmed = line.trim_end().to_string();
+
+        // 2. 【划词复制】【拼接折行】保留跨越视口边界的原始空白，忽略纯装饰行
+        line.truncate(line.trim_end().len());
         if meta.is_some_and(|m| m.join_previous)
-            && prev_emitted_y == Some(y.saturating_sub(1))
+            && prev_emitted_y == y.checked_sub(1)
             && let Some(last) = lines.last_mut()
         {
-            // 3. 依据折行期精确记录的源空白无损还原软折行边界（禁止按字符启发式猜测空格）
-            if (!trimmed.is_empty() || y < ey)
+            if (!line.is_empty() || y < ey)
                 && let Some(pm) = prev_meta
             {
                 append_soft_wrap_ws(last, pm, prev_from_rel);
             }
-            last.push_str(&trimmed);
+            last.push_str(&line);
         } else {
-            lines.push(trimmed);
+            lines.push(line);
         }
         prev_emitted_y = Some(y);
         prev_meta = meta;
-        prev_from_rel = from_rel;
+        prev_from_rel = from - origin;
     }
-    // 4. 去掉首尾全空行（保留中间有意义的空行）
-    while lines.first().is_some_and(String::is_empty) {
-        lines.remove(0);
-    }
-    while lines.last().is_some_and(String::is_empty) {
-        lines.pop();
-    }
-    lines.join("\n")
+    lines.join("\n").trim_matches('\n').to_owned()
 }
 
 /// 在渲染缓冲区上为划词选区叠加反色高亮（跳过纯装饰行与左侧装饰列）。

@@ -629,6 +629,9 @@ async fn run_loop(
                         matches!(ev, Event::Key(k) if k.kind != KeyEventKind::Release)
                     });
                     let has_more_keys = has_more_in_batch || !term_input.rx.is_empty();
+                    if dirty && app.needs_selection_frame(&batch[i]) {
+                        draw_frame(terminal, app, &mut image_presenter)?;
+                    }
                     if app.handle_terminal_event(&batch[i], has_more_keys) {
                         dirty = true;
                     }

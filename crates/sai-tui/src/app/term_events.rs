@@ -26,6 +26,28 @@ impl App {
         changed
     }
 
+    /// 【划词复制】【批量输入】判断处理 next 前是否需要绘制新视口，防止同一批次的滚轮和松开共用旧快照。
+    pub fn needs_selection_frame(&self, next: &Event) -> bool {
+        use crate::ui::selection::Region;
+        use crossterm::event::MouseButton;
+
+        if !self.dragging
+            || !matches!(next, Event::Mouse(m) if m.kind == MouseEventKind::Up(MouseButton::Left))
+        {
+            return false;
+        }
+        match self.selection.map(|s| s.region) {
+            Some(Region::Body) => {
+                self.child_tabs
+                    .current()
+                    .map_or(self.scroll, |tab| tab.scroll)
+                    != self.last_hits.body_scroll
+            }
+            Some(Region::Sidebar) => self.sidebar_scroll != self.last_hits.sidebar.viewport.first,
+            _ => false,
+        }
+    }
+
     /// 【终端事件】【分发原始事件】处理单条 `crossterm::event::Event` 并返回是否需要重绘。
     ///
     /// 参数:

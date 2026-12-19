@@ -159,8 +159,17 @@ impl App {
             return None;
         }
         match mouse.kind {
-            MouseEventKind::ScrollUp => self.scroll_child(-3),
-            MouseEventKind::ScrollDown => self.scroll_child(3),
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                let old = self.child_tabs.current()?.scroll;
+                self.scroll_child(if mouse.kind == MouseEventKind::ScrollUp {
+                    -3
+                } else {
+                    3
+                });
+                if old != self.child_tabs.current()?.scroll {
+                    self.follow_wheel(crate::ui::selection::Region::Body, mouse);
+                }
+            }
             MouseEventKind::Down(MouseButton::Left)
                 if rect_contains(self.last_hits.scrollbar, col, row) =>
             {
