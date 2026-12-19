@@ -140,6 +140,15 @@ fn checkpoint(
     let start = keep
         .and_then(|k| rows.iter().position(|r| r.entry_id == k))
         .unwrap_or(rows.len());
+    // 【上下文自管理】【约束继承】保留归档用户来源 ID 供后续交接复核，不在请求中还原原文
+    let mut sources = Vec::new();
+    for row in &rows[..start] {
+        if row.editable && row.sources.is_empty() && matches!(row.message, LlmMessage::User { .. })
+        {
+            sources.push(row.entry_id.clone());
+        }
+        sources.extend(row.sources.iter().cloned());
+    }
     rows.drain(..start);
     rows.insert(
         0,
@@ -154,7 +163,7 @@ fn checkpoint(
             is_internal: false,
             label: None,
             meter: None,
-            sources: vec![],
+            sources,
             source_hint: None,
             shortened: false,
         },

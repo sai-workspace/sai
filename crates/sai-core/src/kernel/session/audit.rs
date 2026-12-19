@@ -7,7 +7,9 @@
 //! - 极性反转与虚假授权 100% 硬拦截触发带反馈重生成；
 //! - 提供双重严格缩小校验（tokens 与 UTF-8 字节同时严格小于被替换跨度），根治“反向压缩”。
 
-use std::collections::{BTreeMap, HashSet};
+mod active;
+
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::kernel::ai::{ContentBlock, LlmMessage};
 
@@ -25,6 +27,8 @@ pub struct DeterministicConstraintLedger {
     pub key_values: BTreeMap<String, (String, String, String)>,
     /// 简短硬禁止条款（`orig_line`, 关键词列表）
     pub prohibitions: Vec<(String, Vec<String>)>,
+    /// 需要原样保留的明确授权条件
+    pub conditions: BTreeSet<String>,
     /// 真实用户消息中是否出现过明确授权/批准措辞（用于防止摘要编造未核实授权）
     pub user_has_explicit_approval: bool,
 }
@@ -121,7 +125,6 @@ fn strip_xml_tag_sections(input: &str, tag: &str) -> String {
 /// 从待压缩路径节点的**真实用户消息**中提取机器级约束账本（自动跳过 `ToolResult` 与内部 `<goal-context>`）。
 pub fn extract_constraint_ledger(entries: &[&SessionEntry]) -> DeterministicConstraintLedger {
     let mut ledger = DeterministicConstraintLedger::default();
-    let mut seen_prohibitions = HashSet::new();
 
     for entry in entries {
         if entry.summarized {
@@ -148,14 +151,22 @@ pub fn extract_constraint_ledger(entries: &[&SessionEntry]) -> DeterministicCons
             continue;
         }
         let trusted = extract_trusted_user_prose(trimmed);
-        if contains_approval_language(&trusted) {
-            ledger.user_has_explicit_approval = true;
-        }
-
         for line in trusted.lines() {
             let clean = line.trim();
             if clean.is_empty() || clean.starts_with('>') {
                 continue;
+            }
+            if let Some(revocation) = active::revocation(clean) {
+                ledger.revoke(&revocation);
+                continue;
+            }
+            if active::conditional(clean) {
+                ledger.conditions.insert(clean.to_owned());
+            } else if !clean.ends_with(['?', '？'])
+                && !is_short_hard_prohibition(clean)
+                && contains_approval_language(clean)
+            {
+                ledger.user_has_explicit_approval = true;
             }
             // 按空白与中英文常见标点切分词元（兼容中文无空格衔接如 `dry_run=false，严禁...`）
             let split_tokens = clean.split(|c: char| {
@@ -226,7 +237,7 @@ pub fn extract_constraint_ledger(entries: &[&SessionEntry]) -> DeterministicCons
             // 3. 提取简短硬禁止项（只取 <= 120 字符的明确禁止指令句，规避长散文误杀）
             if clean.chars().count() <= 120 && is_short_hard_prohibition(clean) {
                 let norm = clean.to_string();
-                if seen_prohibitions.insert(norm.clone()) {
+                if !ledger.prohibitions.iter().any(|(rule, _)| rule == &norm) {
                     let kws = extract_prohibition_targets(clean);
                     if !kws.is_empty() {
                         ledger.prohibitions.push((norm, kws));
@@ -236,10 +247,6 @@ pub fn extract_constraint_ledger(entries: &[&SessionEntry]) -> DeterministicCons
         }
     }
 
-    // 只保留最近 12 条硬禁止项，避免超长老会话导致噪声累积
-    if ledger.prohibitions.len() > 12 {
-        ledger.prohibitions.drain(..ledger.prohibitions.len() - 12);
-    }
     ledger
 }
 
@@ -308,14 +315,28 @@ pub fn audit_checkpoint_summary(
 
     // 4. 短硬禁止项覆盖检查（未命中时交由受控 `<pinned-source-rules>` 兜底，避免盲目重试）
     for (orig_line, targets) in &ledger.prohibitions {
-        let hit = targets
-            .iter()
-            .any(|t| summary_lower.contains(&t.to_ascii_lowercase()));
-        if !hit && pinned_seen.insert(orig_line.clone()) {
-            missing_rules_for_pin.push(orig_line.clone());
+        let quoted = orig_line.contains('`');
+        let missing = |target: &String| !active::prohibited(&summary_lower, target);
+        if quoted && targets.iter().any(missing) || !quoted && targets.iter().all(missing) {
+            // 【上下文压缩】【部分撤销】不能把已撤销目标跟随仍有效的同句禁令重新写入固定要求
+            let pin = if quoted && extract_prohibition_targets(orig_line).len() != targets.len() {
+                format!("禁止 `{}`", targets.join("` 和 `"))
+            } else {
+                orig_line.clone()
+            };
+            if pinned_seen.insert(pin.clone()) {
+                missing_rules_for_pin.push(pin);
+            }
         }
     }
 
+    for condition in &ledger.conditions {
+        if !summary_lower.contains(&condition.to_ascii_lowercase())
+            && pinned_seen.insert(condition.clone())
+        {
+            missing_rules_for_pin.push(condition.clone());
+        }
+    }
     AuditResult {
         hard_violations,
         missing_rules_for_pin,

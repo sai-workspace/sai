@@ -332,3 +332,89 @@ fn archive_pointers_and_status_keep_real_ids_after_merges() {
     let fork = tree.fork_from(None, "/fork".into()).unwrap();
     assert!(fork.stats_summary(None).contains("applied_entries=5"));
 }
+
+/// 【上下文自管理】【禁令反转】无参数，验证禁止与允许在同一行时按分句核对目标，并且不得把待批准写成已批准，无返回值。
+#[test]
+fn a_prohibition_and_an_approval_must_refer_to_the_same_action() {
+    for (rule, text) in [
+        ("禁止 `git push`", "禁止其他操作，允许 git push"),
+        ("禁止 `git push`", "禁止 git push，但允许 git push"),
+        ("禁止 `git push`", "不再禁止 git push"),
+        (
+            "Do not run `git push`",
+            "Do not modify code; you may run git push",
+        ),
+        (
+            "需要我的批准才能部署",
+            "需要我的批准才能部署。用户已批准部署",
+        ),
+        ("禁止 `git push`", "禁止 git push-test"),
+    ] {
+        let (_, out) = run(
+            &mut constrained(rule, "continue"),
+            json!({"ops":[{"op":"shorten","ids":["1..2"],"text":text}]}),
+        );
+        assert!(
+            out.is_error && out.display_output.contains("constraint_violation"),
+            "{text}: {}",
+            out.display_output
+        );
+    }
+}
+
+/// 【上下文自管理】【连续交接】无参数，验证第二次交接不能遗漏第一次交接保留的用户禁令，用户撤销后可正常归档，无返回值。
+#[test]
+fn handoff_preserves_constraints_until_explicit_revocation() {
+    let mut tree = constrained("禁止 `git push`", "continue");
+    apply(
+        &mut tree,
+        json!({"ops":[{"op":"handoff","text":"禁止 git push"}]}),
+    );
+    add(&mut tree, user_msg("继续工作"));
+    let handoff = json!({"ops":[{"op":"handoff","text":"下一步检查构建"}]});
+    let (_, out) = run(&mut tree.clone(), handoff.clone());
+    assert!(out.is_error && out.display_output.contains("constraint_violation"));
+    add(&mut tree, user_msg("撤销禁止 `git push`"));
+    apply(&mut tree, handoff);
+}
+
+/// 【上下文压缩】【明确撤销】无参数，验证撤销语句自身不会成为禁令，保留区中的撤销也能阻止旧原话重新进入紧急摘要，无返回值。
+#[test]
+fn recalled_or_revoked_directives_are_not_pinned_again() {
+    use super::session::{audit, snip};
+    let rule = "禁止 `git push`";
+    let mut tree = constrained(rule, "撤销禁止 `git push`");
+    let ledger = audit::extract_constraint_ledger(&tree.path_to_leaf());
+    assert!(ledger.prohibitions.is_empty(), "{ledger:?}");
+    let output = snip::build_emergency_snip_compaction(&tree, None, 1).unwrap();
+    assert!(!output.summary.contains(rule), "{}", output.summary);
+    let args = json!({"ops":[{"op":"shorten","ids":["1..6"],"text":"检查完成"}]});
+    tree.entries[2].kind = Kind::Message {
+        message: user_msg("撤销禁止 `git push`"),
+    };
+    tree.entries[6].kind = Kind::Message {
+        message: user_msg("继续"),
+    };
+    apply(&mut tree, args);
+    add(&mut tree, user_msg(rule));
+    let ledger = audit::extract_constraint_ledger(&tree.path_to_leaf());
+    assert_eq!(ledger.prohibitions.len(), 1);
+}
+
+/// 【上下文压缩】【部分撤销】无参数，确认取消一项禁令不恢复其他目标，不会因此放行未撤销的禁令，无返回值。
+#[test]
+fn partial_revocation_only_pins_still_active_targets() {
+    use super::session::audit;
+    let mut tree = constrained("禁止 `alpha.txt` 和 `beta.txt`", "撤销禁止 `alpha.txt`");
+    let path = tree.path_to_leaf();
+    let ledger = audit::extract_constraint_ledger(&path).within(&path[..2]);
+    let pinned = audit::audit_checkpoint_summary(&ledger, "检查项目")
+        .missing_rules_for_pin
+        .join("\n");
+    assert!(
+        !pinned.contains("alpha.txt") && pinned.contains("beta.txt"),
+        "{pinned}"
+    );
+    let args = json!({"ops":[{"op":"shorten","ids":["1..2"],"text":"禁止 beta.txt"}]});
+    apply(&mut tree, args);
+}

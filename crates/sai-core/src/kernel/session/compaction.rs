@@ -323,14 +323,15 @@ pub async fn run_compaction_with_context(
         extract_file_operations(&path[..cut_idx])
     };
     let tool_evidence = extract_deterministic_tool_evidence(span);
+    let active = extract_constraint_ledger(&path);
     let anchors = collect_verbatim_user_anchors(
-        span,
+        &active.anchors(span),
         VERBATIM_MAX_MESSAGES,
         VERBATIM_MAX_TOKENS,
         VERBATIM_MAX_TOTAL_BYTES,
         VERBATIM_MAX_SINGLE_BYTES,
     );
-    let ledger = extract_constraint_ledger(span);
+    let ledger = active.within(span);
     let (archived_from_id, archived_to_id, archived_msg_count) = archived_range_metadata(span);
     let (shadowed_tokens, shadowed_bytes) = measure_shadowed_span(span, &prior_summaries);
 

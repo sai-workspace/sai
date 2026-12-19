@@ -146,7 +146,8 @@ pub(crate) fn build_snip(
     });
 
     // 2. 提取跨度内最近 4 条有效用户原话（剔除内部上下文与纯催促词）
-    let anchors = collect_verbatim_user_anchors(prefix, 4, 960, 6_144, 2_304);
+    let active = super::audit::extract_constraint_ledger(&path);
+    let anchors = collect_verbatim_user_anchors(&active.anchors(prefix), 4, 960, 6_144, 2_304);
 
     let mut summary = String::new();
     summary.push_str(
