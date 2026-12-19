@@ -27,17 +27,22 @@ pub(super) enum SlashAcceptOutcome {
     Ignore,
 }
 
-/// 为基础 `/` 命令菜单项补充双语分类标签与按需尾随空格。
-///
-/// 含子命令的命令（如 `/goal`、`/jev`、`/theme`）补全后自动附带尾随空格以立刻展开参数列表；
-/// 无固定子命令的独立命令（如 `/help`、`/model`、`/quit`）不附带多余空格。
-///
-/// 参数:
-/// - `menu`: 待装饰的基础命令菜单
-/// - `lang`: 当前界面语言风格
-pub(super) fn decorate_base_command_menu(menu: &mut CompletionMenu, lang: UiLang) {
-    if menu.kind != CompletionKind::Command {
-        return;
+/// 【终端搜索】【命令补全】用 query 筛选 menu 的本地与后端命令，再根据 lang 补充分组标签和参数空格，无返回值。
+pub(super) fn filter_base_commands(menu: &mut CompletionMenu, query: &str, lang: UiLang) {
+    if !query.is_empty() {
+        // 1. 【终端搜索】【命令优先】先匹配命令名，描述仅作补充，避免说明文字抢占首项
+        let mut search = crate::fuzzy::Query::new(query);
+        let mut hits: Vec<_> = menu
+            .items
+            .drain(..)
+            .filter_map(|item| {
+                let name = item.command_name.as_deref().unwrap_or_default();
+                let score = search.command_rank(name, &item.description)?;
+                Some((std::cmp::Reverse(score), item))
+            })
+            .collect();
+        hits.sort_by_key(|(rank, _)| *rank);
+        menu.items = hits.into_iter().map(|(_, item)| item).collect();
     }
     for item in &mut menu.items {
         let name = item

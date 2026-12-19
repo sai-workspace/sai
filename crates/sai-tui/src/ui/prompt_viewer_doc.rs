@@ -3,7 +3,7 @@
 //! 渲染为完整带样式的 `MdLine` 序列，并支持无损叠加搜索高亮。
 
 use ratatui::style::{Modifier, Style};
-use ratatui::text::{Line, Span};
+use ratatui::text::Line;
 
 use crate::acp::{SystemPromptSnapshot, ToolDefinitionSnapshot};
 use crate::app::prompt_viewer::PromptViewerTab;
@@ -111,7 +111,7 @@ pub fn extract_md_line_plain_text(line: &MdLine) -> String {
 /// 参数:
 /// - `md_line`: 已渲染的 Markdown 行
 /// - `plain`: 该行对应的纯文本缓存
-/// - `search_needle`: 小写规范化搜索词（为空时原样返回）
+/// - `search_needle`: 当前行已命中的搜索词（为空时原样返回）
 /// - `is_current_match`: 当前行是否为 `n`/`N` 聚焦中的命中行
 ///
 /// 返回:
@@ -126,92 +126,17 @@ pub(super) fn md_line_to_ratatui_line(
     if search_needle.is_empty() {
         return Line::from(spans);
     }
-    let lower = plain.to_ascii_lowercase();
-    if !lower.contains(search_needle) {
-        return Line::from(spans);
-    }
-    overlay_search_on_spans(spans, plain, &lower, search_needle, is_current_match)
-}
-
-/// 在已着色的 `Span` 列表上按精确字节区间叠加搜索高亮，保留非匹配片段原有语法着色与卡片底色。
-fn overlay_search_on_spans(
-    spans: Vec<Span<'static>>,
-    plain: &str,
-    plain_lower: &str,
-    needle_lower: &str,
-    is_current_match: bool,
-) -> Line<'static> {
-    let p = theme::palette();
-    let hit_style = if is_current_match {
+    let indices = crate::fuzzy::Query::new(search_needle).indices(plain);
+    let style = if is_current_match {
         theme::picked_bar()
     } else {
         Style::new()
-            .fg(p.accent)
+            .fg(theme::palette().accent)
             .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
     };
-
-    // 1. 若大小写转换改变字节长度（极少数非 ASCII Unicode 情形），降级整行高亮以保证 UTF-8 安全
-    if plain_lower.len() != plain.len() {
-        let highlighted: Vec<Span<'static>> = spans
-            .into_iter()
-            .map(|s| Span::styled(s.content, hit_style))
-            .collect();
-        return Line::from(highlighted);
-    }
-
-    // 2. 收集本行所有不重叠匹配字节区间
-    let mut ranges: Vec<(usize, usize)> = Vec::new();
-    let mut pos = 0usize;
-    while let Some(rel) = plain_lower[pos..].find(needle_lower) {
-        let start = pos + rel;
-        let end = start + needle_lower.len();
-        ranges.push((start, end));
-        pos = end;
-    }
-    if ranges.is_empty() {
-        return Line::from(spans);
-    }
-
-    // 3. 逐个 Span 按命中边界切分，仅覆盖命中子串样式，保留其余片段原 Markdown / JSON 语法色
-    let mut out: Vec<Span<'static>> = Vec::with_capacity(spans.len() + ranges.len() * 2);
-    let mut global_offset = 0usize;
-    for span in spans {
-        let text = span.content.as_ref();
-        let span_start = global_offset;
-        let span_end = span_start + text.len();
-        let orig_style = span.style;
-
-        let mut local = 0usize;
-        for &(m_start, m_end) in &ranges {
-            if m_end <= span_start {
-                continue;
-            }
-            if m_start >= span_end {
-                break;
-            }
-            let rel_start = m_start.saturating_sub(span_start);
-            let rel_end = m_end.min(span_end) - span_start;
-            if rel_start > local && text.is_char_boundary(local) && text.is_char_boundary(rel_start)
-            {
-                out.push(Span::styled(text[local..rel_start].to_string(), orig_style));
-            }
-            if rel_end > rel_start
-                && text.is_char_boundary(rel_start)
-                && text.is_char_boundary(rel_end)
-            {
-                out.push(Span::styled(
-                    text[rel_start..rel_end].to_string(),
-                    hit_style,
-                ));
-                local = rel_end;
-            }
-        }
-        if local < text.len() && text.is_char_boundary(local) {
-            out.push(Span::styled(text[local..].to_string(), orig_style));
-        }
-        global_offset = span_end;
-    }
-    Line::from(out)
+    Line::from(super::search_highlight::highlight(
+        spans, plain, 0, &indices, style,
+    ))
 }
 
 /// 将 `SystemPromptSnapshot` 按目标页签组装为标准 Markdown（XML 容器与 JSON Schema 自动围栏着色，供渲染与复制共用）。

@@ -1,14 +1,12 @@
 //! 【知识与能力管理】【双作用域记忆操作与筛选模块】将 Memory 标签页的作用域筛选、
-//! BM25 双作用域检索、跨作用域增删改/重命名、自动提炼开关写盘以及按键/鼠标动作分发
+//! 双作用域模糊检索、跨作用域增删改/重命名、自动提炼开关写盘以及按键/鼠标动作分发
 //! 拆分至独立职责模块，防止主管理状态机文件膨胀。
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::input::InputEditor;
 use crate::kernel::config_store::save_memory_distill_config;
-use crate::kernel::tools::memory::{
-    delete_scoped_memory, read_scoped_memory, search_scoped_memories_bm25, write_scoped_memory,
-};
+use crate::kernel::tools::memory::{delete_scoped_memory, read_scoped_memory, write_scoped_memory};
 use crate::kernel::tools::memory_scope::{MemoryScope, split_scoped_name};
 
 use super::App;
@@ -75,56 +73,25 @@ impl KnowledgeManagerState {
         (proj, glob)
     }
 
-    /// 返回当前作用域筛选与搜索词命中后的 Memory 原数组下标列表（非空查询优先 BM25 排序）。
-    ///
-    /// 返回:
-    /// - 命中条目的原数组下标列表
+    /// 【终端搜索】【记忆列表】无参数，按作用域过滤，再按名称、摘要、作用域和正文匹配，返回原始下标。
     pub fn filtered_memory_indices(&self) -> Vec<usize> {
-        let q = self.search_query.trim();
-        if q.is_empty() {
-            return self
-                .memories
-                .iter()
-                .enumerate()
-                .filter(|(_, item)| self.memory_scope_filter.matches(item))
-                .map(|(idx, _)| idx)
-                .collect();
-        }
-        let cwd_opt = (!self.cwd.trim().is_empty()).then_some(self.cwd.as_str());
-        let bm25_hits = search_scoped_memories_bm25(
-            &self.memories_dir,
-            cwd_opt,
-            self.memory_scope_filter.as_scope(),
-            q,
-            self.memories.len().max(1),
-        );
-        let mut indices = Vec::new();
-        for (meta, _, _) in bm25_hits {
-            if let Some(pos) = self
-                .memories
-                .iter()
-                .position(|m| m.summary.scope == meta.scope && m.summary.name == meta.name)
-                && self.memory_scope_filter.matches(&self.memories[pos])
-                && !indices.contains(&pos)
-            {
-                indices.push(pos);
-            }
-        }
-        // 补充子串兜底匹配，便于输入单个前缀字符时即时命中
-        let needle = q.to_ascii_lowercase();
-        for (idx, item) in self.memories.iter().enumerate() {
-            if !self.memory_scope_filter.matches(item) || indices.contains(&idx) {
-                continue;
-            }
-            if item.summary.name.to_ascii_lowercase().contains(&needle)
-                || item.summary.summary.to_ascii_lowercase().contains(&needle)
-                || item.summary.scope.as_str().contains(&needle)
-                || item.summary.scope.label_zh().contains(q)
-            {
-                indices.push(idx);
-            }
-        }
-        indices
+        let candidates = (0..self.memories.len())
+            .filter(|&i| self.memory_scope_filter.matches(&self.memories[i]));
+        crate::fuzzy::ranked(&self.search_query, candidates, |&i| {
+            let item = &self.memories[i];
+            let meta = &item.summary;
+            // 【终端搜索】【记忆快照】只在首次搜索时读取正文，列表刷新后随条目一起失效
+            let body = item
+                .search_body
+                .get_or_init(|| std::fs::read_to_string(&meta.path).unwrap_or_default());
+            [
+                &meta.name,
+                &meta.summary,
+                meta.scope.as_str(),
+                meta.scope.label_zh(),
+                body,
+            ]
+        })
     }
 
     /// 切换 Memory 作用域筛选器并重置列表焦点与预览滚动。

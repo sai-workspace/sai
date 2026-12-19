@@ -333,28 +333,22 @@ impl ConnectModalState {
         if q.is_empty() {
             return (0..rows.len()).collect();
         }
-        let mut out = Vec::new();
-        for (idx, row) in rows.iter().enumerate() {
-            let matched = match row {
-                ConnectRow::Section(_) => false,
-                ConnectRow::Provider(p) => {
-                    fuzzy_match_score(q, &p.label).is_some()
-                        || fuzzy_match_score(q, &p.provider_id).is_some()
-                        || fuzzy_match_score(q, &p.base_url).is_some()
-                }
-                ConnectRow::MoreCatalog => {
-                    fuzzy_match_score(q, "more").is_some() || fuzzy_match_score(q, "更多").is_some()
-                }
-                ConnectRow::Custom => {
-                    fuzzy_match_score(q, "custom").is_some()
-                        || fuzzy_match_score(q, "自定义").is_some()
-                }
-            };
-            if matched {
-                out.push(idx);
-            }
-        }
-        out
+        // 【终端搜索】【供应商分组】分组跳转依赖原始顺序，过滤时保留相邻关系并隐藏标题
+        let mut query = crate::fuzzy::Query::new(q);
+        rows.iter()
+            .enumerate()
+            .filter_map(|(idx, row)| {
+                let matched = match row {
+                    ConnectRow::Section(_) => false,
+                    ConnectRow::Provider(p) => {
+                        query.matches(&[&p.label, &p.provider_id, &p.base_url])
+                    }
+                    ConnectRow::MoreCatalog => query.matches(&["more", "更多"]),
+                    ConnectRow::Custom => query.matches(&["custom", "自定义"]),
+                };
+                matched.then_some(idx)
+            })
+            .collect()
     }
 
     /// 返回第 3 步按模糊相关性排序后的模型原始下标列表。
@@ -362,56 +356,8 @@ impl ConnectModalState {
         let ConnectStep::SelectModels { models, filter, .. } = &self.step else {
             return Vec::new();
         };
-        let q = filter.trim();
-        if q.is_empty() {
-            return (0..models.len()).collect();
-        }
-        let mut scored: Vec<(usize, usize)> = models
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, m)| {
-                let best = fuzzy_match_score(q, &m.id)
-                    .into_iter()
-                    .chain(fuzzy_match_score(q, &m.name))
-                    .max()?;
-                Some((best, idx))
-            })
-            .collect();
-        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-        scored.into_iter().map(|(_, idx)| idx).collect()
+        crate::fuzzy::ranked(filter, 0..models.len(), |&i| {
+            [&models[i].name, &models[i].id]
+        })
     }
-}
-
-/// 轻量大小写无关模糊打分（精确 > 前缀 > 子串 > 有序子序列），用于供应商与模型实时检索。
-pub fn fuzzy_match_score(query: &str, candidate: &str) -> Option<usize> {
-    let q = query.trim().to_ascii_lowercase();
-    if q.is_empty() {
-        return Some(1);
-    }
-    let c = candidate.to_ascii_lowercase();
-    if c == q {
-        return Some(400);
-    }
-    if c.starts_with(&q) {
-        return Some(300);
-    }
-    if let Some(pos) = c.find(&q) {
-        return Some(220usize.saturating_sub(pos.min(60)));
-    }
-    let mut qi = q.chars().peekable();
-    let mut span_start = None;
-    for (idx, ch) in c.chars().enumerate() {
-        if qi.peek() == Some(&ch) {
-            if span_start.is_none() {
-                span_start = Some(idx);
-            }
-            qi.next();
-            if qi.peek().is_none() {
-                let span = idx.saturating_sub(span_start.unwrap_or(0)) + 1;
-                let tightness = 80usize.saturating_sub(span.saturating_sub(q.len()).min(80));
-                return Some(100 + tightness);
-            }
-        }
-    }
-    None
 }

@@ -71,42 +71,34 @@ impl App {
             return;
         }
 
-        // 3. 顶部实时筛选搜索输入态（Enter/Esc 退出输入保持筛选，Backspace 删字）
-        let in_search = self
-            .knowledge_manager
-            .as_ref()
-            .is_some_and(|m| m.search_mode);
-        if in_search {
-            if let Some(mgr) = &mut self.knowledge_manager {
-                match key.code {
-                    KeyCode::Esc => {
-                        mgr.search_mode = false;
-                        mgr.search_query.clear();
-                        mgr.selected = 0;
-                        mgr.list_scroll = 0;
-                        mgr.preview_scroll = 0;
-                        mgr.clamp_selection();
-                    }
-                    KeyCode::Enter => {
-                        mgr.search_mode = false;
-                    }
-                    KeyCode::Backspace => {
-                        mgr.search_query.pop();
-                        mgr.selected = 0;
-                        mgr.list_scroll = 0;
-                        mgr.preview_scroll = 0;
-                        mgr.clamp_selection();
-                    }
-                    KeyCode::Char(c) if !ctrl => {
-                        mgr.search_query.push(c);
-                        mgr.selected = 0;
-                        mgr.list_scroll = 0;
-                        mgr.preview_scroll = 0;
-                        mgr.clamp_selection();
-                    }
-                    _ => {}
+        // 3. 【终端搜索】【知识列表】输入时允许上下浏览匹配项，回车保留筛选，Esc 清空
+        if let Some(mgr) = &mut self.knowledge_manager
+            && mgr.search_mode
+        {
+            match key.code {
+                KeyCode::Esc => {
+                    mgr.search_mode = false;
+                    mgr.search_query.clear();
                 }
+                KeyCode::Enter => {
+                    mgr.search_mode = false;
+                    return;
+                }
+                KeyCode::Up | KeyCode::Down => {
+                    let delta = if key.code == KeyCode::Up { -1 } else { 1 };
+                    mgr.selected = mgr.selected.saturating_add_signed(delta);
+                    mgr.preview_scroll = 0;
+                    mgr.clamp_selection();
+                    return;
+                }
+                KeyCode::Backspace => {
+                    mgr.search_query.pop();
+                }
+                KeyCode::Char('u') if ctrl => mgr.search_query.clear(),
+                KeyCode::Char(c) if !ctrl => mgr.search_query.push(c),
+                _ => return,
             }
+            mgr.reset_search_focus();
             return;
         }
 

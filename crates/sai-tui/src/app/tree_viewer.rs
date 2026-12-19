@@ -181,30 +181,34 @@ impl TreeViewerState {
     /// 参数:
     /// - `prefer_node_id`: 优先保持选中的节点 ID
     pub fn rebuild_visible_rows(&mut self, prefer_node_id: Option<&str>) {
-        let query = self.search_query.trim().to_ascii_lowercase();
+        let query = self.search_query.trim();
         let nodes = &self.snapshot.nodes;
 
-        // 1. 搜索态返回扁平匹配结果（支持按 ID、角色标签、摘要与正文检索）
+        // 1. 【会话分支树】【扁平搜索】先限制节点类型，仅对搜索结果排序，不重排原有分支
         if !query.is_empty() {
-            let mut rows = Vec::new();
-            for (idx, node) in nodes.iter().enumerate() {
-                if !self.filter.accepts(node.kind) {
-                    continue;
-                }
-                let matched = node.id.to_ascii_lowercase().contains(&query)
-                    || node.short_id.to_ascii_lowercase().contains(&query)
-                    || node.summary.to_ascii_lowercase().contains(&query)
-                    || node.kind.badge().to_ascii_lowercase().contains(&query)
-                    || node.detail_markdown.to_ascii_lowercase().contains(&query);
-                if matched {
-                    rows.push(VisibleTreeRow {
-                        node_idx: idx,
-                        tree_prefix: String::new(),
-                        visible_children: node.child_count,
-                    });
-                }
+            let candidates = (0..nodes.len()).filter(|&i| self.filter.accepts(nodes[i].kind));
+            self.visible_rows = crate::fuzzy::ranked(query, candidates, |&i| {
+                let node = &nodes[i];
+                [
+                    &node.summary,
+                    &node.id,
+                    &node.short_id,
+                    node.kind.badge(),
+                    &node.detail_markdown,
+                ]
+            })
+            .into_iter()
+            .map(|node_idx| VisibleTreeRow {
+                node_idx,
+                tree_prefix: String::new(),
+                visible_children: nodes[node_idx].child_count,
+            })
+            .collect();
+            if prefer_node_id.is_none() {
+                self.selected_idx = 0;
+                self.list_scroll = 0;
+                self.preview_scroll = 0;
             }
-            self.visible_rows = rows;
             self.restore_selection_after_rebuild(prefer_node_id);
             return;
         }

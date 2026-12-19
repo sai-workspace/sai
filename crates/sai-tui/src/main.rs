@@ -17,6 +17,7 @@ mod clipboard_unix;
 mod config_cli;
 mod diff;
 mod editor;
+mod fuzzy;
 mod i18n;
 mod input;
 mod keyboard;

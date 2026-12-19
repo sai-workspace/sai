@@ -169,6 +169,22 @@ impl App {
         let before = self.editor.text_before_cursor().to_string();
         let cmds = crate::i18n::commands::local_commands(self.tool_labels);
 
+        // 【终端搜索】【命令候选】只对完整的首个词做模糊补全，参数和光标行中仍由原触发器判断
+        if let Some(query) = full.strip_prefix('/')
+            && before.len() == full.len()
+            && !query.contains(char::is_whitespace)
+        {
+            let mut menu = self.completion_cache.build_menu(
+                &self.cwd,
+                "/",
+                "/",
+                cmds,
+                &self.available_commands,
+            )?;
+            super::slash_completion::filter_base_commands(&mut menu, query, self.tool_labels);
+            return (!menu.items.is_empty()).then_some(menu);
+        }
+
         // 1. 挂载了异步通道时严格走非阻塞路径，绝不在主 UI 线程遍历目录
         let mut menu = if self.completion_async.tx.is_some() {
             let (menu, needs_scan) = self.completion_cache.build_menu_nonblocking(
@@ -193,13 +209,10 @@ impl App {
             )
         };
 
-        // 3. 为基础 `/` 命令挂载分类标签与按需尾随空格；若输入含空格则尝试构建子命令/参数菜单
-        if let Some(m) = menu.as_mut() {
-            if m.kind == crate::completion::CompletionKind::Command {
-                super::slash_completion::decorate_base_command_menu(m, self.tool_labels);
-            }
-        } else if crate::completion::detect_trigger(&full, &before)
-            .is_some_and(|tr| tr.kind == crate::completion::CompletionKind::Command)
+        // 3. 【终端搜索】【命令参数】含空格时保留原有子命令前缀规则
+        if menu.is_none()
+            && crate::completion::detect_trigger(&full, &before)
+                .is_some_and(|tr| tr.kind == crate::completion::CompletionKind::Command)
         {
             menu = super::slash_completion::build_subcommand_menu(&full, &before, self.tool_labels);
         }

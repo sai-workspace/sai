@@ -1,6 +1,6 @@
 //! 【知识与能力管理】【`/skills` 与 `/memory` 离屏管理状态与命令直执】提供：
 //! 1. 无参 `/skills`、`/memory` 触发的全屏离屏交互视图状态机（列表筛选、Markdown 预览缓存、
-//!    技能 4 态暴露实时切换与 `models.json` 持久化、跨会话记忆新建/编辑/删除与 BM25 检索）；
+//!    技能 4 态暴露实时切换与 `models.json` 持久化、跨会话记忆新建/编辑/删除与模糊检索）；
 //! 2. 带参 `/skills <subcmd>`、`/memory <subcmd>` 直接命令执行（空闲内置内核直通内核富 Markdown 渲染，
 //!    忙碌/外部 ACP 后端原地读写并热同步）。
 
@@ -26,7 +26,7 @@ pub use super::memory_manager_ops::MemoryScopeFilter;
 pub enum KnowledgeTab {
     /// Skills 列表、暴露档位配置与 `SKILL.md` 全文预览
     Skills,
-    /// 跨会话持久记忆列表、BM25 检索、Markdown 预览与内联编辑
+    /// 跨会话持久记忆列表、模糊检索、Markdown 预览与内联编辑
     Memory,
     /// Jev System One 连接、语义路由与权限自动审计配置
     Jev,
@@ -141,6 +141,7 @@ pub struct SkillRowItem {
 pub struct MemoryRowItem {
     pub summary: MemoryEntrySummary,
     pub size_bytes: usize,
+    pub(super) search_body: std::cell::OnceCell<String>,
 }
 
 /// Memory 标签页内联新建/编辑表单状态（替代原生弹窗，纯 TUI 键盘与鼠标可操作）。
@@ -319,6 +320,7 @@ impl KnowledgeManagerState {
                 MemoryRowItem {
                     summary,
                     size_bytes,
+                    search_body: Default::default(),
                 }
             })
             .collect();
@@ -353,28 +355,24 @@ impl KnowledgeManagerState {
 
     /// 返回当前筛选条件与搜索词命中后的 Skills 原数组下标列表。
     pub fn filtered_skill_indices(&self) -> Vec<usize> {
-        let needle = self.search_query.trim().to_ascii_lowercase();
-        self.skills
-            .iter()
-            .enumerate()
-            .filter(|(_, item)| {
-                if !self.skill_filter.matches(item) {
-                    return false;
-                }
-                if needle.is_empty() {
-                    return true;
-                }
-                item.entry.name.to_ascii_lowercase().contains(&needle)
-                    || item
-                        .entry
-                        .description
-                        .to_ascii_lowercase()
-                        .contains(&needle)
-                    || item.entry.source_tag().contains(&needle)
-                    || item.exposure.as_str().contains(&needle)
-            })
-            .map(|(idx, _)| idx)
-            .collect()
+        let candidates =
+            (0..self.skills.len()).filter(|&i| self.skill_filter.matches(&self.skills[i]));
+        crate::fuzzy::ranked(&self.search_query, candidates, |&i| {
+            let item = &self.skills[i];
+            [
+                &item.entry.name,
+                &item.entry.description,
+                item.entry.source_tag(),
+                item.exposure.as_str(),
+            ]
+        })
+    }
+
+    /// 【终端搜索】【知识列表】搜索词变化后回到最佳命中，并将预览复位，无参数及返回值。
+    pub(super) fn reset_search_focus(&mut self) {
+        self.selected = 0;
+        self.list_scroll = 0;
+        self.preview_scroll = 0;
     }
 
     /// 返回当前标签页下筛选后的可见条目总数。

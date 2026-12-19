@@ -674,6 +674,15 @@ fn tui_memory_dual_scope_filter_rescope_auto_distill_and_english_ui() {
     }
     app.handle_key(key(KeyCode::Char('1')));
 
+    // 【终端搜索】【记忆正文】名称和正文分别命中，排除词可以过滤全文
+    app.handle_key(key(KeyCode::Char('/')));
+    app.handle_paste("rpbd crgtst".into());
+    assert_eq!(app.knowledge_manager.as_ref().unwrap().visible_count(), 1);
+    app.handle_paste(" !test".into());
+    assert_eq!(app.knowledge_manager.as_ref().unwrap().visible_count(), 0);
+    assert!(app.editor.is_empty());
+    app.handle_key(key(KeyCode::Esc));
+
     // 2. 编辑 `repo-build` 并按 Ctrl+T 切换作用域为 Global，保存后旧项目文件已迁移删除
     app.knowledge_manager
         .as_mut()

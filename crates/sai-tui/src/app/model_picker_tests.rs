@@ -108,6 +108,13 @@ fn model_picker_centers_focus_and_clamps_at_edges() {
     // 3. 【模型选择】【列表边界】筛选后按结果序号定位，首尾不空出多余行
     let picker = app.picker.as_mut().unwrap();
     picker.query = "Model 2".into();
+    let results = picker.filtered();
+    assert_eq!(results.len(), 12);
+    assert_eq!(results[0].1.label, "Model 20");
+    assert_eq!(results[9].1.label, "Model 29");
+    // 【模型选择】【前缀过滤】转义空格限定连续前缀，排除次匹配的 Model 02 和 Model 12
+    picker.query = r"^Model\ 2".into();
+    assert_eq!(picker.filtered().len(), 10);
     for (selected, first) in [(0, 0), (5, 3), (9, 5)] {
         picker.selected = selected;
         let (view, hits) = render(picker, 48, 13);

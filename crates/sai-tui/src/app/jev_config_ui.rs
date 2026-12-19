@@ -40,19 +40,17 @@ impl JevConfigPanelState {
 
     /// 按搜索词过滤可见的 Jev 字段列表。
     pub fn filtered_fields(&self, query: &str) -> Vec<JevSettingField> {
-        let needle = query.trim().to_ascii_lowercase();
-        if needle.is_empty() {
-            return JevSettingField::ALL.to_vec();
-        }
-        JevSettingField::ALL
-            .into_iter()
-            .filter(|f| {
-                f.label().to_ascii_lowercase().contains(&needle)
-                    || f.json_path().to_ascii_lowercase().contains(&needle)
-                    || f.group_label().contains(&needle)
-                    || f.description().to_ascii_lowercase().contains(&needle)
-            })
-            .collect()
+        crate::fuzzy::ranked(query, JevSettingField::ALL, |f| {
+            [
+                f.label(),
+                f.json_path(),
+                f.group_label(),
+                f.description(),
+                f.label_styled(crate::i18n::UiLang::Semantic),
+                f.group_label_styled(crate::i18n::UiLang::Semantic),
+                f.description_styled(crate::i18n::UiLang::Semantic),
+            ]
+        })
     }
 
     /// 打开指定字段的内联编辑表单。

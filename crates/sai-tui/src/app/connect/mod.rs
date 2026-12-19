@@ -27,7 +27,7 @@ use super::App;
 pub use catalog_overlay::CatalogOverlayState;
 pub use types::{
     ConnectEvent, ConnectModalState, ConnectPreset, ConnectRow, ConnectSection, ConnectStep,
-    EditFormState, FormSlot, ProbeSuccessKind, fuzzy_match_score,
+    EditFormState, FormSlot, ProbeSuccessKind,
 };
 
 /// 构造第 1 步按「已配置 / 常用供应商 / 本机服务 / 其他」排布的分组行列表。

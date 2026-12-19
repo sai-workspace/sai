@@ -156,20 +156,13 @@ impl CodeModeConfigPanelState {
 
     /// 按搜索词过滤配置项列表。
     pub fn filtered_fields(&self, query: &str, lang: UiLang) -> Vec<CodeModeSettingField> {
-        let needle = query.trim().to_ascii_lowercase();
-        if needle.is_empty() {
-            return CodeModeSettingField::ALL.to_vec();
-        }
-        CodeModeSettingField::ALL
-            .into_iter()
-            .filter(|f| {
-                f.label_styled(lang).to_ascii_lowercase().contains(&needle)
-                    || f.json_path().to_ascii_lowercase().contains(&needle)
-                    || f.description_styled(lang)
-                        .to_ascii_lowercase()
-                        .contains(&needle)
-            })
-            .collect()
+        crate::fuzzy::ranked(query, CodeModeSettingField::ALL, |f| {
+            [
+                f.label_styled(lang),
+                f.json_path(),
+                f.description_styled(lang),
+            ]
+        })
     }
 
     /// 打开指定数值字段的内联编辑框。

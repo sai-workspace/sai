@@ -111,7 +111,7 @@ pub fn draw(
     let max_scroll = total_lines.saturating_sub(visible_rows);
     let scroll = viewer.scroll.min(max_scroll);
 
-    let needle = viewer.search_query.trim().to_ascii_lowercase();
+    let needle = viewer.search_query.trim();
     let active_match_line = viewer.match_lines.get(viewer.current_match).copied();
     let mut rendered: Vec<Line<'static>> = Vec::with_capacity(visible_rows);
     for (idx, md_line) in viewer
@@ -132,7 +132,11 @@ pub fn draw(
         rendered.push(md_line_to_ratatui_line(
             md_line,
             plain,
-            &needle,
+            if viewer.match_lines.binary_search(&idx).is_ok() {
+                needle
+            } else {
+                ""
+            },
             is_current_match,
         ));
     }

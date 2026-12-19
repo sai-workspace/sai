@@ -8,7 +8,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::kernel::discovery::{CatalogProviderEntry, detect_env_key, offline_provider_catalog};
 
-use super::{ConnectPreset, fuzzy_match_score};
+use super::ConnectPreset;
 
 /// 「更多供应商…」全目录搜索子页面状态。
 #[derive(Debug, Clone)]
@@ -70,25 +70,10 @@ impl CatalogOverlayState {
 
     /// 返回按模糊匹配相关性排序的候选目录原始下标列表。
     pub fn filtered_indices(&self) -> Vec<usize> {
-        let q = self.query.trim();
-        if q.is_empty() {
-            return (0..self.entries.len()).collect();
-        }
-        let mut scored: Vec<(usize, usize)> = self
-            .entries
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, e)| {
-                let best = fuzzy_match_score(q, &e.name)
-                    .into_iter()
-                    .chain(fuzzy_match_score(q, &e.id))
-                    .chain(fuzzy_match_score(q, &e.base_url))
-                    .max()?;
-                Some((best, idx))
-            })
-            .collect();
-        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-        scored.into_iter().map(|(_, idx)| idx).collect()
+        crate::fuzzy::ranked(&self.query, 0..self.entries.len(), |&i| {
+            let entry = &self.entries[i];
+            [&entry.name, &entry.id, &entry.base_url]
+        })
     }
 
     /// 处理全目录搜索浮层的键盘事件（直接打字即筛选，支持方向键与 Ctrl+J/K/N/P 移动）。

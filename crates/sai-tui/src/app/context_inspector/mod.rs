@@ -94,20 +94,13 @@ impl Inspector {
 
     /// 【TUI】【筛选】重新匹配当前分类和搜索词，清除上次滚动位置，无参数和返回值。
     pub fn filter(&mut self) {
-        let needle = self.query.to_lowercase();
-        self.matches = self
-            .report
-            .items
-            .iter()
-            .enumerate()
-            .filter(|(_, item)| {
-                (self.category == 0 || self.category == item.category as usize + 1)
-                    && (needle.is_empty()
-                        || item.title.to_lowercase().contains(&needle)
-                        || item.text.to_lowercase().contains(&needle))
-            })
-            .map(|(i, _)| i)
-            .collect();
+        let scoped = (0..self.report.items.len()).filter(|&index| {
+            self.category == 0 || self.category == self.report.items[index].category as usize + 1
+        });
+        self.matches = crate::fuzzy::ranked(&self.query, scoped, |&index| {
+            let item = &self.report.items[index];
+            [&item.title, &item.text]
+        });
         self.selected = 0;
         self.offset = 0;
         self.detail = Default::default();

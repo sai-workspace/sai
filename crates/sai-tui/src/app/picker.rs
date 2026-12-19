@@ -1,6 +1,6 @@
 //! 权限审批抽屉与模态选择器（模型/思考等级/模式/历史会话/主题/状态/帮助）交互。
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent};
 
 use crate::acp::{AcpCommand, SessionSummary};
 use crate::clipboard;
@@ -99,101 +99,6 @@ impl App {
         self.sync_wechat_state();
     }
 
-    pub(super) fn handle_picker_key(&mut self, key: KeyEvent) {
-        let Some(picker) = &mut self.picker else {
-            return;
-        };
-        let mut selection_moved = false;
-        match key.code {
-            KeyCode::Esc => {
-                self.dismiss_picker();
-                return;
-            }
-            KeyCode::Tab | KeyCode::Right if picker.kind == PickerKind::AcpBackend => {
-                if let Some(id) = picker.selected_item().map(|item| item.id.clone()) {
-                    self.open_acp_config_modal_for_backend(&id);
-                }
-                return;
-            }
-            KeyCode::Tab | KeyCode::BackTab if picker.kind == PickerKind::Resume => {
-                picker.toggle_scope();
-            }
-            KeyCode::Tab | KeyCode::BackTab if picker.kind == PickerKind::Model => {
-                let forward =
-                    key.code == KeyCode::Tab && !key.modifiers.contains(KeyModifiers::SHIFT);
-                picker.jump_model_group(false, forward);
-            }
-            KeyCode::Up | KeyCode::Down
-                if picker.kind == PickerKind::Model
-                    && key.modifiers.contains(KeyModifiers::SHIFT) =>
-            {
-                picker.jump_model_group(true, key.code == KeyCode::Down);
-            }
-            KeyCode::Up => {
-                picker.move_up();
-                selection_moved = true;
-            }
-            KeyCode::Down => {
-                picker.move_down();
-                selection_moved = true;
-            }
-            KeyCode::PageUp => {
-                picker.page_up(5);
-                selection_moved = true;
-            }
-            KeyCode::PageDown => {
-                picker.page_down(5);
-                selection_moved = true;
-            }
-            KeyCode::Char('y' | 'Y') if picker.kind == PickerKind::YoloConfirm => {
-                let confirm = picker
-                    .items
-                    .iter()
-                    .find(|item| item.id != "cancel")
-                    .cloned();
-                self.picker = None;
-                if let Some(item) = confirm {
-                    self.apply_picker_choice(PickerKind::YoloConfirm, item);
-                }
-                return;
-            }
-            KeyCode::Char('n' | 'N') if picker.kind == PickerKind::YoloConfirm => {
-                self.dismiss_picker();
-                self.toast(
-                    t(
-                        self.tool_labels,
-                        "已取消切换 YOLO 模式",
-                        "Cancelled YOLO mode switch",
-                    ),
-                    false,
-                );
-                return;
-            }
-            KeyCode::Backspace if picker.kind.searchable() => {
-                picker.query.pop();
-                picker.selected = 0;
-                selection_moved = true;
-            }
-            KeyCode::Char(c)
-                if picker.kind.searchable()
-                    && !key.modifiers.contains(KeyModifiers::CONTROL)
-                    && !key.modifiers.contains(KeyModifiers::ALT) =>
-            {
-                picker.query.push(c);
-                picker.selected = 0;
-                selection_moved = true;
-            }
-            KeyCode::Enter => {
-                self.confirm_picker_selection();
-                return;
-            }
-            _ => {}
-        }
-        if selection_moved {
-            self.preview_selected_theme();
-        }
-    }
-
     /// 取消并关闭当前模态选择器；若处于主题实时预览状态则还原原主题与背景设置。
     pub(super) fn dismiss_picker(&mut self) {
         self.picker = None;
@@ -227,7 +132,7 @@ impl App {
         if let Some(item) = picker.selected_item().cloned() {
             self.theme_preview_origin = None;
             self.apply_picker_choice(kind, item);
-        } else if matches!(kind, PickerKind::InputHistory | PickerKind::Model) {
+        } else if kind.searchable() {
             self.picker = Some(picker);
         } else if let Some((orig_id, orig_paint_bg)) = self.theme_preview_origin.take() {
             theme::restore_state(&orig_id, orig_paint_bg);

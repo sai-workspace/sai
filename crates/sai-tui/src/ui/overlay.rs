@@ -135,28 +135,22 @@ impl PickerState {
         }
     }
 
+    /// 【终端搜索】【选择器】无参数，返回范围内按匹配程度排列的原始下标和条目引用。
     pub fn filtered(&self) -> Vec<(usize, &PickerItem)> {
-        let q = self.query.trim().to_ascii_lowercase();
-        self.items
+        let local = self.kind == PickerKind::Resume && self.scope == ResumeScope::CurrentDir;
+        let candidates = self
+            .items
             .iter()
             .enumerate()
-            .filter(|(_, item)| {
-                if self.kind == PickerKind::Resume
-                    && self.scope == ResumeScope::CurrentDir
-                    && !item.same_cwd
-                {
-                    return false;
-                }
-                if self.kind == PickerKind::InputHistory {
-                    return q.is_empty() || item.label.to_ascii_lowercase().contains(&q);
-                }
-                q.is_empty()
-                    || item.label.to_ascii_lowercase().contains(&q)
-                    || item.detail.to_ascii_lowercase().contains(&q)
-                    || item.id.to_ascii_lowercase().contains(&q)
-                    || item.meta.to_ascii_lowercase().contains(&q)
+            .filter(|(_, item)| !local || item.same_cwd);
+        // 【终端搜索】【历史隔离】历史下标和恢复用原文不是可检索字段
+        if self.kind == PickerKind::InputHistory {
+            crate::fuzzy::ranked(&self.query, candidates, |(_, item)| [item.label.as_str()])
+        } else {
+            crate::fuzzy::ranked(&self.query, candidates, |(_, item)| {
+                [&item.label, &item.detail, &item.id, &item.meta]
             })
-            .collect()
+        }
     }
 
     pub fn current_dir_count(&self) -> usize {
@@ -414,7 +408,11 @@ pub fn draw_picker(
             Line::from(vec![
                 Span::styled(" ❯ ", theme::accent()),
                 Span::styled(
-                    t(lang, "输入关键字筛选…", "Type to filter…"),
+                    t(
+                        lang,
+                        "模糊筛选 · 空格分词 · !排除",
+                        "Fuzzy filter · space for AND · !exclude",
+                    ),
                     theme::faint(),
                 ),
             ])
@@ -620,6 +618,9 @@ pub fn draw_picker(
                 lines.push(Line::from(spans));
             }
         }
+    }
+    if !filtered.is_empty() {
+        super::search_highlight::highlight_rows(&mut lines, &picker.query);
     }
     frame.render_widget(Paragraph::new(lines), list_area);
     (hits, cursor_pos)

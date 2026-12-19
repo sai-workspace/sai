@@ -212,19 +212,20 @@ impl PromptViewerState {
 
     /// 基于当前缓存的 Markdown 纯文本行重新计算搜索命中行号，并在需要时居中滚动至首个命中行。
     pub fn recompute_search_matches(&mut self, jump_to_first: bool) {
-        let query = self.search_query.trim().to_ascii_lowercase();
-        if query.is_empty() {
+        if self.search_query.trim().is_empty() {
             self.match_lines.clear();
             self.current_match = 0;
             return;
         }
         self.ensure_rendered(self.last_text_width);
+        // 【终端搜索】【文档定位】按正文顺序保留命中行，n 和 N 继续按照阅读方向跳转
+        let mut query = crate::fuzzy::Query::new(&self.search_query);
         self.match_lines = self
             .cached_doc
             .plain_lines
             .iter()
             .enumerate()
-            .filter(|(_, line)| line.to_ascii_lowercase().contains(&query))
+            .filter(|(_, line)| query.matches(&[line]))
             .map(|(idx, _)| idx)
             .collect();
         if self.match_lines.is_empty() {

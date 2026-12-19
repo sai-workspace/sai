@@ -238,27 +238,28 @@ pub(super) fn draw_resume_picker(
 
     let mut lines: Vec<Line<'static>> = Vec::new();
     if filtered.is_empty() {
-        let empty_msg = if picker.scope == ResumeScope::CurrentDir && total_count > 0 {
-            if is_en(lang) {
-                format!("  No sessions in this folder · Press Tab to view all {total_count}")
+        let empty_msg =
+            if picker.scope == ResumeScope::CurrentDir && cur_dir_count == 0 && total_count > 0 {
+                if is_en(lang) {
+                    format!("  No sessions in this folder · Press Tab to view all {total_count}")
+                } else {
+                    format!("  当前目录暂无历史会话 · 按 Tab 查看全部 {total_count} 条会话")
+                }
+            } else if !picker.query.is_empty() {
+                t(
+                    lang,
+                    "  无匹配的会话（可清空关键字或按 Tab 切换范围）",
+                    "  No matching sessions (clear filter or press Tab to switch scope)",
+                )
+                .to_string()
             } else {
-                format!("  当前目录暂无历史会话 · 按 Tab 查看全部 {total_count} 条会话")
-            }
-        } else if !picker.query.is_empty() {
-            t(
-                lang,
-                "  无匹配的会话（可清空关键字或按 Tab 切换范围）",
-                "  No matching sessions (clear filter or press Tab to switch scope)",
-            )
-            .to_string()
-        } else {
-            t(
-                lang,
-                "  暂无可恢复的历史会话",
-                "  No resumable sessions yet",
-            )
-            .to_string()
-        };
+                t(
+                    lang,
+                    "  暂无可恢复的历史会话",
+                    "  No resumable sessions yet",
+                )
+                .to_string()
+            };
         lines.push(Line::default());
         lines.push(Line::styled(
             linebreak::clip(&empty_msg, list_area.width),
@@ -381,6 +382,7 @@ pub(super) fn draw_resume_picker(
         lines.push(Line::from(row2));
     }
 
+    super::search_highlight::highlight_rows(&mut lines, &picker.query);
     frame.render_widget(Paragraph::new(lines), list_area);
     (hits, cursor_pos)
 }

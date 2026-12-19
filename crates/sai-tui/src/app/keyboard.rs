@@ -643,15 +643,7 @@ impl App {
         if self.stopping_bot || self.should_quit {
             return;
         }
-        if let Some(picker) = &mut self.picker {
-            if picker.kind.searchable() {
-                picker.query.push_str(text.trim());
-                picker.selected = 0;
-            }
-            return;
-        }
-        if let Some(view) = self.context_inspector.as_mut() {
-            view.push_query(&text);
+        if self.paste_search(&text) {
             return;
         }
         if let Some(hub) = self.personal_hub.as_mut() {

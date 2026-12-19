@@ -393,6 +393,19 @@ fn offscreen_reader_renders_fullscreen_supports_tabs_fold_search_keyboard_and_mo
     let search_screen = render_screen_text(&mut app, 120, 32);
     assert!(search_screen.contains("reload_config"));
 
+    // 【终端搜索】【文档查找】跳字查询命中同一工具名，不重排正文
+    app.handle_key(key(KeyCode::Char('/')));
+    app.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+    app.handle_paste("rldcfg".into());
+    app.handle_key(key(KeyCode::Enter));
+    let v = app.prompt_viewer.as_ref().unwrap();
+    assert!(
+        v.match_lines
+            .iter()
+            .any(|&i| v.cached_doc.plain_lines[i].contains("reload_config"))
+    );
+    assert!(v.match_lines.is_sorted());
+
     // 首次按 Esc 仅清除搜索高亮，不关闭阅读器
     app.handle_key(key(KeyCode::Esc));
     assert!(app.prompt_viewer.is_some());

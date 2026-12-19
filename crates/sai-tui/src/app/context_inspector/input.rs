@@ -27,7 +27,7 @@ impl Inspector {
         if self.searching {
             self.query.extend(
                 text.chars()
-                    .filter(|ch| !ch.is_control())
+                    .map(|ch| if ch.is_control() { ' ' } else { ch })
                     .take(128usize.saturating_sub(self.query.chars().count())),
             );
             self.filter();
@@ -104,11 +104,19 @@ impl Inspector {
                     self.filter();
                 }
                 KeyCode::Enter => self.searching = false,
+                KeyCode::Up => self.step(-1),
+                KeyCode::Down => self.step(1),
                 KeyCode::Backspace => {
                     self.query.pop();
                     self.filter();
                 }
-                KeyCode::Char(c) => self.push_query(&c.to_string()),
+                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.query.clear();
+                    self.filter();
+                }
+                KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.push_query(&c.to_string())
+                }
                 _ => {}
             }
             return None;

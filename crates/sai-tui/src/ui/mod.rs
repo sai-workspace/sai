@@ -54,6 +54,7 @@ mod pulse_line;
 #[cfg(test)]
 mod render_audit_tests;
 pub mod rows;
+mod search_highlight;
 pub mod selection;
 #[cfg(test)]
 mod selection_tests;

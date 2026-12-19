@@ -22,6 +22,7 @@ material-colors = { version = "0.5", default-features = false, features = ["std"
 md5 = "0.7"
 mermaid-rs-renderer = { version = "0.2.2", default-features = false, features = ["png"] }
 mime_guess = "2.0"
+nucleo-matcher = "0.3.1"
 png = "0.18"
 pulldown-cmark = { version = "0.13", default-features = false }
 qrcode = { version = "0.14", default-features = false }

@@ -369,6 +369,13 @@ fn interactive_tree_viewer_filters_searches_renders_and_dispatches_jump_and_fork
     app.handle_key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE));
     assert_eq!(app.tree_viewer.as_ref().unwrap().visible_rows.len(), 3);
 
+    // 【终端搜索】【节点搜索】先按类别限制节点，再跨字段匹配节点标识和摘要
+    app.handle_key(KeyCode::Char('/').into());
+    app.handle_paste("usr 检错".into());
+    assert_eq!(app.tree_viewer.as_ref().unwrap().visible_rows.len(), 1);
+    assert!(app.editor.is_empty());
+    app.handle_key(KeyCode::Esc.into());
+
     // 4. 切回对话主干并用 `/` 搜索定位 `asst-a1`，按 `f` 分叉，再按 `Enter` 派发跳转
     app.handle_key(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE));
     app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));

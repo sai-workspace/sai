@@ -60,6 +60,7 @@ mod mouse_overlay;
 mod mouse_permission;
 mod picker;
 mod picker_info;
+mod picker_input;
 mod prefs;
 mod prefs_commands;
 mod preview;
@@ -75,6 +76,9 @@ mod quit;
 #[cfg(test)]
 mod quit_tests;
 mod render;
+mod search_input;
+#[cfg(test)]
+mod search_tests;
 mod session_slot;
 mod sessions;
 #[cfg(test)]
