@@ -188,12 +188,10 @@ pub async fn commit_freehand_turn_end(
         edit_count,
         false,
     );
-    if let Some((last_tr_id, last_tr_content)) = tool_result_entries.last() {
-        let mut with_meter = last_tr_content.clone();
-        with_meter.push(ContentBlock::Text { text: meter_line });
+    if let Some((last_tr_id, _)) = tool_result_entries.last() {
         let status_entry = guard.tree.append(SessionEntryKind::ContextEdit {
             target_id: last_tr_id.clone(),
-            replacement: Some(with_meter),
+            replacement: Some(vec![ContentBlock::Text { text: meter_line }]),
             kind: CONTEXT_EDIT_KIND_STATUS.to_string(),
         });
         persist_entry_best_effort(&runtime.store, guard.file_path.as_deref(), &status_entry);

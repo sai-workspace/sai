@@ -60,6 +60,8 @@ mod tests_freehand_compaction;
 #[cfg(test)]
 mod tests_freehand_e2e;
 #[cfg(test)]
+mod tests_freehand_regressions;
+#[cfg(test)]
 mod tests_goal_tools;
 #[cfg(test)]
 mod tests_im_tools;

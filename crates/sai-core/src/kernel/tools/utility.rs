@@ -74,6 +74,7 @@ impl KernelTool for GetContextRemainingTool {
                     "remaining_tokens": snap.remaining_tokens,
                     "used_percent": (used_pct * 10.0).round() / 10.0,
                     "auto_compact_threshold": snap.auto_compact_threshold,
+                    "auto_compact_enabled": snap.auto_compact_enabled,
                 }))
                 .unwrap_or_default(),
             )

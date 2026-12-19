@@ -4,6 +4,7 @@
 pub mod audit;
 pub mod compaction;
 pub mod compaction_prompt;
+mod effective;
 pub mod freehand;
 pub mod jsonl_store;
 pub mod memory_distill;
@@ -420,7 +421,7 @@ impl SessionTree {
         // 2. 委托统一分支投影引擎生成最终上下文消息序列（含 Compaction、MicroCompact 与 ContextEdit 叠加层）
         let messages = freehand::projection::project_branch_entries(self)
             .into_iter()
-            .map(|item| item.message)
+            .map(|item| item.into_model_message())
             .collect();
 
         BuiltSessionContext {
@@ -503,12 +504,9 @@ impl SessionTree {
             None => self.leaf_id.clone(),
         };
         let path = self.path_to(target_id.as_deref());
-        let mut forked = Self::new(cwd, Some(self.header.id.clone()));
-        for entry in path {
-            if !matches!(entry.kind, SessionEntryKind::Leaf { .. }) {
-                forked.append(entry.kind.clone());
-            }
-        }
+        // 【上下文自管理】【分叉】继承可达节点的原始身份，检查点和编辑引用不能重新编号
+        let header = Self::new(cwd, Some(self.header.id.clone())).header;
+        let forked = Self::from_parts(header, path.into_iter().cloned().collect());
         Ok(forked)
     }
 }

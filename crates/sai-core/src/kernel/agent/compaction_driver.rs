@@ -16,8 +16,7 @@ use crate::kernel::session::compaction::{
 };
 use crate::kernel::session::microcompact::{
     DEFAULT_IDLE_MICROCOMPACT_MINUTES, LONG_CACHE_IDLE_MICROCOMPACT_MINUTES, MicroCompactMode,
-    MicroCompactPlan, build_emergency_snip_compaction, plan_all_images_offload,
-    plan_image_only_offload, plan_microcompact,
+    MicroCompactPlan, plan_all_images_offload, plan_image_only_offload, plan_microcompact,
 };
 use crate::kernel::session::{SessionEntryKind, estimate_fixed_prefix_tokens};
 
@@ -225,10 +224,13 @@ pub async fn maybe_auto_compact(
             let near_ceiling = eff_window > 0
                 && est_tokens >= eff_window.saturating_sub(runtime.compaction.reserve_tokens);
             if near_ceiling
-                && let Ok(snip_out) = build_emergency_snip_compaction(
+                && let Ok(snip_out) = crate::kernel::session::snip::build_snip(
                     &snapshot,
                     active_goal.as_ref(),
                     runtime.compaction.keep_recent_tokens,
+                    tools
+                        .iter()
+                        .any(|s| s.name == crate::kernel::session::freehand::FREEHAND_TOOL_NAME),
                 )
             {
                 commit_compaction_output(
@@ -333,10 +335,13 @@ pub async fn force_compact_now(
     }
 
     // 3. 若独立 L2 紧急摘要亦失败/超限，无条件回落 L4 零 LLM Snip 急救裁剪
-    if let Ok(snip_out) = build_emergency_snip_compaction(
+    if let Ok(snip_out) = crate::kernel::session::snip::build_snip(
         &snapshot,
         active_goal.as_ref(),
         aggressive.keep_recent_tokens,
+        tools
+            .iter()
+            .any(|s| s.name == crate::kernel::session::freehand::FREEHAND_TOOL_NAME),
     ) {
         commit_compaction_output(runtime, session, session_id, snip_out, fixed_prefix_tokens).await;
         return true;

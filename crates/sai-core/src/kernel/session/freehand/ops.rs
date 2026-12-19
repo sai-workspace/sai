@@ -83,7 +83,7 @@ pub fn format_thousands(value: u64) -> String {
 /// - `tree`: 当前会话树
 /// - `context_window`: 模型有效上下文窗口上限
 /// - `fixed_prefix_tokens`: 冻结系统提示词与静态工具 Schema 估算 Token 数
-/// - `saved_chars`: 本轮编辑减少的字符数（用于即时估算新占用并标注 `~`）
+/// - `saved_chars`: 本轮已计入估算的节省量，只用于标注 `~`
 /// - `edit_count`: 本轮落盘的 `shorten`/`drop` 条目数
 /// - `handoff`: 本轮是否执行了 `handoff`
 ///
@@ -126,7 +126,7 @@ pub fn format_meter(
         if est == 0 {
             format!("unknown / {} tokens", format_thousands(context_window))
         } else {
-            let adjusted = est.saturating_sub((saved_chars as u64 + 2) / 4);
+            let adjusted = est;
             let pct = ((adjusted as f64 / context_window as f64) * 100.0).round() as u64;
             let tilde = if saved_chars > 0 { "~" } else { "" };
             format!(

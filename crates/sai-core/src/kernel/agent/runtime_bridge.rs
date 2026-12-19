@@ -90,7 +90,10 @@ impl KernelRuntimeBridge for SessionRuntimeBridge {
             let fixed = estimate_fixed_prefix_tokens(sp, &self.router.direct_schemas());
             let used = guard.tree.estimate_context_tokens_with_overhead(fixed);
             let effective = guard.model.effective_context_window();
-            let auto_threshold = effective.saturating_sub(self.runtime.compaction.reserve_tokens);
+            let auto_threshold = crate::kernel::session::compaction::auto_compact_threshold(
+                effective,
+                self.runtime.compaction,
+            );
             ContextRemainingSnapshot {
                 model: guard.model.full_key(),
                 context_window: guard.model.context_window,
@@ -98,6 +101,7 @@ impl KernelRuntimeBridge for SessionRuntimeBridge {
                 estimated_used: used,
                 remaining_tokens: effective.saturating_sub(used),
                 auto_compact_threshold: auto_threshold,
+                auto_compact_enabled: effective > 0 && !guard.freehand.suppresses_auto_compaction(),
             }
         })
     }

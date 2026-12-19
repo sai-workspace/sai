@@ -120,31 +120,23 @@ pub fn plan_microcompact(
     mode: MicroCompactMode,
     at_auto_trigger: bool,
 ) -> Option<MicroCompactPlan> {
-    let path = tree.path_to_leaf();
-    let active_start = active_span_start_after_compaction(&path);
-    let active_slice = &path[active_start..];
+    let effective = tree.effective_entries();
+    let active_slice = &effective.iter().collect::<Vec<_>>()[..];
     if active_slice.is_empty() {
         return None;
     }
-
-    // 1. 收集当前活跃区段内已生效的既有折叠与图片卸载集合，避免重复计算
-    let mut already_folded: HashSet<String> = HashSet::new();
-    let mut already_offloaded_images: HashSet<String> = HashSet::new();
-    for entry in active_slice {
-        if let SessionEntryKind::MicroCompact {
-            folded_tool_results,
-            offloaded_image_entries,
-            ..
-        } = &entry.kind
-        {
-            for cid in folded_tool_results.keys() {
-                already_folded.insert(cid.clone());
-            }
-            for eid in offloaded_image_entries {
-                already_offloaded_images.insert(eid.clone());
-            }
-        }
-    }
+    let already_folded: HashSet<_> = tree
+        .path_to_leaf()
+        .into_iter()
+        .filter_map(|entry| match &entry.kind {
+            SessionEntryKind::MicroCompact {
+                folded_tool_results,
+                ..
+            } => Some(folded_tool_results.keys().map(String::as_str)),
+            _ => None,
+        })
+        .flatten()
+        .collect();
 
     // 2. 索引所有 Assistant 发出的 ToolCall 元数据 + 统计文件 `read` 频次以识别工作集
     let mut call_meta: HashMap<String, CallMeta> = HashMap::new();
@@ -305,8 +297,7 @@ pub fn plan_microcompact(
 
     // 6. 同步检查双水位图片卸载（带 <= 8 MiB 低水位滞回）
     let mut offloaded_images = Vec::new();
-    if let Some((img_ids, img_saved)) = plan_image_offload(active_slice, &already_offloaded_images)
-    {
+    if let Some((img_ids, img_saved)) = plan_image_offload(active_slice, &HashSet::new()) {
         offloaded_images = img_ids;
         saved_tokens = saved_tokens.saturating_add(img_saved);
     }
@@ -347,22 +338,9 @@ pub fn plan_microcompact(
 
 /// 仅检查是否触发双水位图片卸载（不折叠任何文本工具结果，仅在超过 16 MiB 或 24 张硬上限时触发一次滞回批卸载）。
 pub fn plan_image_only_offload(tree: &SessionTree) -> Option<MicroCompactPlan> {
-    let path = tree.path_to_leaf();
-    let active_start = active_span_start_after_compaction(&path);
-    let active_slice = &path[active_start..];
-    let mut already_offloaded: HashSet<String> = HashSet::new();
-    for entry in active_slice {
-        if let SessionEntryKind::MicroCompact {
-            offloaded_image_entries,
-            ..
-        } = &entry.kind
-        {
-            for id in offloaded_image_entries {
-                already_offloaded.insert(id.clone());
-            }
-        }
-    }
-    let (img_ids, img_saved) = plan_image_offload(active_slice, &already_offloaded)?;
+    let effective = tree.effective_entries();
+    let active_slice = &effective.iter().collect::<Vec<_>>()[..];
+    let (img_ids, img_saved) = plan_image_offload(active_slice, &HashSet::new())?;
     Some(MicroCompactPlan {
         folded_tool_results: HashMap::new(),
         offloaded_image_entries: img_ids,
@@ -382,27 +360,11 @@ pub fn plan_image_only_offload(tree: &SessionTree) -> Option<MicroCompactPlan> {
 /// 返回:
 /// - 若存在可卸载的图片节点则返回对应的 `MicroCompactPlan`，否则返回 `None`
 pub fn plan_all_images_offload(tree: &SessionTree) -> Option<MicroCompactPlan> {
-    let path = tree.path_to_leaf();
-    let active_start = active_span_start_after_compaction(&path);
-    let active_slice = &path[active_start..];
-    let mut already_offloaded: HashSet<String> = HashSet::new();
-    for entry in active_slice {
-        if let SessionEntryKind::MicroCompact {
-            offloaded_image_entries,
-            ..
-        } = &entry.kind
-        {
-            for id in offloaded_image_entries {
-                already_offloaded.insert(id.clone());
-            }
-        }
-    }
+    let effective = tree.effective_entries();
+    let active_slice = &effective.iter().collect::<Vec<_>>()[..];
     let mut to_offload: Vec<String> = Vec::new();
     let mut image_count = 0u64;
     for entry in active_slice {
-        if already_offloaded.contains(&entry.id) {
-            continue;
-        }
         let SessionEntryKind::Message { message } = &entry.kind else {
             continue;
         };

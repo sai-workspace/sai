@@ -113,19 +113,21 @@ const SUMMARY_MAX_OUTPUT_TOKENS: u32 = 8_192;
 /// 摘要失败/审计硬冲突/空摘要的最大重试次数（总计最多 1 + 2 = 3 次尝试）。
 const MAX_SUMMARY_RETRIES: usize = 2;
 
+/// 【上下文压缩】【触发线】根据有效窗口 context_window 和配置 settings 返回自动压缩阈值，零窗口返回零。
+pub fn auto_compact_threshold(context_window: u64, settings: CompactionSettings) -> u64 {
+    let ratio = (context_window as f64 * settings.trigger_ratio) as u64;
+    ratio
+        .min(context_window.saturating_sub(settings.reserve_tokens))
+        .max(context_window / 2)
+}
+
 /// 判断当前上下文 Token 估算值是否达到自动压缩阈值。
 pub fn should_auto_compact(
     estimated_tokens: u64,
     context_window: u64,
     settings: CompactionSettings,
 ) -> bool {
-    if context_window == 0 {
-        return false;
-    }
-    let ratio_limit = (context_window as f64 * settings.trigger_ratio) as u64;
-    let reserve_limit = context_window.saturating_sub(settings.reserve_tokens);
-    let threshold = ratio_limit.min(reserve_limit).max(context_window / 2);
-    estimated_tokens >= threshold
+    context_window > 0 && estimated_tokens >= auto_compact_threshold(context_window, settings)
 }
 
 /// 判断模型返回的错误信息是否属于上下文长度超限（用于触发紧急压缩或独立摘要回退）。
@@ -294,7 +296,14 @@ pub async fn run_compaction_with_context(
     run_ctx: &CompactionRunContext<'_>,
     cancel: watch::Receiver<bool>,
 ) -> Result<CompactionOutput, String> {
-    let path = tree.path_to_leaf();
+    let effective = tree.effective_entries();
+    let path: Vec<_> = effective.iter().collect();
+    let recall = super::effective::recall_hint(
+        run_ctx
+            .session_tools
+            .iter()
+            .any(|s| s.name == super::freehand::FREEHAND_TOOL_NAME),
+    );
     let fixed_prefix_tokens = run_ctx.session_system_prompt.map_or(0, |sp| {
         estimate_fixed_prefix_tokens(sp, run_ctx.session_tools)
     });
@@ -517,7 +526,7 @@ pub async fn run_compaction_with_context(
         let archive_footer = match (&archived_from_id, &archived_to_id) {
             (Some(from), Some(to)) => Some(format!(
                 "History archive: entries `{from}`..`{to}` ({archived_msg_count} messages archived; \
-                 use `history_search` / `history_read` if exact earlier wording or logs are needed)."
+                 use {recall} if exact earlier wording or logs are needed)."
             )),
             _ => None,
         };

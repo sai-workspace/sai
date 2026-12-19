@@ -182,6 +182,7 @@ pub struct ContextRemainingSnapshot {
     pub estimated_used: u64,
     pub remaining_tokens: u64,
     pub auto_compact_threshold: u64,
+    pub auto_compact_enabled: bool,
 }
 
 /// 解耦工具层与会话/Jev/CodeMode 控制面的运行期桥接契约。

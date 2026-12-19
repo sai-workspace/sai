@@ -108,7 +108,19 @@ pub fn build_emergency_snip_compaction(
     active_goal: Option<&ThreadGoal>,
     keep_recent_tokens: u64,
 ) -> Result<CompactionOutput, String> {
-    let path = tree.path_to_leaf();
+    build_snip(tree, active_goal, keep_recent_tokens, false)
+}
+
+/// 【上下文压缩】【紧急裁剪】按 tree 有效内容、active_goal 目标和 keep_recent_tokens 保留预算生成检查点，freehand 决定回查指引，失败返回原因。
+pub(crate) fn build_snip(
+    tree: &SessionTree,
+    active_goal: Option<&ThreadGoal>,
+    keep_recent_tokens: u64,
+    freehand: bool,
+) -> Result<CompactionOutput, String> {
+    let effective = tree.effective_entries();
+    let path: Vec<_> = effective.iter().collect();
+    let recall = super::effective::recall_hint(freehand);
     let tokens_before = tree.estimate_context_tokens();
     let cut_idx = find_safe_cut_index(&path, keep_recent_tokens.min(8_192))
         .ok_or_else(|| "历史过短，无法执行 Snip 急救裁剪".to_string())?;
@@ -148,7 +160,9 @@ pub fn build_emergency_snip_compaction(
             goal.objective.lines().next().unwrap_or("").trim()
         ));
     } else {
-        summary.push_str("(see verbatim user anchors below; verify full earlier rules via `history_search` if needed)\n");
+        summary.push_str(&format!(
+            "(see verbatim user anchors below; verify full earlier rules via {recall} if needed)\n"
+        ));
     }
 
     summary.push_str("\n## 2. Verified State and Artifacts\n");
@@ -182,7 +196,7 @@ pub fn build_emergency_snip_compaction(
     let (archived_from_id, archived_to_id, archived_msg_count) = archived_range_metadata(prefix);
     if let (Some(from), Some(to)) = (&archived_from_id, &archived_to_id) {
         summary.push_str(&format!(
-            "\nHistory archive: entries `{from}`..`{to}` ({archived_msg_count} messages preserved losslessly; use `history_search` / `history_read` if exact earlier details are needed)."
+            "\nHistory archive: entries `{from}`..`{to}` ({archived_msg_count} messages preserved losslessly; use {recall} if exact earlier details are needed)."
         ));
     }
 

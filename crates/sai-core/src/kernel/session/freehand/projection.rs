@@ -21,10 +21,24 @@ pub struct ProjectedBranchEntry {
     pub message: LlmMessage,
     /// 是否允许被 `context_freehand` 选中执行 `shorten` / `drop` / `handoff(id)`
     pub editable: bool,
+    /// 仅在模型请求副本中追加的固定状态行
+    pub meter: Option<String>,
     /// 是否为压缩/交接检查点摘要消息（只读，归档需通过 `handoff`）
     pub is_compaction: bool,
     /// 是否为内核运行期内部上下文注入消息（如 `<runtime-context>`，只读保护）
     pub is_internal: bool,
+}
+
+impl ProjectedBranchEntry {
+    /// 【上下文自管理】【请求副本】无参数，返回附带固定状态行但不改写存储内容的消息。
+    pub fn into_model_message(mut self) -> LlmMessage {
+        if let Some(text) = self.meter
+            && let LlmMessage::ToolResult { content, .. } = &mut self.message
+        {
+            content.push(ContentBlock::Text { text });
+        }
+        self.message
+    }
 }
 
 /// 可被 FreeHand 编辑或索引的活跃消息项。
@@ -72,6 +86,7 @@ pub fn project_branch_entries(tree: &SessionTree) -> Vec<ProjectedBranchEntry> {
     let span_start = microcompact::active_span_start_after_compaction(&path);
     let mut folded_tools: HashMap<&str, &str> = HashMap::new();
     let mut offloaded_images: HashSet<&str> = HashSet::new();
+    let mut meters = HashMap::new();
     let mut context_edits: HashMap<&str, Option<&[ContentBlock]>> = HashMap::new();
     for entry in &path[span_start..] {
         match &entry.kind {
@@ -85,6 +100,19 @@ pub fn project_branch_entries(tree: &SessionTree) -> Vec<ProjectedBranchEntry> {
                 }
                 for eid in offloaded_image_entries {
                     offloaded_images.insert(eid.as_str());
+                }
+            }
+            // 【上下文自管理】【旧状态尺】只读取内核追加的末尾状态块，绝不回写旧正文或图片
+            SessionEntryKind::ContextEdit {
+                target_id,
+                kind,
+                replacement,
+            } if kind == super::CONTEXT_EDIT_KIND_STATUS => {
+                if let Some(ContentBlock::Text { text }) =
+                    replacement.as_deref().and_then(|b| b.last())
+                    && text.starts_with("[context_freehand] turn ")
+                {
+                    meters.insert(target_id.as_str(), text.as_str());
                 }
             }
             SessionEntryKind::ContextEdit {
@@ -136,6 +164,7 @@ pub fn project_branch_entries(tree: &SessionTree) -> Vec<ProjectedBranchEntry> {
             entry_id: entry.id.clone(),
             message: projected,
             editable,
+            meter: meters.get(entry.id.as_str()).map(|s| s.to_string()),
             is_compaction: false,
             is_internal,
         })
@@ -173,6 +202,7 @@ pub fn project_branch_entries(tree: &SessionTree) -> Vec<ProjectedBranchEntry> {
                     timestamp: checkpoint_ts,
                 },
                 editable: false,
+                meter: None,
                 is_compaction: true,
                 is_internal: false,
             });
