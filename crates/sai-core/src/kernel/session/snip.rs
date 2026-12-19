@@ -332,13 +332,15 @@ pub fn archived_range_metadata(
     let mut last_id: Option<String> = None;
     let mut count = 0usize;
     for e in entries {
-        if matches!(e.kind, SessionEntryKind::Message { .. }) {
-            if first_id.is_none() {
-                first_id = Some(e.id.clone());
-            }
-            last_id = Some(e.id.clone());
-            count += 1;
+        if !matches!(e.kind, SessionEntryKind::Message { .. })
+            || (e.ctx.is_none() && e.source_ids.is_empty())
+        {
+            continue;
         }
+        // 【上下文压缩】【归档定位】有效摘要参与切分，历史工具需要可直接定位的原始节点
+        first_id.get_or_insert_with(|| e.source_ids.first().unwrap_or(&e.id).clone());
+        last_id = Some(e.source_ids.last().unwrap_or(&e.id).clone());
+        count += e.source_ids.len().max(1);
     }
     (first_id, last_id, count)
 }

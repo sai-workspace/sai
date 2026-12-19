@@ -4,13 +4,11 @@
 use std::collections::HashSet;
 
 use crate::kernel::ai::{ContentBlock, LlmMessage};
-use crate::kernel::session::{SessionEntryKind, SessionTree};
+use crate::kernel::session::{SessionEntry, SessionEntryKind, SessionTree};
 
 use super::ops::{format_meter, format_thousands, usage_totals};
 use super::projection::{
-    archived_entries, content_size, editable_entries, is_internal_user_message,
-    is_skipped_assistant, message_content, message_role_label, project_branch_entries,
-    read_only_summary,
+    content_size, message_content, message_role_label, project_branch_entries, read_only_summary,
 };
 use super::{
     CONTEXT_EDIT_KIND_DROP, CONTEXT_EDIT_KIND_SHORTEN, ContextFreehandConfig, FREEHAND_TOOL_NAME,
@@ -52,9 +50,12 @@ pub(crate) fn status_with_settings(
 ) -> String {
     let projected = project_branch_entries(tree);
     let branch = tree.path_to_leaf();
-    let active = editable_entries(&projected);
-    let visible: HashSet<String> = active.iter().map(|e| e.id.clone()).collect();
-    let archived = archived_entries(&branch, &visible, &HashSet::new());
+    let active: Vec<_> = projected.iter().filter(|e| e.editable).collect();
+    let visible: HashSet<_> = active.iter().map(|e| &e.entry_id).collect();
+    let archived = branch
+        .iter()
+        .filter(|e| e.ctx.is_some() && !visible.contains(&e.id))
+        .count();
     let totals = usage_totals(tree);
     let cache_hit = if totals.input > 0 {
         format!(
@@ -84,104 +85,17 @@ pub(crate) fn status_with_settings(
         }
     }
 
-    // 2. 遍历当前分支统计原始字符总量、工具调用次数、错误次数与实际落盘次数
-    let mut raw_chars = 0usize;
-    let mut call_inspect = 0usize;
-    let mut call_recall = 0usize;
-    let mut call_shorten = 0usize;
-    let mut call_drop = 0usize;
-    let mut call_handoff = 0usize;
-    let mut call_errors = 0usize;
-    let mut applied_shortens = 0usize;
-    let mut applied_drops = 0usize;
-    let mut partial_handoffs = 0usize;
-    let mut full_handoffs = 0usize;
-    let mut core_compactions = 0usize;
-
-    for entry in &branch {
-        if let Some(batch) = &entry.batch {
-            for edit in &batch.edits {
-                use super::PendingFreehandAction as Edit;
-                match edit {
-                    Edit::Drop { group_ids, .. } => applied_drops += group_ids.len(),
-                    Edit::Shorten { .. } | Edit::Merge { .. } => applied_shortens += 1,
-                    _ => {}
-                }
+    // 2. 【上下文自管理】【分支统计】统计可寻址原文，操作数与 inspect 及回放共用同一口径
+    let raw_chars: usize = branch
+        .iter()
+        .filter_map(|e| match &e.kind {
+            SessionEntryKind::Message { message } if e.ctx.is_some() => {
+                Some(content_size(message_content(message), false))
             }
-        }
-        match &entry.kind {
-            SessionEntryKind::Message { message } => {
-                if !is_internal_user_message(message) && !is_skipped_assistant(message) {
-                    raw_chars += content_size(message_content(message), false);
-                }
-                match message {
-                    LlmMessage::Assistant(asst) if !is_skipped_assistant(message) => {
-                        for block in &asst.content {
-                            if let ContentBlock::ToolCall {
-                                name, arguments, ..
-                            } = block
-                                && name == FREEHAND_TOOL_NAME
-                            {
-                                let ops = arguments["ops"]
-                                    .as_array()
-                                    .into_iter()
-                                    .flatten()
-                                    .filter_map(|op| op["op"].as_str());
-                                for action in arguments["action"].as_str().into_iter().chain(ops) {
-                                    match Some(action) {
-                                        Some("inspect") => call_inspect += 1,
-                                        Some("recall") => call_recall += 1,
-                                        Some("shorten") => call_shorten += 1,
-                                        Some("drop") => call_drop += 1,
-                                        Some("handoff") => call_handoff += 1,
-                                        _ => {}
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    LlmMessage::ToolResult {
-                        tool_name,
-                        is_error,
-                        ..
-                    } if tool_name == FREEHAND_TOOL_NAME && *is_error => {
-                        call_errors += 1;
-                    }
-                    _ => {}
-                }
-            }
-            SessionEntryKind::ContextEdit {
-                target_id,
-                replacement,
-                kind,
-            } => {
-                if kind == CONTEXT_EDIT_KIND_DROP || (kind.is_empty() && replacement.is_none()) {
-                    applied_drops += 1;
-                } else if kind == CONTEXT_EDIT_KIND_SHORTEN
-                    || is_legacy_shorten_edit(target_id, replacement.as_deref())
-                {
-                    applied_shortens += 1;
-                }
-            }
-            SessionEntryKind::Compaction {
-                summary,
-                first_kept_entry_id,
-                is_freehand_handoff,
-                ..
-            } => {
-                if *is_freehand_handoff || summary.contains(HANDOFF_APPLIED_MARK) {
-                    if first_kept_entry_id.is_some() {
-                        partial_handoffs += 1;
-                    } else {
-                        full_handoffs += 1;
-                    }
-                } else {
-                    core_compactions += 1;
-                }
-            }
-            _ => {}
-        }
-    }
+            _ => None,
+        })
+        .sum();
+    let stats = Counts::collect(&branch);
 
     // 3. 计算活跃压缩占比与体积最大的前 3 条活跃消息
     let pct_str = if raw_chars > 0 {
@@ -189,25 +103,20 @@ pub(crate) fn status_with_settings(
     } else {
         "0%".to_string()
     };
-    let mut ranked: Vec<(usize, &str, String, usize)> = active
+    let mut ranked: Vec<_> = active
         .iter()
-        .enumerate()
-        .map(|(idx, e)| {
-            (
-                idx + 1,
-                e.id.as_str(),
-                message_role_label(&e.message),
-                content_size(message_content(&e.message), false),
-            )
-        })
+        .map(|e| (e, content_size(message_content(&e.message), false)))
         .collect();
-    ranked.sort_by(|a, b| b.3.cmp(&a.3).then_with(|| a.0.cmp(&b.0)));
+    ranked.sort_by_key(|(_, chars)| std::cmp::Reverse(*chars));
     let largest = ranked
         .into_iter()
         .take(3)
-        .map(|(idx, id, label, chars)| {
+        .map(|(row, chars)| {
             format!(
-                "#{idx} {id} {label} {} chars",
+                "#{} {} {} {} chars",
+                row.display_id(),
+                row.entry_id,
+                message_role_label(&row.message),
                 format_thousands(chars as u64)
             )
         })
@@ -234,12 +143,12 @@ pub(crate) fn status_with_settings(
     } else {
         "entries"
     };
-    let drop_word = if applied_drops == 1 {
+    let drop_word = if stats.dropped == 1 {
         "entry"
     } else {
         "entries"
     };
-    let total_handoffs = partial_handoffs + full_handoffs;
+    let total_handoffs = stats.partial + stats.full;
 
     let mut lines = vec![
         mode_line.to_string(),
@@ -250,11 +159,11 @@ pub(crate) fn status_with_settings(
             crate::kernel::session::compaction::auto_compact_threshold(context_window, settings),
             context_window > 0 && !cfg.suppresses_auto_compaction()
         ),
-        operation_totals(tree),
+        stats.totals(),
         format!(
             "Active: {} {active_word} ({user_count} user, {asst_count} assistant, {tool_count} tool) | archived {}",
             active.len(),
-            archived.len()
+            archived
         ),
     ];
     if let Some(ro) = read_only_summary(&projected) {
@@ -269,10 +178,12 @@ pub(crate) fn status_with_settings(
         lines.push(format!("Largest: {largest}"));
     }
     lines.push(format!(
-        "Calls: inspect {call_inspect}, recall {call_recall}, shorten {call_shorten}, drop {call_drop}, handoff {call_handoff} | errors {call_errors}"
+        "Operations: inspect {}, recall {}, shorten {}, drop {}, handoff {} | errors {}",
+        stats.inspect, stats.recall, stats.shorten, stats.drop, stats.handoff, stats.errors
     ));
     lines.push(format!(
-        "Applied: shorten {applied_shortens}, drop {applied_drops} {drop_word}, handoff {total_handoffs} ({partial_handoffs} partial, {full_handoffs} full) | core compactions {core_compactions}"
+        "Applied: shorten {}, drop {} {drop_word}, handoff {total_handoffs} ({} partial, {} full) | core compactions {}",
+        stats.shortened, stats.dropped, stats.partial, stats.full, stats.core
     ));
     lines.push(
         "Commands: /freehand on | /freehand off | /freehand auto-compact on|off | /freehand status"
@@ -281,45 +192,149 @@ pub(crate) fn status_with_settings(
     lines.join("\n")
 }
 
-/// 【上下文自管理】【操作统计】按 tree 当前父链汇总旧单项和新批次，返回请求数、操作数和实际受影响消息数。
-pub(crate) fn operation_totals(tree: &SessionTree) -> String {
-    let mut calls = 0;
-    let mut operations = 0;
-    let mut changed = 0;
-    for entry in tree.path_to_leaf() {
-        if let Some(batch) = &entry.batch {
-            changed += batch.edits.iter().map(|e| e.targets().len()).sum::<usize>();
-        }
-        match &entry.kind {
-            SessionEntryKind::Message {
-                message: LlmMessage::Assistant(a),
-            } => {
-                for block in &a.content {
-                    if let ContentBlock::ToolCall {
-                        name, arguments, ..
-                    } = block
-                        && name == FREEHAND_TOOL_NAME
-                    {
-                        calls += 1;
-                        operations += arguments["ops"]
-                            .as_array()
-                            .map_or(usize::from(arguments["action"].is_string()), Vec::len);
+#[derive(Default)]
+struct Counts {
+    calls: usize,
+    operations: usize,
+    changed: usize,
+    inspect: usize,
+    recall: usize,
+    shorten: usize,
+    drop: usize,
+    handoff: usize,
+    errors: usize,
+    shortened: usize,
+    dropped: usize,
+    partial: usize,
+    full: usize,
+    core: usize,
+}
+
+impl Counts {
+    /// 【上下文自管理】【分支统计】按 branch 汇总旧记录和新批次，返回调用、操作及实际生效数量。
+    fn collect(branch: &[&SessionEntry]) -> Self {
+        let mut stats = Self::default();
+        for &entry in branch {
+            if let Some(batch) = &entry.batch {
+                for edit in &batch.edits {
+                    use super::PendingFreehandAction as Edit;
+                    stats.changed += edit.targets().len();
+                    match edit {
+                        Edit::Drop { group_ids, .. } => stats.dropped += group_ids.len(),
+                        Edit::Shorten { .. } | Edit::Merge { .. } => stats.shortened += 1,
+                        Edit::Handoff { .. } => {}
                     }
                 }
             }
-            SessionEntryKind::ContextEdit { kind, .. }
-                if kind != "status" && kind != "handoff_omit" =>
-            {
-                changed += 1
+            match &entry.kind {
+                SessionEntryKind::Message {
+                    message: LlmMessage::Assistant(asst),
+                } if entry.ctx.is_some() => {
+                    for block in &asst.content {
+                        if let ContentBlock::ToolCall {
+                            name, arguments, ..
+                        } = block
+                            && name == FREEHAND_TOOL_NAME
+                        {
+                            stats.calls += 1;
+                            let ops = arguments["ops"].as_array();
+                            stats.operations +=
+                                ops.map_or(usize::from(arguments["action"].is_string()), Vec::len);
+                            let actions =
+                                ops.into_iter().flatten().filter_map(|op| op["op"].as_str());
+                            for action in arguments["action"].as_str().into_iter().chain(actions) {
+                                match action {
+                                    "inspect" => stats.inspect += 1,
+                                    "recall" => stats.recall += 1,
+                                    "shorten" => stats.shorten += 1,
+                                    "drop" => stats.drop += 1,
+                                    "handoff" => stats.handoff += 1,
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                }
+                SessionEntryKind::Message {
+                    message:
+                        LlmMessage::ToolResult {
+                            tool_name,
+                            is_error: true,
+                            ..
+                        },
+                } if tool_name == FREEHAND_TOOL_NAME => stats.errors += 1,
+                SessionEntryKind::ContextEdit {
+                    target_id,
+                    replacement,
+                    kind,
+                } => {
+                    if kind == CONTEXT_EDIT_KIND_DROP || (kind.is_empty() && replacement.is_none())
+                    {
+                        stats.dropped += 1;
+                        stats.changed += 1;
+                    } else if kind == CONTEXT_EDIT_KIND_SHORTEN
+                        || (kind.is_empty()
+                            && is_legacy_shorten_edit(target_id, replacement.as_deref()))
+                    {
+                        stats.shortened += 1;
+                        stats.changed += 1;
+                    }
+                }
+                SessionEntryKind::Compaction {
+                    summary,
+                    first_kept_entry_id,
+                    is_freehand_handoff,
+                    archived_from_id,
+                    archived_to_id,
+                    ..
+                } => {
+                    if *is_freehand_handoff
+                        || (entry.batch.is_none() && summary.contains(HANDOFF_APPLIED_MARK))
+                    {
+                        if first_kept_entry_id.is_some() {
+                            stats.partial += 1;
+                        } else {
+                            stats.full += 1;
+                        }
+                        stats.changed += entry
+                            .batch
+                            .as_ref()
+                            .and_then(|b| b.archived_entries)
+                            .or_else(|| {
+                                // 【上下文自管理】【旧版统计】只统计有明确边界的可寻址历史消息
+                                let first = branch
+                                    .iter()
+                                    .position(|e| Some(&e.id) == archived_from_id.as_ref())?;
+                                let last = branch
+                                    .iter()
+                                    .position(|e| Some(&e.id) == archived_to_id.as_ref())?;
+                                branch
+                                    .get(first..=last)
+                                    .map(|span| span.iter().filter(|e| e.ctx.is_some()).count())
+                            })
+                            .unwrap_or_default();
+                    } else {
+                        stats.core += 1;
+                    }
+                }
+                _ => {}
             }
-            SessionEntryKind::Compaction {
-                is_freehand_handoff: true,
-                ..
-            } => changed += 1,
-            _ => {}
         }
+        stats
     }
-    format!("FreeHand: calls={calls} operations={operations} applied_entries={changed}")
+
+    /// 【上下文自管理】【合计】无参数，返回状态报告、回放与工具查询共用的总数。
+    fn totals(&self) -> String {
+        format!(
+            "FreeHand: calls={} operations={} applied_entries={}",
+            self.calls, self.operations, self.changed
+        )
+    }
+}
+
+/// 【上下文自管理】【操作统计】按 tree 当前父链返回调用次数、操作数和实际影响消息数。
+pub(crate) fn operation_totals(tree: &SessionTree) -> String {
+    Counts::collect(&tree.path_to_leaf()).totals()
 }
 
 /// 兼容历史未标注 `kind` 的 `shorten` 替换块检测。

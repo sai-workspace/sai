@@ -11,6 +11,9 @@ pub struct ContextEditBatch {
     pub omitted: Vec<String>,
     pub calls: usize,
     pub operations: usize,
+    /// 交接覆盖的有效消息数，排除检查点、运行期消息及交接调用本身
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_entries: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

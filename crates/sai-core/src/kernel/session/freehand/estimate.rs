@@ -52,11 +52,13 @@ pub(super) fn stage(
             })
             .collect();
         let (read_files, modified_files) = extract_file_operations(&span);
-        let ids: Vec<_> = span
-            .iter()
-            .filter(|e| matches!(e.kind, Kind::Message { .. }))
-            .map(|e| e.id.clone())
-            .collect();
+        let (archived_from_id, archived_to_id, _) =
+            crate::kernel::session::snip::archived_range_metadata(&span);
+        batch.archived_entries = Some(
+            span.iter()
+                .filter(|e| e.ctx.is_some() || !e.source_ids.is_empty())
+                .count(),
+        );
         batch.omitted.push(collector.assistant_entry_id.clone());
         batch.omitted.extend_from_slice(results);
         Kind::Compaction {
@@ -66,8 +68,8 @@ pub(super) fn stage(
             read_files,
             modified_files,
             incremental: false,
-            archived_from_id: ids.first().cloned(),
-            archived_to_id: ids.last().cloned(),
+            archived_from_id,
+            archived_to_id,
             is_snip: false,
             is_freehand_handoff: true,
         }

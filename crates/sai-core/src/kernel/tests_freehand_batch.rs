@@ -291,3 +291,44 @@ fn recall_limits_are_shared_by_all_operations() {
     let (_, large) = run(&mut tree, json!({"ops":[{"op":"recall","ids":["5"]}]}));
     assert!(large.display_output.contains("images exceed page budget") && large.content.len() == 1);
 }
+
+/// 【上下文自管理】【归档范围】无参数，验证摘要位于归档边缘时仍指向原始消息，并按实际覆盖条数统计交接，无返回值。
+#[test]
+fn archive_pointers_and_status_keep_real_ids_after_merges() {
+    use super::session::{freehand::status::format_freehand_status_report, snip};
+    let mut tree = history();
+    let raw = tree.entries[0].id.clone();
+    let end = tree.entries[3].id.clone();
+    apply(
+        &mut tree,
+        json!({"ops":[{"op":"shorten","ids":["1..2"],"text":"summary"}]}),
+    );
+    let status = format_freehand_status_report(&tree, 272_000, 500, Default::default());
+    assert!(
+        status.contains(&format!("#4 {} assistant", end)),
+        "{status}"
+    );
+    let snipped = snip::build_emergency_snip_compaction(&tree, None, 80).unwrap();
+    assert_eq!(snipped.archived_from_id.as_ref(), Some(&raw));
+    apply(
+        &mut tree,
+        json!({"ops":[{"op":"handoff","keep_from":"5","text":"retain recent turns"}]}),
+    );
+    let Kind::Compaction {
+        archived_from_id,
+        archived_to_id,
+        ..
+    } = &tree.entries.last().unwrap().kind
+    else {
+        panic!()
+    };
+    assert_eq!(archived_from_id.as_ref(), Some(&raw));
+    assert_eq!(archived_to_id.as_ref(), Some(&end));
+    // 1. 【上下文自管理】【生效数量】合并两条，后续交接覆盖一份摘要与两条消息
+    assert!(
+        tree.stats_summary(None)
+            .contains("calls=2 operations=2 applied_entries=5")
+    );
+    let fork = tree.fork_from(None, "/fork".into()).unwrap();
+    assert!(fork.stats_summary(None).contains("applied_entries=5"));
+}

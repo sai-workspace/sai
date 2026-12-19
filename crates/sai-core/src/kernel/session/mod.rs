@@ -60,6 +60,9 @@ pub struct SessionEntry {
     /// 仅用于有效快照，避免将模型摘要误当作用户原话
     #[serde(skip)]
     pub summarized: bool,
+    /// 有效视图中局部摘要对应的原始消息，持久化来源由批次记录提供
+    #[serde(skip)]
+    pub source_ids: Vec<String>,
     #[serde(flatten)]
     pub kind: SessionEntryKind,
 }
@@ -288,6 +291,7 @@ impl SessionTree {
             id: generate_entry_id(),
             batch: None,
             summarized: false,
+            source_ids: Vec::new(),
             ctx: freehand::labels::Label::allocate(&kind, &mut self.next_number),
             parent_id: self.leaf_id.clone(),
             timestamp: chrono::Utc::now().to_rfc3339(),

@@ -39,6 +39,7 @@ impl SessionTree {
                 id: item.entry_id,
                 batch: None,
                 summarized: item.shortened,
+                source_ids: item.sources,
                 ctx: source.and_then(|e| e.ctx.clone()),
                 parent_id: source.and_then(|e| e.parent_id.clone()),
                 timestamp: source
