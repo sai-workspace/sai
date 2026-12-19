@@ -102,6 +102,16 @@ impl JsonlSessionStore {
         entry: &SessionEntry,
     ) -> Result<()> {
         anyhow::ensure!(entry.batch.is_some(), "缺少批次");
+        self.append_checked(path, tree, entry)
+    }
+
+    /// 【会话存储】【条件写入】对比 path 上的会话与 tree，仅在父链未改变时追加 entry，返回同步结果。
+    pub(crate) fn append_checked(
+        &self,
+        path: &Path,
+        tree: &SessionTree,
+        entry: &SessionEntry,
+    ) -> Result<()> {
         journal::append(path, entry, Some(tree))
     }
 

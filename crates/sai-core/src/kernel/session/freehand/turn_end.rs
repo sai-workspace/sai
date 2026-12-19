@@ -112,14 +112,26 @@ pub(crate) fn report_failure(
     reason: &str,
 ) {
     let Some(id) = results.last() else { return };
-    let text = format!("[context_freehand] turn rejected; no edits applied: {reason}");
-    let failure = guard.tree.append(Kind::ContextEdit {
-        target_id: id.clone(),
-        replacement: Some(vec![ContentBlock::Text { text: text.clone() }]),
-        kind: CONTEXT_EDIT_KIND_STATUS.into(),
-    });
-    persist_entry_best_effort(&runtime.store, guard.file_path.as_deref(), &failure);
+    // 1. 【上下文自管理】【失败反馈】只能附着到原工具回合，不能把已切换的分支导航回旧叶节点
+    let mut detail = reason.to_owned();
+    if guard.tree.leaf_id.as_ref() == Some(id) {
+        let mut copy = guard.tree.clone();
+        let failure = copy.append(Kind::ContextEdit {
+            target_id: id.clone(),
+            replacement: Some(vec![ContentBlock::Text {
+                text: format!("[context_freehand] turn rejected; no edits applied: {reason}"),
+            }]),
+            kind: CONTEXT_EDIT_KIND_STATUS.into(),
+        });
+        // 2. 【上下文自管理】【并发保护】磁盘分支已更新或写入失败时只向当前内存会话反馈，禁止盲目追加
+        if let (Some(store), Some(path)) = (&runtime.store, guard.file_path.as_deref())
+            && let Err(err) = store.append_checked(path, &guard.tree, &failure)
+        {
+            detail.push_str(&format!("，失败状态未写入会话文件，{err}"));
+        }
+        guard.tree = copy;
+    }
     let _ = runtime.event_tx.send(AcpEvent::Error(format!(
-        "【上下文自管理】【批次未提交】{reason}"
+        "【上下文自管理】【批次未提交】{detail}"
     )));
 }

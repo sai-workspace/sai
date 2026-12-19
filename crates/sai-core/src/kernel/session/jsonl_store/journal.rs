@@ -157,7 +157,7 @@ pub(super) fn append(path: &Path, entry: &SessionEntry, tree: Option<&SessionTre
             "持久化分支或消息集合已变化"
         );
         // 2. 【会话存储】【版本升级】首次写入批次时一并持久化旧消息编号，旧版读取器无法降级追加
-        if disk.header.version < 4 {
+        if entry.batch.is_some() && disk.header.version < 4 {
             let temp = path.with_extension(format!("{}.tmp", super::super::generate_entry_id()));
             let mut out = OpenOptions::new()
                 .create_new(true)

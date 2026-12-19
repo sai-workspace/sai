@@ -335,3 +335,53 @@ fn same_ids_are_insufficient_when_the_stored_target_changed() {
     assert_eq!(fs::read(&path).unwrap(), bytes);
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// 【上下文自管理】【失败回执】无参数，验证正常拒绝可随旧会话恢复，磁盘已有新消息时拒绝回写旧分支，无返回值。
+#[tokio::test]
+async fn rejection_feedback_does_not_rewind_a_concurrent_branch() {
+    use super::session::freehand::turn_end::report_failure;
+    let dir = temp_dir("freehand-failure");
+    let store = Store::new(dir.clone());
+    let mut runtime = test_runtime(&dir);
+    runtime.store = Some(store.clone());
+    for concurrent in [false, true] {
+        let mut before = history();
+        let (collector, out) = run(&mut before, json!({"ops":[{"op":"drop","ids":["1"]}]}));
+        let receipts = [result(&mut before, &collector, out)];
+        let mut disk = before.clone();
+        if concurrent {
+            add(&mut disk, user_msg("new message"));
+        }
+        let path = store.create(&disk).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        let model = make_model(
+            "test",
+            "test",
+            WireApi::AnthropicMessages,
+            "https://example.invalid",
+        );
+        let mut session = BuiltinSession::with_mode(
+            before,
+            Some(path.clone()),
+            "/tmp".into(),
+            model,
+            ThinkingLevel::Off,
+            ExecutionMode::Yolo,
+        );
+        report_failure(&runtime, &mut session, &receipts, "stale_snapshot");
+        // 1. 【上下文自管理】【本地反馈】拒绝记录只能附着一次，不能显示为成功，也不能提交原编辑
+        let wire = serde_json::to_string(&session.tree.model_messages()).unwrap();
+        assert!(wire.contains("one_response") && wire.matches("turn rejected").count() == 1);
+        assert!(session.tree.entries.iter().all(|e| e.batch.is_none()));
+        // 2. 【上下文自管理】【磁盘复核】有并发分支时只保留内存反馈，不覆盖新叶节点
+        let restored = Store::load_file(&path).unwrap();
+        assert_eq!(restored.header.version, disk.header.version);
+        if concurrent {
+            assert_eq!(restored.leaf_id, disk.leaf_id);
+            assert!(fs::read(&path).unwrap() == bytes);
+        } else {
+            assert_eq!(restored.model_messages(), session.tree.model_messages());
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
