@@ -32,7 +32,7 @@ use crate::kernel::ai::{ContentBlock, LlmMessage, ThinkingLevel};
 use crate::kernel::tools::exposure::SessionToolVisibility;
 
 /// JSONL 会话文件首行元信息头（v3 树状格式）。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionHeader {
     #[serde(rename = "type")]
@@ -47,7 +47,7 @@ pub struct SessionHeader {
 }
 
 /// 树状会话中的单条持久化节点。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionEntry {
     pub id: String,
@@ -78,7 +78,7 @@ pub enum SessionTitleSource {
 }
 
 /// 会话节点具体负载类型。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SessionEntryKind {
     Message {

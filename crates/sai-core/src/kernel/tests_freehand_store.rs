@@ -289,3 +289,49 @@ async fn publication_waits_for_a_checked_commit_and_respects_cancellation() {
     );
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// 【会话存储】【并发升级】无参数，验证竞争同一父节点的两个升级请求只能提交一个批次，无返回值。
+#[test]
+fn concurrent_upgrades_do_not_write_to_a_replaced_file() {
+    let dir = temp_dir("freehand-race");
+    let store = Store::new(dir.clone());
+    let mut tree = history();
+    let first = pending(&mut tree, json!({"ops":[{"op":"drop","ids":["1"]}]}));
+    let mut second = first.clone();
+    second.id = super::session::generate_entry_id();
+    let path = store.create(&tree).unwrap();
+    let barrier = std::sync::Barrier::new(2);
+    let write = |entry| {
+        barrier.wait();
+        store.append_batch(&path, &tree, entry).is_ok()
+    };
+    let outcomes = std::thread::scope(|scope| {
+        let left = scope.spawn(|| write(&first));
+        let right = write(&second);
+        [left.join().unwrap(), right]
+    });
+    assert_ne!(outcomes[0], outcomes[1]);
+    let recovered = Store::load_file(&path).unwrap();
+    let winner = if outcomes[0] { first } else { second };
+    assert_eq!(recovered.leaf_id.as_ref(), Some(&winner.id));
+    assert_eq!(recovered.entries.len(), tree.entries.len() + 1);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// 【会话存储】【原文变化】无参数，验证落盘前原始内容有变化时，即使节点 ID 未变也不得覆盖磁盘记录，无返回值。
+#[test]
+fn same_ids_are_insufficient_when_the_stored_target_changed() {
+    let dir = temp_dir("freehand-target");
+    let store = Store::new(dir.clone());
+    let mut tree = history();
+    let batch = pending(&mut tree, json!({"ops":[{"op":"drop","ids":["1"]}]}));
+    let mut changed = tree.clone();
+    changed.entries[0].kind = Kind::Message {
+        message: user_msg("禁止覆盖新内容"),
+    };
+    let path = store.create(&changed).unwrap();
+    let bytes = fs::read(&path).unwrap();
+    assert!(store.append_batch(&path, &tree, &batch).is_err());
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    fs::remove_dir_all(dir).unwrap();
+}

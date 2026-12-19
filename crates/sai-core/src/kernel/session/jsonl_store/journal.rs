@@ -95,14 +95,43 @@ fn repair(file: &mut File) -> Result<()> {
     Ok(())
 }
 
+/// 【会话存储】【串行写入】按 path 获取跨文件替换仍有效的写锁，返回持锁句柄，关闭时释放。
+pub(super) fn lock_writer(path: &Path) -> Result<File> {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".lock");
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(name)?;
+    lock.lock()?;
+    Ok(lock)
+}
+
+/// 【会话存储】【记录复核】核对 disk 与 before 的完整数据，允许 JSON 浮点数往返带来的表示差异，返回一致性结果。
+fn same_entries(disk: &[SessionEntry], before: &[SessionEntry]) -> Result<bool> {
+    if disk.len() != before.len() {
+        return Ok(false);
+    }
+    for (actual, expected) in disk.iter().zip(before) {
+        if actual != expected
+            && *actual != serde_json::from_slice::<SessionEntry>(&serde_json::to_vec(expected)?)?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// 【会话存储】【追加节点】锁定 path，将 entry 整行写入，批次必须传入对应的 tree 快照，失败时返回错误。
 pub(super) fn append(path: &Path, entry: &SessionEntry, tree: Option<&SessionTree>) -> Result<()> {
+    let _writer = lock_writer(path)?;
     let mut file = OpenOptions::new()
         .read(true)
         .append(true)
         .open(path)
         .with_context(|| format!("无法打开会话文件 {}", path.display()))?;
-    file.lock()?;
     repair(&mut file)?;
     let mut line = serde_json::to_vec(entry)?;
     line.push(b'\n');
@@ -123,16 +152,13 @@ pub(super) fn append(path: &Path, entry: &SessionEntry, tree: Option<&SessionTre
         ensure!(
             disk.leaf_id == before.leaf_id
                 && entry.parent_id == before.leaf_id
-                && disk
-                    .entries
-                    .iter()
-                    .map(|e| &e.id)
-                    .eq(before.entries.iter().map(|e| &e.id)),
+                && disk.header == before.header
+                && same_entries(&disk.entries, &before.entries)?,
             "持久化分支或消息集合已变化"
         );
         // 2. 【会话存储】【版本升级】首次写入批次时一并持久化旧消息编号，旧版读取器无法降级追加
         if disk.header.version < 4 {
-            let temp = path.with_extension(format!("{}.tmp", entry.id));
+            let temp = path.with_extension(format!("{}.tmp", super::super::generate_entry_id()));
             let mut out = OpenOptions::new()
                 .create_new(true)
                 .write(true)

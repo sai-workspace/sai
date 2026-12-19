@@ -42,19 +42,7 @@ impl JsonlSessionStore {
         let file_name = format!("{ts_slug}_{}.jsonl", sanitize_filename(&tree.header.id));
         let path = dir.join(file_name);
 
-        let mut file = OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .open(&path)
-            .with_context(|| format!("无法创建会话文件 {}", path.display()))?;
-        let header_line = serde_json::to_string(&tree.header)?;
-        writeln!(file, "{header_line}")?;
-        for entry in &tree.entries {
-            let line = serde_json::to_string(entry)?;
-            writeln!(file, "{line}")?;
-        }
-        file.flush()?;
+        Self::create_at_path(&path, tree)?;
         Ok(path)
     }
 
@@ -68,6 +56,7 @@ impl JsonlSessionStore {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("无法创建会话父目录 {}", parent.display()))?;
         }
+        let _writer = journal::lock_writer(path)?;
         let mut file = OpenOptions::new()
             .create(true)
             .truncate(true)
