@@ -84,6 +84,50 @@ fn shift_enter_and_lf_insert_newline_without_submitting() {
     assert_eq!(app.editor.text(), "第一行\n\n");
 }
 
+/// 【终端】【历史导航】无参数，验证上下键跳过新旧历史中的连续命令，保留正文内的斜杠并恢复草稿，无返回值。
+#[test]
+fn history_arrows_skip_commands_in_both_directions() {
+    let mut app = App::new(None, "/tmp".into(), None, true, false);
+    // 1. 【终端】【恢复历史】混合重启前的记录和本次会话的新输入
+    app.editor
+        .set_history(["/new", "解释 /model", "  /goal pause", "/custom arg"].map(String::from));
+    for text in ["继续", "/status"] {
+        app.editor.set_text(text);
+        app.editor.take_and_record();
+    }
+    app.editor.set_text("草稿");
+
+    // 2. 【终端】【双向浏览】最早一条之前不再移动，最新一条之后回到原草稿
+    for (key, expected) in [
+        (KeyCode::Up, "继续"),
+        (KeyCode::Up, "解释 /model"),
+        (KeyCode::Up, "解释 /model"),
+        (KeyCode::Down, "继续"),
+        (KeyCode::Down, "草稿"),
+    ] {
+        app.handle_key(key.into());
+        assert_eq!(app.editor.text(), expected);
+    }
+}
+
+/// 【终端】【历史导航】无参数，验证历史只有命令时，折叠的长命令也不会覆盖空输入或草稿，无返回值。
+#[test]
+fn history_arrows_ignore_command_only_history_including_pasted_commands() {
+    let mut app = App::new(None, "/tmp".into(), None, true, false);
+    app.editor.set_history(["/help".into()]);
+    let command = format!("/goal {}", "任务".repeat(120));
+    assert!(app.editor.insert_pasted_text(&command).is_some());
+    app.editor.take_and_record();
+    for draft in ["", "未发送"] {
+        app.editor.set_text(draft);
+        for key in [KeyCode::Up, KeyCode::Down] {
+            app.handle_key(key.into());
+            assert_eq!(app.editor.text(), draft);
+        }
+    }
+    assert_eq!(app.editor.history_texts(), ["/help", command.as_str()]);
+}
+
 /// 【终端】【历史筛选】无参数，验证键入和粘贴筛选、取消、重复合并及多行草稿恢复，无返回值。
 #[test]
 fn ctrl_h_filters_and_recalls_without_submitting() {
@@ -108,7 +152,7 @@ fn ctrl_h_filters_and_recalls_without_submitting() {
     app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
     assert_eq!(app.editor.text(), "未发草稿");
 
-    // 2. 【终端】【回填输入】回车只恢复正文，向下浏览返回原草稿
+    // 2. 【终端】【回填输入】回车只恢复正文，向下浏览跳过 /status 并返回原草稿
     app.handle_key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::CONTROL));
     app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
     app.handle_paste("econd".into());
@@ -118,8 +162,6 @@ fn ctrl_h_filters_and_recalls_without_submitting() {
     assert_eq!(app.editor.text_before_cursor(), prompt);
     assert_eq!(app.transcript.entries.len(), 1);
     app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-    assert_eq!(app.editor.text(), "/status");
-    app.editor.history_next();
     assert_eq!(app.editor.text(), "未发草稿");
 }
 

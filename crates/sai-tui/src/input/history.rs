@@ -90,23 +90,34 @@ impl InputEditor {
         self.history_idx = Some(self.history.len());
     }
 
-    /// 【终端】【上一条输入】无参数，向前浏览一条历史记录，无返回值。
-    pub fn history_prev(&mut self) {
-        if let Some(index) = self
-            .history_idx
-            .unwrap_or(self.history.len())
-            .checked_sub(1)
-        {
-            self.recall_history(index);
-        }
+    /// 【终端】【历史导航】按 indices 的顺序查找普通消息，返回是否已回填。Ctrl+H 仍可直接选取命令。
+    fn recall_message(&mut self, mut indices: impl Iterator<Item = usize>) -> bool {
+        // 1. 【终端】【识别命令】按提交时的正文判断，避免粘贴占位符遮住开头的斜杠
+        let next = indices.find(|&index| {
+            let (raw, atoms) = &self.history[index];
+            let text = if atoms.is_empty() {
+                raw
+            } else {
+                &expand_atoms(raw, atoms)
+            };
+            !text.trim_start().starts_with('/')
+        });
+        // 2. 【终端】【回填消息】找到匹配项后再保存草稿和移动历史游标
+        next.is_some_and(|index| self.recall_history(index))
     }
 
-    /// 【终端】【下一条输入】无参数，向后浏览，到达末尾时恢复草稿，无返回值。
+    /// 【终端】【上一条输入】无参数，向前查找普通消息，到达最早一条后保持原状，无返回值。
+    pub fn history_prev(&mut self) {
+        let end = self.history_idx.unwrap_or(self.history.len());
+        self.recall_message((0..end).rev());
+    }
+
+    /// 【终端】【下一条输入】无参数，向后查找普通消息，到达末尾时恢复草稿，无返回值。
     pub fn history_next(&mut self) {
         let Some(index) = self.history_idx else {
             return;
         };
-        if !self.recall_history(index + 1) {
+        if !self.recall_message(index + 1..self.history.len()) {
             self.history_idx = None;
             (self.text, self.atoms) = std::mem::take(&mut self.draft);
             self.cursor = self.text.len();
