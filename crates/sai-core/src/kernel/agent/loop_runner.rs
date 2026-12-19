@@ -8,7 +8,7 @@ use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
 
 use crate::acp::{AcpEvent, SessionUpdate, ThreadGoalStatus};
 use crate::kernel::ai::{
-    ContentBlock, LlmContext, LlmMessage, LlmUsage, StopReason, StreamDelta, StreamOptions,
+    ContentBlock, LlmMessage, LlmUsage, StopReason, StreamDelta, StreamOptions,
 };
 use crate::kernel::goal::accounting::{
     ActiveGoalStopReason, BudgetLimitedGoalDisposition, is_usage_limit_error,
@@ -27,7 +27,6 @@ use super::compaction_driver::{
 };
 use super::jev_bridge::run_turn_jev_preselect;
 pub use super::loop_runtime::LoopRuntime;
-use super::runtime_context::{RuntimeToolGuides, diff_runtime_context_message_with_options};
 use super::streamed_tools::StreamedReadPrefetcher;
 use super::title_driver::maybe_spawn_auto_title;
 use super::tool_executor::{execute_tool_batch, fail_truncated_tool_calls};
@@ -104,45 +103,10 @@ pub async fn run_agent_turn_with_options(
         guard.touch_activity();
 
         let just_captured = ensure_frozen_system_prompt(&mut guard, &runtime);
-        let frozen = guard
-            .frozen_system_prompt
-            .clone()
-            .expect("frozen system prompt initialized");
-        let cwd_snap = guard.cwd.clone();
-        let mode_snap = guard.mode;
-        let skill_policy_snap = guard.skill_policy.clone();
-        let jev_routing_snap = guard.jev_routing_enabled;
-        let tool_guides = RuntimeToolGuides {
-            history_recall_exposed: guard.has_exposed_history_recall_tools(),
-            goal_tools_exposed: guard.has_exposed_goal_tools(),
-            freehand_exposed: guard.has_exposed_freehand_tool(),
-            code_mode_catalog: guard.tool_router.code_mode_catalog_snapshot().clone(),
-        };
-        let base_prompt = runtime.base_prompt();
-        let instr_path = runtime.instruction_file();
-        if let Some(ctx_msg) = diff_runtime_context_message_with_options(
-            &mut guard.runtime_context,
-            &frozen,
-            &cwd_snap,
-            mode_snap,
-            base_prompt.as_deref(),
-            instr_path.as_deref(),
-            !just_captured,
-            &skill_policy_snap,
-            jev_routing_snap,
-            tool_guides,
-        ) {
-            let ctx_entry = guard
-                .tree
-                .append(SessionEntryKind::Message { message: ctx_msg });
-            persist_entry_best_effort(&runtime.store, guard.file_path.as_deref(), &ctx_entry);
-        }
-
+        guard.prepare_context(&runtime, !just_captured);
         let sid = guard.tree.header.id.clone();
         let had_title = !guard.tree.derived_title().is_empty();
-        let entry = guard.tree.append(SessionEntryKind::Message {
-            message: initial_prompt.message,
-        });
+        let entry = guard.append_input(initial_prompt.message, None);
         let just_materialized = persist_substantive_entry(&runtime.store, &mut guard, &entry);
         if !had_title && !is_auto_goal_turn {
             let fallback = build_fallback_title(&initial_user_text);
@@ -287,8 +251,7 @@ pub async fn run_agent_turn_with_options(
                 model,
                 thinking,
                 cwd,
-                system_prompt,
-                context_messages,
+                llm_ctx,
                 context_window,
                 router,
                 visibility_snap,
@@ -303,51 +266,14 @@ pub async fn run_agent_turn_with_options(
                     &mut settled_prompt_ids,
                 );
                 ensure_frozen_system_prompt(&mut guard, &runtime);
-                let frozen = guard
-                    .frozen_system_prompt
-                    .clone()
-                    .expect("frozen system prompt initialized");
-                let cwd_snap = guard.cwd.clone();
-                let mode_snap = guard.mode;
-                let skill_policy_snap = guard.skill_policy.clone();
-                let jev_routing_snap = guard.jev_routing_enabled;
-                let tool_guides = RuntimeToolGuides {
-                    history_recall_exposed: guard.has_exposed_history_recall_tools(),
-                    goal_tools_exposed: guard.has_exposed_goal_tools(),
-                    freehand_exposed: guard.has_exposed_freehand_tool(),
-                    code_mode_catalog: guard.tool_router.code_mode_catalog_snapshot().clone(),
-                };
-                let force_disk_check = std::mem::take(&mut guard.pending_disk_context_refresh);
-                let base_prompt = runtime.base_prompt();
-                let instr_path = runtime.instruction_file();
-                if let Some(delta_msg) = diff_runtime_context_message_with_options(
-                    &mut guard.runtime_context,
-                    &frozen,
-                    &cwd_snap,
-                    mode_snap,
-                    base_prompt.as_deref(),
-                    instr_path.as_deref(),
-                    force_disk_check,
-                    &skill_policy_snap,
-                    jev_routing_snap,
-                    tool_guides,
-                ) {
-                    let delta_entry = guard
-                        .tree
-                        .append(SessionEntryKind::Message { message: delta_msg });
-                    persist_entry_best_effort(
-                        &runtime.store,
-                        guard.file_path.as_deref(),
-                        &delta_entry,
-                    );
-                }
-                let built = guard.tree.build_context();
+                let refresh = std::mem::take(&mut guard.pending_disk_context_refresh);
+                let prompt = guard.prepare_context(&runtime, refresh);
+                let llm_ctx = guard.model_context(&runtime, prompt, has_user_images);
                 (
                     guard.model.clone(),
                     guard.thinking,
-                    cwd_snap,
-                    frozen.text,
-                    built.messages,
+                    guard.cwd.clone(),
+                    llm_ctx,
                     guard.model.effective_context_window(),
                     Arc::clone(&guard.tool_router),
                     guard.tool_visibility.clone(),
@@ -368,29 +294,8 @@ pub async fn run_agent_turn_with_options(
                 )));
                 break 'outer;
             }
-            let tools_schema = match bot_run_profile {
-                Some(crate::kernel::personal::BotRunProfile::MemoryUpkeepToolFree) => Vec::new(),
-                Some(crate::kernel::personal::BotRunProfile::LookAroundReadOnly) => router
-                    .direct_schemas()
-                    .into_iter()
-                    .filter(|s| {
-                        runtime.tools.get(&s.name).is_some_and(|t| {
-                            crate::kernel::personal::BotRunProfile::LookAroundReadOnly
-                                .allows_tool_risk(t.risk())
-                        })
-                    })
-                    .collect(),
-                _ => router.direct_schemas(),
-            };
-            let fixed_prefix_tokens = estimate_fixed_prefix_tokens(&system_prompt, &tools_schema);
-            let mut llm_ctx = LlmContext {
-                system_prompt,
-                messages: context_messages,
-                tools: tools_schema,
-            };
-            if bot_turn && has_user_images {
-                super::bot_execution::keep_image_prompt_last(&mut llm_ctx.messages);
-            }
+            let fixed_prefix_tokens =
+                estimate_fixed_prefix_tokens(&llm_ctx.system_prompt, &llm_ctx.tools);
             let effective_thinking = model.clamp_thinking(thinking);
             let stream_opts = StreamOptions {
                 thinking_level: effective_thinking,
@@ -540,9 +445,7 @@ pub async fn run_agent_turn_with_options(
             let assistant_entry_id = {
                 let mut guard = session.lock().await;
                 guard.touch_activity();
-                let entry = guard.tree.append(SessionEntryKind::Message {
-                    message: LlmMessage::Assistant(assistant_msg.clone()),
-                });
+                let entry = guard.append_input(LlmMessage::Assistant(assistant_msg.clone()), None);
                 persist_entry_best_effort(&runtime.store, guard.file_path.as_deref(), &entry);
                 let reported_used = if used_ctx > 0 {
                     used_ctx
@@ -617,7 +520,14 @@ pub async fn run_agent_turn_with_options(
             if !tool_calls.is_empty() {
                 let batch_terminate = if assistant_msg.stop_reason == StopReason::Length {
                     drop(prefetcher);
-                    fail_truncated_tool_calls(&runtime, &session, &session_id, &tool_calls).await;
+                    fail_truncated_tool_calls(
+                        &runtime,
+                        &session,
+                        &session_id,
+                        &assistant_entry_id,
+                        &tool_calls,
+                    )
+                    .await;
                     false
                 } else {
                     execute_tool_batch(

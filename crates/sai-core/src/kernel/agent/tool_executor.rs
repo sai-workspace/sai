@@ -10,7 +10,6 @@ use tokio::task::JoinSet;
 use crate::acp::{AcpEvent, SessionUpdate};
 use crate::kernel::ai::{ContentBlock, LlmMessage};
 use crate::kernel::goal::runtime::GoalRuntimeHandle;
-use crate::kernel::session::SessionEntryKind;
 use crate::kernel::session::freehand::FreehandTurnCollector;
 use crate::kernel::session::freehand::turn_end::commit_freehand_turn_end;
 use crate::kernel::tools::exposure::SessionToolVisibility;
@@ -55,11 +54,13 @@ enum BatchSegment {
 /// - `runtime`: 共享内核运行依赖
 /// - `session`: 目标会话状态锁
 /// - `session_id`: 当前会话 ID
+/// - `assistant_entry_id`: 本轮结果所属助手节点
 /// - `tool_calls`: 本轮解析出的工具调用三元组 `(call_id, name, args)`
 pub(super) async fn fail_truncated_tool_calls(
     runtime: &LoopRuntime,
     session: &Arc<AsyncMutex<BuiltinSession>>,
     session_id: &str,
+    assistant_entry_id: &str,
     tool_calls: &[(String, String, Value)],
 ) {
     let reason = "Tool call skipped because the assistant response was truncated by max_tokens. Retry with smaller tool arguments.";
@@ -80,8 +81,8 @@ pub(super) async fn fail_truncated_tool_calls(
                 images: Vec::new(),
             },
         });
-        let entry = guard.tree.append(SessionEntryKind::Message {
-            message: LlmMessage::ToolResult {
+        let entry = guard.append_input(
+            LlmMessage::ToolResult {
                 tool_call_id: call_id.clone(),
                 tool_name: name.clone(),
                 content: vec![ContentBlock::Text {
@@ -90,7 +91,8 @@ pub(super) async fn fail_truncated_tool_calls(
                 is_error: true,
                 timestamp: now,
             },
-        });
+            Some(assistant_entry_id),
+        );
         persist_entry_best_effort(&runtime.store, guard.file_path.as_deref(), &entry);
     }
 }
@@ -242,15 +244,16 @@ pub(super) async fn execute_tool_batch(
             }
             tool_outcomes.push((exec_name, out.is_error));
             let content_for_freehand = out.content.clone();
-            let entry = guard.tree.append(SessionEntryKind::Message {
-                message: LlmMessage::ToolResult {
+            let entry = guard.append_input(
+                LlmMessage::ToolResult {
                     tool_call_id: call_id,
                     tool_name: wire_name,
                     content: out.content,
                     is_error: out.is_error,
                     timestamp: now,
                 },
-            });
+                Some(assistant_entry_id),
+            );
             persist_entry_best_effort(&runtime.store, guard.file_path.as_deref(), &entry);
             tool_result_entries.push((entry.id, content_for_freehand));
         }

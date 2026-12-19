@@ -353,7 +353,7 @@ pub async fn run_compaction_with_context(
 
     let base_session_messages =
         if run_ctx.allow_cache_sharing && run_ctx.session_system_prompt.is_some() {
-            tree.build_context().messages
+            tree.model_messages()
         } else {
             Vec::new()
         };

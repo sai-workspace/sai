@@ -23,6 +23,7 @@ pub struct ProjectedBranchEntry {
     pub editable: bool,
     /// 仅在模型请求副本中追加的固定状态行
     pub meter: Option<String>,
+    pub label: Option<super::labels::Label>,
     /// 是否为压缩/交接检查点摘要消息（只读，归档需通过 `handoff`）
     pub is_compaction: bool,
     /// 是否为内核运行期内部上下文注入消息（如 `<runtime-context>`，只读保护）
@@ -32,6 +33,9 @@ pub struct ProjectedBranchEntry {
 impl ProjectedBranchEntry {
     /// 【上下文自管理】【请求副本】无参数，返回附带固定状态行但不改写存储内容的消息。
     pub fn into_model_message(mut self) -> LlmMessage {
+        if let Some(label) = self.label {
+            label.annotate(&mut self.message);
+        }
         if let Some(text) = self.meter
             && let LlmMessage::ToolResult { content, .. } = &mut self.message
         {
@@ -164,6 +168,7 @@ pub fn project_branch_entries(tree: &SessionTree) -> Vec<ProjectedBranchEntry> {
             entry_id: entry.id.clone(),
             message: projected,
             editable,
+            label: entry.ctx.clone(),
             meter: meters.get(entry.id.as_str()).map(|s| s.to_string()),
             is_compaction: false,
             is_internal,
@@ -203,6 +208,7 @@ pub fn project_branch_entries(tree: &SessionTree) -> Vec<ProjectedBranchEntry> {
                 },
                 editable: false,
                 meter: None,
+                label: None,
                 is_compaction: true,
                 is_internal: false,
             });

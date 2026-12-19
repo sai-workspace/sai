@@ -12,6 +12,7 @@ pub(crate) mod jev_events;
 pub mod loop_runner;
 mod loop_runtime;
 pub mod memory_distill_driver;
+pub(crate) mod model_context;
 pub mod prompt;
 mod runtime_bridge;
 pub mod runtime_config;

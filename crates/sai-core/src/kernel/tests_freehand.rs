@@ -39,7 +39,7 @@ fn temp_dir(tag: &str) -> PathBuf {
     dir
 }
 
-fn user_msg(text: &str) -> LlmMessage {
+pub(super) fn user_msg(text: &str) -> LlmMessage {
     LlmMessage::User {
         content: vec![ContentBlock::Text {
             text: text.to_string(),
@@ -48,7 +48,7 @@ fn user_msg(text: &str) -> LlmMessage {
     }
 }
 
-fn asst_msg(blocks: Vec<ContentBlock>, stop_reason: StopReason) -> LlmMessage {
+pub(super) fn asst_msg(blocks: Vec<ContentBlock>, stop_reason: StopReason) -> LlmMessage {
     LlmMessage::Assistant(AssistantMessage {
         content: blocks,
         api: WireApi::AnthropicMessages,
@@ -68,7 +68,7 @@ fn asst_msg(blocks: Vec<ContentBlock>, stop_reason: StopReason) -> LlmMessage {
     })
 }
 
-fn tool_res(call_id: &str, name: &str, text: &str) -> LlmMessage {
+pub(super) fn tool_res(call_id: &str, name: &str, text: &str) -> LlmMessage {
     LlmMessage::ToolResult {
         tool_call_id: call_id.to_string(),
         tool_name: name.to_string(),

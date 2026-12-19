@@ -5,6 +5,7 @@
 //!    原始消息始终保留供 `recall`、`/tree`、`/fork` 与时间线无损回放。
 
 pub mod config;
+pub mod labels;
 pub mod ops;
 pub mod projection;
 pub mod rules;

@@ -274,7 +274,7 @@ pub fn build_request_body(
             }
             LlmMessage::ToolResult { .. } => {
                 let mut parts = Vec::new();
-                let mut pending_images: Vec<(&str, &str)> = Vec::new();
+                let mut pending_images: Vec<(&str, &str, &str)> = Vec::new();
                 while idx < context.messages.len() {
                     let LlmMessage::ToolResult {
                         tool_call_id,
@@ -294,7 +294,11 @@ pub fn build_request_body(
                             ContentBlock::Image { mime_type, data } => {
                                 has_image = true;
                                 if model.supports_images {
-                                    pending_images.push((mime_type.as_str(), data.as_str()));
+                                    pending_images.push((
+                                        tool_call_id.as_str(),
+                                        mime_type.as_str(),
+                                        data.as_str(),
+                                    ));
                                 } else {
                                     text_parts.push(format!("[image: {mime_type}]"));
                                 }
@@ -321,7 +325,8 @@ pub fn build_request_body(
                     }));
                     idx += 1;
                 }
-                for (mime_type, data) in pending_images {
+                for (id, mime_type, data) in pending_images {
+                    parts.push(json!({"text":format!("Attached image from tool call {id}:")}));
                     parts.push(json!({
                         "inlineData": {
                             "mimeType": mime_type,

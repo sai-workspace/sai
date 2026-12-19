@@ -25,7 +25,7 @@ use crate::kernel::ai::{
 };
 use crate::kernel::session::COMPACTION_CHECKPOINT_PREFIX;
 
-fn make_model(provider: &str, id: &str, api: WireApi, base_url: &str) -> ModelSpec {
+pub(super) fn make_model(provider: &str, id: &str, api: WireApi, base_url: &str) -> ModelSpec {
     ModelSpec {
         id: id.into(),
         name: id.into(),

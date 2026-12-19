@@ -52,6 +52,8 @@ pub struct SessionEntry {
     pub id: String,
     pub parent_id: Option<String>,
     pub timestamp: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ctx: Option<freehand::labels::Label>,
     #[serde(flatten)]
     pub kind: SessionEntryKind,
 }
@@ -205,6 +207,7 @@ pub struct SessionTree {
     pub entries: Vec<SessionEntry>,
     index_by_id: HashMap<String, usize>,
     pub leaf_id: Option<String>,
+    next_number: u64,
 }
 
 impl SessionTree {
@@ -230,6 +233,7 @@ impl SessionTree {
             entries: Vec::new(),
             index_by_id: HashMap::new(),
             leaf_id: None,
+            next_number: 1,
         }
     }
 
@@ -241,7 +245,8 @@ impl SessionTree {
     ///
     /// 返回:
     /// - 重建完成的 `SessionTree`
-    pub fn from_parts(header: SessionHeader, entries: Vec<SessionEntry>) -> Self {
+    pub fn from_parts(header: SessionHeader, mut entries: Vec<SessionEntry>) -> Self {
+        let next_number = Self::restore_labels(&mut entries);
         let mut index_by_id = HashMap::with_capacity(entries.len());
         let mut leaf_id: Option<String> = None;
         for (idx, entry) in entries.iter().enumerate() {
@@ -261,6 +266,7 @@ impl SessionTree {
             entries,
             index_by_id,
             leaf_id,
+            next_number,
         }
     }
 
@@ -274,6 +280,7 @@ impl SessionTree {
     pub fn append(&mut self, kind: SessionEntryKind) -> SessionEntry {
         let entry = SessionEntry {
             id: generate_entry_id(),
+            ctx: freehand::labels::Label::allocate(&kind, &mut self.next_number),
             parent_id: self.leaf_id.clone(),
             timestamp: chrono::Utc::now().to_rfc3339(),
             kind,
@@ -421,7 +428,7 @@ impl SessionTree {
         // 2. 委托统一分支投影引擎生成最终上下文消息序列（含 Compaction、MicroCompact 与 ContextEdit 叠加层）
         let messages = freehand::projection::project_branch_entries(self)
             .into_iter()
-            .map(|item| item.into_model_message())
+            .map(|item| item.message)
             .collect();
 
         BuiltSessionContext {
@@ -477,19 +484,28 @@ impl SessionTree {
         }
 
         if let Some((usage_idx, base_tokens)) = last_post_comp_usage {
-            let trailing: u64 = path[usage_idx + 1..]
-                .iter()
-                .filter_map(|e| match &e.kind {
-                    SessionEntryKind::Message { message } => Some(estimate_message_tokens(message)),
-                    _ => None,
-                })
-                .sum();
+            let trailing: u64 = if usage_idx + 1 == path.len() {
+                0
+            } else {
+                let trailing_ids: HashSet<_> = path[usage_idx + 1..]
+                    .iter()
+                    .map(|e| e.id.as_str())
+                    .collect();
+                freehand::projection::project_branch_entries(self)
+                    .into_iter()
+                    .filter(|item| trailing_ids.contains(item.entry_id.as_str()))
+                    .map(|item| estimate_message_tokens(&item.into_model_message()))
+                    .sum()
+            };
             return base_tokens.saturating_add(trailing);
         }
 
         // 2. 屏障后尚无真实助手用量时，按投影消息 + 固定前缀（system + tools）估算，避免漏计前缀引发误判
-        let ctx = self.build_context();
-        let msg_tokens: u64 = ctx.messages.iter().map(estimate_message_tokens).sum();
+        let msg_tokens: u64 = self
+            .model_messages()
+            .iter()
+            .map(estimate_message_tokens)
+            .sum();
         if msg_tokens == 0 {
             0
         } else {

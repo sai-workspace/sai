@@ -366,7 +366,7 @@ pub fn build_request_body(
             LlmMessage::ToolResult { .. } => {
                 // OpenAI Chat Completions 要求连续 tool_calls 的全部 role="tool" 紧随其后；
                 // 若结果含图片且模型支持视觉，先输出本批全部 tool 消息，再追加一条 user 消息附带图片。
-                let mut pending_images: Vec<(&str, &str)> = Vec::new();
+                let mut pending_images: Vec<(&str, &str, &str)> = Vec::new();
                 while idx < context.messages.len() {
                     let LlmMessage::ToolResult {
                         tool_call_id,
@@ -385,19 +385,21 @@ pub fn build_request_body(
                     if model.supports_images {
                         for block in content {
                             if let ContentBlock::Image { mime_type, data } = block {
-                                pending_images.push((mime_type.as_str(), data.as_str()));
+                                pending_images.push((
+                                    tool_call_id.as_str(),
+                                    mime_type.as_str(),
+                                    data.as_str(),
+                                ));
                             }
                         }
                     }
                     idx += 1;
                 }
                 if !pending_images.is_empty() {
-                    let mut parts = Vec::with_capacity(pending_images.len() + 1);
-                    parts.push(json!({
-                        "type": "text",
-                        "text": "Attached image(s) from the tool result above:",
-                    }));
-                    for (mime_type, data) in pending_images {
+                    let mut parts = Vec::with_capacity(pending_images.len() * 2);
+                    // 【模型协议】【图片来源】按实际调用 ID 配对，不能从不可信的工具输出解析归属
+                    for (id, mime_type, data) in pending_images {
+                        parts.push(json!({"type":"text","text":format!("Attached image from tool call {id}:")}));
                         parts.push(json!({
                             "type": "image_url",
                             "image_url": { "url": format!("data:{mime_type};base64,{data}") },

@@ -222,7 +222,7 @@ pub(super) async fn handle_kernel_slash_command(
             ) = {
                 let mut guard = session.lock().await;
                 ensure_frozen_system_prompt(&mut guard, &runtime);
-                let direct_tools = guard.tool_router.direct_schemas();
+                let direct_tools = guard.request_tools(&runtime);
                 let sp = guard
                     .frozen_system_prompt
                     .as_ref()

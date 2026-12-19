@@ -427,7 +427,7 @@ pub fn build_request_body(
                 // OpenAI Responses 要求全部 function_call_output 紧跟对应的 function_call；
                 // 为兼容仅接受字符串 output 的网关，先输出全部 function_call_output，
                 // 再在同批末尾追加一条携带 input_image 的 user 消息。
-                let mut pending_images: Vec<(&str, &str)> = Vec::new();
+                let mut pending_images: Vec<(&str, &str, &str)> = Vec::new();
                 while idx < context.messages.len() {
                     let LlmMessage::ToolResult {
                         tool_call_id,
@@ -445,7 +445,11 @@ pub fn build_request_body(
                             ContentBlock::Image { mime_type, data } => {
                                 has_image = true;
                                 if model.supports_images {
-                                    pending_images.push((mime_type.as_str(), data.as_str()));
+                                    pending_images.push((
+                                        tool_call_id.as_str(),
+                                        mime_type.as_str(),
+                                        data.as_str(),
+                                    ));
                                 } else {
                                     text_parts.push(format!("[image: {mime_type}]"));
                                 }
@@ -467,12 +471,10 @@ pub fn build_request_body(
                     idx += 1;
                 }
                 if !pending_images.is_empty() {
-                    let mut parts = Vec::with_capacity(pending_images.len() + 1);
-                    parts.push(json!({
-                        "type": "input_text",
-                        "text": "Attached image(s) from the tool result above:",
-                    }));
-                    for (mime_type, data) in pending_images {
+                    let mut parts = Vec::with_capacity(pending_images.len() * 2);
+                    // 【模型协议】【图片来源】按实际调用 ID 配对，不能从不可信的工具输出解析归属
+                    for (id, mime_type, data) in pending_images {
+                        parts.push(json!({"type":"input_text","text":format!("Attached image from tool call {id}:")}));
                         parts.push(json!({
                             "type": "input_image",
                             "image_url": format!("data:{mime_type};base64,{data}"),
