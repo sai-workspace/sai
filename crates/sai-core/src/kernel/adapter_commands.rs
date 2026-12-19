@@ -8,16 +8,14 @@ use tokio::sync::{Mutex as AsyncMutex, watch};
 use crate::acp::{AcpEvent, GoalCommandOp, SessionUpdate, SlashCommandInfo, ThreadGoalStatus};
 
 use super::agent::BuiltinSession;
-use super::agent::compaction_driver::{current_fixed_prefix_tokens, ensure_frozen_system_prompt};
-use super::agent::jev_bridge::persist_tool_visibility;
-use super::agent::loop_runner::{LoopRuntime, persist_entry_best_effort};
-use super::agent::memory_distill_driver::maybe_spawn_compaction_memory_distill;
+use super::agent::compaction_driver::{commit_compaction_output, ensure_frozen_system_prompt};
+use super::agent::loop_runner::LoopRuntime;
 use super::agent::title_driver::handle_rename_slash;
 use super::context_budget::format_context_tokens;
 use super::goal::split_goal_objective_and_budget;
 use super::session::compaction::{CompactionRunContext, run_compaction_with_context};
+use super::session::estimate_fixed_prefix_tokens;
 use super::session::jsonl_store::JsonlSessionStore;
-use super::session::{SessionEntryKind, estimate_fixed_prefix_tokens};
 use super::tools::exposure::ToolMode;
 
 /// 返回内置内核对外暴露的斜杠指令列表（用于补全提示）。
@@ -262,81 +260,39 @@ pub(super) async fn handle_kernel_slash_command(
                 &snapshot,
                 runtime.compaction,
                 &run_ctx,
-                cancel_rx,
+                cancel_rx.clone(),
             )
             .await
             {
                 Ok(output) => {
-                    let distill_summary = output.summary.clone();
-                    let distill_read_files = output.read_files.clone();
-                    let distill_modified_files = output.modified_files.clone();
-                    let distill_is_snip = output.is_snip;
-                    let (reply_text, cwd, current_model) = {
-                        let mut guard = session.lock().await;
-                        let before = output.tokens_before;
-                        let is_full_compaction = !output.incremental;
-                        let mode_tag = if output.incremental {
-                            "增量保前缀"
-                        } else {
-                            "全量合并"
-                        };
-                        let pin_note = if output.audit_pinned_count > 0 {
-                            format!(" · A1 Pin 兜底 {} 条", output.audit_pinned_count)
-                        } else {
-                            String::new()
-                        };
-                        let entry = guard.tree.append(SessionEntryKind::Compaction {
-                            summary: output.summary.clone(),
-                            first_kept_entry_id: output.first_kept_entry_id,
-                            tokens_before: before,
-                            read_files: output.read_files,
-                            modified_files: output.modified_files,
-                            incremental: output.incremental,
-                            archived_from_id: output.archived_from_id,
-                            archived_to_id: output.archived_to_id,
-                            is_snip: output.is_snip,
-                            is_freehand_handoff: false,
-                        });
-                        persist_entry_best_effort(&store, guard.file_path.as_deref(), &entry);
-                        let router_changed = guard.sync_compaction_state(&runtime.tools);
-                        if is_full_compaction {
-                            guard.runtime_context.initialized = false;
-                            guard.tool_visibility.reset_after_full_compaction();
-                            persist_tool_visibility(&mut guard, &runtime);
-                        }
-                        let effective_prefix = if router_changed {
-                            current_fixed_prefix_tokens(&guard, &runtime)
-                        } else {
-                            fixed_prefix_tokens
-                        };
-                        let after = guard
-                            .tree
-                            .estimate_context_tokens_with_overhead(effective_prefix);
-                        let _ = runtime.event_tx.send(AcpEvent::Update {
-                            session_id: session_id.clone(),
-                            update: SessionUpdate::Usage {
-                                used: after,
-                                size: guard.model.effective_context_window(),
-                            },
-                        });
-                        let text = format!(
-                            "上下文压缩完成（{mode_tag}{pin_note}）：约 {before} tokens -> ~{after} tokens。\n\n{}",
-                            output.summary
-                        );
-                        (text, guard.cwd.clone(), guard.model.clone())
+                    let before = output.tokens_before;
+                    let mode_tag = if output.incremental {
+                        "增量保前缀"
+                    } else {
+                        "全量合并"
                     };
-                    // 手动 `/compact` 落盘后同样触发异步旁路项目/全局记忆提炼
-                    maybe_spawn_compaction_memory_distill(
-                        runtime.clone(),
-                        session_id.clone(),
-                        cwd,
-                        current_model,
-                        distill_summary,
-                        distill_read_files,
-                        distill_modified_files,
-                        distill_is_snip,
-                    );
-                    reply_text
+                    let pin_note = if output.audit_pinned_count > 0 {
+                        format!(" · A1 Pin 兜底 {} 条", output.audit_pinned_count)
+                    } else {
+                        String::new()
+                    };
+                    let summary = output.summary.clone();
+                    match commit_compaction_output(
+                        &runtime,
+                        &session,
+                        &session_id,
+                        &snapshot,
+                        output,
+                        fixed_prefix_tokens,
+                        &cancel_rx,
+                    )
+                    .await
+                    {
+                        Some(after) => format!(
+                            "上下文压缩完成（{mode_tag}{pin_note}）：约 {before} tokens -> ~{after} tokens。\n\n{summary}"
+                        ),
+                        None => "上下文压缩未执行，会话或分支已变化".into(),
+                    }
                 }
                 Err(err) => format!("上下文压缩未执行：{err}"),
             }

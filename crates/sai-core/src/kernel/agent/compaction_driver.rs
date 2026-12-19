@@ -82,13 +82,13 @@ pub fn ensure_frozen_system_prompt(guard: &mut BuiltinSession, runtime: &LoopRun
 }
 
 /// 估算当前会话固定前缀（冻结系统提示词 + 顶层直接暴露工具 Schema）的 Token 开销。
-pub fn current_fixed_prefix_tokens(guard: &BuiltinSession, _runtime: &LoopRuntime) -> u64 {
+pub fn current_fixed_prefix_tokens(guard: &BuiltinSession, runtime: &LoopRuntime) -> u64 {
     let sp = guard
         .frozen_system_prompt
         .as_ref()
         .map(|f| f.text.as_str())
         .unwrap_or("");
-    estimate_fixed_prefix_tokens(sp, &guard.tool_router.direct_schemas())
+    estimate_fixed_prefix_tokens(sp, &guard.request_tools(runtime))
 }
 
 /// 超期闲置恢复窗口：上游 KV Cache 已过期失效，执行一次 0-LLM 轻压缩（去重 + 折叠旧工具输出）。
@@ -97,23 +97,18 @@ pub async fn maybe_idle_microcompact(
     session: &Arc<AsyncMutex<BuiltinSession>>,
     session_id: &str,
 ) {
-    let plan = {
-        let guard = session.lock().await;
-        // 实验性 FreeHand 开启时由模型自主管理上下文，跳过闲置 0-LLM 折叠
-        if guard.freehand.enabled {
-            return;
-        }
-        let eff_window = guard.model.effective_context_window();
-        plan_microcompact(
-            &guard.tree,
-            &guard.cwd,
-            eff_window,
-            MicroCompactMode::Idle,
-            false,
-        )
-    };
-    if let Some(p) = plan {
-        commit_microcompact(runtime, session, session_id, p).await;
+    let mut guard = session.lock().await;
+    if guard.freehand.enabled || guard.tree.header.id != session_id {
+        return;
+    }
+    if let Some(plan) = plan_microcompact(
+        &guard.tree,
+        &guard.cwd,
+        guard.model.effective_context_window(),
+        MicroCompactMode::Idle,
+        false,
+    ) {
+        apply_microcompact(runtime, &mut guard, session_id, plan);
     }
 }
 
@@ -128,20 +123,7 @@ pub async fn maybe_auto_compact(
     session_id: &str,
     cancel: watch::Receiver<bool>,
 ) {
-    // 0. 实验性 FreeHand 开启且未显式叠加 auto_compact 时，完全交由模型自管理，旁路内置自动压缩
-    if session.lock().await.freehand.suppresses_auto_compaction() {
-        return;
-    }
-
-    // 1. Stage 0：常态大图滞回卸载（仅越过 16MiB/24图高水位时一次性压回 8MiB/6图低水位）
-    let img_plan = {
-        let guard = session.lock().await;
-        plan_image_only_offload(&guard.tree)
-    };
-    if let Some(p) = img_plan {
-        commit_microcompact(runtime, session, session_id, p).await;
-    }
-
+    // 1. 【上下文压缩】【图片卸载】在取得摘要快照的同一把锁内规划并提交
     // 2. Stage 2：结合固定前缀开销判定是否达到自动压缩线，避免热缓存期间过早改写历史
     let (
         should,
@@ -157,6 +139,15 @@ pub async fn maybe_auto_compact(
         active_plan,
     ) = {
         let mut guard = session.lock().await;
+        if *cancel.borrow()
+            || guard.tree.header.id != session_id
+            || guard.freehand.suppresses_auto_compaction()
+        {
+            return;
+        }
+        if let Some(plan) = plan_image_only_offload(&guard.tree) {
+            apply_microcompact(runtime, &mut guard, session_id, plan);
+        }
         ensure_frozen_system_prompt(&mut guard, runtime);
         let direct_tools = guard.request_tools(runtime);
         let sp = guard
@@ -211,13 +202,21 @@ pub async fn maybe_auto_compact(
         &snapshot,
         runtime.compaction,
         &run_ctx,
-        cancel,
+        cancel.clone(),
     )
     .await
     {
         Ok(output) => {
-            commit_compaction_output(runtime, session, session_id, output, fixed_prefix_tokens)
-                .await;
+            commit_compaction_output(
+                runtime,
+                session,
+                session_id,
+                &snapshot,
+                output,
+                fixed_prefix_tokens,
+                &cancel,
+            )
+            .await;
         }
         Err(_) => {
             // 3. Stage 4：逼近硬上限且 L2 摘要失败/被拒时降级 0-LLM Snip 急救保底
@@ -237,8 +236,10 @@ pub async fn maybe_auto_compact(
                     runtime,
                     session,
                     session_id,
+                    &snapshot,
                     snip_out,
                     fixed_prefix_tokens,
+                    &cancel,
                 )
                 .await;
             }
@@ -254,8 +255,11 @@ pub async fn force_compact_now(
     cancel: watch::Receiver<bool>,
 ) -> bool {
     // 1. 先执行 0-LLM 紧急微压缩释放冗余工具输出与图片，为后续独立摘要腾出空间
-    let em_plan = {
-        let guard = session.lock().await;
+    let compacted_anything = {
+        let mut guard = session.lock().await;
+        if *cancel.borrow() || guard.tree.header.id != session_id {
+            return false;
+        }
         let eff = guard.model.effective_context_window();
         plan_microcompact(
             &guard.tree,
@@ -264,12 +268,8 @@ pub async fn force_compact_now(
             MicroCompactMode::Emergency,
             true,
         )
+        .is_some_and(|plan| apply_microcompact(runtime, &mut guard, session_id, plan))
     };
-    let mut compacted_anything = false;
-    if let Some(p) = em_plan {
-        commit_microcompact(runtime, session, session_id, p).await;
-        compacted_anything = true;
-    }
 
     let (
         model,
@@ -326,12 +326,21 @@ pub async fn force_compact_now(
         &snapshot,
         aggressive,
         &run_ctx,
-        cancel,
+        cancel.clone(),
     )
     .await
     {
-        commit_compaction_output(runtime, session, session_id, output, fixed_prefix_tokens).await;
-        return true;
+        return commit_compaction_output(
+            runtime,
+            session,
+            session_id,
+            &snapshot,
+            output,
+            fixed_prefix_tokens,
+            &cancel,
+        )
+        .await
+        .is_some();
     }
 
     // 3. 若独立 L2 紧急摘要亦失败/超限，无条件回落 L4 零 LLM Snip 急救裁剪
@@ -343,8 +352,17 @@ pub async fn force_compact_now(
             .iter()
             .any(|s| s.name == crate::kernel::session::freehand::FREEHAND_TOOL_NAME),
     ) {
-        commit_compaction_output(runtime, session, session_id, snip_out, fixed_prefix_tokens).await;
-        return true;
+        return commit_compaction_output(
+            runtime,
+            session,
+            session_id,
+            &snapshot,
+            snip_out,
+            fixed_prefix_tokens,
+            &cancel,
+        )
+        .await
+        .is_some();
     }
 
     compacted_anything
@@ -364,15 +382,12 @@ pub async fn offload_images_for_error_recovery(
     session: &Arc<AsyncMutex<BuiltinSession>>,
     session_id: &str,
 ) -> bool {
-    let plan = {
-        let guard = session.lock().await;
-        plan_all_images_offload(&guard.tree)
-    };
-    let Some(p) = plan else {
+    let mut guard = session.lock().await;
+    if guard.tree.header.id != session_id {
         return false;
-    };
-    commit_microcompact(runtime, session, session_id, p).await;
-    true
+    }
+    plan_all_images_offload(&guard.tree)
+        .is_some_and(|plan| apply_microcompact(runtime, &mut guard, session_id, plan))
 }
 
 /// 持久化微压缩叠加层并向前端上报包含固定前缀开销的上下文占用。
@@ -382,8 +397,19 @@ pub async fn commit_microcompact(
     session_id: &str,
     plan: MicroCompactPlan,
 ) {
+    let mut guard = session.lock().await;
+    apply_microcompact(runtime, &mut guard, session_id, plan);
+}
+
+/// 【上下文压缩】【微压缩提交】在 guard 持锁期间按 session_id 写入 plan，使用 runtime 通知客户端，返回是否生效。
+fn apply_microcompact(
+    runtime: &LoopRuntime,
+    guard: &mut BuiltinSession,
+    session_id: &str,
+    plan: MicroCompactPlan,
+) -> bool {
     if plan.is_empty() {
-        return;
+        return false;
     }
     let reason_detail = format!(
         "{}(dedupe={},cards={},ws_pin={})",
@@ -392,7 +418,6 @@ pub async fn commit_microcompact(
         plan.card_folded_count,
         plan.working_set_pinned.len()
     );
-    let mut guard = session.lock().await;
     let entry = guard.tree.append(SessionEntryKind::MicroCompact {
         folded_tool_results: plan.folded_tool_results,
         offloaded_image_entries: plan.offloaded_image_entries,
@@ -402,7 +427,7 @@ pub async fn commit_microcompact(
     persist_entry_best_effort(&runtime.store, guard.file_path.as_deref(), &entry);
     // 首轮微压缩落盘后自动同步压缩态并注入上下文回查工具（history_search / history_read）
     guard.sync_compaction_state(&runtime.tools);
-    let fixed_prefix_tokens = current_fixed_prefix_tokens(&guard, runtime);
+    let fixed_prefix_tokens = current_fixed_prefix_tokens(guard, runtime);
     let new_est = guard
         .tree
         .estimate_context_tokens_with_overhead(fixed_prefix_tokens);
@@ -413,23 +438,41 @@ pub async fn commit_microcompact(
             size: guard.model.effective_context_window(),
         },
     });
+    true
 }
 
-/// 持久化 L2/L4 压缩检查点，非增量全量压缩时重置运行期上下文基线以在新窗口重新声明模式与日期。
+/// 【上下文压缩】【提交摘要】按 runtime、session 和 session_id 复核 snapshot 与 cancel，写入 output 并计入 fixed_prefix_tokens，返回最终用量，过期或取消返回空。
 pub async fn commit_compaction_output(
     runtime: &LoopRuntime,
     session: &Arc<AsyncMutex<BuiltinSession>>,
     session_id: &str,
+    snapshot: &crate::kernel::session::SessionTree,
     output: CompactionOutput,
     fixed_prefix_tokens: u64,
-) {
+    cancel: &watch::Receiver<bool>,
+) -> Option<u64> {
     let distill_summary = output.summary.clone();
     let distill_read_files = output.read_files.clone();
     let distill_modified_files = output.modified_files.clone();
     let distill_is_snip = output.is_snip;
 
-    let (cwd, model, active_bot_id) = {
+    let (cwd, model, active_bot_id, used) = {
         let mut guard = session.lock().await;
+        // 1. 【上下文压缩】【提交复核】导航离开后又回到原叶也会留下记录，过期结果不得进入当前分支
+        if *cancel.borrow()
+            || guard.tree.header.id != session_id
+            || guard.tree.header.id != snapshot.header.id
+            || guard.tree.leaf_id != snapshot.leaf_id
+            || guard.tree.entries != snapshot.entries
+            || output.first_kept_entry_id.as_ref().is_some_and(|id| {
+                !crate::kernel::session::freehand::projection::project_branch_entries(&guard.tree)
+                    .iter()
+                    .any(|e| !e.is_compaction && e.entry_id == *id)
+            })
+        {
+            return None;
+        }
+        // 2. 【上下文压缩】【发布检查点】复核通过后才追加并通知客户端
         let is_full_compaction = !output.incremental;
         let entry = guard.tree.append(SessionEntryKind::Compaction {
             summary: output.summary,
@@ -470,6 +513,7 @@ pub async fn commit_compaction_output(
             guard.cwd.clone(),
             guard.model.clone(),
             guard.active_bot_id.clone(),
+            new_est,
         )
     };
 
@@ -495,4 +539,5 @@ pub async fn commit_compaction_output(
         distill_modified_files,
         distill_is_snip,
     );
+    Some(used)
 }

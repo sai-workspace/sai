@@ -279,3 +279,64 @@ async fn freehand_replaces_core_auto_compaction_and_idle_microcompact() {
     }
     let _ = std::fs::remove_dir_all(&ws);
 }
+
+/// 【上下文压缩】【异步复核】无参数，验证旧分支摘要、无效保留锚点和已取消的请求都不能发布检查点，无返回值。
+#[tokio::test]
+async fn stale_compaction_never_discards_the_current_branch() {
+    use super::agent::compaction_driver::commit_compaction_output;
+    use super::session::snip::build_emergency_snip_compaction;
+    use super::tests_freehand_ranges::history;
+    use super::tests_prefix_cache_helpers::make_model;
+
+    let ws = temp_ws("stale");
+    let runtime = test_runtime(&ws);
+    let tree = history();
+    let sid = tree.header.id.clone();
+    let output = build_emergency_snip_compaction(&tree, None, 500).unwrap();
+    let model = make_model(
+        "test",
+        "test",
+        WireApi::AnthropicMessages,
+        "https://example.invalid",
+    );
+    let session = Arc::new(AsyncMutex::new(BuiltinSession::with_mode(
+        tree.clone(),
+        None,
+        ws.display().to_string(),
+        model,
+        ThinkingLevel::Off,
+        ExecutionMode::Yolo,
+    )));
+    let (tx, cancel) = watch::channel(false);
+    // 1. 【上下文压缩】【取消与锚点】提前拦截取消和不在有效历史中的保留节点
+    let mut invalid = output.clone();
+    invalid.first_kept_entry_id = Some("missing".into());
+    assert!(
+        commit_compaction_output(&runtime, &session, &sid, &tree, invalid, 50, &cancel)
+            .await
+            .is_none()
+    );
+    tx.send(true).unwrap();
+    assert!(
+        commit_compaction_output(&runtime, &session, &sid, &tree, output.clone(), 50, &cancel)
+            .await
+            .is_none()
+    );
+    tx.send(false).unwrap();
+    assert_eq!(session.lock().await.tree.entries, tree.entries);
+    // 2. 【上下文压缩】【分支切换】旧结果不得截断新分支，即使后来导航回原位置也要重新生成
+    for id in [&tree.entries[0].id, tree.leaf_id.as_ref().unwrap()] {
+        let before = {
+            let mut guard = session.lock().await;
+            guard.tree.navigate_to(id).unwrap();
+            guard.tree.entries.clone()
+        };
+        assert!(
+            commit_compaction_output(&runtime, &session, &sid, &tree, output.clone(), 50, &cancel)
+                .await
+                .is_none()
+        );
+        assert_eq!(session.lock().await.tree.entries, before);
+    }
+    std::fs::remove_dir_all(ws).unwrap();
+}

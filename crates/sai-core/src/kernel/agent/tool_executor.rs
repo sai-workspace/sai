@@ -103,8 +103,12 @@ pub(super) async fn fail_truncated_tool_calls(
 /// - `runtime`: 共享内核运行依赖
 /// - `session`: 目标会话状态锁
 /// - `session_id`: 当前会话 ID
+/// - `router`: 本轮工具路由
+/// - `prefetched`: 流式读取预取结果
 /// - `turn_id`: 当前回合 ID
 /// - `cwd`: 当前工作目录
+/// - `assistant_entry_id`: 产生本轮调用的助手节点
+/// - `fixed_prefix_tokens`: 本轮请求的固定前缀开销
 /// - `tool_calls`: 助手本轮发出的工具调用列表
 /// - `goal_runtime`: 可选 Goal 运行时句柄
 /// - `history_handle`: 可选会话历史检索句柄
