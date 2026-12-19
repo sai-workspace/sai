@@ -15,6 +15,8 @@ use crate::kernel::code_mode::{
     format_cell_observation, lookup_model_in_registry, parse_exec_source,
 };
 use crate::kernel::goal::runtime::GoalRuntimeHandle;
+use crate::kernel::session::freehand::FreehandTurnCollector;
+use crate::kernel::session::freehand::ops::execute_freehand_action;
 use crate::kernel::session::{SessionEntryKind, estimate_fixed_prefix_tokens};
 use crate::kernel::tools::discovery::TOOL_SEARCH_NAME;
 use crate::kernel::tools::history::SessionHistoryHandle;
@@ -47,6 +49,8 @@ pub(super) struct SessionRuntimeBridge {
     pub cancel: watch::Receiver<bool>,
     pub user_steer: UserSteerSignal,
     pub approval_gate: Arc<AsyncMutex<()>>,
+    pub freehand_collector: Arc<AsyncMutex<FreehandTurnCollector>>,
+    pub fixed_prefix_tokens: u64,
 }
 
 impl KernelRuntimeBridge for SessionRuntimeBridge {
@@ -308,6 +312,7 @@ impl KernelRuntimeBridge for SessionRuntimeBridge {
                 guard.jev_audit_enabled = next_state.jev_config.audit.enabled;
                 guard.tool_policy = next_state.tool_policy.clone();
                 guard.skill_policy = next_state.skill_policy.clone();
+                guard.freehand = next_state.freehand;
                 guard.rebuild_tool_router(&self.runtime.tools);
                 guard.pending_disk_context_refresh = true;
 
@@ -356,6 +361,33 @@ impl KernelRuntimeBridge for SessionRuntimeBridge {
                     "host_reload_notified": true,
                 }))
                 .unwrap_or_default(),
+            )
+        })
+    }
+
+    fn execute_context_freehand<'a>(&'a self, args: Value) -> BoxFuture<'a, ToolOutput> {
+        Box::pin(async move {
+            // 1. 遵循先 session 后 collector 锁序读取当前会话快照与窗口上限
+            let (enabled, tree_snapshot, context_window) = {
+                let guard = self.session.lock().await;
+                (
+                    guard.freehand.enabled,
+                    guard.tree.clone(),
+                    guard.model.effective_context_window(),
+                )
+            };
+            if !enabled {
+                return ToolOutput::err_text(
+                    "FreeHand mode is currently disabled. Enable it with `/freehand on`.",
+                );
+            }
+            let mut collector = self.freehand_collector.lock().await;
+            execute_freehand_action(
+                &tree_snapshot,
+                context_window,
+                self.fixed_prefix_tokens,
+                &mut collector,
+                &args,
             )
         })
     }

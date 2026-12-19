@@ -9,6 +9,7 @@ use crate::acp::AcpEvent;
 use crate::kernel::ai::LlmClient;
 use crate::kernel::jev::{HttpJevClient, JevConfig, JevEvaluator};
 use crate::kernel::session::compaction::CompactionSettings;
+use crate::kernel::session::freehand::ContextFreehandConfig;
 use crate::kernel::session::jsonl_store::JsonlSessionStore;
 use crate::kernel::session::memory_distill_config::MemoryDistillConfig;
 use crate::kernel::session::title_config::SessionTitleConfig;
@@ -83,6 +84,11 @@ impl LoopRuntime {
     /// 获取当前最新生效的压缩后跨会话记忆提炼配置。
     pub fn memory_distill_config(&self) -> MemoryDistillConfig {
         self.config.memory_distill()
+    }
+
+    /// 获取当前最新生效的实验性 FreeHand 上下文自管理配置。
+    pub fn freehand_config(&self) -> ContextFreehandConfig {
+        self.config.freehand_config()
     }
 
     /// 解析当前可用的 Jev System One 评估器（优先使用显式注入实例，其次按最新配置自动构建 HTTP 客户端）。

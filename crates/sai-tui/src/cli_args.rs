@@ -127,6 +127,14 @@ pub struct Cli {
     #[arg(long)]
     pub local: bool,
 
+    /// 启动时启用实验性 FreeHand 模型上下文自管理（替换内置自动压缩，由模型自主裁剪与交接上下文）
+    #[arg(long)]
+    pub freehand: bool,
+
+    /// 开启 FreeHand 时保留内置阈值自动压缩作为回退（默认关闭，超限急救压缩始终可用）
+    #[arg(long = "freehand-auto-compact")]
+    pub freehand_auto_compact: bool,
+
     /// 离线预览渲染效果（不启动后端，直接展示复杂表格/代码块/思考折叠样例）
     #[arg(long)]
     pub demo: bool,
@@ -139,4 +147,16 @@ fn accepts_both_acp_spellings() {
         let cli = Cli::try_parse_from(["sai", flag, "codex"]).unwrap();
         assert_eq!(cli.acp.as_deref(), Some("codex"));
     }
+}
+
+/// 【终端入口】【FreeHand 参数】验证实验性 `--freehand` 与 `--freehand-auto-compact` 开关解析。
+#[test]
+fn accepts_freehand_cli_flags() {
+    let default_cli = Cli::try_parse_from(["sai"]).unwrap();
+    assert!(!default_cli.freehand);
+    assert!(!default_cli.freehand_auto_compact);
+
+    let cli = Cli::try_parse_from(["sai", "--freehand", "--freehand-auto-compact"]).unwrap();
+    assert!(cli.freehand);
+    assert!(cli.freehand_auto_compact);
 }

@@ -2,6 +2,7 @@
 //! TUI 界面文案，提供轻量查表、轮次结束行本地化、内置内核状态横幅与配置项描述双语转换。
 
 pub mod command_args;
+mod command_args_extra;
 pub mod commands;
 pub mod ui_copy;
 

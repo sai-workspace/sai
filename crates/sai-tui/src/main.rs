@@ -200,12 +200,25 @@ async fn main() -> Result<()> {
                 tx: worker_call_tx.clone(),
             }) as std::sync::Arc<dyn sai_core::WorkerHostBridge>
         });
+    let cli_freehand = if cli.freehand || cli.freehand_auto_compact {
+        let mut cfg = kernel::config_store::load_freehand_config(None);
+        if cli.freehand {
+            cfg.enabled = true;
+        }
+        if cli.freehand_auto_compact {
+            cfg.auto_compact = true;
+        }
+        Some(cfg)
+    } else {
+        None
+    };
     let builtin_launch = BuiltinLaunchConfig {
         provider: cli.provider.clone(),
         model: cli.model.clone(),
         default_mode: builtin_mode,
         instruction_file: cli.instruction_file.clone(),
         fallback_instruction_file,
+        freehand: cli_freehand,
         worker_bridge: tui_worker_bridge,
         default_bot_id: cli.bot.clone(),
         ..BuiltinLaunchConfig::default()

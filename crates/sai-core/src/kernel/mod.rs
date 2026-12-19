@@ -5,6 +5,7 @@
 
 pub mod adapter;
 mod adapter_commands;
+mod adapter_freehand_cmds;
 mod adapter_history;
 pub mod adapter_host;
 pub mod adapter_knowledge_cmds;
@@ -52,6 +53,12 @@ mod tests_e2e_async;
 mod tests_e2e_helpers;
 #[cfg(test)]
 mod tests_external_writes;
+#[cfg(test)]
+mod tests_freehand;
+#[cfg(test)]
+mod tests_freehand_compaction;
+#[cfg(test)]
+mod tests_freehand_e2e;
 #[cfg(test)]
 mod tests_goal_tools;
 #[cfg(test)]
@@ -153,6 +160,8 @@ pub struct BuiltinLaunchConfig {
     pub memory_distill: Option<session::memory_distill_config::MemoryDistillConfig>,
     /// 可选多供应商网络搜索与抓取配置覆盖
     pub web: Option<tools::web::WebConfig>,
+    /// 可选实验性 FreeHand 模型上下文自管理配置覆盖
+    pub freehand: Option<session::freehand::ContextFreehandConfig>,
     /// 可选自定义网络搜索/抓取运行时覆盖（用于宿主插件注入自定义搜索供应商或测试 Mock）
     pub web_runtime: Option<Arc<tools::web::WebRuntime>>,
     /// 由宿主绑定当前会话的文件发送通道，未绑定时禁止外发
@@ -194,6 +203,7 @@ impl std::fmt::Debug for BuiltinLaunchConfig {
             .field("session_title", &self.session_title)
             .field("memory_distill", &self.memory_distill)
             .field("web", &self.web)
+            .field("freehand", &self.freehand)
             .field("web_runtime", &self.web_runtime.is_some())
             .field("im_runtime", &self.im_runtime.is_some())
             .field("memories_dir", &self.memories_dir)

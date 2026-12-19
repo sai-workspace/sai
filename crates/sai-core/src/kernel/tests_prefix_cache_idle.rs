@@ -181,6 +181,7 @@ fn build_context_compaction_microcompact_barrier_alignment_and_overhead_estimati
         archived_from_id: None,
         archived_to_id: None,
         is_snip: false,
+        is_freehand_handoff: false,
     });
 
     let built = tree.build_context();

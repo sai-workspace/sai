@@ -9,6 +9,7 @@ use crate::acp::AcpConfig;
 use crate::kernel::ai::{CacheRetention, ModelCost, ThinkingLevel, WireApi};
 use crate::kernel::context_budget::deserialize_optional_context_tokens;
 use crate::kernel::jev::JevConfig;
+use crate::kernel::session::freehand::ContextFreehandConfig;
 use crate::kernel::session::memory_distill_config::MemoryDistillConfig;
 use crate::kernel::session::title_config::SessionTitleConfig;
 use crate::kernel::tools::exposure::ToolPolicyConfig;
@@ -82,6 +83,9 @@ pub struct ModelsFile {
     /// 可选多供应商网络搜索与网页抓取配置（默认对接 DeepSeek Search & Fetch API）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web: Option<WebConfig>,
+    /// 可选实验性 FreeHand 模型上下文自管理配置（默认关闭）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub freehand: Option<ContextFreehandConfig>,
     #[serde(default)]
     pub providers: HashMap<String, ProviderFileEntry>,
 }

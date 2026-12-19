@@ -543,6 +543,7 @@ fn tree_session_jsonl_branching_fork_and_compaction_cut_work() {
         archived_from_id: None,
         archived_to_id: None,
         is_snip: false,
+        is_freehand_handoff: false,
     });
     store.append(&path, &comp).unwrap();
     let ctx = tree.build_context();

@@ -124,13 +124,15 @@ pub const COMPACTION_RECALL_TOOLS: &[&str] = &["history_search", "history_read"]
 /// 开启 Jev 语义路由时按延迟工具交给 Jev 预选与 `request_capability` 按需暴露。
 pub const GOAL_TOOLS: &[&str] = &["get_goal", "create_goal", "update_goal", "schedule_wake"];
 
-/// 会话级动态工具门控状态（驱动上下文回查工具与 Goal 工具的条件自动注入）。
+/// 会话级动态工具门控状态（驱动上下文回查工具、Goal 工具与实验性 FreeHand 工具的条件自动注入）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DynamicToolGates {
     /// 当前会话激活分支是否已发生至少一次压缩或微压缩
     pub has_compacted: bool,
     /// 当前会话激活分支是否存在用户或工具启用的长程 Goal
     pub has_goal: bool,
+    /// 当前会话是否开启实验性 FreeHand 上下文自管理模式
+    pub freehand_enabled: bool,
 }
 
 /// 本身已是 Code Mode 封装形态的外部 MCP 工具默认直调前缀（保持 `DirectModelOnly`，避免 Code Mode 套娃转义）。
@@ -312,6 +314,7 @@ impl ToolPolicyConfig {
             DynamicToolGates {
                 has_compacted,
                 has_goal: false,
+                freehand_enabled: false,
             },
         )
     }
@@ -362,9 +365,16 @@ impl ToolPolicyConfig {
             return ToolExposure::DirectModelOnly;
         }
 
-        // 2. 动态门控工具：压缩回查工具与 Goal 工具仅在满足触发条件或 Jev 路由时暴露
+        // 2. 动态门控工具：实验性 FreeHand 工具、压缩回查工具与 Goal 工具按会话态条件暴露
+        if name == crate::kernel::session::freehand::FREEHAND_TOOL_NAME {
+            return if gates.freehand_enabled {
+                ToolExposure::DirectModelOnly
+            } else {
+                ToolExposure::Hidden
+            };
+        }
         if COMPACTION_RECALL_TOOLS.contains(&name) {
-            if !gates.has_compacted {
+            if gates.freehand_enabled || !gates.has_compacted {
                 return ToolExposure::Hidden;
             }
             if self.force_deferred.iter().any(|f| f == name) {
@@ -491,6 +501,7 @@ mod tests {
                 DynamicToolGates {
                     has_compacted: false,
                     has_goal: true,
+                    freehand_enabled: false,
                 },
             ),
             ToolExposure::Direct

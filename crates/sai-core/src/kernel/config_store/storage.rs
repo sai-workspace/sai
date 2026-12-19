@@ -160,6 +160,7 @@ fn decode(
     config.title = settings.title;
     config.memory = settings.memory;
     config.web = settings.web;
+    config.freehand = settings.freehand;
     if !sections.acp.is_empty() {
         config.acp = checked(acp, strict, || {
             ensure!(

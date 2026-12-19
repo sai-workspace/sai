@@ -3,6 +3,9 @@
 
 use crate::acp::SlashCommandInfo;
 
+use super::command_args_extra::{
+    FREEHAND_ARGS, OVERVIEW_ARGS, RENAME_ARGS, TITLE_ARGS, WIDTH_ARGS,
+};
 use super::{UiLang, is_en, t};
 
 /// 单个斜杠子命令或固定参数的补全规格。
@@ -20,7 +23,11 @@ pub struct SlashArgSpec {
 
 impl SlashArgSpec {
     /// 构造无需后续参数的完整子命令规格。
-    const fn leaf(args: &'static str, desc_zh: &'static str, desc_en: &'static str) -> Self {
+    pub(super) const fn leaf(
+        args: &'static str,
+        desc_zh: &'static str,
+        desc_en: &'static str,
+    ) -> Self {
         Self {
             args,
             desc_zh,
@@ -519,46 +526,6 @@ const USAGE_ARGS: &[SlashArgSpec] = &[
     ),
 ];
 
-const TITLE_ARGS: &[SlashArgSpec] = &[
-    SlashArgSpec::leaf(
-        "on",
-        "开启首轮后自动命名会话标题",
-        "Enable auto session naming",
-    ),
-    SlashArgSpec::leaf(
-        "off",
-        "关闭自动命名（仅用首句占位或手动改名）",
-        "Disable auto session naming",
-    ),
-    SlashArgSpec::leaf(
-        "toggle",
-        "切换会话自动命名开关",
-        "Toggle auto session naming",
-    ),
-    SlashArgSpec::leaf("model", "打开标题模型选择器", "Open title model picker"),
-    SlashArgSpec::leaf(
-        "model auto",
-        "标题模型恢复为跟随当前会话模型",
-        "Follow active session model for titles",
-    ),
-    SlashArgSpec::leaf(
-        "status",
-        "查看自动命名与标题模型配置",
-        "Show title config status",
-    ),
-    SlashArgSpec::leaf(
-        "reset",
-        "重置标题配置为默认",
-        "Reset title config to defaults",
-    ),
-];
-
-const RENAME_ARGS: &[SlashArgSpec] = &[SlashArgSpec::leaf(
-    "--auto",
-    "按最近 3 轮对话重新生成会话标题",
-    "Regenerate title from last 3 turns",
-)];
-
 /// 将命令别名归一化为规范命令名（不含前导 `/`）。
 ///
 /// 参数:
@@ -584,17 +551,6 @@ pub fn canonical_command_name(cmd_lower: &str) -> &str {
         other => other,
     }
 }
-
-const WIDTH_ARGS: &[SlashArgSpec] = &[
-    SlashArgSpec::leaf("narrow", "较窄", "Narrow"),
-    SlashArgSpec::leaf("wide", "稍宽", "Wide"),
-    SlashArgSpec::leaf("full", "铺满", "Full width"),
-];
-
-const OVERVIEW_ARGS: &[SlashArgSpec] = &[
-    SlashArgSpec::leaf("on", "开启右侧消息速览", "Show message overview"),
-    SlashArgSpec::leaf("off", "关闭右侧消息速览", "Hide message overview"),
-];
 
 /// 返回指定命令支持的固定子命令/参数清单（支持命令别名）。
 ///
@@ -629,6 +585,7 @@ pub fn command_subcommands(cmd: &str) -> &'static [SlashArgSpec] {
         "width" => WIDTH_ARGS,
         "copy" => COPY_ARGS,
         "codemode" => CODEMODE_ARGS,
+        "freehand" => FREEHAND_ARGS,
         "usage" => USAGE_ARGS,
         "title" => TITLE_ARGS,
         "rename" => RENAME_ARGS,
@@ -690,7 +647,9 @@ pub fn command_category_badge(cmd: &str, lang: UiLang) -> Option<&'static str> {
             t(lang, "会话", "session")
         }
         "connect" | "acp" | "model" | "effort" | "title" => t(lang, "模型", "model"),
-        "mode" | "yolo" | "plan" | "queue" | "codemode" | "tools" => t(lang, "模式", "mode"),
+        "mode" | "yolo" | "plan" | "queue" | "codemode" | "freehand" | "tools" => {
+            t(lang, "模式", "mode")
+        }
         "worker" | "goal" | "skills" | "memory" | "bg-tools" => t(lang, "任务", "agent"),
         "context" | "system-prompt" | "image" | "theme" | "lang" | "thought" | "todos" | "bg"
         | "sidebar" | "width" | "overview" | "copy" => t(lang, "视图", "view"),
@@ -736,6 +695,7 @@ pub const ALL_SUBCOMMAND_OWNERS: &[&str] = &[
     "wechat",
     "copy",
     "codemode",
+    "freehand",
     "usage",
     "title",
     "rename",

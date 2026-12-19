@@ -503,9 +503,9 @@ fn render_branch_nodes(
 /// 判断会话树节点是否属于对用户隐藏的内部快照或运行期上下文注入消息（父指针应透明穿透）。
 pub(crate) fn is_tree_internal_entry(entry: &SessionEntry) -> bool {
     match &entry.kind {
-        SessionEntryKind::SystemPromptSnapshot { .. } | SessionEntryKind::ToolVisibility { .. } => {
-            true
-        }
+        SessionEntryKind::SystemPromptSnapshot { .. }
+        | SessionEntryKind::ToolVisibility { .. }
+        | SessionEntryKind::ContextEdit { .. } => true,
         SessionEntryKind::Message {
             message: LlmMessage::User { content, .. },
         } => {
@@ -567,9 +567,12 @@ fn summarize_entry_label(entry: &SessionEntry) -> String {
             tokens_before,
             incremental,
             is_snip,
+            is_freehand_handoff,
             ..
         } => {
-            let tag = if *is_snip {
+            let tag = if *is_freehand_handoff {
+                "freehand-handoff"
+            } else if *is_snip {
                 "snip"
             } else if *incremental {
                 "compaction+incr"
@@ -578,6 +581,9 @@ fn summarize_entry_label(entry: &SessionEntry) -> String {
             };
             format!("[{tag} before ~{tokens_before} tokens]")
         }
+        SessionEntryKind::ContextEdit {
+            target_id, kind, ..
+        } => format!("[context_edit:{kind} -> {target_id}]"),
         SessionEntryKind::MicroCompact {
             folded_tool_results,
             offloaded_image_entries,

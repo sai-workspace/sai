@@ -100,6 +100,10 @@ pub async fn maybe_idle_microcompact(
 ) {
     let plan = {
         let guard = session.lock().await;
+        // 实验性 FreeHand 开启时由模型自主管理上下文，跳过闲置 0-LLM 折叠
+        if guard.freehand.enabled {
+            return;
+        }
         let eff_window = guard.model.effective_context_window();
         plan_microcompact(
             &guard.tree,
@@ -125,6 +129,11 @@ pub async fn maybe_auto_compact(
     session_id: &str,
     cancel: watch::Receiver<bool>,
 ) {
+    // 0. 实验性 FreeHand 开启且未显式叠加 auto_compact 时，完全交由模型自管理，旁路内置自动压缩
+    if session.lock().await.freehand.suppresses_auto_compaction() {
+        return;
+    }
+
     // 1. Stage 0：常态大图滞回卸载（仅越过 16MiB/24图高水位时一次性压回 8MiB/6图低水位）
     let img_plan = {
         let guard = session.lock().await;
@@ -427,6 +436,7 @@ pub async fn commit_compaction_output(
             archived_from_id: output.archived_from_id,
             archived_to_id: output.archived_to_id,
             is_snip: output.is_snip,
+            is_freehand_handoff: false,
         });
         persist_entry_best_effort(&runtime.store, guard.file_path.as_deref(), &entry);
         // 首轮压缩落盘后自动注入上下文回查工具（history_search / history_read）

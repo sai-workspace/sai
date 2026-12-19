@@ -25,6 +25,7 @@ use super::agent::prompt::normalize_base_prompt_override;
 use super::ai::WireApi;
 use super::discovery::DiscoveredModel;
 use super::jev::JevConfig;
+use super::session::freehand::ContextFreehandConfig;
 use super::session::memory_distill_config::MemoryDistillConfig;
 use super::tools::exposure::ToolPolicyConfig;
 use super::tools::skill_policy::SkillPolicyConfig;
@@ -542,6 +543,47 @@ pub fn save_memory_distill_config(
     let mut update = ConfigUpdate::open(path)?;
     let doc = &mut update.config;
     doc.memory = (!normalized.is_default()).then(|| normalized.clone());
+    update.save()?;
+    Ok(normalized)
+}
+
+/// 【上下文自管理】【加载 FreeHand 配置】从指定或默认 `agent.json` 读取 `freehand` 配置段。
+///
+/// 参数:
+/// - `path`: 可选显式 `models.json` 路径；为空时自动定位 `sai-agent/models.json`
+///
+/// 返回:
+/// - 规范化后的 [`ContextFreehandConfig`]；文件缺失或未配置时返回默认值（默认关闭）
+pub fn load_freehand_config(path: Option<&Path>) -> ContextFreehandConfig {
+    let resolved = path
+        .map(Path::to_path_buf)
+        .or_else(crate::paths::kernel_models_path);
+    let Some(file_path) = resolved else {
+        return ContextFreehandConfig::default();
+    };
+    read_models_file(&file_path)
+        .and_then(|doc| doc.freehand)
+        .unwrap_or_default()
+        .normalized()
+}
+
+/// 【上下文自管理】【持久化 FreeHand 配置】将 `ContextFreehandConfig` 增量写回 `agent.json`，
+/// 完整保留既有供应商、模型、工具、技能、Jev、标题、记忆与 ACP 配置；恢复默认关闭态时自动清理 `freehand` 键。
+///
+/// 参数:
+/// - `path`: 用于定位同目录配置的 `models.json` 路径
+/// - `cfg`: 待持久化的 [`ContextFreehandConfig`]
+///
+/// 返回:
+/// - 写盘成功返回规范化后的 [`ContextFreehandConfig`]
+pub fn save_freehand_config(
+    path: &Path,
+    cfg: ContextFreehandConfig,
+) -> Result<ContextFreehandConfig> {
+    let normalized = cfg.normalized();
+    let mut update = ConfigUpdate::open(path)?;
+    let doc = &mut update.config;
+    doc.freehand = (!normalized.is_default()).then_some(normalized);
     update.save()?;
     Ok(normalized)
 }

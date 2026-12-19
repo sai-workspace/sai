@@ -61,6 +61,10 @@ pub(super) fn kernel_slash_commands() -> Vec<SlashCommandInfo> {
             description: "查看或切换 Code Mode 执行模式 (/codemode [status|off|on|only])".into(),
         },
         SlashCommandInfo {
+            name: "freehand".into(),
+            description: "实验性 FreeHand 模型上下文自管理开关与状态 (/freehand [status|on|off|toggle|auto-compact on|off])".into(),
+        },
+        SlashCommandInfo {
             name: "skills".into(),
             description: "查看与管理技能暴露策略 (/skills [list|show|set|reset|default|reload])"
                 .into(),
@@ -95,6 +99,7 @@ pub(super) fn is_kernel_slash_command(text: &str) -> bool {
             | "tools"
             | "jev"
             | "codemode"
+            | "freehand"
             | "skills"
             | "memory"
     )
@@ -127,6 +132,9 @@ pub(super) async fn handle_kernel_slash_command(
         "/tools" => handle_tools_slash(&session).await,
         "/jev" => handle_jev_slash(&runtime, &session, arg).await,
         "/codemode" => handle_codemode_slash(&runtime, &session, arg).await,
+        "/freehand" => {
+            super::adapter_freehand_cmds::handle_freehand_slash(&runtime, &session, arg).await
+        }
         "/skills" => {
             super::adapter_knowledge_cmds::handle_skills_slash(&runtime, &session, arg).await
         }
@@ -287,6 +295,7 @@ pub(super) async fn handle_kernel_slash_command(
                             archived_from_id: output.archived_from_id,
                             archived_to_id: output.archived_to_id,
                             is_snip: output.is_snip,
+                            is_freehand_handoff: false,
                         });
                         persist_entry_best_effort(&store, guard.file_path.as_deref(), &entry);
                         let router_changed = guard.sync_compaction_state(&runtime.tools);

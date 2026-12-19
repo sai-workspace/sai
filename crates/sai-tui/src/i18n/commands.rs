@@ -87,6 +87,10 @@ pub const LOCAL_COMMANDS_ZH: &[(&str, &str)] = &[
         "打开 Code Mode 持久 JS 沙箱配置视图或切换模式 (/codemode [ui|status|off|on|only])",
     ),
     (
+        "freehand",
+        "实验性 FreeHand 模型上下文自管理开关与状态 (/freehand [status|on|off|toggle|auto-compact on|off])",
+    ),
+    (
         "perm",
         "切换执行权限模式 (default/accept-edits/yolo/plan，兼容 /mode)",
     ),
@@ -222,6 +226,10 @@ pub const LOCAL_COMMANDS_EN: &[(&str, &str)] = &[
     (
         "codemode",
         "Open Code Mode JS sandbox config panel or switch mode (/codemode [ui|status|off|on|only])",
+    ),
+    (
+        "freehand",
+        "Toggle experimental FreeHand model self-managed context (/freehand [status|on|off|toggle|auto-compact on|off])",
     ),
     (
         "perm",

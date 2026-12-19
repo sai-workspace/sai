@@ -34,6 +34,7 @@ use crate::kernel::ai::{LlmMessage, ModelSpec, ThinkingLevel};
 use crate::kernel::code_mode::CodeModeService;
 use crate::kernel::goal::runtime::GoalRuntimeHandle;
 use crate::kernel::session::SessionTree;
+use crate::kernel::session::freehand::{ContextFreehandConfig, FREEHAND_TOOL_NAME};
 use crate::kernel::tools::ToolRegistry;
 use crate::kernel::tools::exposure::{
     COMPACTION_RECALL_TOOLS, DynamicToolGates, GOAL_TOOLS, SessionToolVisibility, ToolPolicyConfig,
@@ -192,6 +193,8 @@ pub struct BuiltinSession {
     pub has_compacted: bool,
     /// 当前激活分支路径是否存在用户或工具启用的长程 Goal（控制 Goal 工具的自动注入）
     pub has_goal: bool,
+    /// 实验性 FreeHand 模型上下文自管理配置（默认关闭；开启后替换自动压缩并暴露 `context_freehand`）
+    pub freehand: ContextFreehandConfig,
     /// `reload_config` 触发后的待刷新标记：通知下一次内层 LLM 步立即检测指令文件与技能盘面变化
     pub pending_disk_context_refresh: bool,
     /// 当前会话是否已尝试过自动标题命名（新建默认 `false`，恢复已有 `Auto`/`Manual` 标题时为 `true`）
@@ -265,6 +268,7 @@ impl BuiltinSession {
             DynamicToolGates {
                 has_compacted,
                 has_goal,
+                freehand_enabled: false,
             },
         ));
         Self {
@@ -293,6 +297,7 @@ impl BuiltinSession {
             code_mode: CodeModeService::new(),
             has_compacted,
             has_goal,
+            freehand: ContextFreehandConfig::default(),
             pending_disk_context_refresh: false,
             auto_title_attempted,
             title_cancel: None,
@@ -336,8 +341,27 @@ impl BuiltinSession {
             DynamicToolGates {
                 has_compacted: self.has_compacted,
                 has_goal: self.has_goal,
+                freehand_enabled: self.freehand.enabled,
             },
         ));
+    }
+
+    /// 【上下文自管理】【同步 FreeHand 配置】更新会话 FreeHand 开关并在启用态变化时重建工具路由器。
+    ///
+    /// 参数:
+    /// - `cfg`: 最新生效的 [`ContextFreehandConfig`]
+    /// - `tools`: 内核工具注册表
+    ///
+    /// 返回:
+    /// - 启用状态发生切换并重建 `ToolRouter` 时返回 `true`
+    pub fn set_freehand(&mut self, cfg: ContextFreehandConfig, tools: &ToolRegistry) -> bool {
+        let prev_enabled = self.freehand.enabled;
+        self.freehand = cfg.normalized();
+        if prev_enabled != self.freehand.enabled {
+            self.rebuild_tool_router(tools);
+            return true;
+        }
+        false
     }
 
     /// 根据当前激活分支是否已包含压缩/微压缩节点同步 `has_compacted`；状态翻转时自动重建 `ToolRouter`
@@ -392,6 +416,15 @@ impl BuiltinSession {
                 e.exposure.is_direct() || self.tool_visibility.is_tool_loaded(name)
             })
         })
+    }
+
+    /// 判断当前会话是否已向模型暴露 `context_freehand` 自管理上下文工具。
+    pub fn has_exposed_freehand_tool(&self) -> bool {
+        self.freehand.enabled
+            && self
+                .tool_router
+                .get(FREEHAND_TOOL_NAME)
+                .is_some_and(|e| e.exposure.is_direct())
     }
 
     /// 返回自上次真实 LLM 响应（或恢复会话末条历史节点）以来经过的闲置时长。

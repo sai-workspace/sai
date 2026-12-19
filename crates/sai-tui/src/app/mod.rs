@@ -29,6 +29,7 @@ mod elicitation;
 #[cfg(test)]
 mod elicitation_tests;
 mod events;
+mod freehand_commands;
 pub mod git_changes;
 pub mod goal;
 pub mod goal_files;

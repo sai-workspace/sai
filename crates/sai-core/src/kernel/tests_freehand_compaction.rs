@@ -1,0 +1,270 @@
+//! 【上下文自管理】【FreeHand 压缩替换回归测试】验证：
+//! 1. 开启 FreeHand（默认 `auto_compact=false`）时，`maybe_idle_microcompact` 与阈值 `maybe_auto_compact`
+//!    均被旁路替换，由模型全权自管理上下文；
+//! 2. 显式开启 `auto_compact=true` 时，阈值自动压缩回退重新生效。
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use serde_json::json;
+use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
+
+use crate::acp::AcpEvent;
+use crate::kernel::BuiltinLaunchConfig;
+use crate::kernel::adapter_host::AdapterHost;
+use crate::kernel::agent::BuiltinSession;
+use crate::kernel::agent::compaction_driver::{maybe_auto_compact, maybe_idle_microcompact};
+use crate::kernel::agent::hooks::ExecutionMode;
+use crate::kernel::agent::loop_runner::LoopRuntime;
+use crate::kernel::agent::runtime_config::SharedRuntimeConfig;
+use crate::kernel::ai::{
+    AssistantMessage, ContentBlock, LlmClient, LlmContext, LlmMessage, LlmUsage, ModelSpec,
+    StopReason, StreamDelta, StreamOptions, ThinkingLevel, WireApi,
+};
+use crate::kernel::session::compaction::CompactionSettings;
+use crate::kernel::session::freehand::ContextFreehandConfig;
+use crate::kernel::session::{SessionEntryKind, SessionTree};
+use crate::kernel::tools::background::BackgroundTaskManager;
+use crate::kernel::tools::exposure::ToolPolicyConfig;
+use crate::kernel::tools::file_lock::FileLockTable;
+use crate::kernel::tools::skill_policy::SkillPolicyConfig;
+use crate::kernel::tools::web::WebRuntime;
+use crate::kernel::tools::{BoxFuture, ToolRegistry};
+
+fn temp_ws(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "sai-freehand-comp-{tag}-{}-{}",
+        std::process::id(),
+        rand::random::<u32>()
+    ));
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+struct StubCompactionLlm {
+    replies: Mutex<VecDeque<String>>,
+    calls: Mutex<usize>,
+}
+
+impl StubCompactionLlm {
+    fn new(replies: Vec<&str>) -> Self {
+        Self {
+            replies: Mutex::new(replies.into_iter().map(String::from).collect()),
+            calls: Mutex::new(0),
+        }
+    }
+
+    fn call_count(&self) -> usize {
+        *self.calls.lock().unwrap()
+    }
+}
+
+impl LlmClient for StubCompactionLlm {
+    fn stream<'a>(
+        &'a self,
+        model: &'a ModelSpec,
+        _context: &'a LlmContext,
+        _options: &'a StreamOptions,
+        delta_tx: Option<mpsc::UnboundedSender<StreamDelta>>,
+        _cancel: watch::Receiver<bool>,
+    ) -> BoxFuture<'a, AssistantMessage> {
+        *self.calls.lock().unwrap() += 1;
+        let text = self
+            .replies
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| "## Goal\nFallback summary.".into());
+        let msg = AssistantMessage {
+            content: vec![ContentBlock::Text { text: text.clone() }],
+            api: model.api,
+            provider: model.provider.clone(),
+            model: model.id.clone(),
+            usage: LlmUsage {
+                input: 400,
+                output: 30,
+                total_tokens: 430,
+                ..Default::default()
+            },
+            stop_reason: StopReason::Stop,
+            error_message: None,
+            timestamp: 1,
+        };
+        Box::pin(async move {
+            if let Some(tx) = delta_tx {
+                let _ = tx.send(StreamDelta::Text(text));
+            }
+            msg
+        })
+    }
+}
+
+#[tokio::test]
+async fn freehand_replaces_core_auto_compaction_and_idle_microcompact() {
+    let ws = temp_ws("bypass");
+    let llm = Arc::new(StubCompactionLlm::new(vec![
+        "## Goal\nCompacted fallback summary.",
+    ]));
+    let (ev_tx, _ev_rx) = mpsc::unbounded_channel::<AcpEvent>();
+    let (bg_tx, _bg_rx) = mpsc::unbounded_channel();
+    let tools = Arc::new(ToolRegistry::default_coding_tools());
+    let shared_config = SharedRuntimeConfig::new(BuiltinLaunchConfig {
+        ephemeral: true,
+        freehand: Some(ContextFreehandConfig {
+            enabled: true,
+            auto_compact: false,
+        }),
+        ..Default::default()
+    });
+    let runtime = LoopRuntime {
+        llm: llm.clone(),
+        tools: Arc::clone(&tools),
+        host: Arc::new(AdapterHost::new(ev_tx.clone())),
+        file_locks: Arc::new(FileLockTable::default()),
+        background_tasks: BackgroundTaskManager::new(ev_tx.clone(), bg_tx),
+        store: None,
+        event_tx: ev_tx,
+        extra_env: Vec::new(),
+        compaction: CompactionSettings {
+            reserve_tokens: 4_000,
+            keep_recent_tokens: 1_000,
+            ..CompactionSettings::default()
+        },
+        web_runtime: Arc::new(WebRuntime::from_shared_config(shared_config.clone())),
+        config: shared_config,
+        jev_evaluator: None,
+        memories_dir: ws.join("memories"),
+        worker_bridge: None,
+        im_runtime: None,
+        worker_depth: 0,
+    };
+
+    // 1. 构造超大工具输出与远超 10k 窗口自动压缩阈值的历史会话
+    let mut tree = SessionTree::new(ws.display().to_string(), None);
+    for idx in 0..4 {
+        let call_id = format!("read_{idx}");
+        tree.append(SessionEntryKind::Message {
+            message: LlmMessage::User {
+                content: vec![ContentBlock::Text {
+                    text: format!("inspect batch {idx}"),
+                }],
+                timestamp: idx + 1,
+            },
+        });
+        tree.append(SessionEntryKind::Message {
+            message: LlmMessage::Assistant(AssistantMessage {
+                content: vec![ContentBlock::ToolCall {
+                    id: call_id.clone(),
+                    name: "read".into(),
+                    arguments: json!({"path": format!("file_{idx}.rs")}),
+                    raw_arguments: None,
+                }],
+                api: WireApi::AnthropicMessages,
+                provider: "anthropic".into(),
+                model: "test-model".into(),
+                usage: LlmUsage {
+                    input: 9_000,
+                    output: 200,
+                    total_tokens: 9_200,
+                    ..Default::default()
+                },
+                stop_reason: StopReason::ToolUse,
+                error_message: None,
+                timestamp: idx + 10,
+            }),
+        });
+        tree.append(SessionEntryKind::Message {
+            message: LlmMessage::ToolResult {
+                tool_call_id: call_id,
+                tool_name: "read".into(),
+                content: vec![ContentBlock::Text {
+                    text: "X".repeat(6_000),
+                }],
+                is_error: false,
+                timestamp: idx + 20,
+            },
+        });
+    }
+
+    let model = ModelSpec {
+        id: "test-model".into(),
+        name: "Test Model".into(),
+        api: WireApi::AnthropicMessages,
+        provider: "anthropic".into(),
+        base_url: "http://127.0.0.1".into(),
+        api_key_env: None,
+        api_key_literal: Some("test-key".into()),
+        headers: Default::default(),
+        reasoning: false,
+        thinking_levels: Vec::new(),
+        supports_images: false,
+        context_window: 10_000,
+        context_limit: None,
+        max_tokens: 2_048,
+        cost: Default::default(),
+        cache_retention: Default::default(),
+    };
+    let mut sess_inner = BuiltinSession::with_runtime_policy(
+        tree,
+        None,
+        ws.display().to_string(),
+        model,
+        ThinkingLevel::Off,
+        ExecutionMode::Yolo,
+        &tools,
+        ToolPolicyConfig::default(),
+        SkillPolicyConfig::default(),
+        false,
+        false,
+    );
+    sess_inner.set_freehand(
+        ContextFreehandConfig {
+            enabled: true,
+            auto_compact: false,
+        },
+        &tools,
+    );
+    let sid = sess_inner.tree.header.id.clone();
+    let session = Arc::new(AsyncMutex::new(sess_inner));
+    let (_cancel_tx, cancel_rx) = watch::channel(false);
+
+    // 2. FreeHand 开启（auto_compact=false）时：闲置微压缩与阈值自动压缩均应被完全旁路
+    maybe_idle_microcompact(&runtime, &session, &sid).await;
+    maybe_auto_compact(&runtime, &session, &sid, cancel_rx.clone()).await;
+    {
+        let guard = session.lock().await;
+        assert!(
+            !guard.tree.has_compaction_history(),
+            "FreeHand 接管时不应写入任何 MicroCompact 或 Compaction 节点"
+        );
+    }
+    assert_eq!(llm.call_count(), 0, "旁路期间不应发起压缩 LLM 请求");
+
+    // 3. 显式开启 auto_compact=true 回退后：阈值自动压缩应重新生效
+    {
+        let mut guard = session.lock().await;
+        guard.set_freehand(
+            ContextFreehandConfig {
+                enabled: true,
+                auto_compact: true,
+            },
+            &tools,
+        );
+    }
+    maybe_auto_compact(&runtime, &session, &sid, cancel_rx).await;
+    {
+        let guard = session.lock().await;
+        assert!(
+            guard.tree.entries.iter().any(|e| matches!(
+                e.kind,
+                SessionEntryKind::Compaction {
+                    is_freehand_handoff: false,
+                    ..
+                }
+            )),
+            "auto_compact=true 回退开启后应允许核心 L2 自动压缩"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&ws);
+}

@@ -9,6 +9,7 @@ use crate::kernel::BuiltinLaunchConfig;
 use crate::kernel::config::ModelRegistry;
 use crate::kernel::config_store::load_config_checked;
 use crate::kernel::jev::JevConfig;
+use crate::kernel::session::freehand::ContextFreehandConfig;
 use crate::kernel::session::memory_distill_config::MemoryDistillConfig;
 use crate::kernel::session::title_config::SessionTitleConfig;
 use crate::kernel::tools::exposure::ToolPolicyConfig;
@@ -29,6 +30,7 @@ pub struct RuntimeConfigState {
     pub session_title: SessionTitleConfig,
     pub memory_distill: MemoryDistillConfig,
     pub web_config: WebConfig,
+    pub freehand: ContextFreehandConfig,
 }
 
 /// 单次配置校验/热重载执行后的结构化结果摘要。
@@ -87,6 +89,10 @@ impl RuntimeConfigState {
             .web
             .clone()
             .unwrap_or_else(|| registry.web_config().clone());
+        let freehand = launch
+            .freehand
+            .map(ContextFreehandConfig::normalized)
+            .unwrap_or_else(|| registry.freehand_config());
         Self {
             registry,
             instruction_file,
@@ -97,6 +103,7 @@ impl RuntimeConfigState {
             session_title,
             memory_distill,
             web_config,
+            freehand,
         }
     }
 }
@@ -229,6 +236,26 @@ impl SharedRuntimeConfig {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .web_config
             .clone()
+    }
+
+    /// 获取当前生效的实验性 FreeHand 上下文自管理配置快照。
+    pub fn freehand_config(&self) -> ContextFreehandConfig {
+        self.state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .freehand
+    }
+
+    /// 运行期原地更新内存中的 `ContextFreehandConfig`（供 `/freehand` 实时切换生效）。
+    ///
+    /// 参数:
+    /// - `cfg`: 最新规范化后的 FreeHand 配置
+    pub fn set_freehand_config(&self, cfg: ContextFreehandConfig) {
+        let mut guard = self
+            .state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.freehand = cfg.normalized();
     }
 
     /// 运行期原地更新内存中的 `SessionTitleConfig`（供 `SetConfigOption` 实时生效）。
@@ -365,6 +392,11 @@ impl SharedRuntimeConfig {
             .clone()
             .unwrap_or_else(|| new_registry.web_config().clone());
         new_web_config.validate()?;
+        let new_freehand = self
+            .launch
+            .freehand
+            .map(ContextFreehandConfig::normalized)
+            .unwrap_or_else(|| new_registry.freehand_config());
 
         let report = ReloadConfigReport {
             models_path,
@@ -394,6 +426,7 @@ impl SharedRuntimeConfig {
             session_title: new_session_title,
             memory_distill: new_memory_distill,
             web_config: new_web_config,
+            freehand: new_freehand,
         };
 
         // 4. 非只校验模式下原子写入共享运行状态

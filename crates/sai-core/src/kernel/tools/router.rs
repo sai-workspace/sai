@@ -125,6 +125,7 @@ impl ToolRouter {
             DynamicToolGates {
                 has_compacted,
                 has_goal: false,
+                freehand_enabled: false,
             },
         )
     }

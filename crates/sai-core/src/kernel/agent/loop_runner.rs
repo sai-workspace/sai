@@ -115,6 +115,7 @@ pub async fn run_agent_turn_with_options(
         let tool_guides = RuntimeToolGuides {
             history_recall_exposed: guard.has_exposed_history_recall_tools(),
             goal_tools_exposed: guard.has_exposed_goal_tools(),
+            freehand_exposed: guard.has_exposed_freehand_tool(),
             code_mode_catalog: guard.tool_router.code_mode_catalog_snapshot().clone(),
         };
         let base_prompt = runtime.base_prompt();
@@ -313,6 +314,7 @@ pub async fn run_agent_turn_with_options(
                 let tool_guides = RuntimeToolGuides {
                     history_recall_exposed: guard.has_exposed_history_recall_tools(),
                     goal_tools_exposed: guard.has_exposed_goal_tools(),
+                    freehand_exposed: guard.has_exposed_freehand_tool(),
                     code_mode_catalog: guard.tool_router.code_mode_catalog_snapshot().clone(),
                 };
                 let force_disk_check = std::mem::take(&mut guard.pending_disk_context_refresh);
@@ -535,7 +537,7 @@ pub async fn run_agent_turn_with_options(
                 );
             }
             let used_ctx = assistant_msg.usage.context_tokens();
-            {
+            let assistant_entry_id = {
                 let mut guard = session.lock().await;
                 guard.touch_activity();
                 let entry = guard.tree.append(SessionEntryKind::Message {
@@ -557,7 +559,8 @@ pub async fn run_agent_turn_with_options(
                         size: context_window,
                     },
                 });
-            }
+                entry.id
+            };
 
             // 4.6 处理错误或取消终止（上下文超限时自动触发一次紧急压缩并重试）
             if assistant_msg.stop_reason == StopReason::Aborted || *cancel.borrow() {
@@ -625,6 +628,8 @@ pub async fn run_agent_turn_with_options(
                         &session_id,
                         &turn_id,
                         &cwd,
+                        &assistant_entry_id,
+                        fixed_prefix_tokens,
                         &tool_calls,
                         goal_runtime.as_ref(),
                         history_handle.as_ref(),

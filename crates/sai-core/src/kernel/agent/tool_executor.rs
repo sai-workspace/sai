@@ -11,6 +11,8 @@ use crate::acp::{AcpEvent, SessionUpdate};
 use crate::kernel::ai::{ContentBlock, LlmMessage};
 use crate::kernel::goal::runtime::GoalRuntimeHandle;
 use crate::kernel::session::SessionEntryKind;
+use crate::kernel::session::freehand::FreehandTurnCollector;
+use crate::kernel::session::freehand::turn_end::commit_freehand_turn_end;
 use crate::kernel::tools::exposure::SessionToolVisibility;
 use crate::kernel::tools::history::{
     HISTORY_READ_TOOL_NAME, HISTORY_SEARCH_TOOL_NAME, SessionHistoryHandle,
@@ -118,6 +120,8 @@ pub(super) async fn execute_tool_batch(
     session_id: &str,
     turn_id: &str,
     cwd: &str,
+    assistant_entry_id: &str,
+    fixed_prefix_tokens: u64,
     tool_calls: &[(String, String, Value)],
     goal_runtime: Option<&GoalRuntimeHandle>,
     history_handle: Option<&SessionHistoryHandle>,
@@ -146,6 +150,10 @@ pub(super) async fn execute_tool_batch(
         queues.subscribe_user_steer(),
         queues.has_pending_user_steer(),
     );
+    let freehand_collector = Arc::new(AsyncMutex::new(FreehandTurnCollector::new(
+        assistant_entry_id.to_string(),
+        tool_calls.len(),
+    )));
     let runtime_bridge: Arc<dyn KernelRuntimeBridge> = Arc::new(SessionRuntimeBridge {
         runtime: runtime.clone(),
         session: Arc::clone(session),
@@ -158,6 +166,8 @@ pub(super) async fn execute_tool_batch(
         cancel: cancel.clone(),
         user_steer: batch_steer_signal.clone(),
         approval_gate: Arc::new(AsyncMutex::new(())),
+        freehand_collector: Arc::clone(&freehand_collector),
+        fixed_prefix_tokens,
     });
 
     for (seg_idx, segment) in segments.into_iter().enumerate() {
@@ -221,6 +231,8 @@ pub(super) async fn execute_tool_batch(
     let now = chrono::Utc::now().timestamp_millis();
     let mut all_terminate = !results.is_empty();
     let mut tool_outcomes: Vec<(String, bool)> = Vec::with_capacity(results.len());
+    let mut tool_result_entries: Vec<(String, Vec<ContentBlock>)> =
+        Vec::with_capacity(results.len());
     {
         let mut guard = session.lock().await;
         for item in results.into_iter().flatten() {
@@ -229,6 +241,7 @@ pub(super) async fn execute_tool_batch(
                 all_terminate = false;
             }
             tool_outcomes.push((exec_name, out.is_error));
+            let content_for_freehand = out.content.clone();
             let entry = guard.tree.append(SessionEntryKind::Message {
                 message: LlmMessage::ToolResult {
                     tool_call_id: call_id,
@@ -239,7 +252,23 @@ pub(super) async fn execute_tool_batch(
                 },
             });
             persist_entry_best_effort(&runtime.store, guard.file_path.as_deref(), &entry);
+            tool_result_entries.push((entry.id, content_for_freehand));
         }
+    }
+
+    // 4.5 FreeHand 回合结束原子提交：落盘待执行编辑/交接并在尾条 ToolResult 附着状态尺
+    if !*cancel.borrow() && !tool_result_entries.is_empty() {
+        let collector_snap = freehand_collector.lock().await.clone();
+        commit_freehand_turn_end(
+            runtime,
+            session,
+            session_id,
+            &collector_snap,
+            assistant_entry_id,
+            &tool_result_entries,
+            fixed_prefix_tokens,
+        )
+        .await;
     }
 
     // 5. 释放会话锁后按序执行 Goal 工具级增量入账与预算截断 steering 注入（遵循锁序避免死锁）

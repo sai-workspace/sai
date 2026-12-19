@@ -4,6 +4,7 @@
 pub mod audit;
 pub mod compaction;
 pub mod compaction_prompt;
+pub mod freehand;
 pub mod jsonl_store;
 pub mod memory_distill;
 pub mod memory_distill_config;
@@ -134,6 +135,18 @@ pub enum SessionEntryKind {
         /// 是否为 L4 零 LLM Snip 急救检查点
         #[serde(default, rename = "isSnip")]
         is_snip: bool,
+        /// 是否为 FreeHand 模型自管理生成的交接检查点
+        #[serde(default, rename = "isFreehandHandoff")]
+        is_freehand_handoff: bool,
+    },
+    /// FreeHand 非破坏式上下文叠加编辑（支持 `shorten` 改写、`drop` 移除、`handoff_omit` 与尾条 `status` 状态尺）
+    ContextEdit {
+        #[serde(rename = "targetId")]
+        target_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        replacement: Option<Vec<ContentBlock>>,
+        #[serde(default)]
+        kind: String,
     },
     /// 闲置/紧急/大图滞回微压缩叠加层（不改写原始消息，仅在投影时折叠旧工具输出与卸载旧图片）
     MicroCompact {
@@ -365,10 +378,8 @@ impl SessionTree {
         let mut total_cost_usd = 0.0;
         let mut message_count = 0usize;
 
-        // 1. 提取路径上的模型、思考等级、费用与最新压缩点索引
-        let mut latest_compaction_idx: Option<usize> = None;
-        let mut latest_full_compaction_idx: Option<usize> = None;
-        for (idx, entry) in path.iter().enumerate() {
+        // 1. 提取路径上的模型、思考等级、费用与消息计数
+        for entry in &path {
             match &entry.kind {
                 SessionEntryKind::ModelChange { provider, model_id } => {
                     model = Some((provider.clone(), model_id.clone()));
@@ -383,16 +394,13 @@ impl SessionTree {
                         total_cost_usd += asst.usage.cost_usd;
                     }
                 }
-                SessionEntryKind::Compaction { incremental, .. } => {
-                    latest_compaction_idx = Some(idx);
-                    if !incremental {
-                        latest_full_compaction_idx = Some(idx);
-                    }
-                }
-                SessionEntryKind::MicroCompact { .. }
+                SessionEntryKind::Compaction { .. }
+                | SessionEntryKind::MicroCompact { .. }
+                | SessionEntryKind::ContextEdit { .. }
                 | SessionEntryKind::SystemPromptSnapshot { .. }
                 | SessionEntryKind::ToolVisibility { .. }
-                | SessionEntryKind::Leaf { .. } => {}
+                | SessionEntryKind::Leaf { .. }
+                | SessionEntryKind::TurnMetrics { .. } => {}
                 SessionEntryKind::SessionInfo { title: t, .. } => {
                     if !t.trim().is_empty() {
                         title = Some(t.trim().to_string());
@@ -401,7 +409,6 @@ impl SessionTree {
                 SessionEntryKind::GoalSnapshot { goal: g } => {
                     goal = g.clone();
                 }
-                SessionEntryKind::TurnMetrics { .. } => {}
             }
         }
         // 统一按 Manual > Auto > Fallback 优先级回填最终展示标题，避免异步回写顺序影响结果
@@ -410,113 +417,11 @@ impl SessionTree {
             title = resolved_title;
         }
 
-        // 2. 从与 microcompact 完全一致的活跃起点收集叠加层，防止压缩保留段内的折叠/图片卸载失效复活
-        let mc_start = microcompact::active_span_start_after_compaction(&path);
-        let mut folded_tools: HashMap<&str, &str> = HashMap::new();
-        let mut offloaded_images: HashSet<&str> = HashSet::new();
-        for entry in &path[mc_start..] {
-            if let SessionEntryKind::MicroCompact {
-                folded_tool_results,
-                offloaded_image_entries,
-                ..
-            } = &entry.kind
-            {
-                for (cid, repl) in folded_tool_results {
-                    folded_tools.insert(cid.as_str(), repl.as_str());
-                }
-                for eid in offloaded_image_entries {
-                    offloaded_images.insert(eid.as_str());
-                }
-            }
-        }
-
-        let project_entry_message = |entry: &SessionEntry, msg: &LlmMessage| -> LlmMessage {
-            let mut projected = match msg {
-                LlmMessage::ToolResult {
-                    tool_call_id,
-                    tool_name,
-                    is_error,
-                    timestamp,
-                    ..
-                } if folded_tools.contains_key(tool_call_id.as_str()) => {
-                    let repl = folded_tools[tool_call_id.as_str()];
-                    LlmMessage::ToolResult {
-                        tool_call_id: tool_call_id.clone(),
-                        tool_name: tool_name.clone(),
-                        content: vec![ContentBlock::Text {
-                            text: repl.to_string(),
-                        }],
-                        is_error: *is_error,
-                        timestamp: *timestamp,
-                    }
-                }
-                other => other.clone(),
-            };
-            if offloaded_images.contains(entry.id.as_str()) {
-                projected = tool_preview::offload_images_in_message(&entry.id, &projected);
-            }
-            projected
-        };
-
-        // 3. 若存在压缩检查点，按顺序拼接活跃检查点链，再仅保留最新检查点 `firstKept` 之后的尾部消息
-        let mut messages = Vec::new();
-        if let Some(comp_idx) = latest_compaction_idx {
-            let chain_start = latest_full_compaction_idx.unwrap_or(0);
-            let mut checkpoint_blocks: Vec<ContentBlock> = Vec::new();
-            let mut checkpoint_ts = chrono::Utc::now().timestamp_millis();
-            for entry in &path[chain_start..=comp_idx] {
-                if let SessionEntryKind::Compaction {
-                    summary,
-                    read_files,
-                    modified_files,
-                    ..
-                } = &entry.kind
-                {
-                    let (block_text, ts) = render::build_compaction_block_text(
-                        summary,
-                        read_files,
-                        modified_files,
-                        &entry.timestamp,
-                    );
-                    checkpoint_blocks.push(ContentBlock::Text { text: block_text });
-                    checkpoint_ts = ts;
-                }
-            }
-            if !checkpoint_blocks.is_empty() {
-                messages.push(LlmMessage::User {
-                    content: checkpoint_blocks,
-                    timestamp: checkpoint_ts,
-                });
-            }
-            if let SessionEntryKind::Compaction {
-                first_kept_entry_id,
-                ..
-            } = &path[comp_idx].kind
-            {
-                if let Some(first_id) = first_kept_entry_id {
-                    let mut started = false;
-                    for entry in &path[..comp_idx] {
-                        if entry.id == *first_id {
-                            started = true;
-                        }
-                        if started && let SessionEntryKind::Message { message } = &entry.kind {
-                            messages.push(project_entry_message(entry, message));
-                        }
-                    }
-                }
-                for entry in &path[comp_idx + 1..] {
-                    if let SessionEntryKind::Message { message } = &entry.kind {
-                        messages.push(project_entry_message(entry, message));
-                    }
-                }
-            }
-        } else {
-            for entry in &path {
-                if let SessionEntryKind::Message { message } = &entry.kind {
-                    messages.push(project_entry_message(entry, message));
-                }
-            }
-        }
+        // 2. 委托统一分支投影引擎生成最终上下文消息序列（含 Compaction、MicroCompact 与 ContextEdit 叠加层）
+        let messages = freehand::projection::project_branch_entries(self)
+            .into_iter()
+            .map(|item| item.message)
+            .collect();
 
         BuiltSessionContext {
             messages,
@@ -547,6 +452,10 @@ impl SessionTree {
             matches!(
                 e.kind,
                 SessionEntryKind::Compaction { .. } | SessionEntryKind::MicroCompact { .. }
+            ) || matches!(
+                &e.kind,
+                SessionEntryKind::ContextEdit { kind, .. }
+                    if kind != freehand::CONTEXT_EDIT_KIND_STATUS
             )
         });
 
