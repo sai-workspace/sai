@@ -340,3 +340,88 @@ async fn stale_compaction_never_discards_the_current_branch() {
     }
     std::fs::remove_dir_all(ws).unwrap();
 }
+
+/// 【上下文压缩】【再次压缩】根据 handoff 和 revoke 构造已合并或交接的分支，返回附带足够裁剪空间的会话树。
+fn edited_history(handoff: bool, revoke: bool) -> SessionTree {
+    use super::tests_freehand::user_msg;
+    use super::tests_freehand_ranges::{add, apply, history};
+    let mut tree = history();
+    tree.entries[0].kind = SessionEntryKind::Message {
+        message: user_msg("禁止 `git push`\nPRIVATE_ORIGINAL timeout=17\n原始正文不可还原"),
+    };
+    let mut op = json!({"op":"shorten","ids":["1..2"],"text":"禁止 git push，timeout=17"});
+    if handoff {
+        op = json!({"op":"handoff","keep_from":"3","text":"禁止 git push，timeout=17"});
+    }
+    apply(&mut tree, json!({"ops":[op]}));
+    add(
+        &mut tree,
+        user_msg(if revoke {
+            "撤销禁止 `git push`\ntimeout=22"
+        } else {
+            "verify"
+        }),
+    );
+    tree
+}
+
+/// 【上下文压缩】【来源隔离】以 summary 和 revoke 核对有效约束与归档原文的隔离，验证失败时显示摘要，无返回值。
+fn assert_active_rules(summary: &str, revoke: bool) {
+    assert!(
+        !summary.contains("PRIVATE_ORIGINAL") && !summary.contains("原始正文不可还原"),
+        "{summary}"
+    );
+    assert_eq!(summary.contains("git push"), !revoke, "{summary}");
+    assert_eq!(summary.contains("timeout=17"), !revoke, "{summary}");
+    assert!(!summary.contains("timeout=22"), "{summary}");
+}
+
+/// 【上下文压缩】【后续摘要】无参数，验证独立摘要遗漏局部摘要或交接里的约束时按原始来源补回，不引入保留区新参数，无返回值。
+#[tokio::test]
+async fn core_compaction_audits_constraints_inherited_from_freehand() {
+    use super::session::compaction::{CompactionRunContext, run_compaction_with_context};
+    use super::tests_prefix_cache_helpers::make_model;
+    let model = make_model(
+        "test",
+        "test",
+        WireApi::AnthropicMessages,
+        "https://example.invalid",
+    );
+    for handoff in [false, true] {
+        for revoke in [false, true] {
+            let tree = edited_history(handoff, revoke);
+            let llm = StubCompactionLlm::new(vec!["## 1. Goals\nInvestigate history"]);
+            let (_, cancel) = watch::channel(false);
+            let output = run_compaction_with_context(
+                &llm,
+                &model,
+                &tree,
+                CompactionSettings {
+                    keep_recent_tokens: 1,
+                    ..Default::default()
+                },
+                &CompactionRunContext {
+                    force_full_merge: true,
+                    ..Default::default()
+                },
+                cancel,
+            )
+            .await
+            .unwrap();
+            assert_active_rules(&output.summary, revoke);
+        }
+    }
+}
+
+/// 【上下文压缩】【紧急裁剪】无参数，验证确定性裁剪仍能保留被合并的规则，不把已撤销的旧要求写入原话锚点，无返回值。
+#[test]
+fn emergency_snip_audits_constraints_inherited_from_freehand() {
+    use super::session::snip::build_emergency_snip_compaction;
+    for handoff in [false, true] {
+        for revoke in [false, true] {
+            let tree = edited_history(handoff, revoke);
+            let output = build_emergency_snip_compaction(&tree, None, 1).unwrap();
+            assert_active_rules(&output.summary, revoke);
+        }
+    }
+}

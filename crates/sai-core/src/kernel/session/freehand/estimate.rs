@@ -56,7 +56,10 @@ pub(super) fn stage(
             crate::kernel::session::snip::archived_range_metadata(&span);
         batch.archived_entries = Some(
             span.iter()
-                .filter(|e| e.ctx.is_some() || !e.source_ids.is_empty())
+                .filter(|e| {
+                    matches!(e.kind, Kind::Message { .. })
+                        && (e.ctx.is_some() || !e.source_ids.is_empty())
+                })
                 .count(),
         );
         batch.omitted.push(collector.assistant_entry_id.clone());

@@ -29,6 +29,10 @@ impl SessionTree {
         // 2. 【上下文压缩】【来源】仅复用身份与时间戳，正文取自已完成编辑、折叠及卸载的投影
         for item in project_branch_entries(self) {
             if item.is_compaction {
+                // 【上下文压缩】【继承来源】完整检查点链在投影中合为一项，来源只附到链尾用于约束复核
+                if let Some(last) = entries.last_mut() {
+                    last.source_ids = item.sources;
+                }
                 continue;
             }
             let source = self

@@ -4,7 +4,8 @@ use super::{
     DeterministicConstraintLedger as Ledger, contains_parameter, extract_constraint_ledger,
     is_short_hard_prohibition,
 };
-use crate::kernel::session::SessionEntry;
+use crate::kernel::ai::LlmMessage;
+use crate::kernel::session::{SessionEntry, SessionEntryKind, SessionTree};
 
 /// 【上下文压缩】【撤销指令】按 line 识别明确撤销，返回小写指令，引用和疑问句不参与。
 pub(super) fn revocation(line: &str) -> Option<String> {
@@ -130,6 +131,55 @@ impl Ledger {
             !targets.is_empty()
         });
         scoped
+    }
+
+    /// 【上下文压缩】【来源复核】根据 tree 的有效 path 和压缩区间 span 返回全分支及本次覆盖的约束，原文只用于核对，不能成为新的摘要输入。
+    pub(crate) fn for_compaction(
+        tree: &SessionTree,
+        path: &[&SessionEntry],
+        span: &[&SessionEntry],
+    ) -> (Self, Self) {
+        // 1. 【上下文压缩】【查找来源】检查点和局部摘要展开到原始用户编号，单条缩短沿用自身编号，已删除节点不参与
+        let sources = |entries: &[&SessionEntry]| {
+            let mut ids = std::collections::HashSet::new();
+            for entry in entries {
+                if entry.ctx.is_some() {
+                    ids.insert(entry.id.clone());
+                }
+                ids.extend(entry.source_ids.iter().cloned());
+            }
+            ids
+        };
+        let live = sources(path);
+        let selected = sources(span);
+        let users: Vec<_> = tree
+            .path_to_leaf()
+            .into_iter()
+            .filter(|e| {
+                live.contains(&e.id)
+                    && matches!(
+                        e.kind,
+                        SessionEntryKind::Message {
+                            message: LlmMessage::User { .. }
+                        }
+                    )
+            })
+            .collect();
+        let covered: Vec<_> = users
+            .iter()
+            .copied()
+            .filter(|e| selected.contains(&e.id))
+            .collect();
+        let all = extract_constraint_ledger(&users);
+        let mut scoped = all.within(&covered);
+        // 2. 【上下文压缩】【参数隔离】只补回仍生效的参数本身，不复制同行私有正文或已撤销的其他字段
+        for (flag, source) in scoped.cli_flags.values_mut() {
+            source.clone_from(flag);
+        }
+        for (_, pair, source) in scoped.key_values.values_mut() {
+            source.clone_from(pair);
+        }
+        (all, scoped)
     }
 
     /// 【上下文压缩】【原话筛选】从 span 排除已撤销或改值的旧要求，返回可用于自动和紧急检查点的原文引用。

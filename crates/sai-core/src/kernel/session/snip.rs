@@ -146,7 +146,8 @@ pub(crate) fn build_snip(
     });
 
     // 2. 提取跨度内最近 4 条有效用户原话（剔除内部上下文与纯催促词）
-    let active = super::audit::extract_constraint_ledger(&path);
+    let (active, ledger) =
+        super::audit::DeterministicConstraintLedger::for_compaction(tree, &path, prefix);
     let anchors = collect_verbatim_user_anchors(&active.anchors(prefix), 4, 960, 6_144, 2_304);
 
     let mut summary = String::new();
@@ -194,6 +195,23 @@ pub(crate) fn build_snip(
         }
     }
 
+    // 3. 【上下文压缩】【约束补齐】只核对用户原话锚点，助手说明和工具输出不能替代用户要求
+    let quotes = anchors
+        .iter()
+        .map(|(_, quote)| quote.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let audit = super::audit::audit_checkpoint_summary(&ledger, &quotes);
+    let mut pinned_count = 0;
+    if let Some((rules, count)) =
+        super::audit::format_pinned_source_rules(&audit.missing_rules_for_pin)
+    {
+        summary.push('\n');
+        summary.push_str(&rules);
+        summary.push('\n');
+        pinned_count = count;
+    }
+
     let (archived_from_id, archived_to_id, archived_msg_count) = archived_range_metadata(prefix);
     if let (Some(from), Some(to)) = (&archived_from_id, &archived_to_id) {
         summary.push_str(&format!(
@@ -223,7 +241,7 @@ pub(crate) fn build_snip(
         archived_from_id,
         archived_to_id,
         is_snip: true,
-        audit_pinned_count: 0,
+        audit_pinned_count: pinned_count,
     })
 }
 

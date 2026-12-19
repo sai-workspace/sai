@@ -16,7 +16,7 @@ use crate::kernel::ai::{
 };
 
 use super::audit::{
-    audit_checkpoint_summary, extract_constraint_ledger, format_pinned_source_rules,
+    DeterministicConstraintLedger, audit_checkpoint_summary, format_pinned_source_rules,
     verify_strict_shrink,
 };
 use super::compaction_prompt::{
@@ -323,7 +323,8 @@ pub async fn run_compaction_with_context(
         extract_file_operations(&path[..cut_idx])
     };
     let tool_evidence = extract_deterministic_tool_evidence(span);
-    let active = extract_constraint_ledger(&path);
+    let covered = if incremental { span } else { &path[..cut_idx] };
+    let (active, ledger) = DeterministicConstraintLedger::for_compaction(tree, &path, covered);
     let anchors = collect_verbatim_user_anchors(
         &active.anchors(span),
         VERBATIM_MAX_MESSAGES,
@@ -331,7 +332,6 @@ pub async fn run_compaction_with_context(
         VERBATIM_MAX_TOTAL_BYTES,
         VERBATIM_MAX_SINGLE_BYTES,
     );
-    let ledger = active.within(span);
     let (archived_from_id, archived_to_id, archived_msg_count) = archived_range_metadata(span);
     let (shadowed_tokens, shadowed_bytes) = measure_shadowed_span(span, &prior_summaries);
 
