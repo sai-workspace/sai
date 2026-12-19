@@ -2,13 +2,11 @@
 //! 叠加 `MicroCompact` 与 `ContextEdit` 非破坏层，并提供 `shorten` 内容保序重写、
 //! `drop` 原子组解析、严格角色交替校验与 `handoff` 保留起点校验。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use crate::kernel::agent::runtime_context::is_internal_context_message;
 use crate::kernel::ai::{ContentBlock, LlmMessage, StopReason};
-use crate::kernel::session::{
-    SessionEntry, SessionEntryKind, SessionTree, microcompact, render, tool_preview,
-};
+use crate::kernel::session::{SessionEntry, SessionEntryKind, SessionTree};
 
 use super::{IMAGE_EQUIV_CHARS, SUMMARY_MARK};
 
@@ -24,6 +22,9 @@ pub struct ProjectedBranchEntry {
     /// 仅在模型请求副本中追加的固定状态行
     pub meter: Option<String>,
     pub label: Option<super::labels::Label>,
+    pub sources: Vec<String>,
+    pub source_hint: Option<String>,
+    pub shortened: bool,
     /// 是否为压缩/交接检查点摘要消息（只读，归档需通过 `handoff`）
     pub is_compaction: bool,
     /// 是否为内核运行期内部上下文注入消息（如 `<runtime-context>`，只读保护）
@@ -31,8 +32,25 @@ pub struct ProjectedBranchEntry {
 }
 
 impl ProjectedBranchEntry {
+    /// 【上下文自管理】【目标编号】无参数，返回普通短编号、局部摘要编号或兼容节点 ID。
+    pub fn display_id(&self) -> String {
+        self.label
+            .as_ref()
+            .map(|l| l.number.to_string())
+            .unwrap_or_else(|| self.entry_id.clone())
+    }
     /// 【上下文自管理】【请求副本】无参数，返回附带固定状态行但不改写存储内容的消息。
     pub fn into_model_message(mut self) -> LlmMessage {
+        if let Some(hint) = self.source_hint
+            && let LlmMessage::User { content, .. } = &mut self.message
+        {
+            content.insert(
+                0,
+                ContentBlock::Text {
+                    text: format!("[ctx:{} source:{hint}]\n", self.entry_id),
+                },
+            );
+        }
         if let Some(label) = self.label {
             label.annotate(&mut self.message);
         }
@@ -69,191 +87,11 @@ pub struct ArchivedEntry {
 /// 返回:
 /// - 按时间顺序排列的 [`ProjectedBranchEntry`] 列表
 pub fn project_branch_entries(tree: &SessionTree) -> Vec<ProjectedBranchEntry> {
-    let path = tree.path_to_leaf();
-    if path.is_empty() {
-        return Vec::new();
-    }
-
-    // 1. 定位最新压缩检查点与最近一次非增量全量检查点索引
-    let mut latest_compaction_idx: Option<usize> = None;
-    let mut latest_full_compaction_idx: Option<usize> = None;
-    for (idx, entry) in path.iter().enumerate() {
-        if let SessionEntryKind::Compaction { incremental, .. } = &entry.kind {
-            latest_compaction_idx = Some(idx);
-            if !incremental {
-                latest_full_compaction_idx = Some(idx);
-            }
-        }
-    }
-
-    // 2. 从与 microcompact 对齐的活跃起点收集 MicroCompact 与 ContextEdit 叠加层（后者按时间后写覆盖先写）
-    let span_start = microcompact::active_span_start_after_compaction(&path);
-    let mut folded_tools: HashMap<&str, &str> = HashMap::new();
-    let mut offloaded_images: HashSet<&str> = HashSet::new();
-    let mut meters = HashMap::new();
-    let mut context_edits: HashMap<&str, Option<&[ContentBlock]>> = HashMap::new();
-    for entry in &path[span_start..] {
-        match &entry.kind {
-            SessionEntryKind::MicroCompact {
-                folded_tool_results,
-                offloaded_image_entries,
-                ..
-            } => {
-                for (cid, repl) in folded_tool_results {
-                    folded_tools.insert(cid.as_str(), repl.as_str());
-                }
-                for eid in offloaded_image_entries {
-                    offloaded_images.insert(eid.as_str());
-                }
-            }
-            // 【上下文自管理】【旧状态尺】只读取内核追加的末尾状态块，绝不回写旧正文或图片
-            SessionEntryKind::ContextEdit {
-                target_id,
-                kind,
-                replacement,
-            } if kind == super::CONTEXT_EDIT_KIND_STATUS => {
-                if let Some(ContentBlock::Text { text }) =
-                    replacement.as_deref().and_then(|b| b.last())
-                    && text.starts_with("[context_freehand] turn ")
-                {
-                    meters.insert(target_id.as_str(), text.as_str());
-                }
-            }
-            SessionEntryKind::ContextEdit {
-                target_id,
-                replacement,
-                ..
-            } => {
-                context_edits.insert(target_id.as_str(), replacement.as_deref());
-            }
-            _ => {}
-        }
-    }
-
-    // 3. 单条消息叠加投影器：若被 ContextEdit 置为 None 则整条省略，否则应用改写/微压缩层
-    let project_entry = |entry: &SessionEntry, msg: &LlmMessage| -> Option<ProjectedBranchEntry> {
-        if let Some(None) = context_edits.get(entry.id.as_str()) {
-            return None;
-        }
-        let mut projected = match msg {
-            LlmMessage::ToolResult {
-                tool_call_id,
-                tool_name,
-                is_error,
-                timestamp,
-                ..
-            } if folded_tools.contains_key(tool_call_id.as_str()) => {
-                let repl = folded_tools[tool_call_id.as_str()];
-                LlmMessage::ToolResult {
-                    tool_call_id: tool_call_id.clone(),
-                    tool_name: tool_name.clone(),
-                    content: vec![ContentBlock::Text {
-                        text: repl.to_string(),
-                    }],
-                    is_error: *is_error,
-                    timestamp: *timestamp,
-                }
-            }
-            other => other.clone(),
-        };
-        if offloaded_images.contains(entry.id.as_str()) {
-            projected = tool_preview::offload_images_in_message(&entry.id, &projected);
-        }
-        if let Some(Some(blocks)) = context_edits.get(entry.id.as_str()) {
-            replace_message_content(&mut projected, blocks.to_vec());
-        }
-        let is_internal = is_internal_user_message(&projected);
-        let editable = !is_internal && !is_skipped_assistant(&projected);
-        Some(ProjectedBranchEntry {
-            entry_id: entry.id.clone(),
-            message: projected,
-            editable,
-            label: entry.ctx.clone(),
-            meter: meters.get(entry.id.as_str()).map(|s| s.to_string()),
-            is_compaction: false,
-            is_internal,
-        })
-    };
-
-    // 4. 组装检查点摘要块 + 保留区间消息 + 检查点后新增消息（或无检查点时的全路径消息）
-    let mut out = Vec::new();
-    if let Some(comp_idx) = latest_compaction_idx {
-        let chain_start = latest_full_compaction_idx.unwrap_or(0);
-        let mut checkpoint_blocks: Vec<ContentBlock> = Vec::new();
-        let mut checkpoint_ts = chrono::Utc::now().timestamp_millis();
-        for entry in &path[chain_start..=comp_idx] {
-            if let SessionEntryKind::Compaction {
-                summary,
-                read_files,
-                modified_files,
-                ..
-            } = &entry.kind
-            {
-                let (block_text, ts) = render::build_compaction_block_text(
-                    summary,
-                    read_files,
-                    modified_files,
-                    &entry.timestamp,
-                );
-                checkpoint_blocks.push(ContentBlock::Text { text: block_text });
-                checkpoint_ts = ts;
-            }
-        }
-        if !checkpoint_blocks.is_empty() {
-            out.push(ProjectedBranchEntry {
-                entry_id: path[comp_idx].id.clone(),
-                message: LlmMessage::User {
-                    content: checkpoint_blocks,
-                    timestamp: checkpoint_ts,
-                },
-                editable: false,
-                meter: None,
-                label: None,
-                is_compaction: true,
-                is_internal: false,
-            });
-        }
-        if let SessionEntryKind::Compaction {
-            first_kept_entry_id,
-            ..
-        } = &path[comp_idx].kind
-        {
-            if let Some(first_id) = first_kept_entry_id {
-                let mut started = false;
-                for entry in &path[..comp_idx] {
-                    if entry.id == *first_id {
-                        started = true;
-                    }
-                    if started
-                        && let SessionEntryKind::Message { message } = &entry.kind
-                        && let Some(item) = project_entry(entry, message)
-                    {
-                        out.push(item);
-                    }
-                }
-            }
-            for entry in &path[comp_idx + 1..] {
-                if let SessionEntryKind::Message { message } = &entry.kind
-                    && let Some(item) = project_entry(entry, message)
-                {
-                    out.push(item);
-                }
-            }
-        }
-    } else {
-        for entry in &path {
-            if let SessionEntryKind::Message { message } = &entry.kind
-                && let Some(item) = project_entry(entry, message)
-            {
-                out.push(item);
-            }
-        }
-    }
-    out
+    super::timeline::project(tree)
 }
 
 /// 替换一条 `LlmMessage` 的内容块列表（保留助手模型元数据、用量与工具调用配对标识）。
-fn replace_message_content(message: &mut LlmMessage, replacement: Vec<ContentBlock>) {
+pub(super) fn replace_message_content(message: &mut LlmMessage, replacement: Vec<ContentBlock>) {
     match message {
         LlmMessage::User { content, .. } => *content = replacement,
         LlmMessage::Assistant(asst) => asst.content = replacement,
@@ -361,16 +199,7 @@ pub fn render_blocks(blocks: &[ContentBlock]) -> String {
     for block in blocks {
         match block {
             ContentBlock::Text { text } if !text.is_empty() => parts.push(text.clone()),
-            ContentBlock::Thinking { thinking, .. } if !thinking.is_empty() => {
-                parts.push(thinking.clone())
-            }
-            ContentBlock::OpaqueReasoning { summary, .. } => {
-                if let Some(s) = summary.as_deref().filter(|s| !s.is_empty()) {
-                    parts.push(s.to_string());
-                } else {
-                    parts.push("[opaque_reasoning]".to_string());
-                }
-            }
+            ContentBlock::Thinking { .. } | ContentBlock::OpaqueReasoning { .. } => continue,
             ContentBlock::ToolCall {
                 name, arguments, ..
             } => {

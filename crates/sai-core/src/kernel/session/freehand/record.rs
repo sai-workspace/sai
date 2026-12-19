@@ -1,0 +1,51 @@
+//! 【上下文自管理】【批次记录】编辑与尾条状态或交接检查点共用一个节点及父指针。
+
+use serde::{Deserialize, Serialize};
+
+/// 批次 ID、父节点与时间戳沿用所属 SessionEntry，避免两套身份发生分歧。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextEditBatch {
+    pub edits: Vec<PendingFreehandAction>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub omitted: Vec<String>,
+    pub calls: usize,
+    pub operations: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum PendingFreehandAction {
+    Shorten {
+        id: String,
+        summary: String,
+    },
+    /// 第一个 target 即展示位置，sources 始终为去重后的原始节点而非其他摘要。
+    Merge {
+        id: String,
+        targets: Vec<String>,
+        sources: Vec<String>,
+        summary: String,
+    },
+    Drop {
+        target_id: String,
+        group_ids: Vec<String>,
+    },
+    /// 提交时摘要转为原生 Compaction，省略列表随检查点同一行保存。
+    Handoff {
+        summary: String,
+        keep_from_id: Option<String>,
+    },
+}
+
+impl PendingFreehandAction {
+    /// 【上下文自管理】【修改范围】无参数，返回操作涉及的有效节点，交接由检查点单独处理。
+    pub fn targets(&self) -> &[String] {
+        match self {
+            Self::Shorten { id, .. } => std::slice::from_ref(id),
+            Self::Merge { targets, .. } => targets,
+            Self::Drop { group_ids, .. } => group_ids,
+            Self::Handoff { .. } => &[],
+        }
+    }
+}

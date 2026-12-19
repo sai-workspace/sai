@@ -1,0 +1,173 @@
+//! 【会话存储】【追加日志】完整换行作为批次提交边界；版本升级使用同目录原子替换。
+
+use super::{SessionEntry, SessionHeader, SessionTree};
+use anyhow::{Context, Result, ensure};
+use std::collections::HashMap;
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::Path;
+
+/// 【会话存储】【版本保护】旧程序只接受数字版本，批次会话使用显式版本串，防止旧程序忽略批次继续改写。
+pub(crate) mod version {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    /// 【会话存储】【序列化版本】使用 serializer 写入 value，返回序列化结果。
+    pub fn serialize<S: Serializer>(value: &u32, serializer: S) -> Result<S::Ok, S::Error> {
+        if *value == 4 {
+            serializer.serialize_str("4-freehand")
+        } else {
+            serializer.serialize_u32(*value)
+        }
+    }
+
+    /// 【会话存储】【读取版本】从 deserializer 读取兼容版本，不认识的格式返回错误。
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        match (value.as_str(), value.as_u64()) {
+            (Some("4-freehand"), _) => Ok(4),
+            (_, Some(v @ 1..=4)) => Ok(v as u32),
+            _ => Err(serde::de::Error::custom("不支持的会话格式，禁止降级写入")),
+        }
+    }
+}
+
+/// 【会话存储】【日志恢复】从 bytes 读取完整记录，旧版允许末行未换行，返回会话树及完整前缀字节数。
+pub(super) fn decode(bytes: &[u8]) -> Result<(SessionTree, usize)> {
+    let mut lines = bytes.split_inclusive(|b| *b == b'\n');
+    let first = lines
+        .find(|line| !line.iter().all(u8::is_ascii_whitespace))
+        .context("会话文件为空")?;
+    let header: SessionHeader = serde_json::from_slice(first).context("解析会话头失败")?;
+    ensure!(header.record_type == "session", "非法会话头类型");
+    let mut entries: Vec<SessionEntry> = Vec::new();
+    let mut previous = HashMap::new();
+    let mut end = bytes.len();
+    for line in lines {
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        let done = line.ends_with(b"\n");
+        let entry = match serde_json::from_slice::<SessionEntry>(line) {
+            Ok(entry) if done || entry.batch.is_none() => entry,
+            _ if !done => {
+                end -= line.len();
+                break;
+            }
+            Err(_) if header.version < 4 => continue,
+            _ => anyhow::bail!("批次会话含不可识别的完整记录，拒绝跳过"),
+        };
+        if entry.batch.is_some() {
+            ensure!(header.version == 4, "批次记录与会话版本不符");
+            if let Some(&index) = previous.get(&entry.id) {
+                ensure!(
+                    serde_json::to_vec(&entries[index])? == serde_json::to_vec(&entry)?,
+                    "重复的批次 ID 内容不同"
+                );
+                continue;
+            }
+            previous.insert(entry.id.clone(), entries.len());
+        }
+        entries.push(entry);
+    }
+    Ok((SessionTree::from_parts(header, entries), end))
+}
+
+/// 【会话存储】【处理尾部】检查 file 末行，保留完整的旧记录或截去未完成的尾行，返回修复结果。
+fn repair(file: &mut File) -> Result<()> {
+    let len = file.metadata()?.len();
+    ensure!(len > 0, "会话文件缺少头部");
+    file.seek(SeekFrom::End(-1))?;
+    let mut byte = [0];
+    file.read_exact(&mut byte)?;
+    if byte[0] == b'\n' {
+        return Ok(());
+    }
+    file.rewind()?;
+    let mut bytes = vec![];
+    file.read_to_end(&mut bytes)?;
+    let (_, end) = decode(&bytes)?;
+    if end < bytes.len() {
+        file.set_len(end as u64)?;
+    }
+    if !bytes[..end].ends_with(b"\n") {
+        file.write_all(b"\n")?;
+    }
+    Ok(())
+}
+
+/// 【会话存储】【追加节点】锁定 path，将 entry 整行写入，批次必须传入对应的 tree 快照，失败时返回错误。
+pub(super) fn append(path: &Path, entry: &SessionEntry, tree: Option<&SessionTree>) -> Result<()> {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .append(true)
+        .open(path)
+        .with_context(|| format!("无法打开会话文件 {}", path.display()))?;
+    file.lock()?;
+    repair(&mut file)?;
+    let mut line = serde_json::to_vec(entry)?;
+    line.push(b'\n');
+    if let Some(before) = tree {
+        // 1. 【会话存储】【分支复核】确认磁盘父链及本轮结果已落盘，重复写入相同批次不再追加
+        file.rewind()?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        let (disk, _) = decode(&bytes)?;
+        ensure!(disk.header.id == before.header.id, "会话 ID 已变化");
+        if let Some(prev) = disk.entries.iter().find(|e| e.id == entry.id) {
+            ensure!(
+                serde_json::to_vec(prev)? == line[..line.len() - 1],
+                "批次 ID 冲突"
+            );
+            return Ok(());
+        }
+        ensure!(
+            disk.leaf_id == before.leaf_id
+                && entry.parent_id == before.leaf_id
+                && disk
+                    .entries
+                    .iter()
+                    .map(|e| &e.id)
+                    .eq(before.entries.iter().map(|e| &e.id)),
+            "持久化分支或消息集合已变化"
+        );
+        // 2. 【会话存储】【版本升级】首次写入批次时一并持久化旧消息编号，旧版读取器无法降级追加
+        if disk.header.version < 4 {
+            let temp = path.with_extension(format!("{}.tmp", entry.id));
+            let mut out = OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&temp)?;
+            let result = (|| -> Result<()> {
+                out.set_permissions(file.metadata()?.permissions())?;
+                let mut header = before.header.clone();
+                header.version = 4;
+                writeln!(out, "{}", serde_json::to_string(&header)?)?;
+                for old in &before.entries {
+                    writeln!(out, "{}", serde_json::to_string(old)?)?;
+                }
+                out.write_all(&line)?;
+                out.sync_all()?;
+                drop(out);
+                std::fs::rename(&temp, path)?;
+                Ok(())
+            })();
+            if result.is_err() {
+                let _ = std::fs::remove_file(&temp);
+            }
+            return result;
+        }
+    }
+    // 3. 【会话存储】【发布前同步】失败回退至上一条完整记录，下次写入再次检查尾部
+    let start = file.metadata()?.len();
+    if let Err(err) = file.write_all(&line).and_then(|_| {
+        if tree.is_some() {
+            file.sync_data()
+        } else {
+            file.flush()
+        }
+    }) {
+        file.set_len(start)?;
+        return Err(err.into());
+    }
+    Ok(())
+}

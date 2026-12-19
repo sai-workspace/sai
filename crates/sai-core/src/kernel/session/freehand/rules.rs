@@ -1,7 +1,9 @@
 //! 【上下文自管理】【编辑安全与交替规则】提供 `drop` 原子工具组解析、严格角色交替约束校验
 //! 与部分 `handoff(id)` 保留起点校验，杜绝孤儿工具调用与相邻同侧角色导致的协议错误。
 
-use std::collections::HashSet;
+use super::projection::{is_protected_thinking, message_content};
+use super::selection::Snapshot;
+use std::collections::{HashMap, HashSet};
 
 use crate::kernel::ai::{ContentBlock, LlmMessage};
 
@@ -215,4 +217,131 @@ pub fn valid_keep_from(
     projected[..proj_idx]
         .iter()
         .any(|e| is_sent_message(&e.message))
+}
+
+/// 【上下文自管理】【工具边界】从 snapshot 中按结构化归属和协议调用 ID 构建工具组，返回成员下标及完整性。
+fn call_groups(snapshot: &Snapshot<'_>) -> Vec<(Vec<usize>, bool)> {
+    let mut owners = HashMap::new();
+    let mut pending = HashMap::new();
+    let mut groups = Vec::new();
+    for (idx, row) in snapshot.rows.iter().enumerate() {
+        match &row.message {
+            LlmMessage::Assistant(msg) => {
+                let calls: HashSet<_> = msg
+                    .content
+                    .iter()
+                    .filter_map(|b| match b {
+                        ContentBlock::ToolCall { id, .. } => Some(id.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                if calls.is_empty() {
+                    continue;
+                }
+                let group = groups.len();
+                if let Some(label) = &row.label {
+                    owners.insert(label.number, group);
+                }
+                for id in &calls {
+                    pending.insert(*id, group);
+                }
+                groups.push((vec![idx], calls));
+            }
+            LlmMessage::ToolResult { tool_call_id, .. } => {
+                let owner = match row.label.as_ref().and_then(|l| l.assistant) {
+                    Some(n) => owners.get(&n),
+                    None => pending.get(tool_call_id.as_str()),
+                };
+                if let Some(&g) = owner
+                    && groups[g].1.remove(tool_call_id.as_str())
+                {
+                    groups[g].0.push(idx);
+                } else {
+                    groups.push((vec![idx], HashSet::from([tool_call_id.as_str()])));
+                }
+            }
+            _ => {}
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(ids, pending)| (ids, pending.is_empty()))
+        .collect()
+}
+
+/// 【上下文自管理】【展开移除】将 specs 中的单用户或助手目标扩展为完整组，显式范围绝不扩大，返回原始节点列表。
+pub(super) fn expand_drop(
+    snapshot: &Snapshot<'_>,
+    specs: &[String],
+) -> Result<Vec<String>, String> {
+    let rows = &snapshot.rows;
+    let mut selected = HashSet::new();
+    let groups = call_groups(snapshot);
+    for spec in specs {
+        let targets = snapshot.select(spec)?;
+        selected.extend(targets.iter().map(|r| r.entry_id.clone()));
+        if spec.contains("..") {
+            continue;
+        }
+        let target = &targets[0];
+        let i = rows
+            .iter()
+            .position(|r| r.entry_id == target.entry_id)
+            .unwrap();
+        match &target.message {
+            LlmMessage::User { .. } if target.sources.is_empty() => {
+                for r in &rows[i + 1..] {
+                    if !r.editable || matches!(r.message, LlmMessage::User { .. }) {
+                        break;
+                    }
+                    selected.insert(r.entry_id.clone());
+                }
+            }
+            LlmMessage::Assistant(_) => {
+                if let Some((ids, _)) = groups.iter().find(|(ids, _)| ids[0] == i) {
+                    selected.extend(ids.iter().map(|&j| rows[j].entry_id.clone()));
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut ids = Vec::new();
+    for r in rows {
+        if selected.contains(&r.entry_id) {
+            snapshot.check(std::slice::from_ref(r))?;
+            ids.push(r.entry_id.clone());
+        }
+    }
+    Ok(ids)
+}
+
+/// 【上下文自管理】【校验完整性】核对 snapshot 上选定的 selected 节点是否截断工具组或触及受保护推理，返回候选边界。
+pub(super) fn complete_groups(
+    snapshot: &Snapshot<'_>,
+    selected: &HashSet<String>,
+) -> Result<(), String> {
+    let rows = &snapshot.rows;
+    for (group, complete) in call_groups(snapshot) {
+        let count = group
+            .iter()
+            .filter(|&&i| selected.contains(&rows[i].entry_id))
+            .count();
+        if count > 0 && (!complete || count != group.len()) {
+            let ids = group
+                .iter()
+                .map(|&i| rows[i].display_id())
+                .collect::<Vec<_>>();
+            return Err(format!("incomplete_group: candidates {}", ids.join(",")));
+        }
+    }
+    for row in rows {
+        if selected.contains(&row.entry_id)
+            && message_content(&row.message)
+                .iter()
+                .any(is_protected_thinking)
+        {
+            return Err(format!("protected_reasoning: {}", row.display_id()));
+        }
+    }
+    Ok(())
 }

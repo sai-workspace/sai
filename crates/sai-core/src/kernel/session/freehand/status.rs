@@ -33,6 +33,23 @@ pub fn format_freehand_status_report(
     fixed_prefix_tokens: u64,
     cfg: ContextFreehandConfig,
 ) -> String {
+    status_with_settings(
+        tree,
+        context_window,
+        fixed_prefix_tokens,
+        cfg,
+        Default::default(),
+    )
+}
+
+/// 【上下文自管理】【状态明细】按 tree、context_window、fixed_prefix_tokens、cfg 与实际 settings 返回状态和触发线。
+pub(crate) fn status_with_settings(
+    tree: &SessionTree,
+    context_window: u64,
+    fixed_prefix_tokens: u64,
+    cfg: ContextFreehandConfig,
+    settings: crate::kernel::session::compaction::CompactionSettings,
+) -> String {
     let projected = project_branch_entries(tree);
     let branch = tree.path_to_leaf();
     let active = editable_entries(&projected);
@@ -82,6 +99,16 @@ pub fn format_freehand_status_report(
     let mut core_compactions = 0usize;
 
     for entry in &branch {
+        if let Some(batch) = &entry.batch {
+            for edit in &batch.edits {
+                use super::PendingFreehandAction as Edit;
+                match edit {
+                    Edit::Drop { group_ids, .. } => applied_drops += group_ids.len(),
+                    Edit::Shorten { .. } | Edit::Merge { .. } => applied_shortens += 1,
+                    _ => {}
+                }
+            }
+        }
         match &entry.kind {
             SessionEntryKind::Message { message } => {
                 if !is_internal_user_message(message) && !is_skipped_assistant(message) {
@@ -95,13 +122,20 @@ pub fn format_freehand_status_report(
                             } = block
                                 && name == FREEHAND_TOOL_NAME
                             {
-                                match arguments["action"].as_str() {
-                                    Some("inspect") => call_inspect += 1,
-                                    Some("recall") => call_recall += 1,
-                                    Some("shorten") => call_shorten += 1,
-                                    Some("drop") => call_drop += 1,
-                                    Some("handoff") => call_handoff += 1,
-                                    _ => {}
+                                let ops = arguments["ops"]
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .filter_map(|op| op["op"].as_str());
+                                for action in arguments["action"].as_str().into_iter().chain(ops) {
+                                    match Some(action) {
+                                        Some("inspect") => call_inspect += 1,
+                                        Some("recall") => call_recall += 1,
+                                        Some("shorten") => call_shorten += 1,
+                                        Some("drop") => call_drop += 1,
+                                        Some("handoff") => call_handoff += 1,
+                                        _ => {}
+                                    }
                                 }
                             }
                         }
@@ -212,6 +246,12 @@ pub fn format_freehand_status_report(
         format_meter(tree, context_window, fixed_prefix_tokens, 0, 0, false),
         auto_compact_line,
         format!(
+            "auto_compact_threshold={} auto_compact_enabled={}",
+            crate::kernel::session::compaction::auto_compact_threshold(context_window, settings),
+            context_window > 0 && !cfg.suppresses_auto_compaction()
+        ),
+        operation_totals(tree),
+        format!(
             "Active: {} {active_word} ({user_count} user, {asst_count} assistant, {tool_count} tool) | archived {}",
             active.len(),
             archived.len()
@@ -239,6 +279,47 @@ pub fn format_freehand_status_report(
             .to_string(),
     );
     lines.join("\n")
+}
+
+/// 【上下文自管理】【操作统计】按 tree 当前父链汇总旧单项和新批次，返回请求数、操作数和实际受影响消息数。
+pub(crate) fn operation_totals(tree: &SessionTree) -> String {
+    let mut calls = 0;
+    let mut operations = 0;
+    let mut changed = 0;
+    for entry in tree.path_to_leaf() {
+        if let Some(batch) = &entry.batch {
+            changed += batch.edits.iter().map(|e| e.targets().len()).sum::<usize>();
+        }
+        match &entry.kind {
+            SessionEntryKind::Message {
+                message: LlmMessage::Assistant(a),
+            } => {
+                for block in &a.content {
+                    if let ContentBlock::ToolCall {
+                        name, arguments, ..
+                    } = block
+                        && name == FREEHAND_TOOL_NAME
+                    {
+                        calls += 1;
+                        operations += arguments["ops"]
+                            .as_array()
+                            .map_or(usize::from(arguments["action"].is_string()), Vec::len);
+                    }
+                }
+            }
+            SessionEntryKind::ContextEdit { kind, .. }
+                if kind != "status" && kind != "handoff_omit" =>
+            {
+                changed += 1
+            }
+            SessionEntryKind::Compaction {
+                is_freehand_handoff: true,
+                ..
+            } => changed += 1,
+            _ => {}
+        }
+    }
+    format!("FreeHand: calls={calls} operations={operations} applied_entries={changed}")
 }
 
 /// 兼容历史未标注 `kind` 的 `shorten` 替换块检测。

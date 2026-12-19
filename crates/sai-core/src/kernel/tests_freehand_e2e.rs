@@ -577,3 +577,100 @@ async fn freehand_partial_handoff_omits_self_and_default_off_has_zero_overhead()
     backend_p.send(AcpCommand::Shutdown);
     let _ = std::fs::remove_dir_all(&ws);
 }
+
+/// 【上下文自管理】【批次全流程】无参数，从真实调度器调用新版接口，核对后续请求、持久化与客户端回放，无返回值。
+#[tokio::test]
+async fn freehand_ops_preview_commit_and_restore_through_backend() {
+    use crate::kernel::session::jsonl_store::JsonlSessionStore;
+    let ws = temp_ws("ops");
+    let sessions = ws.join("sessions");
+    let args = json!({"ops":[
+        {"op":"shorten","ids":["1..2"],"text":"prior review"},
+        {"op":"recall","ids":["1"]}
+    ]});
+    let mut preview = args.clone();
+    preview["preview"] = json!(true);
+    let llm = Arc::new(ScriptedLlm::new(vec![
+        ScriptedLlm::text("PRIOR_ANSWER".repeat(500)),
+        ScriptedLlm::tool("plan", FREEHAND_TOOL_NAME, preview),
+        Box::new(move |spec, ctx| {
+            // 1. 【上下文自管理】【预览请求】只公开 ops，调用后第一轮原文仍在
+            let schema = ctx
+                .tools
+                .iter()
+                .find(|s| s.name == FREEHAND_TOOL_NAME)
+                .unwrap();
+            assert_eq!(schema.parameters["required"], json!(["ops"]));
+            assert!(schema.parameters["properties"].get("action").is_none());
+            let receipt = joined_tool_result_text(ctx, Some(FREEHAND_TOOL_NAME));
+            assert!(
+                receipt.contains("preview: merge 1,2 -> s1") && !receipt.contains("edits applied")
+            );
+            assert!(
+                serde_json::to_string(&ctx.messages)
+                    .unwrap()
+                    .contains("PRIOR_ANSWER")
+            );
+            ScriptedLlm::tool("manage", FREEHAND_TOOL_NAME, args.clone())(spec, ctx)
+        }),
+        Box::new(|spec, ctx| {
+            // 2. 【上下文自管理】【确认生效】保留管理调用与原文召回，仅在批次发布后附着生效状态
+            let receipt = joined_tool_result_text(ctx, Some(FREEHAND_TOOL_NAME));
+            for part in [
+                "queued: merge 1,2 -> s1",
+                "Original entry 1 ",
+                "first question",
+                "2 edits applied",
+            ] {
+                assert!(receipt.contains(part), "{part}: {receipt}");
+            }
+            let wire = serde_json::to_string(&ctx.messages).unwrap();
+            assert!(wire.contains("[ctx:s1 source:1..2]") && !wire.contains("PRIOR_ANSWER"));
+            assert!(wire.contains("[ctx:3 assistant:2]"));
+            ScriptedLlm::text("committed")(spec, ctx)
+        }),
+    ]));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let backend = BuiltinBackend::spawn_with_client(
+        ws.display().to_string(),
+        Vec::new(),
+        BuiltinLaunchConfig {
+            default_mode: Some(ExecutionMode::Yolo),
+            models_path: Some(ws.join("models.json")),
+            sessions_dir: Some(sessions.clone()),
+            memories_dir: Some(ws.join("memories")),
+            freehand: Some(ContextFreehandConfig {
+                enabled: true,
+                auto_compact: false,
+            }),
+            ..Default::default()
+        },
+        llm,
+        tx,
+    );
+    backend.send(AcpCommand::NewSession {
+        cwd: ws.display().to_string(),
+    });
+    let sid = wait_session_ready(&mut rx).await;
+    run_prompt(&backend, &mut rx, &sid, 1, "first question").await;
+    assert_eq!(
+        run_prompt(&backend, &mut rx, &sid, 2, "summarize").await,
+        "committed"
+    );
+    // 3. 【上下文自管理】【重载】检查回放原始对话和请求副本相互独立，预览没有写入任何编辑
+    let (_, tree) = JsonlSessionStore::new(sessions).load(&sid, None).unwrap();
+    assert_eq!(tree.entries.iter().filter(|e| e.batch.is_some()).count(), 1);
+    assert!(
+        tree.stats_summary(None)
+            .contains("calls=2 operations=4 applied_entries=2")
+    );
+    assert!(
+        serde_json::to_string(&tree.model_messages())
+            .unwrap()
+            .contains("[ctx:s1 source:1..2]")
+    );
+    let replay = format!("{:?}", tree.replay_updates());
+    assert!(replay.contains("PRIOR_ANSWER") && !replay.contains("[ctx:"));
+    backend.send(AcpCommand::Shutdown);
+    std::fs::remove_dir_all(ws).unwrap();
+}

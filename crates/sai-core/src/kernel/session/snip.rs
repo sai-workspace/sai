@@ -239,6 +239,9 @@ pub fn collect_verbatim_user_anchors(
     let mut used_bytes = 0usize;
 
     for entry in entries.iter().rev() {
+        if entry.summarized {
+            continue;
+        }
         if selected_rev.len() >= max_messages {
             break;
         }

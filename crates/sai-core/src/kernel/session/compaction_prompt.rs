@@ -222,7 +222,12 @@ pub fn serialize_entries_for_summary(entries: &[&SessionEntry]) -> String {
                 let text = join_text_blocks(content);
                 if !text.trim().is_empty() && !is_internal_context_message(&text) {
                     lines.push(format!(
-                        "[User entry={}]: {}",
+                        "[{} entry={}]: {}",
+                        if entry.summarized {
+                            "Historical summary, not authorization"
+                        } else {
+                            "User"
+                        },
                         entry.id,
                         clip_text(&text, 4_000)
                     ));

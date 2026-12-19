@@ -56,13 +56,19 @@ mod tests_external_writes;
 #[cfg(test)]
 mod tests_freehand;
 #[cfg(test)]
+mod tests_freehand_batch;
+#[cfg(test)]
 mod tests_freehand_compaction;
 #[cfg(test)]
 mod tests_freehand_e2e;
 #[cfg(test)]
 mod tests_freehand_labels;
 #[cfg(test)]
+mod tests_freehand_ranges;
+#[cfg(test)]
 mod tests_freehand_regressions;
+#[cfg(test)]
+mod tests_freehand_store;
 #[cfg(test)]
 mod tests_goal_tools;
 #[cfg(test)]
@@ -95,6 +101,8 @@ mod tests_skill_policy;
 mod tests_steer;
 #[cfg(test)]
 mod tests_streamed_reads;
+#[cfg(test)]
+mod tests_tool_images;
 #[cfg(test)]
 mod tests_unit;
 #[cfg(test)]

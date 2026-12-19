@@ -11,7 +11,7 @@ use super::agent::loop_runner::LoopRuntime;
 use super::config_store::{agent_config_path, save_freehand_config};
 use super::session::freehand::ContextFreehandConfig;
 use super::session::freehand::config::parse_bool_toggle;
-use super::session::freehand::status::format_freehand_status_report;
+use super::session::freehand::status::status_with_settings;
 
 /// 【上下文自管理】【分发 `/freehand` 命令】处理无参/`status`/`on`/`off`/`toggle`/`auto-compact on|off`。
 ///
@@ -33,11 +33,12 @@ pub(super) async fn handle_freehand_slash(
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("status") {
         let guard = session.lock().await;
         let fixed_prefix = current_fixed_prefix_tokens(&guard, runtime);
-        return format_freehand_status_report(
+        return status_with_settings(
             &guard.tree,
             guard.model.effective_context_window(),
             fixed_prefix,
             guard.freehand,
+            runtime.compaction,
         );
     }
 

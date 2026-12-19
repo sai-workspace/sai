@@ -37,6 +37,8 @@ impl SessionTree {
                 .map(|&i| &self.entries[i]);
             entries.push(SessionEntry {
                 id: item.entry_id,
+                batch: None,
+                summarized: item.shortened,
                 ctx: source.and_then(|e| e.ctx.clone()),
                 parent_id: source.and_then(|e| e.parent_id.clone()),
                 timestamp: source

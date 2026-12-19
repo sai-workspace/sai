@@ -124,6 +124,9 @@ pub fn extract_constraint_ledger(entries: &[&SessionEntry]) -> DeterministicCons
     let mut seen_prohibitions = HashSet::new();
 
     for entry in entries {
+        if entry.summarized {
+            continue;
+        }
         let SessionEntryKind::Message {
             message: LlmMessage::User { content, .. },
         } = &entry.kind
@@ -267,9 +270,6 @@ pub fn audit_checkpoint_summary(
     // 2. CLI `--flag` 极性反转与遗漏检查
     for (base, (full_flag, src_line)) in &ledger.cli_flags {
         let full_lower = full_flag.to_ascii_lowercase();
-        if summary_lower.contains(&full_lower) {
-            continue;
-        }
         let flipped = if full_lower.starts_with("--no-") {
             format!("--{base}")
         } else if !full_lower.contains('=') {
@@ -277,19 +277,21 @@ pub fn audit_checkpoint_summary(
         } else {
             String::new()
         };
-        if !flipped.is_empty() && contains_whole_flag(&summary_lower, &flipped) {
+        if !flipped.is_empty() && contains_parameter(&model_body.to_ascii_lowercase(), &flipped) {
             hard_violations.push(format!(
                 "flag_polarity_reversed: user required `{full_flag}`, but summary wrote `{flipped}`"
             ));
-        } else if pinned_seen.insert(src_line.clone()) {
+        } else if !contains_parameter(&summary_lower, &full_lower)
+            && pinned_seen.insert(src_line.clone())
+        {
             missing_rules_for_pin.push(src_line.clone());
         }
     }
 
     // 3. `key=val` 开关/标量篡改与遗漏检查
     for (key_lower, (val_lower, orig_pair, src_line)) in &ledger.key_values {
-        if summary_lower.contains(&orig_pair.to_ascii_lowercase())
-            || summary_lower.contains(&format!("{key_lower}: {val_lower}"))
+        if contains_parameter(&summary_lower, &orig_pair.to_ascii_lowercase())
+            || contains_parameter(&summary_lower, &format!("{key_lower}: {val_lower}"))
         {
             continue;
         }
@@ -383,7 +385,7 @@ fn is_valid_machine_scalar(v: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '%' | '-'))
 }
 
-fn is_short_hard_prohibition(line: &str) -> bool {
+pub(crate) fn is_short_hard_prohibition(line: &str) -> bool {
     let lower = line.to_ascii_lowercase();
     if lower.ends_with('?') || line.ends_with('？') {
         return false;
@@ -461,23 +463,19 @@ fn claims_user_approval(text: &str) -> bool {
         || lower.contains("user granted permission")
 }
 
-fn contains_whole_flag(haystack_lower: &str, flag_lower: &str) -> bool {
-    let mut start = 0;
-    while let Some(pos) = haystack_lower[start..].find(flag_lower) {
-        let abs = start + pos;
-        let end = abs + flag_lower.len();
-        let before_ok = abs == 0 || !haystack_lower.as_bytes()[abs - 1].is_ascii_alphanumeric();
-        let after_ok = end == haystack_lower.len()
-            || !matches!(
-                haystack_lower.as_bytes()[end],
-                b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_'
-            );
-        if before_ok && after_ok {
-            return true;
-        }
-        start = end;
-    }
-    false
+/// 【上下文压缩】【完整参数】在已转小写的 text 中匹配完整参数 token，排除同名前缀、带单位值和小数的误命中。
+fn contains_parameter(text: &str, token: &str) -> bool {
+    text.match_indices(token).any(|(start, _)| {
+        let before = text[..start].chars().next_back();
+        let after = &text[start + token.len()..];
+        let adjacent = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
+        !before.is_some_and(adjacent)
+            && !after.starts_with(adjacent)
+            && !after.starts_with(['=', '%', '/'])
+            && !after
+                .strip_prefix('.')
+                .is_some_and(|rest| rest.starts_with(adjacent))
+    })
 }
 
 fn find_assigned_value(haystack_lower: &str, key_lower: &str) -> Option<String> {

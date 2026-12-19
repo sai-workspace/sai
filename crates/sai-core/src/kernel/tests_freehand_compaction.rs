@@ -100,12 +100,8 @@ impl LlmClient for StubCompactionLlm {
     }
 }
 
-#[tokio::test]
-async fn freehand_replaces_core_auto_compaction_and_idle_microcompact() {
-    let ws = temp_ws("bypass");
-    let llm = Arc::new(StubCompactionLlm::new(vec![
-        "## Goal\nCompacted fallback summary.",
-    ]));
+/// 【上下文自管理】【隔离环境】按 ws 和 llm 构造测试运行时，返回无持久化的内核依赖。
+fn runtime_with_llm(ws: &std::path::Path, llm: Arc<dyn LlmClient>) -> LoopRuntime {
     let (ev_tx, _ev_rx) = mpsc::unbounded_channel::<AcpEvent>();
     let (bg_tx, _bg_rx) = mpsc::unbounded_channel();
     let tools = Arc::new(ToolRegistry::default_coding_tools());
@@ -117,9 +113,9 @@ async fn freehand_replaces_core_auto_compaction_and_idle_microcompact() {
         }),
         ..Default::default()
     });
-    let runtime = LoopRuntime {
-        llm: llm.clone(),
-        tools: Arc::clone(&tools),
+    LoopRuntime {
+        llm,
+        tools,
         host: Arc::new(AdapterHost::new(ev_tx.clone())),
         file_locks: Arc::new(FileLockTable::default()),
         background_tasks: BackgroundTaskManager::new(ev_tx.clone(), bg_tx),
@@ -138,7 +134,22 @@ async fn freehand_replaces_core_auto_compaction_and_idle_microcompact() {
         worker_bridge: None,
         im_runtime: None,
         worker_depth: 0,
-    };
+    }
+}
+
+/// 【上下文自管理】【存储用例】按 ws 构造不发起网络请求的测试运行时并返回。
+pub(super) fn test_runtime(ws: &std::path::Path) -> LoopRuntime {
+    runtime_with_llm(ws, Arc::new(StubCompactionLlm::new(vec![])))
+}
+
+#[tokio::test]
+async fn freehand_replaces_core_auto_compaction_and_idle_microcompact() {
+    let ws = temp_ws("bypass");
+    let llm = Arc::new(StubCompactionLlm::new(vec![
+        "## Goal\nCompacted fallback summary.",
+    ]));
+    let runtime = runtime_with_llm(&ws, llm.clone());
+    let tools = Arc::clone(&runtime.tools);
 
     // 1. 构造超大工具输出与远超 10k 窗口自动压缩阈值的历史会话
     let mut tree = SessionTree::new(ws.display().to_string(), None);

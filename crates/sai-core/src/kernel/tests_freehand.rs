@@ -502,7 +502,7 @@ fn inspect_recall_cjk_images_and_handoff_validations_behave_faithfully() {
         &mut collector,
         &json!({"action": "handoff", "summary": "phase complete", "id": u2.id}),
     );
-    assert!(!ok_ho.is_error);
+    assert!(!ok_ho.is_error, "{}", ok_ho.display_output);
     assert_eq!(
         collector.actions,
         vec![PendingFreehandAction::Handoff {

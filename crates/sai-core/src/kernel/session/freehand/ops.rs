@@ -11,13 +11,15 @@ use crate::kernel::session::{SessionEntryKind, SessionTree};
 use crate::kernel::tools::ToolOutput;
 
 use super::projection::{
-    archived_entries, content_size, editable_entries, message_content, message_role_label,
-    project_branch_entries, read_only_summary, render_blocks, source_message_for_recall,
+    content_size, message_content, message_role_label, read_only_summary, render_blocks,
 };
-use super::rules::{drop_group, tool_group, valid_keep_from};
 use super::{
-    FreehandTurnCollector, HANDOFF_APPLIED_MARK, INSPECT_PAGE_SIZE, PendingFreehandAction,
-    RECALL_PAGE_SIZE, SUMMARY_LIMIT,
+    FreehandTurnCollector, HANDOFF_APPLIED_MARK, INSPECT_PAGE_SIZE, PendingFreehandAction as Edit,
+    batch::{self, Op},
+    estimate,
+    recall::Reads,
+    selection::Snapshot,
+    validation,
 };
 
 /// 整个会话树累计的输入/缓存读取/输出 Token 与美元费用统计（切分支不缩水，对标 `pi-context-freehand`）。
@@ -168,27 +170,7 @@ pub fn format_meter(
     )
 }
 
-/// 生成 `handoff` 排队回执文案。
-pub fn handoff_receipt(keep_from_id: Option<&str>) -> String {
-    match keep_from_id {
-        Some(id) => {
-            format!("The context will hand off (keeping {id} onward) if this tool batch completes.")
-        }
-        None => "The context will hand off (starting fresh) if this tool batch completes.".into(),
-    }
-}
-
-/// 【上下文自管理】【执行工具动作】分发并执行 `inspect` / `recall` / `shorten` / `drop` / `handoff`。
-///
-/// 参数:
-/// - `tree`: 当前会话树只读引用
-/// - `context_window`: 模型有效上下文窗口上限
-/// - `fixed_prefix_tokens`: 冻结系统提示词与静态工具 Schema 估算 Token 数
-/// - `collector`: 当前回合待提交动作收集器
-/// - `args`: 模型传入的 JSON 参数对象
-///
-/// 返回:
-/// - 标准化 [`ToolOutput`]（含纯文本及 `recall` 首页附带的原始图片块）
+/// 【上下文自管理】【工具执行】按 tree、context_window 和 fixed_prefix_tokens 处理 args，只向 collector 提交整批校验成功的动作，返回工具回执。
 pub fn execute_freehand_action(
     tree: &SessionTree,
     context_window: u64,
@@ -196,356 +178,233 @@ pub fn execute_freehand_action(
     collector: &mut FreehandTurnCollector,
     args: &Value,
 ) -> ToolOutput {
-    let Some(action) = args["action"].as_str().map(str::trim) else {
-        return ToolOutput::err_text(
-            "Missing required parameter `action` (expected: inspect, shorten, drop, recall, handoff).",
-        );
-    };
-
-    match action {
-        "recall" => execute_recall(tree, args),
-        "inspect" => execute_inspect(tree, context_window, fixed_prefix_tokens, collector, args),
-        "shorten" => execute_shorten(tree, collector, args),
-        "drop" => execute_drop(tree, collector, args),
-        "handoff" => execute_handoff(tree, collector, args),
-        other => ToolOutput::err_text(format!(
-            "Unknown context_freehand action `{other}` (expected: inspect, shorten, drop, recall, handoff)."
-        )),
+    match execute(tree, context_window, fixed_prefix_tokens, collector, args) {
+        Ok(out) => out,
+        Err(error) => {
+            let error = if error.starts_with("ops[") {
+                error
+            } else {
+                format!("ops[0] {error}")
+            };
+            if args.get("preview").and_then(Value::as_bool) != Some(true)
+                && (collector.total_tool_calls > 1 || !collector.actions.is_empty())
+            {
+                collector.failed = Some(error.clone());
+                collector.actions.clear();
+                collector.action_indices.clear();
+            }
+            ToolOutput::err_text(error)
+        }
     }
 }
 
-/// 执行 `recall`：按 2,000 Unicode 字符分页无损回读当前分支任意原始消息（首页附带原图）。
-fn execute_recall(tree: &SessionTree, args: &Value) -> ToolOutput {
-    let Some(id) = args["id"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
-        return ToolOutput::err_text("A session entry ID is required.");
-    };
-    let Some(message) = source_message_for_recall(tree, id) else {
-        return ToolOutput::err_text("No message entry with that ID on this branch.");
-    };
-    let blocks = message_content(message);
-    let original = render_blocks(blocks);
-    let chars: Vec<char> = original.chars().collect();
-    let total_chars = chars.len();
-
-    let offset = match parse_non_negative_usize(&args["offset"]) {
-        Ok(v) => v,
-        Err(msg) => return ToolOutput::err_text(msg),
-    };
-    if offset > total_chars {
-        return ToolOutput::err_text("Invalid recall offset. Use an offset returned by recall.");
+/// 【上下文自管理】【整批排队】基于 tree 和 collector 快照读取 args，按 window 与 fixed 估算，返回排队回执或错误。
+fn execute(
+    tree: &SessionTree,
+    window: u64,
+    fixed: u64,
+    collector: &mut FreehandTurnCollector,
+    args: &Value,
+) -> Result<ToolOutput, String> {
+    let request = batch::parse(args)?;
+    let snapshot = Snapshot::new(tree, collector, request.legacy);
+    let mut candidate = collector.clone();
+    let mut reads = Reads::default();
+    let mut report = Vec::new();
+    let mut writes = false;
+    let mut recall_index = 0;
+    // 1. 【上下文自管理】【先读快照】所有范围只针对调用前的记录，不能在同批次引用尚未生成的摘要
+    for (index, op) in request.ops.iter().enumerate() {
+        let result = match op {
+            Op::Inspect { archived, offset } => {
+                let out = execute_inspect(
+                    tree, window, fixed, collector, &snapshot, *archived, *offset,
+                );
+                if out.is_error {
+                    Err(out.display_output)
+                } else {
+                    report.push(out.display_output);
+                    Ok(())
+                }
+            }
+            Op::Recall { ids, offset } => {
+                recall_index = index;
+                reads.add(&snapshot, ids, *offset)
+            }
+            _ => {
+                writes = true;
+                validation::plan(&snapshot, collector, &mut candidate.actions, op).map(|()| {
+                    if candidate.action_indices.len() < candidate.actions.len() {
+                        candidate.action_indices.push(index);
+                    }
+                })
+            }
+        };
+        result.map_err(|e| format!("ops[{index}] {e}"))?;
     }
-    let end = (offset + RECALL_PAGE_SIZE).min(total_chars);
-    let page_body: String = chars[offset..end].iter().collect();
-
-    // 1. 仅在首页（offset == 0）原样重挂源消息中的全部图片块
-    let images: Vec<ContentBlock> = if offset == 0 {
-        blocks
-            .iter()
-            .filter(|b| matches!(b, ContentBlock::Image { .. }))
-            .cloned()
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let image_note = if images.is_empty() {
-        String::new()
-    } else {
-        let suffix = if images.len() == 1 { "" } else { "s" };
-        format!("; {} image{suffix} attached", images.len())
-    };
-    let page_hint = if end < total_chars {
-        format!("Next offset: {end}.")
-    } else {
-        "End of output.".to_string()
-    };
-    let header = format!(
-        "Original entry {id} ({offset}–{end} of {total_chars}{image_note}). {page_hint}\n\n{page_body}"
-    );
-
-    let mut content = Vec::with_capacity(1 + images.len());
-    content.push(ContentBlock::Text {
-        text: header.clone(),
-    });
-    content.extend(images);
-    ToolOutput {
-        content,
-        display_output: header,
-        is_error: false,
-        terminate: false,
-        keep_open: false,
-        diffs: Vec::new(),
-        images: Vec::new(),
+    let mut out = reads
+        .page(&snapshot)
+        .map_err(|e| format!("ops[{recall_index}] {e}"))?;
+    if writes {
+        if let Some(error) = &collector.failed {
+            return Err(format!("turn_rejected: {error}"));
+        }
+        let stamp = validation::stamp(tree, &collector.assistant_entry_id, &[])?;
+        if collector.snapshot.as_ref().is_some_and(|s| s != &stamp) {
+            return Err("stale_snapshot".into());
+        }
+        candidate.snapshot = Some(stamp);
+        candidate.calls += 1;
+        candidate.operations += request.ops.len();
+        let mut effects = Vec::new();
+        for edit in &candidate.actions {
+            let ids = snapshot
+                .rows
+                .iter()
+                .filter(|r| edit.targets().contains(&r.entry_id))
+                .map(|r| r.display_id())
+                .collect::<Vec<_>>()
+                .join(",");
+            effects.push(match edit {
+                Edit::Shorten { .. } => format!("shorten {ids}"),
+                Edit::Merge { id, .. } => format!("merge {ids} -> {id}"),
+                Edit::Drop { .. } => format!("drop {ids}"),
+                Edit::Handoff { keep_from_id, .. } => format!(
+                    "handoff keep_from={}",
+                    keep_from_id.as_deref().unwrap_or("none")
+                ),
+            });
+        }
+        let receipt = format!("queued: {}", effects.join("; "));
+        let base_report = if report.is_empty() {
+            receipt.clone()
+        } else {
+            format!("{}\n{}", report.join("\n"), receipt)
+        };
+        let costs = estimate::preview(
+            tree,
+            &snapshot,
+            &candidate,
+            window,
+            fixed,
+            &base_report,
+            &out.content,
+        )?;
+        // 2. 【上下文自管理】【发布草稿】预览不占用摘要编号、不修改收集器，正式回执只标记为排队
+        if request.preview {
+            report.push(format!("preview: {}\n{costs}", effects.join("; ")));
+        } else {
+            report.push(receipt);
+            *collector = candidate;
+        }
     }
+    if !report.is_empty() {
+        let text = report.join("\n");
+        if out.display_output.is_empty() {
+            return Ok(ToolOutput::ok_text(text));
+        }
+        out.display_output = format!("{text}\n{}", out.display_output);
+        out.content.insert(0, ContentBlock::Text { text });
+    }
+    Ok(out)
 }
 
-/// 执行 `inspect`：按时间顺序分页列出当前活跃可编辑消息或已归档消息，超 30 条时附带 Top-5 最大条目提示。
+/// 【上下文自管理】【查询快照】以 window 和 fixed 为预算，按 collector 配置、snapshot 分支和 archived 分类从 offset 分页返回 tree 记录。
 fn execute_inspect(
     tree: &SessionTree,
-    context_window: u64,
-    fixed_prefix_tokens: u64,
+    window: u64,
+    fixed: u64,
     collector: &FreehandTurnCollector,
-    args: &Value,
+    snapshot: &Snapshot<'_>,
+    archived: bool,
+    offset: usize,
 ) -> ToolOutput {
-    let archived_flag = args["archived"].as_bool().unwrap_or(false);
-    let offset = match parse_non_negative_usize(&args["offset"]) {
-        Ok(v) => v,
-        Err(msg) => return ToolOutput::err_text(msg),
-    };
-
-    let projected = project_branch_entries(tree);
-    let all_editable = editable_entries(&projected);
-    let busy = current_turn_busy_ids(&all_editable, &collector.assistant_entry_id);
-    let active_entries: Vec<_> = all_editable
+    let visible: HashSet<_> = snapshot.rows.iter().map(|r| &r.entry_id).collect();
+    let originals: Vec<_> = snapshot
+        .originals
         .iter()
-        .filter(|e| !busy.contains(&e.id))
+        .copied()
+        .filter(|e| !visible.contains(&e.id) && !snapshot.busy.contains(&e.id))
         .collect();
-    let visible: HashSet<String> = all_editable.iter().map(|e| e.id.clone()).collect();
-    let archived = archived_entries(&tree.path_to_leaf(), &visible, &busy);
-
-    let meter_line = format_meter(tree, context_window, fixed_prefix_tokens, 0, 0, false);
-    let mut header_lines = vec![meter_line];
-    if !archived_flag {
-        if let Some(ro) = read_only_summary(&projected) {
-            header_lines.push(ro);
+    let mut header_lines = vec![
+        format_meter(tree, window, fixed, 0, 0, false),
+        format!(
+            "auto_compact_enabled={} auto_compact_threshold={}",
+            collector.auto_compact && window > 0,
+            crate::kernel::session::compaction::auto_compact_threshold(window, collector.settings)
+        ),
+        super::status::operation_totals(tree),
+    ];
+    if let Some(ro) = read_only_summary(&snapshot.rows) {
+        header_lines.push(ro);
+    }
+    if !originals.is_empty() {
+        header_lines.push(format!(
+            "Archived: {} (inspect archived=true, then recall by id)",
+            originals.len()
+        ));
+    }
+    let mut items = Vec::new();
+    if archived {
+        for e in originals {
+            if let SessionEntryKind::Message { message } = &e.kind {
+                items.push((&e.id, e.ctx.as_ref().unwrap().number.to_string(), message));
+            }
         }
-        if !archived.is_empty() {
-            header_lines.push(format!(
-                "Archived: {} (inspect archived=true, then recall by id)",
-                archived.len()
-            ));
+    } else {
+        for r in &snapshot.rows {
+            if r.editable && !snapshot.busy.contains(&r.entry_id) {
+                items.push((&r.entry_id, r.display_id(), &r.message));
+            }
         }
     }
-
-    // 1. 统一组装展示列表（活跃或归档）
-    let items: Vec<(String, String, Vec<ContentBlock>)> = if archived_flag {
-        archived
-            .into_iter()
-            .map(|a| (a.id, a.label, a.content))
-            .collect()
-    } else {
-        active_entries
-            .into_iter()
-            .map(|e| {
-                (
-                    e.id.clone(),
-                    message_role_label(&e.message),
-                    message_content(&e.message).to_vec(),
-                )
-            })
-            .collect()
-    };
-
     if items.is_empty() {
-        header_lines.push(if archived_flag {
+        header_lines.push(if archived {
             "No archived entries.".into()
         } else {
             "No editable entries.".into()
         });
         return ToolOutput::ok_text(header_lines.join("\n"));
     }
-
     if offset >= items.len() {
-        let kind_label = if archived_flag { "Archived" } else { "Active" };
-        return ToolOutput::err_text(format!(
-            "Invalid inspect offset. {kind_label} entries: {}.",
-            items.len()
-        ));
+        return ToolOutput::err_text(format!("invalid_offset: {offset}; entries {}", items.len()));
     }
-
-    let sized: Vec<(usize, &str, &str, &[ContentBlock], usize)> = items
-        .iter()
-        .enumerate()
-        .map(|(idx, (id, label, content))| {
-            (
-                idx + 1,
-                id.as_str(),
-                label.as_str(),
-                content.as_slice(),
-                content_size(content, false),
-            )
-        })
-        .collect();
-
-    let end = (offset + INSPECT_PAGE_SIZE).min(sized.len());
-    let more = if end < sized.len() {
+    let end = (offset + INSPECT_PAGE_SIZE).min(items.len());
+    let more = if end < items.len() {
         format!("; next offset: {end}")
     } else {
         String::new()
     };
-    let section_title = if archived_flag { "Archived" } else { "Active" };
     header_lines.push(format!(
-        "{section_title} entries ({}–{end} of {}, oldest first{more}):",
+        "{} entries ({}–{end} of {}, oldest first{more}):",
+        if archived { "Archived" } else { "Active" },
         offset + 1,
-        sized.len()
+        items.len()
     ));
-
-    // 2. 超过单页容量时附带体积最大的前 5 条索引，帮助模型快速定位裁剪目标
-    if sized.len() > INSPECT_PAGE_SIZE {
-        let mut by_size = sized.clone();
-        by_size.sort_by(|a, b| b.4.cmp(&a.4).then_with(|| a.0.cmp(&b.0)));
-        let top5 = by_size
-            .into_iter()
-            .take(5)
-            .map(|(idx, id, _, _, chars)| format!("#{idx} {id} ({chars} chars)"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        header_lines.push(format!("Largest: {top5}"));
+    if items.len() > INSPECT_PAGE_SIZE {
+        let mut sized = items
+            .iter()
+            .map(|(_, id, msg)| (content_size(message_content(msg), false), id))
+            .collect::<Vec<_>>();
+        sized.sort_by_key(|(chars, _)| std::cmp::Reverse(*chars));
+        header_lines.push(format!(
+            "Largest: {}",
+            sized
+                .iter()
+                .take(5)
+                .map(|(n, id)| format!("{id} ({n} chars)"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
     }
-
-    for &(idx, id, label, content, chars) in &sized[offset..end] {
-        let preview = single_line_preview(&render_blocks(content), 100);
-        header_lines.push(format!("#{idx}  {id}  {label}  {chars} chars  {preview}"));
+    for (raw, id, msg) in &items[offset..end] {
+        let blocks = message_content(msg);
+        let preview = single_line_preview(&render_blocks(blocks), 100);
+        let role = message_role_label(msg);
+        let chars = content_size(blocks, false);
+        header_lines.push(format!("#{id}  {raw}  {role}  {chars} chars  {preview}"));
     }
     ToolOutput::ok_text(header_lines.join("\n"))
-}
-
-/// 执行 `shorten`：校验目标节点、摘要长度与可替换内容规模，排队待回合结束原子落盘。
-fn execute_shorten(
-    tree: &SessionTree,
-    collector: &mut FreehandTurnCollector,
-    args: &Value,
-) -> ToolOutput {
-    let Some(id) = args["id"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
-        return ToolOutput::err_text("A session entry ID is required.");
-    };
-    let projected = project_branch_entries(tree);
-    let all_editable = editable_entries(&projected);
-    let busy = current_turn_busy_ids(&all_editable, &collector.assistant_entry_id);
-    let Some(target) = all_editable
-        .iter()
-        .find(|e| e.id == id && !busy.contains(&e.id))
-    else {
-        return ToolOutput::err_text("No editable entry with that ID in the active context.");
-    };
-
-    let summary = args["summary"].as_str().map(str::trim).unwrap_or("");
-    let summary_chars = summary.chars().count();
-    if summary.is_empty() || summary_chars > SUMMARY_LIMIT {
-        return ToolOutput::err_text(format!(
-            "Provide a non-empty summary of at most {SUMMARY_LIMIT} characters."
-        ));
-    }
-    if content_size(message_content(&target.message), true) == 0 {
-        return ToolOutput::err_text(
-            "This entry has nothing replaceable (only signed thinking and tool calls).",
-        );
-    }
-
-    collector.actions.push(PendingFreehandAction::Shorten {
-        id: id.to_string(),
-        summary: summary.to_string(),
-    });
-    ToolOutput::ok_text(format!(
-        "Edit for {id} will apply if this tool batch completes."
-    ))
-}
-
-/// 执行 `drop`：解析目标所属原子组并校验角色交替约束，排队待回合结束原子落盘。
-fn execute_drop(
-    tree: &SessionTree,
-    collector: &mut FreehandTurnCollector,
-    args: &Value,
-) -> ToolOutput {
-    let Some(id) = args["id"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
-        return ToolOutput::err_text("A session entry ID is required.");
-    };
-    let projected = project_branch_entries(tree);
-    let all_editable = editable_entries(&projected);
-    let busy = current_turn_busy_ids(&all_editable, &collector.assistant_entry_id);
-    let already_dropped = collector.pending_dropped_ids();
-
-    let Some(group) = drop_group(&all_editable, &busy, &projected, id, &already_dropped) else {
-        return ToolOutput::err_text(
-            "Cannot drop this entry: it is in your current turn, or removing it would leave two user or two assistant turns side by side. Use shorten, or drop the user message that starts its exchange instead.",
-        );
-    };
-
-    let group_ids: Vec<String> = group.into_iter().map(|e| e.id).collect();
-    let ids_joined = group_ids.join(", ");
-    collector.actions.push(PendingFreehandAction::Drop {
-        target_id: id.to_string(),
-        group_ids,
-    });
-    ToolOutput::ok_text(format!(
-        "Drop of {ids_joined} will apply if this tool batch completes; recall(id) still reads the originals."
-    ))
-}
-
-/// 执行 `handoff`：校验摘要长度、可选保留起点合法性以及单工具回合独占约束，排队待回合结束原子落盘。
-fn execute_handoff(
-    tree: &SessionTree,
-    collector: &mut FreehandTurnCollector,
-    args: &Value,
-) -> ToolOutput {
-    let summary = args["summary"].as_str().map(str::trim).unwrap_or("");
-    let summary_chars = summary.chars().count();
-    if summary.is_empty() || summary_chars > SUMMARY_LIMIT {
-        return ToolOutput::err_text(format!(
-            "A handoff needs a summary of 1–{SUMMARY_LIMIT} characters."
-        ));
-    }
-
-    let keep_from_id = args["id"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned);
-
-    let projected = project_branch_entries(tree);
-    let all_editable = editable_entries(&projected);
-    let busy = current_turn_busy_ids(&all_editable, &collector.assistant_entry_id);
-    let entries: Vec<_> = all_editable
-        .into_iter()
-        .filter(|e| !busy.contains(&e.id))
-        .collect();
-
-    if let Some(ref keep_id) = keep_from_id
-        && !valid_keep_from(&projected, &entries, keep_id)
-    {
-        return ToolOutput::err_text(
-            "Invalid handoff id. Pass a user or assistant entry that is not the first message in context, or omit id to start fresh.",
-        );
-    }
-
-    // 1. 禁止与并行兄弟工具同轮调用，避免未读结果在交接瞬间被归档
-    if collector.total_tool_calls != 1 {
-        return ToolOutput::err_text(
-            "Call handoff alone in its own turn, after reading every tool result you need. Nothing was handed off.",
-        );
-    }
-
-    let receipt = handoff_receipt(keep_from_id.as_deref());
-    collector.actions.push(PendingFreehandAction::Handoff {
-        summary: summary.to_string(),
-        keep_from_id,
-    });
-    ToolOutput::ok_text(receipt)
-}
-
-/// 计算当前正在执行工具批次所占用的节点 ID 集合（当前助手消息及其已有配对结果）。
-pub(super) fn current_turn_busy_ids(
-    all_editable: &[super::projection::EditableEntry],
-    assistant_entry_id: &str,
-) -> HashSet<String> {
-    let mut busy = HashSet::new();
-    busy.insert(assistant_entry_id.to_string());
-    if let Some(owner_idx) = all_editable.iter().position(|e| e.id == assistant_entry_id) {
-        for item in tool_group(all_editable, owner_idx) {
-            busy.insert(item.id);
-        }
-    }
-    busy
-}
-
-/// 解析可选非负整数参数 `offset`（缺省返回 `0`，负数或非法类型报错）。
-fn parse_non_negative_usize(val: &Value) -> Result<usize, String> {
-    if val.is_null() {
-        return Ok(0);
-    }
-    if let Some(n) = val.as_u64() {
-        return Ok(n as usize);
-    }
-    Err("Invalid offset: expected a non-negative integer.".into())
 }
 
 /// 将任意文本裁剪为单行紧凑预览（按 Unicode 字符数截断并折叠空白）。

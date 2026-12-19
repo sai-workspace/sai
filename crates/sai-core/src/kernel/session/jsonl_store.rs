@@ -1,6 +1,7 @@
 //! 【内置内核】【JSONL 会话持久化】按工作目录编码分桶存放树状 JSONL v3 会话文件，
 //! 支持追加落盘、按 ID 恢复与按最近修改时间排序列出历史会话。
 
+pub(crate) mod journal;
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -100,15 +101,19 @@ impl JsonlSessionStore {
     /// - `path`: 目标会话 JSONL 路径
     /// - `entry`: 待追加的树节点
     pub fn append(&self, path: &Path, entry: &SessionEntry) -> Result<()> {
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .with_context(|| format!("无法打开会话文件追加写入 {}", path.display()))?;
-        let line = serde_json::to_string(entry)?;
-        writeln!(file, "{line}")?;
-        file.flush()?;
-        Ok(())
+        anyhow::ensure!(entry.batch.is_none(), "批次必须通过受检写入接口提交");
+        journal::append(path, entry, None)
+    }
+
+    /// 【会话存储】【批量提交】依据 tree 快照向 path 提交 entry，返回写入和同步结果。
+    pub(crate) fn append_batch(
+        &self,
+        path: &Path,
+        tree: &SessionTree,
+        entry: &SessionEntry,
+    ) -> Result<()> {
+        anyhow::ensure!(entry.batch.is_some(), "缺少批次");
+        journal::append(path, entry, Some(tree))
     }
 
     /// 按会话 ID 快速探测本机目录中是否存在对应内置 JSONL 会话文件（不读取与反序列化文件内容）。
@@ -295,25 +300,9 @@ fn session_id_from_header(path: &Path) -> Option<String> {
 
 /// 从磁盘完整解析单个 JSONL v3 会话文件。
 pub fn read_jsonl_tree(path: &Path) -> Result<SessionTree> {
-    let text = std::fs::read_to_string(path)
-        .with_context(|| format!("读取会话文件失败 {}", path.display()))?;
-    let mut lines = text.lines().filter(|l| !l.trim().is_empty());
-    let first = lines
-        .next()
-        .ok_or_else(|| anyhow!("会话文件为空: {}", path.display()))?;
-    let header: SessionHeader = serde_json::from_str(first)
-        .with_context(|| format!("解析会话头失败: {}", path.display()))?;
-    if header.record_type != "session" {
-        return Err(anyhow!("非法会话头类型: {}", header.record_type));
-    }
-
-    let mut entries = Vec::new();
-    for line in lines {
-        if let Ok(entry) = serde_json::from_str::<SessionEntry>(line) {
-            entries.push(entry);
-        }
-    }
-    Ok(SessionTree::from_parts(header, entries))
+    let bytes =
+        std::fs::read(path).with_context(|| format!("读取会话文件失败 {}", path.display()))?;
+    journal::decode(&bytes).map(|(tree, _)| tree)
 }
 
 /// 将工作目录路径稳定编码为跨平台安全目录名（参考 pi `--path--` 风格）。

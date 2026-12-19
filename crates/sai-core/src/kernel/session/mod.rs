@@ -37,6 +37,7 @@ use crate::kernel::tools::exposure::SessionToolVisibility;
 pub struct SessionHeader {
     #[serde(rename = "type")]
     pub record_type: String,
+    #[serde(with = "jsonl_store::journal::version")]
     pub version: u32,
     pub id: String,
     pub timestamp: String,
@@ -54,6 +55,11 @@ pub struct SessionEntry {
     pub timestamp: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ctx: Option<freehand::labels::Label>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch: Option<freehand::ContextEditBatch>,
+    /// 仅用于有效快照，避免将模型摘要误当作用户原话
+    #[serde(skip)]
+    pub summarized: bool,
     #[serde(flatten)]
     pub kind: SessionEntryKind,
 }
@@ -280,6 +286,8 @@ impl SessionTree {
     pub fn append(&mut self, kind: SessionEntryKind) -> SessionEntry {
         let entry = SessionEntry {
             id: generate_entry_id(),
+            batch: None,
+            summarized: false,
             ctx: freehand::labels::Label::allocate(&kind, &mut self.next_number),
             parent_id: self.leaf_id.clone(),
             timestamp: chrono::Utc::now().to_rfc3339(),
@@ -457,14 +465,16 @@ impl SessionTree {
     pub fn estimate_context_tokens_with_overhead(&self, fixed_prefix_tokens: u64) -> u64 {
         let path = self.path_to_leaf();
         let latest_barrier_idx = path.iter().rposition(|e| {
-            matches!(
-                e.kind,
-                SessionEntryKind::Compaction { .. } | SessionEntryKind::MicroCompact { .. }
-            ) || matches!(
-                &e.kind,
-                SessionEntryKind::ContextEdit { kind, .. }
-                    if kind != freehand::CONTEXT_EDIT_KIND_STATUS
-            )
+            e.batch.is_some()
+                || matches!(
+                    e.kind,
+                    SessionEntryKind::Compaction { .. } | SessionEntryKind::MicroCompact { .. }
+                )
+                || matches!(
+                    &e.kind,
+                    SessionEntryKind::ContextEdit { kind, .. }
+                        if kind != freehand::CONTEXT_EDIT_KIND_STATUS
+                )
         });
 
         // 1. 仅在最新压缩/微压缩屏障之后检索带真实 usage 的助手消息（已包含 system + tools）
@@ -521,7 +531,8 @@ impl SessionTree {
         };
         let path = self.path_to(target_id.as_deref());
         // 【上下文自管理】【分叉】继承可达节点的原始身份，检查点和编辑引用不能重新编号
-        let header = Self::new(cwd, Some(self.header.id.clone())).header;
+        let mut header = Self::new(cwd, Some(self.header.id.clone())).header;
+        header.version = self.header.version;
         let forked = Self::from_parts(header, path.into_iter().cloned().collect());
         Ok(forked)
     }

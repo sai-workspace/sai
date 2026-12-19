@@ -17,42 +17,26 @@ impl KernelTool for ContextFreehandTool {
     }
 
     fn description(&self) -> &'static str {
-        "Manage your own context: inspect usage and active entries in chronological order, \
-         shorten or drop earlier entries, recall an original user, assistant, or tool-result \
-         entry (including images), or hand off to a fresh or partially kept context starting \
-         from your summary."
+        "Manage context in one atomic batch. Use [ctx:N] numbers or inspect. Combine edits, prefer long outputs, and preserve active constraints. Recall returns original messages, not summaries."
     }
 
     fn parameters(&self) -> Value {
         json!({
-            "type": "object",
-            "properties": {
-                "action": {
-                    "type": "string",
-                    "enum": ["inspect", "shorten", "drop", "recall", "handoff"],
-                    "description": "Operation to perform on your active or archived session context."
-                },
-                "id": {
-                    "type": "string",
-                    "description": "Session entry ID from inspect. Required for shorten, drop, and recall. Optional for handoff: keep this user or assistant entry (not the first message in context unless preceded by a read-only summary) and everything after it verbatim; omit to start fresh from the summary alone."
-                },
-                "summary": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": SUMMARY_LIMIT,
-                    "description": format!("Replacement text for shorten or handoff, up to {SUMMARY_LIMIT} characters.")
-                },
-                "offset": {
-                    "type": "integer",
-                    "minimum": 0,
-                    "description": "Page offset for inspect (entry index) or recall (character offset). Use the next offset returned by the previous page."
-                },
-                "archived": {
-                    "type": "boolean",
-                    "description": "For inspect: list entries no longer in context (dropped, or behind a handoff or compaction) so you can recall them."
-                }
-            },
-            "required": ["action"]
+            "type":"object", "required":["ops"],"additionalProperties":false,
+            "properties":{
+                "preview":{"type":"boolean","description":"Validate and estimate without committing edits (default false)."},
+                "ops":{"type":"array","minItems":1,"items":{
+                    "type":"object","required":["op"],"additionalProperties":false,
+                    "properties":{
+                        "op":{"type":"string","enum":["inspect","shorten","drop","recall","handoff"]},
+                        "ids":{"type":"array","minItems":1,"items":{"type":"string","minLength":1},"description":"Required for shorten (one ID or one inclusive range), drop and recall. Examples: [\"3..7\"], [\"9\",\"12..15\",\"s1\"]. Recall ranges require original endpoints. Drop a user or assistant to remove its exchange or complete tool group."},
+                        "text":{"type":"string","minLength":1,"maxLength":SUMMARY_LIMIT,"description":"Required for shorten and handoff; include active constraints and IDs needed later."},
+                        "keep_from":{"type":"string","description":"Handoff alone: preserve this user or assistant onward. Omit for full handoff."},
+                        "offset":{"type":"integer","minimum":0,"description":"Inspect entry index or single recall character offset."},
+                        "archived":{"type":"boolean","description":"Inspect archived originals rather than active entries."}
+                    }
+                }}
+            }
         })
     }
 
@@ -99,6 +83,14 @@ impl KernelTool for ContextFreehandTool {
     }
 
     fn title_for_args(&self, args: &Value) -> String {
+        if let Some(ops) = args["ops"].as_array() {
+            let kind = if args["preview"].as_bool() == Some(true) {
+                "预览"
+            } else {
+                "管理"
+            };
+            return format!("{kind}上下文 ({} 项)", ops.len());
+        }
         match args["action"].as_str() {
             Some(action) if !action.trim().is_empty() => format!("管理上下文 ({action})"),
             _ => "管理上下文".into(),

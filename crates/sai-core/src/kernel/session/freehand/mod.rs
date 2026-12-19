@@ -4,13 +4,21 @@
 //! 2. 所有裁剪与状态尺均以非破坏式 `SessionEntryKind::ContextEdit` 或 `Compaction` 叠加到会话树，
 //!    原始消息始终保留供 `recall`、`/tree`、`/fork` 与时间线无损回放。
 
+mod batch;
 pub mod config;
+mod constraints;
+mod estimate;
 pub mod labels;
 pub mod ops;
 pub mod projection;
+mod recall;
+pub mod record;
 pub mod rules;
+mod selection;
 pub mod status;
+mod timeline;
 pub mod turn_end;
+mod validation;
 
 pub use config::ContextFreehandConfig;
 
@@ -49,24 +57,9 @@ pub const CONTEXT_EDIT_KIND_HANDOFF_OMIT: &str = "handoff_omit";
 pub const CONTEXT_EDIT_KIND_STATUS: &str = "status";
 
 /// 【上下文自管理】【模型使用指引】开启 FreeHand 时注入静态系统提示词或运行期增量上下文。
-pub const FREEHAND_CONTEXT_GUIDELINE: &str = "Self-managed context (`context_freehand`): Your context is yours to manage. After each tool turn, a `[context_freehand]` line reports turn count, context size, session usage, and elapsed time. Use `context_freehand` to inspect active entries in order, rewrite (`shorten`) or `drop` any earlier entry (including a whole user exchange that no longer matters), or `handoff` (optionally passing `id` to keep from a later entry onward) when a phase ends. `inspect` with `archived=true` lists what you removed; original user, assistant, and tool-result entries stay recallable by ID while compaction summaries and internal runtime context blocks stay read-only. Each edit invalidates the prompt cache after the edited entry, and a `shorten` summary also stays in your call, so edit large entries and batch edits together. Call `handoff` alone in its own turn after reading every result you need: everything before `id` (or everything so far if `id` is omitted) moves behind the summary while staying recallable by ID; a handoff summary must stand alone with goal, user requirements, progress, key decisions, next steps, exact paths/errors, and IDs of entries you may want to recall.";
+pub const FREEHAND_CONTEXT_GUIDELINE: &str = "Self-managed context (`context_freehand`): [ctx:N] identifies a message, assistant:M its authoring assistant, sN a historical summary. Use ops, e.g. {\"ops\":[{\"op\":\"shorten\",\"ids\":[\"3..7\"],\"text\":\"...\"},{\"op\":\"drop\",\"ids\":[\"9\",\"16..19\"]}]}. IDs are strings; ranges are inclusive in branch order. Use inspect (archived=true for removed originals), recall with ids for original text and images. A single shorten keeps identity; a range becomes one historical summary, never new authorization. Preserve constraints, current requests and complete tool groups. Batch large edits; editing early messages may invalidate cache and your call and summary also cost tokens. Use preview=true when useful. queued is not applied until the tool turn ends. Call handoff alone after reading all needed results, with text covering goal, constraints, decisions, progress, next steps, paths, errors and recall IDs. Optional keep_from preserves that user or assistant onward; omit to start fresh. The [context_freehand] meter is an estimate until the next response.";
 
-/// 单次工具批次内经校验排队的上下文自管理动作（待回合成功结束时原子落盘）。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PendingFreehandAction {
-    /// 以新摘要替换目标节点的可替换内容
-    Shorten { id: String, summary: String },
-    /// 移除目标节点及其所属原子对话/工具组
-    Drop {
-        target_id: String,
-        group_ids: Vec<String>,
-    },
-    /// 以独立交接摘要压缩历史（可选从 `keep_from_id` 起原样保留）
-    Handoff {
-        summary: String,
-        keep_from_id: Option<String>,
-    },
-}
+pub use record::{ContextEditBatch, PendingFreehandAction};
 
 /// 绑定单次工具批执行上下文的 FreeHand 待提交动作收集器。
 #[derive(Debug, Clone)]
@@ -77,6 +70,14 @@ pub struct FreehandTurnCollector {
     pub total_tool_calls: usize,
     /// 本批次中按调用顺序已通过校验的待提交动作
     pub actions: Vec<PendingFreehandAction>,
+    /// 与 actions 一一对应，跳过只读或重复操作后仍指向原请求下标
+    pub(crate) action_indices: Vec<usize>,
+    pub(crate) snapshot: Option<(String, Vec<String>)>,
+    pub(crate) failed: Option<String>,
+    pub(crate) calls: usize,
+    pub(crate) operations: usize,
+    pub(crate) auto_compact: bool,
+    pub(crate) settings: super::compaction::CompactionSettings,
 }
 
 impl FreehandTurnCollector {
@@ -93,6 +94,13 @@ impl FreehandTurnCollector {
             assistant_entry_id,
             total_tool_calls,
             actions: Vec::new(),
+            action_indices: Vec::new(),
+            snapshot: None,
+            failed: None,
+            calls: 0,
+            operations: 0,
+            auto_compact: false,
+            settings: Default::default(),
         }
     }
 

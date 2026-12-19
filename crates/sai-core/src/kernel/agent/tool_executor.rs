@@ -11,7 +11,7 @@ use crate::acp::{AcpEvent, SessionUpdate};
 use crate::kernel::ai::{ContentBlock, LlmMessage};
 use crate::kernel::goal::runtime::GoalRuntimeHandle;
 use crate::kernel::session::freehand::FreehandTurnCollector;
-use crate::kernel::session::freehand::turn_end::commit_freehand_turn_end;
+use crate::kernel::session::freehand::turn_end::{commit_freehand_turn_end, report_failure};
 use crate::kernel::tools::exposure::SessionToolVisibility;
 use crate::kernel::tools::history::{
     HISTORY_READ_TOOL_NAME, HISTORY_SEARCH_TOOL_NAME, SessionHistoryHandle,
@@ -233,17 +233,28 @@ pub(super) async fn execute_tool_batch(
     let now = chrono::Utc::now().timestamp_millis();
     let mut all_terminate = !results.is_empty();
     let mut tool_outcomes: Vec<(String, bool)> = Vec::with_capacity(results.len());
-    let mut tool_result_entries: Vec<(String, Vec<ContentBlock>)> =
-        Vec::with_capacity(results.len());
+    let mut tool_result_entries = Vec::with_capacity(results.len());
+    let collector = freehand_collector.lock().await.clone();
     {
         let mut guard = session.lock().await;
+        if guard.tree.header.id != session_id
+            || !guard
+                .tree
+                .path_to_leaf()
+                .iter()
+                .any(|e| e.id == assistant_entry_id)
+        {
+            let _ = runtime.event_tx.send(AcpEvent::Error(
+                "【上下文自管理】【回合取消】会话分支已切换".into(),
+            ));
+            return true;
+        }
         for item in results.into_iter().flatten() {
             let (call_id, wire_name, exec_name, out) = item;
             if !out.terminate {
                 all_terminate = false;
             }
             tool_outcomes.push((exec_name, out.is_error));
-            let content_for_freehand = out.content.clone();
             let entry = guard.append_input(
                 LlmMessage::ToolResult {
                     tool_call_id: call_id,
@@ -255,23 +266,20 @@ pub(super) async fn execute_tool_batch(
                 Some(assistant_entry_id),
             );
             persist_entry_best_effort(&runtime.store, guard.file_path.as_deref(), &entry);
-            tool_result_entries.push((entry.id, content_for_freehand));
+            tool_result_entries.push(entry.id);
         }
-    }
-
-    // 4.5 FreeHand 回合结束原子提交：落盘待执行编辑/交接并在尾条 ToolResult 附着状态尺
-    if !*cancel.borrow() && !tool_result_entries.is_empty() {
-        let collector_snap = freehand_collector.lock().await.clone();
-        commit_freehand_turn_end(
+        // 4.5 【上下文自管理】【提交批次】不释放会话锁，避免在写入结果和复核父链之间切换分支
+        if let Err(reason) = commit_freehand_turn_end(
             runtime,
-            session,
+            &mut guard,
             session_id,
-            &collector_snap,
-            assistant_entry_id,
+            &collector,
             &tool_result_entries,
             fixed_prefix_tokens,
-        )
-        .await;
+            &cancel,
+        ) {
+            report_failure(runtime, &mut guard, &tool_result_entries, &reason);
+        }
     }
 
     // 5. 释放会话锁后按序执行 Goal 工具级增量入账与预算截断 steering 注入（遵循锁序避免死锁）

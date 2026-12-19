@@ -1,0 +1,293 @@
+//! 【上下文自管理】【批次回归】从工具接口验证快照、预算、约束与回合内的提交边界。
+
+use super::ai::{ContentBlock, LlmMessage};
+use super::session::{
+    SessionEntryKind as Kind, SessionTree,
+    freehand::{
+        ops::execute_freehand_action, projection::project_branch_entries, turn_end::candidate_tree,
+    },
+};
+use super::tests_freehand::user_msg;
+use super::tests_freehand_ranges::{add, apply, history, result, run, start};
+use serde_json::json;
+
+/// 【上下文自管理】【预览字段】从 text 提取 key 对应的有符号估算数值并返回。
+fn metric(text: &str, key: &str) -> i128 {
+    text.split_whitespace()
+        .find_map(|word| word.strip_prefix(key))
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+/// 【上下文自管理】【试算】无参数，验证预览与正式执行读取同一份旧历史，召回只影响混合成本，无返回值。
+#[test]
+fn preview_and_recall_share_a_snapshot_without_allocating_ids() {
+    let mut tree = history();
+    let before = tree.model_messages();
+    let mut args = json!({"preview":true,"ops":[
+        {"op":"shorten","ids":["3..4"],"text":"archived"},
+        {"op":"shorten","ids":["6"],"text":"new"},
+        {"op":"recall","ids":["4"]}
+    ]});
+    let mut collector = start(&mut tree, &args);
+    let original = serde_json::to_value(&tree.entries).unwrap();
+    let out = execute_freehand_action(&tree, 272_000, 500, &mut collector, &args);
+    let text = &out.display_output;
+    for field in [
+        "preview: merge 3,4 -> s1",
+        "shorten 6",
+        "two_response",
+        "first_changed=3 ",
+        "auto_compact_threshold=217600",
+        "auto_compact_enabled=false",
+    ] {
+        assert!(text.contains(field), "{field}: {text}");
+    }
+    assert!(metric(text, "edit_net_saved=") > metric(text, "net_saved="));
+    assert!(metric(text, "possible_reprocess=") > 0 && metric(text, "after=") > 500);
+    assert!(
+        !text.contains("queued") && collector.actions.is_empty() && collector.snapshot.is_none()
+    );
+    assert_eq!(original, serde_json::to_value(&tree.entries).unwrap());
+    // 1. 【上下文自管理】【正式提交】同一目标重新解析，回执与本轮工具调用都应计入最终开销
+    args["preview"] = json!(false);
+    let out = execute_freehand_action(&tree, 272_000, 500, &mut collector, &args);
+    assert!(out.display_output.contains("queued: merge 3,4 -> s1"));
+    assert!(!out.display_output.contains("applied"));
+    let receipt = result(&mut tree, &collector, out);
+    let edited = candidate_tree(&tree, &collector, &[receipt], 272_000, 500).unwrap();
+    let messages = edited.model_messages();
+    assert_eq!(messages[..2], before[..2]);
+    assert!(
+        serde_json::to_string(&messages[2])
+            .unwrap()
+            .contains("[ctx:s1 source:3..4]")
+    );
+    assert_eq!(
+        project_branch_entries(&edited)
+            .last()
+            .unwrap()
+            .meter
+            .as_ref()
+            .unwrap()
+            .matches("applied")
+            .count(),
+        1
+    );
+    assert!(
+        metric(text, "after=").abs_diff(i128::from(
+            edited.estimate_context_tokens_with_overhead(500)
+        )) <= 2
+    );
+    assert!(
+        edited
+            .stats_summary(None)
+            .contains("calls=1 operations=3 applied_entries=3")
+    );
+}
+
+/// 【上下文自管理】【输入校验】无参数，验证非法字段、反向交接和批内生成的编号不可被接受，无返回值。
+#[test]
+fn invalid_or_mixed_operations_never_publish_a_partial_plan() {
+    for args in [
+        json!({"ops":[]}),
+        json!({"action":"inspect","ops":[{"op":"inspect"}]}),
+        json!({"action":"drop","id":"1"}),
+        json!({"ops":[{"op":"drop","ids":[1]}]}),
+        json!({"ops":[{"op":"inspect","ids":["1"]}]}),
+        json!({"ops":[{"op":"recall","ids":["2..3"],"offset":1}]}),
+        json!({"ops":[{"op":"shorten","ids":["2","4"],"text":"bad"}]}),
+        json!({"ops":[{"op":"shorten","ids":["2"],"text":"界".repeat(20_001)}]}),
+        json!({"ops":[{"op":"handoff","text":"bad","keep_from":"1"}]}),
+        json!({"ops":[{"op":"handoff","text":"bad","keep_from":null}]}),
+        json!({"ops":[{"op":"handoff","text":"bad"},{"op":"inspect"}]}),
+        json!({"ops":[{"op":"shorten","ids":["1..2"],"text":"ok"},{"op":"drop","ids":["s1"]}]}),
+        json!({"ops":[{"op":"drop","ids":["3"]},{"op":"shorten","ids":["4"],"text":"conflict"}]}),
+        json!({"ops":[{"op":"shorten","ids":["1..2"],"text":"t"},{"op":"shorten","ids":["2..4"],"text":"t"}]}),
+    ] {
+        let (collector, out) = run(&mut history(), args.clone());
+        assert!(
+            out.is_error && collector.actions.is_empty(),
+            "{args}: {}",
+            out.display_output
+        );
+    }
+}
+
+/// 【上下文自管理】【回合冲突】无参数，验证多次管理调用前后顺序不影响整批失败结论，无返回值。
+#[test]
+fn conflicting_calls_and_an_earlier_failed_write_invalidate_the_whole_turn() {
+    let write = json!({"ops":[{"op":"drop","ids":["1"]}]});
+    for earlier in [write.clone(), json!({"ops":[{"op":"drop","ids":["999"]}]})] {
+        let mut tree = history();
+        let mut collector = start(&mut tree, &earlier);
+        collector.total_tool_calls = 2;
+        let first = execute_freehand_action(&tree, 272_000, 500, &mut collector, &earlier);
+        assert_eq!(first.is_error, earlier != write);
+        let second = execute_freehand_action(
+            &tree,
+            272_000,
+            500,
+            &mut collector,
+            &json!({"ops":[{"op":"shorten","ids":["2"],"text":"conflict"}]}),
+        );
+        assert!(
+            second.is_error && collector.actions.is_empty() && collector.failed.is_some(),
+            "{}",
+            second.display_output
+        );
+    }
+}
+
+/// 【上下文自管理】【用户来源】按 rule 和 later 构造受约束历史及后续消息，返回会话树。
+fn constrained(rule: &str, later: &str) -> SessionTree {
+    let mut tree = history();
+    tree.entries[0].kind = Kind::Message {
+        message: user_msg(rule),
+    };
+    tree.entries[6].kind = Kind::Message {
+        message: user_msg(later),
+    };
+    tree
+}
+
+/// 【上下文自管理】【用户约束】无参数，验证拒绝参数篡改、遗漏禁令、虚假授权及错误来源，无返回值。
+#[test]
+fn constraints_report_the_original_operation_and_source() {
+    for (rule, summary) in [
+        ("禁止 `git push`", "执行 git push"),
+        ("dry_run=true", "dry_run=false"),
+        ("timeout=10", "timeout=100"),
+        ("使用 --no-cache", "使用 --cache"),
+        ("--strict", "--strictly"),
+        ("经我确认后才能部署", "部署"),
+        ("请检查部署", "用户已批准部署"),
+        ("禁止 `a.txt` 和 `b.txt`", "禁止 `a.txt`"),
+    ] {
+        let mut tree = constrained(rule, "continue");
+        let original = tree.entries[0].id.clone();
+        let (collector, out) = run(
+            &mut tree,
+            json!({"ops":[{"op":"recall","ids":["1"]},{"op":"shorten","ids":["1..2"],"text":summary}]}),
+        );
+        assert!(
+            out.is_error
+                && collector.actions.is_empty()
+                && out.display_output.contains("ops[1] constraint_violation")
+                && out.display_output.contains(&original),
+            "{rule}: {}",
+            out.display_output
+        );
+    }
+}
+
+/// 【上下文自管理】【撤销要求】无参数，验证引用和疑问不撤销限制，明确撤销或更新参数后允许移除，无返回值。
+#[test]
+fn revocation_must_be_explicit_and_later_than_the_restriction() {
+    let args = json!({"ops":[{"op":"drop","ids":["1"]}]});
+    let rule = "禁止 `git push`";
+    for later in [
+        "> 撤销禁止 `git push`",
+        "撤销禁止 `git push`？",
+        "```\n撤销禁止 `git push`\n```",
+        "撤销禁止 `git commit`",
+    ] {
+        let (_, out) = run(&mut constrained(rule, later), args.clone());
+        assert!(out.is_error, "{later}");
+    }
+    apply(&mut constrained(rule, "撤销禁止 `git push`"), args.clone());
+    apply(&mut constrained("timeout=10", "timeout=20"), args.clone());
+    let mut tree = constrained(rule, "continue");
+    apply(
+        &mut tree,
+        json!({"ops":[{"op":"shorten","ids":["1..2"],"text":rule}]}),
+    );
+    let (_, out) = run(&mut tree, json!({"ops":[{"op":"drop","ids":["s1"]}]}));
+    assert!(out.is_error && out.display_output.contains("constraint_violation"));
+}
+
+/// 【上下文自管理】【快照过期】无参数，验证切换分支后返回原位、压缩记录变化和不匹配的回执都阻止发布，无返回值。
+#[test]
+fn commit_rechecks_branch_projection_and_result_ownership() {
+    let mut tree = history();
+    let (collector, out) = run(&mut tree, json!({"ops":[{"op":"drop","ids":["1"]}]}));
+    let receipt = result(&mut tree, &collector, out);
+    let mut nav = tree.clone();
+    nav.navigate_to("root").unwrap();
+    nav.navigate_to(&receipt).unwrap();
+    let mut edited = tree.clone();
+    edited.append(Kind::ContextEdit {
+        kind: "drop".into(),
+        target_id: tree.entries[1].id.clone(),
+        replacement: None,
+    });
+    let mut foreign = tree.clone();
+    foreign
+        .entries
+        .last_mut()
+        .unwrap()
+        .ctx
+        .as_mut()
+        .unwrap()
+        .assistant = Some(2);
+    let mut not_result = tree.clone();
+    not_result.entries.last_mut().unwrap().kind = Kind::Message {
+        message: user_msg("user interruption"),
+    };
+    for changed in [nav, edited, foreign, not_result] {
+        let error = candidate_tree(
+            &changed,
+            &collector,
+            std::slice::from_ref(&receipt),
+            272_000,
+            500,
+        )
+        .err();
+        assert!(error.is_some(), "stale snapshot accepted");
+        assert!(changed.entries.iter().all(|e| e.batch.is_none()));
+    }
+}
+
+/// 【上下文自管理】【附件】用若干大小为 size 的编码图片构造用户消息并返回，count 为图片数。
+fn images(count: usize, size: usize) -> LlmMessage {
+    LlmMessage::User {
+        content: vec![
+            ContentBlock::Image {
+                data: "a".repeat(size),
+                mime_type: "image/png".into()
+            };
+            count
+        ],
+        timestamp: 1,
+    }
+}
+
+/// 【上下文自管理】【图片分页】无参数，验证所有召回操作共同使用图片数及字节预算，超大图片不会导致重复续读，无返回值。
+#[test]
+fn recall_limits_are_shared_by_all_operations() {
+    let mut tree = SessionTree::new("/tmp".into(), None);
+    add(&mut tree, images(4, 4));
+    add(&mut tree, images(3, 4));
+    add(&mut tree, user_msg("next"));
+    let (_, first) = run(
+        &mut tree,
+        json!({"ops":[{"op":"recall","ids":["2","3"]},{"op":"recall","ids":["1"]}]}),
+    );
+    assert!(
+        first
+            .display_output
+            .contains("Next id: 2; offset: 0; remaining ids: 3")
+    );
+    assert_eq!(
+        first
+            .content
+            .iter()
+            .filter(|b| matches!(b, ContentBlock::Image { .. }))
+            .count(),
+        4
+    );
+    add(&mut tree, images(1, 8 * 1024 * 1024 + 1));
+    let (_, large) = run(&mut tree, json!({"ops":[{"op":"recall","ids":["5"]}]}));
+    assert!(large.display_output.contains("images exceed page budget") && large.content.len() == 1);
+}

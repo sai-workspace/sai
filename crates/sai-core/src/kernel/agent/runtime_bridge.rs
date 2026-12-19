@@ -372,22 +372,19 @@ impl KernelRuntimeBridge for SessionRuntimeBridge {
     fn execute_context_freehand<'a>(&'a self, args: Value) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
             // 1. 遵循先 session 后 collector 锁序读取当前会话快照与窗口上限
-            let (enabled, tree_snapshot, context_window) = {
-                let guard = self.session.lock().await;
-                (
-                    guard.freehand.enabled,
-                    guard.tree.clone(),
-                    guard.model.effective_context_window(),
-                )
-            };
+            let guard = self.session.lock().await;
+            let enabled = guard.freehand.enabled;
+            let context_window = guard.model.effective_context_window();
             if !enabled {
                 return ToolOutput::err_text(
                     "FreeHand mode is currently disabled. Enable it with `/freehand on`.",
                 );
             }
             let mut collector = self.freehand_collector.lock().await;
+            collector.settings = self.runtime.compaction;
+            collector.auto_compact = !guard.freehand.suppresses_auto_compaction();
             execute_freehand_action(
-                &tree_snapshot,
+                &guard.tree,
                 context_window,
                 self.fixed_prefix_tokens,
                 &mut collector,
