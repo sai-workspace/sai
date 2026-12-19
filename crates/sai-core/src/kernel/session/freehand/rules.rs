@@ -2,8 +2,9 @@
 //! 与部分 `handoff(id)` 保留起点校验，杜绝孤儿工具调用与相邻同侧角色导致的协议错误。
 
 use super::projection::{is_protected_thinking, message_content};
+use super::protocol::call_groups;
 use super::selection::Snapshot;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use crate::kernel::ai::{ContentBlock, LlmMessage};
 
@@ -219,56 +220,6 @@ pub fn valid_keep_from(
         .any(|e| is_sent_message(&e.message))
 }
 
-/// 【上下文自管理】【工具边界】从 snapshot 中按结构化归属和协议调用 ID 构建工具组，返回成员下标及完整性。
-fn call_groups(snapshot: &Snapshot<'_>) -> Vec<(Vec<usize>, bool)> {
-    let mut owners = HashMap::new();
-    let mut pending = HashMap::new();
-    let mut groups = Vec::new();
-    for (idx, row) in snapshot.rows.iter().enumerate() {
-        match &row.message {
-            LlmMessage::Assistant(msg) => {
-                let calls: HashSet<_> = msg
-                    .content
-                    .iter()
-                    .filter_map(|b| match b {
-                        ContentBlock::ToolCall { id, .. } => Some(id.as_str()),
-                        _ => None,
-                    })
-                    .collect();
-                if calls.is_empty() {
-                    continue;
-                }
-                let group = groups.len();
-                if let Some(label) = &row.label {
-                    owners.insert(label.number, group);
-                }
-                for id in &calls {
-                    pending.insert(*id, group);
-                }
-                groups.push((vec![idx], calls));
-            }
-            LlmMessage::ToolResult { tool_call_id, .. } => {
-                let owner = match row.label.as_ref().and_then(|l| l.assistant) {
-                    Some(n) => owners.get(&n),
-                    None => pending.get(tool_call_id.as_str()),
-                };
-                if let Some(&g) = owner
-                    && groups[g].1.remove(tool_call_id.as_str())
-                {
-                    groups[g].0.push(idx);
-                } else {
-                    groups.push((vec![idx], HashSet::from([tool_call_id.as_str()])));
-                }
-            }
-            _ => {}
-        }
-    }
-    groups
-        .into_iter()
-        .map(|(ids, pending)| (ids, pending.is_empty()))
-        .collect()
-}
-
 /// 【上下文自管理】【展开移除】将 specs 中的单用户或助手目标扩展为完整组，显式范围绝不扩大，返回原始节点列表。
 pub(super) fn expand_drop(
     snapshot: &Snapshot<'_>,
@@ -276,7 +227,7 @@ pub(super) fn expand_drop(
 ) -> Result<Vec<String>, String> {
     let rows = &snapshot.rows;
     let mut selected = HashSet::new();
-    let groups = call_groups(snapshot);
+    let groups = call_groups(rows);
     for spec in specs {
         let targets = snapshot.select(spec)?;
         selected.extend(targets.iter().map(|r| r.entry_id.clone()));
@@ -321,7 +272,7 @@ pub(super) fn complete_groups(
     selected: &HashSet<String>,
 ) -> Result<(), String> {
     let rows = &snapshot.rows;
-    for (group, complete) in call_groups(snapshot) {
+    for (group, complete) in call_groups(rows) {
         let count = group
             .iter()
             .filter(|&&i| selected.contains(&rows[i].entry_id))

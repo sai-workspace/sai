@@ -64,6 +64,8 @@ mod tests_freehand_e2e;
 #[cfg(test)]
 mod tests_freehand_labels;
 #[cfg(test)]
+mod tests_freehand_protocol;
+#[cfg(test)]
 mod tests_freehand_ranges;
 #[cfg(test)]
 mod tests_freehand_regressions;

@@ -105,16 +105,19 @@ pub(super) fn stage(
     Ok(())
 }
 
-/// 【上下文自管理】【收益检查】核对 snapshot 中每份缩短与 candidate 的独立收益，返回仅缩短的收益和最早变化下标。
+/// 【上下文自管理】【收益检查】按 snapshot 和 collector 复核候选 rows，preview_id 仅标识试算回执，返回管理开销和最早变化下标。
 pub(super) fn check_cost(
     snapshot: &Snapshot<'_>,
     collector: &FreehandTurnCollector,
-    candidate: &SessionTree,
+    rows: &[Row],
+    preview_id: Option<&str>,
 ) -> Result<(u64, usize), String> {
     let checks = validation::validate(snapshot, collector)?;
-    let after = project_branch_entries(candidate);
+    super::protocol::validate(snapshot, collector, rows, preview_id.is_some())?;
     let mut savings = 0;
     let mut first = snapshot.rows.len();
+    let mut first_shorten = None;
+    // 1. 【上下文自管理】【单项检查】每份摘要必须比自己的来源小，不能借用另一段被移除历史的节省量
     for edit in &collector.actions {
         let i = if matches!(edit, Edit::Handoff { .. }) {
             0
@@ -122,7 +125,7 @@ pub(super) fn check_cost(
             snapshot
                 .rows
                 .iter()
-                .position(|r| edit.targets().contains(&r.entry_id))
+                .position(|r| edit.targets().first() == Some(&r.entry_id))
                 .ok_or("stale_target")?
         };
         first = first.min(i);
@@ -134,13 +137,20 @@ pub(super) fn check_cost(
             Edit::Shorten { id, .. } | Edit::Merge { id, .. } => id,
             _ => unreachable!(),
         };
-        let original = snapshot
+        first_shorten.get_or_insert((op, id));
+        let targets = edit.targets();
+        let start = snapshot
             .rows
             .iter()
-            .filter(|r| edit.targets().contains(&r.entry_id))
-            .map(|r| tokens(&r.clone().into_model_message()))
-            .sum::<u64>();
-        let row = after
+            .position(|r| Some(&r.entry_id) == targets.first())
+            .ok_or("stale_target")?;
+        let original = measure(
+            snapshot
+                .rows
+                .get(start..start + targets.len())
+                .ok_or("stale_target")?,
+        );
+        let row = rows
             .iter()
             .find(|r| r.entry_id == *id)
             .ok_or("stale_summary")?;
@@ -152,7 +162,91 @@ pub(super) fn check_cost(
         }
         savings += original - reduced;
     }
-    Ok((savings, first))
+    // 2. 【上下文自管理】【整批净收益】预览和回合提交共用门槛，召回正文和其他业务工具均不抵扣缩短收益
+    let overhead = management_cost(rows, collector, preview_id);
+    if let Some((op, id)) = first_shorten
+        && savings <= overhead
+    {
+        return Err(format!(
+            "ops[{op}] not_smaller: {id} edits save {savings} but retained management costs {overhead}"
+        ));
+    }
+    Ok((overhead, first))
+}
+
+/// 【上下文自管理】【管理开销】统计 rows 中 collector 所属助手的管理参数、回执和固定状态，preview_id 表示未附召回正文的预估回执，返回估算 token 数。
+fn management_cost(
+    rows: &[Row],
+    collector: &FreehandTurnCollector,
+    preview_id: Option<&str>,
+) -> u64 {
+    let Some(start) = rows
+        .iter()
+        .position(|r| r.entry_id == collector.assistant_entry_id)
+    else {
+        // 【上下文自管理】【交接省略】交接成功时请求副本不再包含本轮调用及结果
+        return 0;
+    };
+    let mut overhead = 0;
+    let mut reads = std::collections::HashMap::new();
+    for row in &rows[start..] {
+        match &row.message {
+            LlmMessage::Assistant(msg) => {
+                let mut retained = msg.clone();
+                retained.content.retain(|b| {
+                    let ContentBlock::ToolCall {
+                        id,
+                        name,
+                        arguments,
+                        ..
+                    } = b
+                    else {
+                        return false;
+                    };
+                    if name != FREEHAND_TOOL_NAME {
+                        return false;
+                    }
+                    // 1. 【上下文自管理】【召回边界】只读召回没有回执标题，混合操作保留第一块检查或排队信息
+                    if arguments["action"] == "recall" {
+                        reads.insert(id.clone(), 0);
+                    } else if let Some(ops) = arguments["ops"].as_array()
+                        && ops.iter().any(|o| o["op"] == "recall")
+                    {
+                        reads.insert(
+                            id.clone(),
+                            usize::from(ops.iter().any(|o| o["op"] != "recall")),
+                        );
+                    }
+                    true
+                });
+                if !retained.content.is_empty() {
+                    overhead += tokens(&LlmMessage::Assistant(retained));
+                }
+            }
+            LlmMessage::ToolResult {
+                tool_name,
+                tool_call_id,
+                ..
+            } if tool_name == FREEHAND_TOOL_NAME => {
+                // 2. 【上下文自管理】【回执成本】在原始块层面分离召回正文，再统一附加标注和状态，不依赖它们的位置
+                let mut receipt = row.clone();
+                if preview_id != Some(&row.entry_id)
+                    && let Some(&keep) = reads.get(tool_call_id)
+                    && let LlmMessage::ToolResult { content, .. } = &mut receipt.message
+                {
+                    content.truncate(keep);
+                }
+                overhead += tokens(&receipt.into_model_message());
+            }
+            _ => {
+                // 3. 【上下文自管理】【独立状态】最后一条结果可能属于业务工具，此时只计状态行
+                if let Some(meter) = &row.meter {
+                    overhead += (meter.len() as u64 / 4).max(1);
+                }
+            }
+        }
+    }
+    overhead
 }
 
 /// 【上下文自管理】【请求预览】以 tree 和 snapshot 为基准，按 collector、window、fixed 及回执 receipt 与召回 reads 估算前缀损失和净收益，返回说明。
@@ -185,10 +279,23 @@ pub(super) fn preview(
         true,
         Some(&collector.assistant_entry_id),
     );
-    stage(&mut copy, collector, &[result.id], window, fixed)?;
-    let (savings, first) = check_cost(snapshot, collector, &copy)?;
-    let baseline = fixed + measure(&before);
-    let cost = fixed + measure(&project_branch_entries(&copy));
+    stage(
+        &mut copy,
+        collector,
+        std::slice::from_ref(&result.id),
+        window,
+        fixed,
+    )?;
+    let rows = project_branch_entries(&copy);
+    let (overhead, first) = check_cost(snapshot, collector, &rows, Some(&result.id))?;
+    // 1. 【上下文自管理】【编辑收益】同轮业务输入只影响预计总占用，管理动作的净节省只比较历史和管理成本
+    let original = measure(&before);
+    let history_len = rows
+        .iter()
+        .position(|r| r.entry_id == collector.assistant_entry_id)
+        .unwrap_or(rows.len());
+    let history = measure(&rows[..history_len]);
+    let edit_net = i128::from(original) - i128::from(history) - i128::from(overhead);
     let extra = if reads.is_empty() {
         0
     } else {
@@ -197,96 +304,16 @@ pub(super) fn preview(
             timestamp: 0,
         })
     };
-    let total = cost + extra;
+    // 2. 【上下文自管理】【完整占用】实际业务回执尚未生成，只统计已知输入和本次召回
+    let total = fixed + history + measure(&rows[history_len..]) + extra;
     let changed = first.min(before.len());
     let invalidated = measure(&before[changed..]);
-    let edit_net = i128::from(baseline) - i128::from(cost);
-    // 【上下文自管理】【独立收益】移除操作的收益不能抵消一次无效的缩短；召回不参与门禁
-    let dropped: u64 = collector
-        .actions
-        .iter()
-        .filter_map(|a| match a {
-            Edit::Drop { group_ids, .. } => Some(group_ids),
-            _ => None,
-        })
-        .flat_map(|ids| before.iter().filter(|r| ids.contains(&r.entry_id)))
-        .map(|r| tokens(&r.clone().into_model_message()))
-        .sum();
-    if savings > 0 && edit_net <= i128::from(dropped) {
-        return Err("not_smaller: retained call, receipt and labels exceed shorten savings".into());
-    }
     let threshold =
         crate::kernel::session::compaction::auto_compact_threshold(window, collector.settings);
     let auto = collector.auto_compact && window > 0;
     Ok(format!(
         "estimated: first_changed={} edit_net_saved={edit_net} net_saved={} after={total} possible_reprocess={invalidated} tokens; auto_compact_enabled={auto} auto_compact_threshold={threshold}",
         changed + 1,
-        i128::from(baseline) - i128::from(total)
+        edit_net - i128::from(extra)
     ))
-}
-
-/// 【上下文自管理】【实际成本】按 snapshot 和候选 tree 复核 collector 中的缩短总收益 saved，扣除管理调用、回执和状态，不惩罚召回与无关业务工具。
-pub(super) fn check_retained_cost(
-    snapshot: &Snapshot<'_>,
-    tree: &SessionTree,
-    collector: &FreehandTurnCollector,
-    saved: u64,
-) -> Result<(), String> {
-    let mut overhead = 0;
-    let mut reads = std::collections::HashSet::new();
-    let rows = project_branch_entries(tree);
-    for row in rows.iter().filter(|r| snapshot.busy.contains(&r.entry_id)) {
-        match &row.message {
-            LlmMessage::Assistant(msg) if row.entry_id == collector.assistant_entry_id => {
-                let mut retained = msg.clone();
-                retained.content.retain(|b| {
-                    if let ContentBlock::ToolCall {
-                        id,
-                        name,
-                        arguments,
-                        ..
-                    } = b
-                        && name == FREEHAND_TOOL_NAME
-                    {
-                        if arguments["action"] == "recall"
-                            || arguments["ops"]
-                                .as_array()
-                                .is_some_and(|ops| ops.iter().any(|o| o["op"] == "recall"))
-                        {
-                            reads.insert(id.clone());
-                        }
-                        true
-                    } else {
-                        false
-                    }
-                });
-                if !retained.content.is_empty() {
-                    overhead += tokens(&LlmMessage::Assistant(retained));
-                }
-            }
-            LlmMessage::ToolResult {
-                tool_name,
-                tool_call_id,
-                ..
-            } if tool_name == FREEHAND_TOOL_NAME => {
-                let mut receipt = row.clone().into_model_message();
-                if reads.contains(tool_call_id)
-                    && let LlmMessage::ToolResult { content, .. } = &mut receipt
-                {
-                    let end = content.len().saturating_sub(1);
-                    if end > 2 {
-                        content.drain(2..end);
-                    }
-                }
-                overhead += tokens(&receipt);
-            }
-            _ => {}
-        }
-    }
-    if saved <= overhead {
-        return Err(format!(
-            "not_smaller: edits save {saved} but retained management costs {overhead}"
-        ));
-    }
-    Ok(())
 }

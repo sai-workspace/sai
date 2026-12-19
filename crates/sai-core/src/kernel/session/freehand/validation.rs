@@ -232,9 +232,6 @@ pub(super) fn validate(
             .unwrap();
         let idx = collector.action_indices[first_drop];
         rules::complete_groups(snapshot, &dropped).map_err(|err| format!("ops[{idx}] {err}"))?;
-        if rules::breaks_alternation(rows, &dropped, &dropped) {
-            return Err(format!("ops[{idx}] invalid_roles: {dropped:?}"));
-        }
     }
     constraints::check(snapshot, collector)?;
     Ok(gains)

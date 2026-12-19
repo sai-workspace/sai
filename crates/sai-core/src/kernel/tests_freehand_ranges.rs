@@ -117,7 +117,7 @@ fn nested_summaries_preserve_exact_noncontiguous_origins() {
     );
     let text = serde_json::to_string(&tree.model_messages()[0]).unwrap();
     assert!(text.contains("[ctx:s3 source:4-entries]") && text.contains("conclusion"));
-    let (_, recall) = run(
+    let (owner, recall) = run(
         &mut tree,
         json!({"ops":[{"op":"recall","ids":["s3","1","s1"]}]}),
     );
@@ -127,8 +127,11 @@ fn nested_summaries_preserve_exact_noncontiguous_origins() {
         1
     );
     assert!(recall.display_output.contains("remaining ids: 5,6"));
-    let (_, recall) = run(&mut tree, json!({"ops":[{"op":"recall","ids":["3..5"]}]}));
+    // 2. 【上下文自管理】【只读回执】按真实执行顺序完成每个召回回合，再继续编辑
+    result(&mut tree, &owner, recall);
+    let (owner, recall) = run(&mut tree, json!({"ops":[{"op":"recall","ids":["3..5"]}]}));
     assert!(recall.display_output.contains("two_response"));
+    result(&mut tree, &owner, recall);
     apply(&mut tree, json!({"ops":[{"op":"drop","ids":["s3"]}]}));
     assert!(
         !project_branch_entries(&tree)

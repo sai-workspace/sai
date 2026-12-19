@@ -32,10 +32,8 @@ pub(crate) fn candidate_tree(
     let snapshot = Snapshot::new(tree, collector, false);
     let mut copy = tree.clone();
     estimate::stage(&mut copy, collector, results, window, fixed)?;
-    let (saved, _) = estimate::check_cost(&snapshot, collector, &copy)?;
-    if saved > 0 {
-        estimate::check_retained_cost(&snapshot, &copy, collector, saved)?;
-    }
+    let rows = super::projection::project_branch_entries(&copy);
+    estimate::check_cost(&snapshot, collector, &rows, None)?;
     Ok(copy)
 }
 

@@ -11,6 +11,7 @@ mod estimate;
 pub mod labels;
 pub mod ops;
 pub mod projection;
+mod protocol;
 mod recall;
 pub mod record;
 pub mod rules;
