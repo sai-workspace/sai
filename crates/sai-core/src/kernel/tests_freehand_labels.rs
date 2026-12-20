@@ -7,7 +7,7 @@ use super::tests_prefix_wire::make_model;
 use serde_json::json;
 
 /// 【上下文自管理】【并行样本】无参数，返回带两个工具结果的树和助手原始 ID。
-fn parallel() -> (SessionTree, String) {
+pub(super) fn parallel() -> (SessionTree, String) {
     let mut tree = SessionTree::new("/tmp".into(), None);
     tree.append_model_message(user_msg("检查记录"), true, None);
     let calls = ["call_A", "call_B"].map(|id| ContentBlock::ToolCall {

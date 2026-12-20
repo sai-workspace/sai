@@ -507,19 +507,24 @@ pub async fn stream_openai_chat(
 fn serialize_user_content(
     content: &[ContentBlock],
     supports_images: bool,
-    preserve_checkpoint_blocks: bool,
+    openrouter_cache: bool,
 ) -> Value {
     let has_images = supports_images
         && content
             .iter()
             .any(|b| matches!(b, ContentBlock::Image { .. }));
-    let has_checkpoint = preserve_checkpoint_blocks
+    let has_checkpoint = openrouter_cache
         && content.iter().any(|b| match b {
             ContentBlock::Text { text } => is_compaction_checkpoint_text(text),
             _ => false,
         });
     if !has_images && !has_checkpoint {
-        return Value::String(flatten_blocks_to_text(content));
+        // 【模型协议】【稳定前缀】OpenRouter 的滚动断点只改变缓存属性，不能把历史正文从数组改回字符串
+        let text = flatten_blocks_to_text(content);
+        if openrouter_cache && !text.is_empty() {
+            return json!([{"type":"text", "text":text}]);
+        }
+        return Value::String(text);
     }
     let mut parts = Vec::with_capacity(content.len());
     for block in content {

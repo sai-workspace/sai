@@ -58,6 +58,8 @@ mod tests_freehand;
 #[cfg(test)]
 mod tests_freehand_batch;
 #[cfg(test)]
+mod tests_freehand_cache;
+#[cfg(test)]
 mod tests_freehand_compaction;
 #[cfg(test)]
 mod tests_freehand_e2e;
