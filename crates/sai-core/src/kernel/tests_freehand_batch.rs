@@ -418,3 +418,100 @@ fn partial_revocation_only_pins_still_active_targets() {
     let args = json!({"ops":[{"op":"shorten","ids":["1..2"],"text":"禁止 beta.txt"}]});
     apply(&mut tree, args);
 }
+
+/// 【上下文自管理】【缓存估算】无参数，比较等量编辑在前后两处造成的变化，验证预览只提示、不拒绝，无返回值。
+#[test]
+fn preview_distinguishes_the_old_suffix_from_remaining_history() {
+    use super::session::estimate_message_tokens;
+    let tree = history();
+    let messages = tree.model_messages();
+    for (id, early) in [("2", true), ("6", false)] {
+        let first = id.parse::<usize>().unwrap() - 1;
+        let mut args = json!({"preview":true,"ops":[{"op":"shorten","ids":[id],"text":"result"}]});
+        let (collector, preview) = run(&mut tree.clone(), args.clone());
+        let text = &preview.display_output;
+        assert!(!preview.is_error && collector.actions.is_empty(), "{text}");
+        assert_eq!(metric(text, "first_changed="), (first + 1) as i128);
+        let old: u64 = messages[first..].iter().map(estimate_message_tokens).sum();
+        assert_eq!(metric(text, "possible_reprocess="), i128::from(old));
+        // 1. 【上下文自管理】【应用后对照】只统计仍在历史中的后缀，排除本轮新调用和回执
+        let mut applied = tree.clone();
+        args["preview"] = json!(false);
+        apply(&mut applied, args);
+        let new: u64 = applied.model_messages()[first..messages.len()]
+            .iter()
+            .map(estimate_message_tokens)
+            .sum();
+        assert_eq!(metric(text, "new_suffix="), i128::from(new));
+        assert!(new < old);
+        assert_eq!(text.contains("later target"), early, "{text}");
+    }
+    // 2. 【上下文自管理】【负收益】小段移除加召回有可能增加占用，仍允许用户按需读取原文
+    let mut tiny = tree;
+    tiny.entries[1].kind = Kind::Message {
+        message: super::tests_freehand::asst_msg(
+            vec![ContentBlock::Text { text: "ok".into() }],
+            super::ai::StopReason::Stop,
+        ),
+    };
+    let (_, preview) = run(
+        &mut tiny,
+        json!({"preview":true,"ops":[{"op":"drop","ids":["1"]},{"op":"recall","ids":["4"]}]}),
+    );
+    assert!(!preview.is_error && metric(&preview.display_output, "net_saved=") < 0);
+    assert!(preview.display_output.contains("No net savings"));
+}
+
+/// 【个人助手】【缓存估算】无参数，验证图文消息前的运行期提示保留在可复用区间，无返回值。
+#[test]
+fn preview_uses_model_order_and_skips_aborted_replies() {
+    use super::ai::StopReason;
+    use super::tests_freehand::asst_msg;
+    let mut tree = SessionTree::new("/tmp".into(), None);
+    add(
+        &mut tree,
+        asst_msg(
+            vec![ContentBlock::Text {
+                text: "aborted".into(),
+            }],
+            StopReason::Aborted,
+        ),
+    );
+    add(
+        &mut tree,
+        LlmMessage::User {
+            content: vec![ContentBlock::Image {
+                mime_type: "image/png".into(),
+                data: "ZmFrZQ==".into(),
+            }],
+            timestamp: 1,
+        },
+    );
+    tree.append_context_hint(
+        user_msg("<runtime-context>image routing</runtime-context>"),
+        true,
+    );
+    add(
+        &mut tree,
+        asst_msg(
+            vec![ContentBlock::Text {
+                text: "checked".into(),
+            }],
+            StopReason::Stop,
+        ),
+    );
+    add(&mut tree, user_msg("continue"));
+    let before = tree.model_messages();
+    let expected: u64 = before[2..]
+        .iter()
+        .map(super::session::estimate_message_tokens)
+        .sum();
+    let (_, preview) = run(
+        &mut tree,
+        json!({"preview":true,"ops":[{"op":"shorten","ids":["1"],"text":"image inspected"}]}),
+    );
+    let text = &preview.display_output;
+    assert!(!preview.is_error, "{text}");
+    assert_eq!(metric(text, "first_changed="), 2);
+    assert_eq!(metric(text, "possible_reprocess="), i128::from(expected));
+}

@@ -1,6 +1,8 @@
 //! 【会话管理】【请求顺序】为图文输入绑定本轮路由提示，主请求、摘要及旁路提问重放同一消息顺序。
 
-use super::freehand::projection::{is_internal_user_message, project_branch_entries};
+use super::freehand::projection::{
+    ProjectedBranchEntry, is_internal_user_message, project_branch_entries,
+};
 use super::{SessionEntry, SessionEntryKind as Kind, SessionTree};
 use crate::kernel::ai::{ContentBlock, LlmMessage};
 
@@ -50,10 +52,9 @@ impl SessionTree {
         None
     }
 
-    /// 【会话管理】【模型请求】无参数，返回附带固定标注和状态的消息副本，原树与客户端回放保持原顺序。
-    pub(crate) fn model_messages(&self) -> Vec<LlmMessage> {
-        let mut rows = project_branch_entries(self);
-        // 1. 【个人助手】【固定顺序】只移动明确绑定且目标仍相邻的内部提示，后续追加和开关切换不重新判断
+    /// 【个人助手】【请求顺序】根据当前树的图文绑定原地调整 rows，供模型请求和缓存预览共用，无返回值。
+    pub(super) fn order_model_rows(&self, rows: &mut [ProjectedBranchEntry]) {
+        // 【个人助手】【固定顺序】只移动明确绑定且目标仍相邻的内部提示，后续追加和开关切换不重新判断
         for i in 1..rows.len() {
             if rows[i].is_internal
                 && let Some(&index) = self.index_by_id.get(&rows[i].entry_id)
@@ -62,7 +63,13 @@ impl SessionTree {
                 rows.swap(i - 1, i);
             }
         }
-        // 2. 【上下文自管理】【请求标注】按原始节点身份渲染，重排不改变标签及其所属助手
+    }
+
+    /// 【会话管理】【模型请求】无参数，返回附带固定标注和状态的消息副本，原树与客户端回放保持原顺序。
+    pub(crate) fn model_messages(&self) -> Vec<LlmMessage> {
+        let mut rows = project_branch_entries(self);
+        self.order_model_rows(&mut rows);
+        // 【上下文自管理】【请求标注】按原始节点身份渲染，重排不改变标签及其所属助手
         rows.into_iter()
             .map(|item| item.into_model_message())
             .collect()

@@ -1,6 +1,6 @@
 //! 【上下文自管理】【候选请求】预览和提交使用同一投影路径，净收益包含摘要、协议调用及回执。
 
-use super::projection::{ProjectedBranchEntry as Row, project_branch_entries};
+use super::projection::{ProjectedBranchEntry as Row, is_sent_message, project_branch_entries};
 use super::{
     CONTEXT_EDIT_KIND_STATUS, ContextEditBatch, FREEHAND_TOOL_NAME, FreehandTurnCollector,
     PendingFreehandAction as Edit,
@@ -108,31 +108,18 @@ pub(super) fn stage(
     Ok(())
 }
 
-/// 【上下文自管理】【收益检查】按 snapshot 和 collector 复核候选 rows，preview_id 仅标识试算回执，返回管理开销和最早变化下标。
+/// 【上下文自管理】【收益检查】按 snapshot 和 collector 复核候选 rows，preview_id 仅标识试算回执，返回保留的管理开销。
 pub(super) fn check_cost(
     snapshot: &Snapshot<'_>,
     collector: &FreehandTurnCollector,
     rows: &[Row],
     preview_id: Option<&str>,
-) -> Result<(u64, usize), String> {
+) -> Result<u64, String> {
     let checks = validation::validate(snapshot, collector)?;
     super::protocol::validate(snapshot, collector, rows, preview_id.is_some())?;
     let mut savings = 0;
-    let mut first = snapshot.rows.len();
     let mut first_shorten = None;
     // 1. 【上下文自管理】【单项检查】每份摘要必须比自己的来源小，不能借用另一段被移除历史的节省量
-    for edit in &collector.actions {
-        let i = if matches!(edit, Edit::Handoff { .. }) {
-            0
-        } else {
-            snapshot
-                .rows
-                .iter()
-                .position(|r| edit.targets().first() == Some(&r.entry_id))
-                .ok_or("stale_target")?
-        };
-        first = first.min(i);
-    }
     for index in checks {
         let op = collector.action_indices[index];
         let edit = &collector.actions[index];
@@ -174,7 +161,7 @@ pub(super) fn check_cost(
             "ops[{op}] not_smaller: {id} edits save {savings} but retained management costs {overhead}"
         ));
     }
-    Ok((overhead, first))
+    Ok(overhead)
 }
 
 /// 【上下文自管理】【管理开销】统计 rows 中 collector 所属助手的管理参数、回执和固定状态，preview_id 表示未附召回正文的预估回执，返回估算 token 数。
@@ -252,6 +239,26 @@ fn management_cost(
     overhead
 }
 
+/// 【上下文自管理】【请求顺序】按 tree 的图文绑定排列 rows，返回排除中止和失败回复后的实际消息副本。
+fn sent_messages(tree: &SessionTree, mut rows: Vec<Row>) -> Vec<LlmMessage> {
+    tree.order_model_rows(&mut rows);
+    rows.into_iter()
+        .filter(|r| is_sent_message(&r.message))
+        .map(Row::into_model_message)
+        .collect()
+}
+
+/// 【上下文自管理】【预览建议】按 net 每次预计净节省和 suffix 修改后仍要发送的历史量返回建议，避免假设供应商价格和缓存状态。
+fn preview_advice(net: i128, suffix: u64) -> &'static str {
+    if net <= 0 {
+        " | No net savings. Skip unless you need the recall or reset."
+    } else if i128::from(suffix) > net {
+        " | If few turns remain, consider a later target or skip this edit."
+    } else {
+        ""
+    }
+}
+
 /// 【上下文自管理】【请求预览】以 tree 和 snapshot 为基准，按 collector、window、fixed 及回执 receipt 与召回 reads 估算前缀损失和净收益，返回说明。
 pub(super) fn preview(
     tree: &SessionTree,
@@ -289,16 +296,26 @@ pub(super) fn preview(
         window,
         fixed,
     )?;
-    let rows = project_branch_entries(&copy);
-    let (overhead, first) = check_cost(snapshot, collector, &rows, Some(&result.id))?;
-    // 1. 【上下文自管理】【编辑收益】同轮业务输入只影响预计总占用，管理动作的净节省只比较历史和管理成本
-    let original = measure(&before);
+    let mut rows = project_branch_entries(&copy);
+    let overhead = check_cost(snapshot, collector, &rows, Some(&result.id))?;
+    // 1. 【上下文自管理】【历史边界】同轮业务输入只影响总占用，不纳入历史变化范围或管理成本
     let history_len = rows
         .iter()
         .position(|r| r.entry_id == collector.assistant_entry_id)
         .unwrap_or(rows.len());
-    let history = measure(&rows[..history_len]);
-    let edit_net = i128::from(original) - i128::from(history) - i128::from(overhead);
+    let current = measure(&rows[history_len..]);
+    rows.truncate(history_len);
+    let before = sent_messages(tree, before);
+    let after = sent_messages(&copy, rows);
+    // 2. 【上下文自管理】【复用范围】按请求副本求公共前缀，分别计算原有缓存覆盖范围和修改后的历史后缀
+    let changed = before
+        .iter()
+        .zip(&after)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let invalidated: u64 = before[changed..].iter().map(tokens).sum();
+    let suffix: u64 = after[changed..].iter().map(tokens).sum();
+    let edit_net = i128::from(invalidated) - i128::from(suffix) - i128::from(overhead);
     let extra = if reads.is_empty() {
         0
     } else {
@@ -307,16 +324,15 @@ pub(super) fn preview(
             timestamp: 0,
         })
     };
-    // 2. 【上下文自管理】【完整占用】实际业务回执尚未生成，只统计已知输入和本次召回
-    let total = fixed + history + measure(&rows[history_len..]) + extra;
-    let changed = first.min(before.len());
-    let invalidated = measure(&before[changed..]);
+    // 3. 【上下文自管理】【完整占用】只计已知输入和本次召回，供应商端的命中情况无法从本地推断
+    let total = fixed + after.iter().map(tokens).sum::<u64>() + current + extra;
+    let net = edit_net - i128::from(extra);
+    let advice = preview_advice(net, suffix);
     let threshold =
         crate::kernel::session::compaction::auto_compact_threshold(window, collector.settings);
     let auto = collector.auto_compact && window > 0;
     Ok(format!(
-        "estimated: first_changed={} edit_net_saved={edit_net} net_saved={} after={total} possible_reprocess={invalidated} tokens; auto_compact_enabled={auto} auto_compact_threshold={threshold}",
-        changed + 1,
-        edit_net - i128::from(extra)
+        "estimated: first_changed={} edit_net_saved={edit_net} net_saved={net} after={total} possible_reprocess={invalidated} new_suffix={suffix} tokens | auto_compact_enabled={auto} auto_compact_threshold={threshold}{advice}",
+        changed + 1
     ))
 }
