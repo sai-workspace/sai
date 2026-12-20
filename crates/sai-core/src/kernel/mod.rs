@@ -72,6 +72,8 @@ mod tests_freehand_ranges;
 #[cfg(test)]
 mod tests_freehand_regressions;
 #[cfg(test)]
+mod tests_freehand_reminder;
+#[cfg(test)]
 mod tests_freehand_store;
 #[cfg(test)]
 mod tests_goal_tools;

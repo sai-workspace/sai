@@ -5,7 +5,7 @@ use super::{
     CONTEXT_EDIT_KIND_STATUS, ContextEditBatch, FREEHAND_TOOL_NAME, FreehandTurnCollector,
     PendingFreehandAction as Edit,
 };
-use super::{ops::format_meter, selection::Snapshot, validation};
+use super::{ops::meter_at, reminder::Reminder, selection::Snapshot, validation};
 use crate::kernel::ai::{ContentBlock, LlmMessage};
 use crate::kernel::session::{
     SessionEntryKind as Kind, SessionTree, compaction::extract_file_operations,
@@ -19,13 +19,14 @@ fn measure(rows: &[Row]) -> u64 {
         .sum()
 }
 
-/// 【上下文自管理】【候选记录】向 tree 副本写入 collector 中的操作，results 是同轮回执 ID，window 和 fixed 为窗口及固定开销，返回占用变化。
+/// 【上下文自管理】【候选记录】向 tree 副本写入 collector 中的操作，results 是同轮回执 ID，window 和 fixed 为窗口及固定开销，reminder 仅供普通回合使用，返回写入结果。
 pub(super) fn stage(
     tree: &mut SessionTree,
     collector: &FreehandTurnCollector,
     results: &[String],
     window: u64,
     fixed: u64,
+    reminder: Option<Reminder>,
 ) -> Result<(), String> {
     let count = collector
         .actions
@@ -91,8 +92,24 @@ pub(super) fn stage(
         tree.entries.last_mut().unwrap().batch = Some(batch);
     }
     // 3. 【上下文自管理】【固定状态】先估算候选，再计入状态行自身的开销，历史回放不重算状态
-    for _ in 0..2 {
-        let meter = format_meter(tree, window, fixed, usize::from(count > 0), count, handoff);
+    for pass in 0..2 {
+        let used = if window > 0 && !handoff {
+            tree.estimate_context_tokens_with_overhead(fixed)
+        } else {
+            0
+        };
+        // 【上下文自管理】【尾部提醒】只在已计入基础状态行的第二次估算时决定，历史请求始终回放保存的文本
+        let note = if pass == 1 {
+            reminder
+                .as_ref()
+                .and_then(|policy| policy.suggest(tree, used, window))
+        } else {
+            None
+        };
+        let note = note.as_deref().unwrap_or_default();
+        let total = used.saturating_add((note.len() as u64).div_ceil(4));
+        let mut meter = meter_at(tree, window, total, usize::from(count > 0), count, handoff);
+        meter.push_str(note);
         match &mut tree.entries.last_mut().unwrap().kind {
             Kind::Compaction { summary, .. } => {
                 if let Edit::Handoff { summary: text, .. } = &collector.actions[0] {
@@ -295,6 +312,7 @@ pub(super) fn preview(
         std::slice::from_ref(&result.id),
         window,
         fixed,
+        None,
     )?;
     let mut rows = project_branch_entries(&copy);
     let overhead = check_cost(snapshot, collector, &rows, Some(&result.id))?;

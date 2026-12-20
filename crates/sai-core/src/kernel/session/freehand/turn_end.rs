@@ -31,7 +31,7 @@ pub(crate) fn candidate_tree(
     }
     let snapshot = Snapshot::new(tree, collector, false);
     let mut copy = tree.clone();
-    estimate::stage(&mut copy, collector, results, window, fixed)?;
+    estimate::stage(&mut copy, collector, results, window, fixed, None)?;
     let rows = super::projection::project_branch_entries(&copy);
     estimate::check_cost(&snapshot, collector, &rows, None)?;
     Ok(copy)
@@ -62,7 +62,13 @@ pub(crate) fn commit_freehand_turn_end(
     let window = guard.model.effective_context_window();
     // 1. 【上下文自管理】【普通工具】仅记录独立状态行，不为只读回合升级格式
     if collector.actions.is_empty() {
-        estimate::stage(&mut guard.tree, collector, results, window, fixed)?;
+        let reminder = guard
+            .has_exposed_freehand_tool()
+            .then_some(super::reminder::Reminder {
+                settings: runtime.compaction,
+                auto_compact: guard.freehand.auto_compact,
+            });
+        estimate::stage(&mut guard.tree, collector, results, window, fixed, reminder)?;
         persist_entry_best_effort(
             &runtime.store,
             guard.file_path.as_deref(),

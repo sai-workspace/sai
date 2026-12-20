@@ -99,6 +99,23 @@ pub fn format_meter(
     edit_count: usize,
     handoff: bool,
 ) -> String {
+    let used = if context_window > 0 && !handoff {
+        tree.estimate_context_tokens_with_overhead(fixed_prefix_tokens)
+    } else {
+        0
+    };
+    meter_at(tree, context_window, used, saved_chars, edit_count, handoff)
+}
+
+/// 【上下文自管理】【状态文本】按 tree、context_window 和已计量的 est 生成状态行，saved_chars、edit_count、handoff 标记本轮结果。
+pub(super) fn meter_at(
+    tree: &SessionTree,
+    context_window: u64,
+    est: u64,
+    saved_chars: usize,
+    edit_count: usize,
+    handoff: bool,
+) -> String {
     let branch = tree.path_to_leaf();
     let turns = branch
         .iter()
@@ -124,7 +141,6 @@ pub fn format_meter(
             "unknown until the next response".to_string()
         }
     } else if context_window > 0 {
-        let est = tree.estimate_context_tokens_with_overhead(fixed_prefix_tokens);
         if est == 0 {
             format!("unknown / {} tokens", format_thousands(context_window))
         } else {
