@@ -46,6 +46,10 @@ pub use types::*;
 /// 挂起等待 ACP 后端响应的请求类别。
 pub(super) enum PendingKind {
     Initialize,
+    Authenticate {
+        agent_name: String,
+        agent_version: String,
+    },
     NewSession,
     LoadSession { session_id: String },
     ListSessions,

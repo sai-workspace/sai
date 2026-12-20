@@ -24,6 +24,8 @@ pub(super) async fn handle_incoming(
     writer: &mut tokio::process::ChildStdin,
     event_tx: &mpsc::UnboundedSender<AcpEvent>,
     quota: &QuotaTransport,
+    next_id: &mut u64,
+    auto_authenticate: bool,
 ) {
     let method = msg.get("method").and_then(Value::as_str);
     let id = msg.get("id");
@@ -62,6 +64,16 @@ pub(super) async fn handle_incoming(
                     PendingKind::Prompt { prompt_id } => {
                         let _ = event_tx.send(AcpEvent::PromptRejected { prompt_id, message });
                     }
+                    PendingKind::Authenticate {
+                        agent_name,
+                        agent_version,
+                    } => {
+                        let _ = event_tx.send(AcpEvent::Error(format!("ACP 认证失败：{message}")));
+                        let _ = event_tx.send(AcpEvent::Initialized {
+                            agent_name,
+                            agent_version,
+                        });
+                    }
                     _ => {
                         let _ = event_tx.send(AcpEvent::Error(message));
                     }
@@ -70,6 +82,35 @@ pub(super) async fn handle_incoming(
             }
             if matches!(kind, PendingKind::Initialize) {
                 quota.initialize(&msg["result"]);
+                let result = &msg["result"];
+                let info = &result["agentInfo"];
+                let agent_name = info["name"].as_str().unwrap_or("ACP Agent");
+                // 1. 未注入网关 API Key 时，先为 Antigravity ACP 完成静默认证握手
+                if auto_authenticate
+                    && let Some(method_id) = pick_silent_auth_method(agent_name, result)
+                {
+                    let auth_id = *next_id;
+                    *next_id += 1;
+                    let req = json!({
+                        "jsonrpc": "2.0",
+                        "id": auth_id,
+                        "method": "authenticate",
+                        "params": { "methodId": method_id }
+                    });
+                    if send_json(writer, &req).await.is_ok() {
+                        pending.insert(
+                            auth_id,
+                            PendingKind::Authenticate {
+                                agent_name: agent_name.to_string(),
+                                agent_version: info["version"]
+                                    .as_str()
+                                    .unwrap_or("")
+                                    .to_string(),
+                            },
+                        );
+                        return;
+                    }
+                }
             }
             handle_rpc_result(kind, &msg["result"], legacy_model_option, event_tx);
         }
@@ -88,6 +129,15 @@ fn handle_rpc_result(
             let info = &result["agentInfo"];
             let agent_name = info["name"].as_str().unwrap_or("ACP Agent").to_string();
             let agent_version = info["version"].as_str().unwrap_or("").to_string();
+            let _ = event_tx.send(AcpEvent::Initialized {
+                agent_name,
+                agent_version,
+            });
+        }
+        PendingKind::Authenticate {
+            agent_name,
+            agent_version,
+        } => {
             let _ = event_tx.send(AcpEvent::Initialized {
                 agent_name,
                 agent_version,
@@ -179,6 +229,31 @@ fn handle_rpc_result(
         }
         PendingKind::SetMode => {}
     }
+}
+
+/// 【ACP 握手】【静默认证选择】为 Antigravity ACP 选择可无交互完成的认证方式。
+///
+/// 参数:
+/// - `agent_name`: initialize 响应中的 `agentInfo.name`
+/// - `result`: initialize 响应的完整 `result` 对象
+///
+/// 返回:
+/// - 需要调用 `authenticate` 时返回认证方式 ID（优先 `oauth-personal`），否则返回 `None`
+fn pick_silent_auth_method(agent_name: &str, result: &Value) -> Option<String> {
+    // 1. 仅对 Antigravity ACP 自动认证，避免干扰 codex/claude 等其他 ACP 后端
+    if !agent_name.to_ascii_lowercase().contains("antigravity") {
+        return None;
+    }
+    // 2. 优先使用与桌面端同源的 keyring OAuth 登录方式
+    let methods: Vec<&str> = result["authMethods"]
+        .as_array()
+        .map(|arr| arr.iter().filter_map(|m| m["id"].as_str()).collect())
+        .unwrap_or_default();
+    methods
+        .iter()
+        .find(|id| id.eq_ignore_ascii_case("oauth-personal"))
+        .or_else(|| methods.first())
+        .map(|id| (*id).to_string())
 }
 
 fn emit_session_ready(
@@ -362,5 +437,35 @@ async fn handle_server_request(
             let resp = json!({ "jsonrpc": "2.0", "id": req_id, "error": { "code": -32601, "message": format!("Unsupported client method: {method}") } });
             let _ = send_json(writer, &resp).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picks_antigravity_oauth_method_from_initialize_result() {
+        let result = json!({
+            "agentInfo": { "name": "Antigravity ACP Server", "version": "1.6.0" },
+            "authMethods": [
+                { "id": "oauth-personal" },
+                { "id": "gemini-api-key" }
+            ]
+        });
+        assert_eq!(
+            pick_silent_auth_method("Antigravity ACP Server", &result).as_deref(),
+            Some("oauth-personal")
+        );
+    }
+
+    #[test]
+    fn skips_auto_auth_for_other_agents_or_missing_methods() {
+        let result = json!({ "authMethods": [{ "id": "oauth-personal" }] });
+        assert_eq!(pick_silent_auth_method("Codex ACP", &result), None);
+        assert_eq!(
+            pick_silent_auth_method("Antigravity ACP Server", &json!({})),
+            None
+        );
     }
 }

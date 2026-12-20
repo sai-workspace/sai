@@ -54,6 +54,7 @@ impl AcpClient {
         extra_env: Vec<(String, String)>,
         event_tx: mpsc::UnboundedSender<AcpEvent>,
     ) -> Result<Self> {
+        let auto_authenticate = !has_gemini_api_key(&extra_env);
         let mut spawned = spawn_child(&program, &args, &cwd, extra_env)?;
         let child_pid = Arc::new(AtomicU32::new(spawned.child_pid.unwrap_or(0)));
         let loop_pid = Arc::clone(&child_pid);
@@ -155,6 +156,8 @@ impl AcpClient {
                                     &mut writer,
                                     &event_tx,
                                     &quota_link,
+                                    &mut next_id,
+                                    auto_authenticate,
                                 )
                                 .await;
                             }
@@ -216,6 +219,26 @@ impl Drop for AcpClient {
         let _ = self.cmd_tx.send(AcpCommand::Shutdown);
         terminate_process_group(take_pid(&self.child_pid));
     }
+}
+
+/// 【ACP 客户端】【认证环境探测】判断子进程是否已具备可用的 `GEMINI_API_KEY` 网关凭据。
+///
+/// 参数:
+/// - `extra_env`: 启动 ACP 子进程时附加的环境变量列表
+///
+/// 返回:
+/// - 存在非空 `GEMINI_API_KEY`（附加环境优先，其次继承当前进程环境）时返回 `true`
+fn has_gemini_api_key(extra_env: &[(String, String)]) -> bool {
+    if let Some((_, value)) = extra_env
+        .iter()
+        .rev()
+        .find(|(key, _)| key == "GEMINI_API_KEY")
+    {
+        return !value.trim().is_empty();
+    }
+    std::env::var("GEMINI_API_KEY")
+        .map(|value| !value.trim().is_empty())
+        .unwrap_or(false)
 }
 
 /// 原子取出并清零子进程 PID，确保同一进程树只会被终止一次。
