@@ -6,6 +6,7 @@ pub mod openai_chat;
 pub mod openai_resp;
 pub mod retry;
 pub mod sse;
+mod tool_images;
 pub mod transform;
 pub mod types;
 

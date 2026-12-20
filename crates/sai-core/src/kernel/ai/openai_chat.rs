@@ -342,7 +342,9 @@ pub fn build_request_body(
                                 }
                             }));
                         }
-                        ContentBlock::OpaqueReasoning { .. } | ContentBlock::Image { .. } => {}
+                        ContentBlock::OpaqueReasoning { .. }
+                        | ContentBlock::Image { .. }
+                        | ContentBlock::ToolImage { .. } => {}
                     }
                 }
                 let joined = text_parts.join("");
@@ -366,7 +368,7 @@ pub fn build_request_body(
             LlmMessage::ToolResult { .. } => {
                 // OpenAI Chat Completions 要求连续 tool_calls 的全部 role="tool" 紧随其后；
                 // 若结果含图片且模型支持视觉，先输出本批全部 tool 消息，再追加一条 user 消息附带图片。
-                let mut pending_images: Vec<(&str, &str, &str)> = Vec::new();
+                let mut pending_images = Vec::new();
                 while idx < context.messages.len() {
                     let LlmMessage::ToolResult {
                         tool_call_id,
@@ -383,32 +385,14 @@ pub fn build_request_body(
                         "content": text,
                     }));
                     if model.supports_images {
-                        for block in content {
-                            if let ContentBlock::Image { mime_type, data } = block {
-                                pending_images.push((
-                                    tool_call_id.as_str(),
-                                    mime_type.as_str(),
-                                    data.as_str(),
-                                ));
-                            }
-                        }
+                        pending_images.extend(content.iter().filter_map(|block| {
+                            super::tool_images::ToolImage::from_block(block, tool_call_id)
+                        }));
                     }
                     idx += 1;
                 }
-                if !pending_images.is_empty() {
-                    let mut parts = Vec::with_capacity(pending_images.len() * 2);
-                    // 【模型协议】【图片来源】按实际调用 ID 配对，不能从不可信的工具输出解析归属
-                    for (id, mime_type, data) in pending_images {
-                        parts.push(json!({"type":"text","text":format!("Attached image from tool call {id}:")}));
-                        parts.push(json!({
-                            "type": "image_url",
-                            "image_url": { "url": format!("data:{mime_type};base64,{data}") },
-                        }));
-                    }
-                    messages.push(json!({
-                        "role": "user",
-                        "content": parts,
-                    }));
+                if let Some(group) = super::tool_images::openai_images(pending_images, false) {
+                    messages.push(group);
                 }
             }
         }
@@ -643,7 +627,7 @@ fn flatten_blocks_to_text(content: &[ContentBlock]) -> String {
                 }
                 out.push_str(text);
             }
-            ContentBlock::Image { mime_type, .. } => {
+            ContentBlock::Image { mime_type, .. } | ContentBlock::ToolImage { mime_type, .. } => {
                 if !out.is_empty() {
                     out.push('\n');
                 }

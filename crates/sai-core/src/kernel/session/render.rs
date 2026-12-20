@@ -696,7 +696,7 @@ fn estimate_block_chars(block: &ContentBlock) -> usize {
         ContentBlock::OpaqueReasoning { data, summary, .. } => {
             summary.as_deref().map_or(0, str::len) + (data.len() / 2)
         }
-        ContentBlock::Image { .. } => 4800,
+        ContentBlock::Image { .. } | ContentBlock::ToolImage { .. } => 4_800,
         ContentBlock::ToolCall {
             name,
             arguments,

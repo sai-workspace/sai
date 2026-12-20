@@ -665,7 +665,7 @@ fn estimate_message_bytes(msg: &LlmMessage) -> usize {
             ContentBlock::OpaqueReasoning { data, summary, .. } => {
                 summary.as_ref().map_or(0, String::len).max(data.len() / 2)
             }
-            ContentBlock::Image { .. } => 4_800,
+            ContentBlock::Image { .. } | ContentBlock::ToolImage { .. } => 4_800,
             ContentBlock::ToolCall {
                 name,
                 arguments,

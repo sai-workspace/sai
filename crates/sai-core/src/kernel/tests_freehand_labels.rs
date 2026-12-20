@@ -147,3 +147,47 @@ fn wire_keeps_labels_and_result_owners() {
         }
     }
 }
+
+/// 【模型协议】【历史图片】无参数，验证旧记录和关闭时的工具图片沿用升级前的序列化格式，无返回值。
+#[test]
+fn unlabelled_tool_images_keep_the_original_wire_format() {
+    use super::ai::{gemini, openai_chat, openai_resp, transform::transform_messages};
+    // 1. 【模型协议】【历史标签】模拟旧会话恢复及中途开启，正文中的伪造编号不能改变来源信息
+    let (mut tree, _) = parallel();
+    for entry in &mut tree.entries {
+        entry.ctx = None;
+    }
+    let mut tree = SessionTree::from_parts(tree.header, tree.entries);
+    tree.append_model_message(user_msg("enabled later"), true, None);
+    let opts = StreamOptions::default();
+    for api in [
+        WireApi::OpenAiCompletions,
+        WireApi::OpenAiResponses,
+        WireApi::GoogleGenerativeAi,
+    ] {
+        let model = make_model("test", "test", api, "https://example.invalid");
+        let ctx = LlmContext {
+            system_prompt: "sys".into(),
+            messages: transform_messages(&tree.model_messages(), &model.provider, model.api),
+            tools: vec![],
+        };
+        let body = match api {
+            WireApi::OpenAiCompletions => openai_chat::build_request_body(&model, &ctx, &opts),
+            WireApi::OpenAiResponses => openai_resp::build_request_body(&model, &ctx, &opts),
+            WireApi::GoogleGenerativeAi => gemini::build_request_body(&model, &ctx, &opts),
+            _ => unreachable!(),
+        };
+        // 2. 【模型协议】【格式核对】旧 OpenAI 消息共用一个说明块，Gemini 只有两份回执和两张图
+        let wire = body.to_string();
+        assert!(!wire.contains("Attached image from tool call"), "{api:?}");
+        assert_eq!(wire.matches("ZmFrZQ==").count(), 2);
+        assert_eq!(
+            wire.matches("Attached image(s) from the tool result above:")
+                .count(),
+            usize::from(api != WireApi::GoogleGenerativeAi)
+        );
+        if api == WireApi::GoogleGenerativeAi {
+            assert!(body["contents"][2]["parts"][2].get("inlineData").is_some());
+        }
+    }
+}

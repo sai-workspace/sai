@@ -20,6 +20,7 @@ use crate::kernel::{BuiltinBackend, BuiltinLaunchConfig};
 /// 测试辅助：等待内核握手并创建一个临时会话，返回会话 ID。
 async fn start_ephemeral_session(
     llm: Arc<dyn LlmClient>,
+    freehand: bool,
 ) -> (BuiltinBackend, mpsc::UnboundedReceiver<AcpEvent>, String) {
     let tmp = std::env::temp_dir().join(format!(
         "sai-btw-test-{}",
@@ -29,6 +30,10 @@ async fn start_ephemeral_session(
     let (tx, mut rx) = mpsc::unbounded_channel();
     let launch = BuiltinLaunchConfig {
         ephemeral: true,
+        freehand: Some(super::session::freehand::ContextFreehandConfig {
+            enabled: freehand,
+            auto_compact: false,
+        }),
         ..BuiltinLaunchConfig::default()
     };
     let backend = BuiltinBackend::spawn_with_client(
@@ -58,7 +63,7 @@ async fn btw_reuses_cache_prefix_without_mutating_main_session_history() {
         ScriptedLlm::text_reply("旁路答复：因为 adapter.rs 负责非阻塞事件循环。"),
         ScriptedLlm::text_reply("主回合第 2 轮答复：收到。"),
     ]));
-    let (backend, mut rx, sid) = start_ephemeral_session(llm.clone()).await;
+    let (backend, mut rx, sid) = start_ephemeral_session(llm.clone(), true).await;
 
     // 1. 先运行第 1 轮主对话，确立冻结系统提示词与历史上下文
     backend.send(AcpCommand::Prompt {
@@ -135,7 +140,21 @@ async fn btw_reuses_cache_prefix_without_mutating_main_session_history() {
 
         // 3.1 旁路调用与第 1 轮主调用共享相同冻结系统提示词、工具列表与 session_id 缓存键
         assert_eq!(contexts[0].system_prompt, contexts[1].system_prompt);
-        assert_eq!(contexts[0].tools.len(), contexts[1].tools.len());
+        assert_eq!(
+            serde_json::to_value(&contexts[0].tools).unwrap(),
+            serde_json::to_value(&contexts[1].tools).unwrap()
+        );
+        assert!(
+            serde_json::to_string(&contexts[0].messages)
+                .unwrap()
+                .contains("[ctx:1]")
+        );
+        assert!(contexts[1].messages.starts_with(&contexts[0].messages));
+        assert!(
+            contexts[2]
+                .messages
+                .starts_with(&contexts[1].messages[..contexts[1].messages.len() - 1])
+        );
         assert_eq!(options[0].session_id, options[1].session_id);
 
         // 3.2 第 2 轮主调用上下文中严禁混入旁路提问或旁路回复
@@ -158,7 +177,7 @@ async fn btw_falls_back_to_tool_free_plain_reply_when_model_tries_tool_call() {
         ScriptedLlm::tool_call_reply("call-btw-1", "read", json!({ "path": "Cargo.toml" })),
         ScriptedLlm::text_reply("无工具兜底答复：直接根据已有上下文回答完成。"),
     ]));
-    let (backend, mut rx, sid) = start_ephemeral_session(llm.clone()).await;
+    let (backend, mut rx, sid) = start_ephemeral_session(llm.clone(), false).await;
 
     backend.send(AcpCommand::Prompt {
         prompt_id: 1,
@@ -306,7 +325,7 @@ async fn btw_runs_concurrently_during_busy_main_turn_and_cancels_independently()
         hold_btw_until_cancel: true,
         calls: Mutex::new(Vec::new()),
     });
-    let (backend, mut rx, sid) = start_ephemeral_session(llm).await;
+    let (backend, mut rx, sid) = start_ephemeral_session(llm, false).await;
 
     // 1. 启动长耗时主回合并等待其进入流式请求
     backend.send(AcpCommand::Prompt {

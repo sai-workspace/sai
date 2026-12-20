@@ -206,7 +206,9 @@ pub fn render_blocks(blocks: &[ContentBlock]) -> String {
                 let args_json = serde_json::to_string(arguments).unwrap_or_else(|_| "{}".into());
                 parts.push(format!("[tool call {name} {args_json}]"));
             }
-            ContentBlock::Image { .. } => parts.push("[image]".to_string()),
+            ContentBlock::Image { .. } | ContentBlock::ToolImage { .. } => {
+                parts.push("[image]".to_string())
+            }
             _ => {}
         }
     }
@@ -226,7 +228,9 @@ pub fn content_size(blocks: &[ContentBlock], replaceable_only: bool) -> usize {
     for block in blocks {
         match block {
             ContentBlock::Text { text } => total += text.chars().count(),
-            ContentBlock::Image { .. } => total += IMAGE_EQUIV_CHARS,
+            ContentBlock::Image { .. } | ContentBlock::ToolImage { .. } => {
+                total += IMAGE_EQUIV_CHARS
+            }
             ContentBlock::Thinking { thinking, .. } => {
                 if !replaceable_only || !is_protected_thinking(block) {
                     total += thinking.chars().count();
@@ -311,7 +315,7 @@ pub fn shortened_blocks(message: &LlmMessage, id: &str, summary: &str) -> Vec<Co
                 }
                 blocks.push(block.clone());
             }
-            ContentBlock::Image { .. } => {}
+            ContentBlock::Image { .. } | ContentBlock::ToolImage { .. } => {}
         }
     }
     if !placed {

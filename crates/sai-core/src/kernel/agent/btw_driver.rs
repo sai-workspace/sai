@@ -72,14 +72,14 @@ pub fn spawn_btw_request(
                 )
                 .text
             };
-            let built = guard.tree.build_context();
-            let tools_schema = guard.tool_router.direct_schemas();
+            // 【内置内核】【旁路前缀】沿用主请求的标注、状态和权限过滤，客户端回放不包含这些标注
+            let context = guard.model_context(&runtime, system_prompt, false);
             (
                 guard.model.clone(),
                 guard.thinking,
-                system_prompt,
-                tools_schema,
-                built.messages,
+                context.system_prompt,
+                context.tools,
+                context.messages,
                 cancel_rx,
             )
         };

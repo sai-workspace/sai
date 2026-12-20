@@ -616,7 +616,10 @@ fn serialize_anthropic_user_blocks(content: &[ContentBlock], supports_images: bo
             ContentBlock::Text { text } => {
                 blocks.push(json!({ "type": "text", "text": text }));
             }
-            ContentBlock::Image { mime_type, data } if supports_images => {
+            ContentBlock::Image { mime_type, data }
+            | ContentBlock::ToolImage { mime_type, data }
+                if supports_images =>
+            {
                 blocks.push(json!({
                     "type": "image",
                     "source": {

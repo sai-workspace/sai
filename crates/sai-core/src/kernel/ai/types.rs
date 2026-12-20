@@ -397,6 +397,13 @@ pub enum ContentBlock {
         mime_type: String,
         data: String,
     },
+    /// 【模型协议】【图片来源】已标注的工具图片，仅由请求投影生成，禁止从外部正文或会话文件构造
+    #[serde(skip_deserializing)]
+    ToolImage {
+        #[serde(rename = "mimeType")]
+        mime_type: String,
+        data: String,
+    },
     Thinking {
         thinking: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]

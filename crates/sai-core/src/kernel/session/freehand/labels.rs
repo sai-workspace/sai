@@ -38,7 +38,19 @@ impl Label {
             return;
         }
         let content = match message {
-            LlmMessage::User { content, .. } | LlmMessage::ToolResult { content, .. } => content,
+            LlmMessage::User { content, .. } => content,
+            LlmMessage::ToolResult { content, .. } => {
+                // 【上下文自管理】【图片来源】仅当前版本的工具图片携带来源，协议适配器使用清洗后的调用编号
+                for block in &mut *content {
+                    if let ContentBlock::Image { mime_type, data } = block {
+                        *block = ContentBlock::ToolImage {
+                            mime_type: std::mem::take(mime_type),
+                            data: std::mem::take(data),
+                        };
+                    }
+                }
+                content
+            }
             LlmMessage::Assistant(_) => return,
         };
         let owner = self

@@ -49,7 +49,7 @@ fn tool_result_images_forwarded_across_all_protocols_and_gated_by_capability() {
                     ContentBlock::Text {
                         text: "Read image file a.png [image/png, 4 bytes]".into(),
                     },
-                    ContentBlock::Image {
+                    ContentBlock::ToolImage {
                         mime_type: "image/png".into(),
                         data: "QUJD".into(),
                     },
@@ -255,11 +255,7 @@ fn tool_result_images_forwarded_across_all_protocols_and_gated_by_capability() {
         ""
     );
     assert_eq!(
-        gem_only["contents"][0]["parts"][2]["text"],
-        "Attached image from tool call c1:"
-    );
-    assert_eq!(
-        gem_only["contents"][0]["parts"][3]["inlineData"]["data"],
+        gem_only["contents"][0]["parts"][2]["inlineData"]["data"],
         "WVlZ"
     );
 }

@@ -274,7 +274,7 @@ pub fn build_request_body(
             }
             LlmMessage::ToolResult { .. } => {
                 let mut parts = Vec::new();
-                let mut pending_images: Vec<(&str, &str, &str)> = Vec::new();
+                let mut pending_images = Vec::new();
                 while idx < context.messages.len() {
                     let LlmMessage::ToolResult {
                         tool_call_id,
@@ -291,14 +291,16 @@ pub fn build_request_body(
                     for block in content {
                         match block {
                             ContentBlock::Text { text } => text_parts.push(text.clone()),
-                            ContentBlock::Image { mime_type, data } => {
+                            ContentBlock::Image { mime_type, .. }
+                            | ContentBlock::ToolImage { mime_type, .. } => {
                                 has_image = true;
                                 if model.supports_images {
-                                    pending_images.push((
-                                        tool_call_id.as_str(),
-                                        mime_type.as_str(),
-                                        data.as_str(),
-                                    ));
+                                    pending_images.extend(
+                                        super::tool_images::ToolImage::from_block(
+                                            block,
+                                            tool_call_id,
+                                        ),
+                                    );
                                 } else {
                                     text_parts.push(format!("[image: {mime_type}]"));
                                 }
@@ -325,13 +327,12 @@ pub fn build_request_body(
                     }));
                     idx += 1;
                 }
-                for (id, mime_type, data) in pending_images {
-                    parts.push(json!({"text":format!("Attached image from tool call {id}:")}));
+                for image in pending_images {
+                    if let Some(text) = image.caption() {
+                        parts.push(json!({"text":text}));
+                    }
                     parts.push(json!({
-                        "inlineData": {
-                            "mimeType": mime_type,
-                            "data": data,
-                        }
+                        "inlineData": { "mimeType": image.mime_type, "data": image.data }
                     }));
                 }
                 if !parts.is_empty() {
