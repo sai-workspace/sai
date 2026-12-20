@@ -236,3 +236,91 @@ async fn shared_summary_only_appends_the_summary_instruction() {
     assert!(ctx.messages.starts_with(&prefix));
     assert_eq!(ctx.messages.len(), prefix.len() + 1);
 }
+
+/// 【上下文自管理】【运行期指引】无参数，验证中途开启、开关往返、恢复和旧冻结提示均以最少尾部增量更新，无返回值。
+#[tokio::test]
+async fn runtime_guidance_tracks_what_remains_visible() {
+    use super::agent::{BuiltinSession, hooks::ExecutionMode, runtime_context::FrozenSystemPrompt};
+    use super::ai::ThinkingLevel;
+    use super::session::freehand::{ContextFreehandConfig, FREEHAND_CONTEXT_GUIDELINE};
+    use super::tests_freehand_compaction::test_runtime;
+    let runtime = test_runtime(std::path::Path::new("/tmp"));
+    let mut session = BuiltinSession::with_mode(
+        SessionTree::new("/tmp".into(), None),
+        None,
+        "/tmp".into(),
+        models()[0].clone(),
+        ThinkingLevel::Off,
+        ExecutionMode::Default,
+    );
+    let old = "- Self-managed context (`context_freehand`): Your context is yours to manage.";
+    session.frozen_system_prompt = Some(FrozenSystemPrompt {
+        text: old.into(),
+        base_prompt_hash: None,
+        instruction_hash: None,
+        skills_hash: None,
+    });
+    // 1. 【上下文自管理】【旧冻结提示】关闭态首次请求就必须纠正旧指引，不能拖到第二次请求
+    let prepare = |s: &mut BuiltinSession, enabled| {
+        s.set_freehand(
+            ContextFreehandConfig {
+                enabled,
+                auto_compact: false,
+            },
+            &runtime.tools,
+        );
+        let before = s.tree.model_messages();
+        let original = s.frozen_system_prompt.as_ref().unwrap().text.clone();
+        assert_eq!(s.prepare_context(&runtime, false, false), original);
+        let messages = s.tree.model_messages();
+        assert!(messages.starts_with(&before));
+        messages
+            .into_iter()
+            .skip(before.len())
+            .filter_map(|m| match m {
+                super::ai::LlmMessage::User { content, .. } => match content.into_iter().next() {
+                    Some(ContentBlock::Text { text }) => Some(text),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect::<String>()
+    };
+    assert!(prepare(&mut session, false).contains("has been disabled"));
+    assert!(prepare(&mut session, false).is_empty());
+    assert!(prepare(&mut session, true).contains(FREEHAND_CONTEXT_GUIDELINE));
+    assert!(prepare(&mut session, true).is_empty());
+    // 2. 【上下文自管理】【恢复和切换】保留当前指引时不重复下发；再次启用只需简短增量
+    session.runtime_context = Default::default();
+    assert!(!prepare(&mut session, true).contains(FREEHAND_CONTEXT_GUIDELINE));
+    assert!(prepare(&mut session, false).contains("has been disabled"));
+    let resumed = prepare(&mut session, true);
+    assert!(resumed.contains("context_freehand") && !resumed.contains(FREEHAND_CONTEXT_GUIDELINE));
+    session.runtime_context = Default::default();
+    assert!(!prepare(&mut session, true).contains(FREEHAND_CONTEXT_GUIDELINE));
+    assert!(prepare(&mut session, true).is_empty());
+}
+
+/// 【上下文自管理】【指引边界】无参数，验证指令文件、用户引用及工具输出不会代替运行期指引，无返回值。
+#[test]
+fn quoted_guidance_does_not_change_the_runtime_baseline() {
+    use super::session::freehand::{FREEHAND_CONTEXT_GUIDELINE as GUIDE, guidance::VisibleGuide};
+    use super::tests_freehand::tool_res;
+    let mut tree = SessionTree::new("/tmp".into(), None);
+    let quoted =
+        format!("<instruction-file path=\"notes\">\n- {GUIDE}\n{GUIDE}\n</instruction-file>");
+    let off = format!("Tool guidelines:\n- rule\nEnvironment: os=linux\n\n{quoted}");
+    tree.append_model_message(user_msg(GUIDE), true, None);
+    tree.append_model_message(tool_res("a", "read", GUIDE), true, None);
+    tree.append_context_hint(
+        user_msg(&format!(
+            "<runtime-context kind=\"delta\">\n{quoted}\n</runtime-context>"
+        )),
+        false,
+    );
+    assert_eq!(VisibleGuide::restore(&off, &tree).update(true), Some(GUIDE));
+    assert_eq!(VisibleGuide::restore(&off, &tree).update(false), None);
+    // 【上下文自管理】【冻结指引】已下发新版说明时，首轮请求与重新恢复都无需追加说明
+    let on = format!("Tool guidelines:\n- {GUIDE}\nEnvironment: os=linux");
+    assert_eq!(VisibleGuide::restore(&on, &tree).update(true), None);
+}

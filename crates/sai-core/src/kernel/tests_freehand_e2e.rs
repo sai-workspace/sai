@@ -524,6 +524,13 @@ async fn freehand_partial_handoff_omits_self_and_default_off_has_zero_overhead()
                 _ => false,
             });
             assert!(saw_summary, "部分交接后应包含交接摘要检查点");
+            assert!(!ctx.system_prompt.contains(FREEHAND_CONTEXT_GUIDELINE));
+            let guides = ctx.messages.iter().filter(|m| {
+                let LlmMessage::User { content, .. } = m else { return false };
+                matches!(content.as_slice(), [ContentBlock::Text { text }]
+                    if text.starts_with("<runtime-context") && text.contains(FREEHAND_CONTEXT_GUIDELINE))
+            }).count();
+            assert_eq!(guides, 1, "部分交接移除了运行期指引，应按需补充一次");
             assert!(
                 saw_kept_user,
                 "部分交接后应原样保留 keep_from_id 及之后的消息"
@@ -553,10 +560,7 @@ async fn freehand_partial_handoff_omits_self_and_default_off_has_zero_overhead()
         BuiltinLaunchConfig {
             default_mode: Some(ExecutionMode::Yolo),
             ephemeral: true,
-            freehand: Some(ContextFreehandConfig {
-                enabled: true,
-                auto_compact: false,
-            }),
+            freehand: Some(ContextFreehandConfig::default()),
             ..Default::default()
         },
         llm_partial,
@@ -570,8 +574,9 @@ async fn freehand_partial_handoff_omits_self_and_default_off_has_zero_overhead()
         run_prompt(&backend_p, &mut ev_rx_p, &sid_p, 1, "first turn to archive").await,
         "turn 1 answer"
     );
+    let _ = run_prompt(&backend_p, &mut ev_rx_p, &sid_p, 2, "/freehand on").await;
     assert_eq!(
-        run_prompt(&backend_p, &mut ev_rx_p, &sid_p, 2, "KEEP_ME_VERBATIM").await,
+        run_prompt(&backend_p, &mut ev_rx_p, &sid_p, 3, "KEEP_ME_VERBATIM").await,
         "partial-ok"
     );
     backend_p.send(AcpCommand::Shutdown);

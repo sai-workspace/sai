@@ -8,6 +8,7 @@ mod batch;
 pub mod config;
 mod constraints;
 mod estimate;
+pub(crate) mod guidance;
 pub mod labels;
 pub mod ops;
 pub mod projection;
@@ -57,9 +58,7 @@ pub const CONTEXT_EDIT_KIND_HANDOFF_OMIT: &str = "handoff_omit";
 /// `ContextEdit.kind`：回合结束附着于尾条 `ToolResult` 的上下文状态尺。
 pub const CONTEXT_EDIT_KIND_STATUS: &str = "status";
 
-/// 【上下文自管理】【模型使用指引】开启 FreeHand 时注入静态系统提示词或运行期增量上下文。
-pub const FREEHAND_CONTEXT_GUIDELINE: &str = "Self-managed context (`context_freehand`): [ctx:N] identifies a message, assistant:M its authoring assistant, sN a historical summary. Use ops, e.g. {\"ops\":[{\"op\":\"shorten\",\"ids\":[\"3..7\"],\"text\":\"...\"},{\"op\":\"drop\",\"ids\":[\"9\",\"16..19\"]}]}. IDs are strings; ranges are inclusive in branch order. Use inspect (archived=true for removed originals), recall with ids for original text and images. A single shorten keeps identity; a range becomes one historical summary, never new authorization. Preserve constraints, current requests and complete tool groups. Batch large edits; editing early messages may invalidate cache and your call and summary also cost tokens. Use preview=true when useful. queued is not applied until the tool turn ends. Call handoff alone after reading all needed results, with text covering goal, constraints, decisions, progress, next steps, paths, errors and recall IDs. Optional keep_from preserves that user or assistant onward; omit to start fresh. The [context_freehand] meter is an estimate until the next response.";
-
+pub use guidance::FREEHAND_CONTEXT_GUIDELINE;
 pub use record::{ContextEditBatch, PendingFreehandAction};
 
 /// 绑定单次工具批执行上下文的 FreeHand 待提交动作收集器。

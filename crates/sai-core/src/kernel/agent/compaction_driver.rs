@@ -489,6 +489,8 @@ pub async fn commit_compaction_output(
         persist_entry_best_effort(&runtime.store, guard.file_path.as_deref(), &entry);
         // 首轮压缩落盘后自动注入上下文回查工具（history_search / history_read）
         let router_changed = guard.sync_compaction_state(&runtime.tools);
+        // 【上下文自管理】【指引复核】增量检查点也可能归档运行期指引
+        guard.runtime_context.freehand_guide = None;
         if is_full_compaction {
             guard.runtime_context.initialized = false;
             guard.tool_visibility.reset_after_full_compaction();

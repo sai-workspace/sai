@@ -8,7 +8,7 @@ use std::path::Path;
 use crate::completion::discover_kernel_skills;
 use crate::kernel::ai::{ContentBlock, LlmMessage};
 use crate::kernel::code_mode::{CodeModeCatalogSnapshot, diff_catalog_instruction};
-use crate::kernel::session::freehand::FREEHAND_CONTEXT_GUIDELINE;
+use crate::kernel::session::freehand::guidance::VisibleGuide;
 use crate::kernel::session::{SessionEntry, SessionEntryKind};
 use crate::kernel::tools::skill_policy::SkillPolicyConfig;
 
@@ -105,8 +105,8 @@ pub struct RuntimeContextBaseline {
     pub history_recall_announced: bool,
     /// 当前窗口是否已告知模型长程 Goal 工具（`get_goal`/`create_goal`/`update_goal`）的使用说明
     pub goal_tools_announced: bool,
-    /// 当前窗口是否已告知模型 FreeHand 上下文自管理工具（`context_freehand`）的使用说明
-    pub freehand_announced: bool,
+    /// 当前窗口实际保留的 FreeHand 指引和开关状态，发生裁剪后重新核对
+    pub(crate) freehand_guide: Option<VisibleGuide>,
     /// 当前窗口已下发给模型的 Code Mode 目录快照（用于计算增量 Delta，未变化时零额外 Token）
     pub code_mode_catalog: Option<CodeModeCatalogSnapshot>,
 }
@@ -237,6 +237,11 @@ pub fn diff_runtime_context_message_with_options(
     tool_guides: RuntimeToolGuides,
 ) -> Option<LlmMessage> {
     let today = current_local_date();
+    // 【上下文自管理】【统一注入】首次请求和增量请求采用同一份可见性判断，系统提示始终保持冻结
+    let freehand_note = baseline
+        .freehand_guide
+        .get_or_insert_with(|| VisibleGuide::frozen(&frozen.text))
+        .update(tool_guides.freehand_exposed);
 
     // 1. 当前窗口首次下发：绑定冻结基线并一次性输出日期与非默认模式说明（恢复会话时顺带检测离线磁盘改动）
     if !baseline.initialized {
@@ -249,7 +254,6 @@ pub fn diff_runtime_context_message_with_options(
         baseline.history_recall_announced =
             frozen.text.contains("history_search") || frozen.text.contains("history_read");
         baseline.goal_tools_announced = frozen.text.contains(GOAL_TOOLS_GUIDELINE);
-        baseline.freehand_announced = frozen.text.contains(FREEHAND_CONTEXT_GUIDELINE);
 
         let mut parts = vec![format!("Local date: {today}")];
         if let Some(mode_note) = format_mode_instruction(mode, false) {
@@ -263,9 +267,8 @@ pub fn diff_runtime_context_message_with_options(
             baseline.goal_tools_announced = true;
             parts.push(GOAL_TOOLS_GUIDELINE.to_string());
         }
-        if tool_guides.freehand_exposed && !baseline.freehand_announced {
-            baseline.freehand_announced = true;
-            parts.push(FREEHAND_CONTEXT_GUIDELINE.to_string());
+        if let Some(note) = freehand_note {
+            parts.push(note.to_owned());
         }
         if let Some(catalog_block) = diff_catalog_instruction(None, &tool_guides.code_mode_catalog)
         {
@@ -312,15 +315,8 @@ pub fn diff_runtime_context_message_with_options(
         baseline.goal_tools_announced = true;
         updates.push(GOAL_TOOLS_GUIDELINE.to_string());
     }
-    if tool_guides.freehand_exposed && !baseline.freehand_announced {
-        baseline.freehand_announced = true;
-        updates.push(FREEHAND_CONTEXT_GUIDELINE.to_string());
-    } else if !tool_guides.freehand_exposed && baseline.freehand_announced {
-        baseline.freehand_announced = false;
-        updates.push(
-            "Self-managed context (`context_freehand`) has been disabled; standard kernel compaction now applies."
-                .to_string(),
-        );
+    if let Some(note) = freehand_note {
+        updates.push(note.to_owned());
     }
     if let Some(catalog_delta) = diff_catalog_instruction(
         baseline.code_mode_catalog.as_ref(),

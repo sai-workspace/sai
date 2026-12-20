@@ -8,6 +8,7 @@ use super::{
 use crate::kernel::ai::{LlmContext, LlmMessage, ToolSchema};
 use crate::kernel::personal::BotRunProfile;
 use crate::kernel::session::SessionEntry;
+use crate::kernel::session::freehand::guidance::VisibleGuide;
 
 impl BuiltinSession {
     /// 【上下文自管理】【记录输入】追加 message 并绑定可选的助手节点 owner，返回待写盘记录。
@@ -21,7 +22,7 @@ impl BuiltinSession {
     }
 
     /// 【内置内核】【请求前增量】按 runtime、磁盘刷新标记 refresh 和本轮图文标记 has_images 追加内部差异，返回冻结的系统提示词。
-    pub(super) fn prepare_context(
+    pub(crate) fn prepare_context(
         &mut self,
         runtime: &LoopRuntime,
         refresh: bool,
@@ -31,6 +32,11 @@ impl BuiltinSession {
             .frozen_system_prompt
             .clone()
             .expect("frozen system prompt initialized");
+        // 【上下文自管理】【恢复指引】仅在恢复、切换分支或出现新检查点后检查有效历史，普通追加复用基线
+        if !self.runtime_context.initialized || self.runtime_context.freehand_guide.is_none() {
+            self.runtime_context.freehand_guide =
+                Some(VisibleGuide::restore(&frozen.text, &self.tree));
+        }
         let guides = RuntimeToolGuides {
             history_recall_exposed: self.has_exposed_history_recall_tools(),
             goal_tools_exposed: self.has_exposed_goal_tools(),

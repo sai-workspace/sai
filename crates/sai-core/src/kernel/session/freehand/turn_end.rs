@@ -89,6 +89,8 @@ pub(crate) fn commit_freehand_turn_end(
     std::mem::swap(&mut guard.tree, &mut copy);
     // 3. 【上下文自管理】【发布状态】成功后才重置全量交接的运行期基线和工具可见性
     if let Some(Edit::Handoff { keep_from_id, .. }) = collector.actions.first() {
+        // 【上下文自管理】【指引复核】部分交接只核对可见指引，保留其他增量基线
+        guard.runtime_context.freehand_guide = None;
         if keep_from_id.is_none() {
             guard.runtime_context.initialized = false;
             guard.tool_visibility.reset_after_full_compaction();
