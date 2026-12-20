@@ -73,7 +73,7 @@ pub fn spawn_btw_request(
                 .text
             };
             // 【内置内核】【旁路前缀】沿用主请求的标注、状态和权限过滤，客户端回放不包含这些标注
-            let context = guard.model_context(&runtime, system_prompt, false);
+            let context = guard.model_context(&runtime, system_prompt);
             (
                 guard.model.clone(),
                 guard.thinking,

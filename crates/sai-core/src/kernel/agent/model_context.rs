@@ -7,20 +7,7 @@ use super::{
 };
 use crate::kernel::ai::{LlmContext, LlmMessage, ToolSchema};
 use crate::kernel::personal::BotRunProfile;
-use crate::kernel::session::SessionEntryKind;
-use crate::kernel::session::{
-    SessionEntry, SessionTree, freehand::projection::project_branch_entries,
-};
-
-impl SessionTree {
-    /// 【上下文自管理】【模型请求】无参数，返回带固定来源和状态的有效消息副本。
-    pub(crate) fn model_messages(&self) -> Vec<LlmMessage> {
-        project_branch_entries(self)
-            .into_iter()
-            .map(|item| item.into_model_message())
-            .collect()
-    }
-}
+use crate::kernel::session::SessionEntry;
 
 impl BuiltinSession {
     /// 【上下文自管理】【记录输入】追加 message 并绑定可选的助手节点 owner，返回待写盘记录。
@@ -33,8 +20,13 @@ impl BuiltinSession {
             .append_model_message(message, self.freehand.enabled, owner)
     }
 
-    /// 【内置内核】【请求前增量】按 runtime、磁盘刷新标记 refresh 追加内部差异，返回冻结的系统提示词。
-    pub(super) fn prepare_context(&mut self, runtime: &LoopRuntime, refresh: bool) -> String {
+    /// 【内置内核】【请求前增量】按 runtime、磁盘刷新标记 refresh 和本轮图文标记 has_images 追加内部差异，返回冻结的系统提示词。
+    pub(super) fn prepare_context(
+        &mut self,
+        runtime: &LoopRuntime,
+        refresh: bool,
+        has_images: bool,
+    ) -> String {
         let frozen = self
             .frozen_system_prompt
             .clone()
@@ -57,7 +49,9 @@ impl BuiltinSession {
             self.jev_routing_enabled,
             guides,
         ) {
-            let entry = self.tree.append(SessionEntryKind::Message { message });
+            let entry = self
+                .tree
+                .append_context_hint(message, self.bot_guard.is_some() && has_images);
             persist_entry_best_effort(&runtime.store, self.file_path.as_deref(), &entry);
         }
         frozen.text
@@ -81,20 +75,11 @@ impl BuiltinSession {
         }
     }
 
-    /// 【内置内核】【推理请求】按 runtime 权限、冻结的 system_prompt 与本轮 has_images 构造模型上下文，保持附件和标签同序。
-    pub(super) fn model_context(
-        &self,
-        runtime: &LoopRuntime,
-        system_prompt: String,
-        has_images: bool,
-    ) -> LlmContext {
-        let mut messages = self.tree.model_messages();
-        if self.bot_guard.is_some() && has_images {
-            super::bot_execution::keep_image_prompt_last(&mut messages);
-        }
+    /// 【内置内核】【推理请求】按 runtime 权限和冻结的 system_prompt 返回统一的模型请求。
+    pub(super) fn model_context(&self, runtime: &LoopRuntime, system_prompt: String) -> LlmContext {
         LlmContext {
             system_prompt,
-            messages,
+            messages: self.tree.model_messages(),
             tools: self.request_tools(runtime),
         }
     }

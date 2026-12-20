@@ -103,7 +103,7 @@ pub async fn run_agent_turn_with_options(
         guard.touch_activity();
 
         let just_captured = ensure_frozen_system_prompt(&mut guard, &runtime);
-        guard.prepare_context(&runtime, !just_captured);
+        guard.prepare_context(&runtime, !just_captured, false);
         let sid = guard.tree.header.id.clone();
         let had_title = !guard.tree.derived_title().is_empty();
         let entry = guard.append_input(initial_prompt.message, None);
@@ -183,9 +183,9 @@ pub async fn run_agent_turn_with_options(
         .await
     {
         let mut guard = session.lock().await;
-        let pre_entry = guard.tree.append(SessionEntryKind::Message {
-            message: preselect_msg,
-        });
+        let pre_entry = guard
+            .tree
+            .append_context_hint(preselect_msg, bot_turn && has_user_images);
         persist_entry_best_effort(&runtime.store, guard.file_path.as_deref(), &pre_entry);
     }
 
@@ -267,8 +267,8 @@ pub async fn run_agent_turn_with_options(
                 );
                 ensure_frozen_system_prompt(&mut guard, &runtime);
                 let refresh = std::mem::take(&mut guard.pending_disk_context_refresh);
-                let prompt = guard.prepare_context(&runtime, refresh);
-                let llm_ctx = guard.model_context(&runtime, prompt, has_user_images);
+                let prompt = guard.prepare_context(&runtime, refresh, has_user_images);
+                let llm_ctx = guard.model_context(&runtime, prompt);
                 (
                     guard.model.clone(),
                     guard.thinking,

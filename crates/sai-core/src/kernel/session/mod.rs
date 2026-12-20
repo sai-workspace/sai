@@ -10,6 +10,7 @@ pub mod jsonl_store;
 pub mod memory_distill;
 pub mod memory_distill_config;
 pub mod microcompact;
+mod model_context;
 pub mod render;
 pub mod snip;
 pub mod title;
@@ -57,6 +58,9 @@ pub struct SessionEntry {
     pub ctx: Option<freehand::labels::Label>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch: Option<freehand::ContextEditBatch>,
+    /// 仅用于请求回放，记录本轮内部提示应紧靠的图文消息
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) before_image: Option<String>,
     /// 仅用于有效快照，避免将模型摘要误当作用户原话
     #[serde(skip)]
     pub summarized: bool,
@@ -290,6 +294,7 @@ impl SessionTree {
         let entry = SessionEntry {
             id: generate_entry_id(),
             batch: None,
+            before_image: None,
             summarized: false,
             source_ids: Vec::new(),
             ctx: freehand::labels::Label::allocate(&kind, &mut self.next_number),
