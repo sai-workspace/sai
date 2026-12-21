@@ -199,7 +199,11 @@ impl App {
                     if !was_concurrent {
                         slot.transcript.begin_turn();
                     }
-                    slot.transcript.push_user(text.clone(), Vec::new());
+                    if was_concurrent {
+                        slot.transcript.push_steer_user(text.clone(), Vec::new());
+                    } else {
+                        slot.transcript.push_user(text.clone(), Vec::new());
+                    }
                     let user_entry_id = slot.transcript.entries.last().map(|e| e.id);
                     slot.in_flight_prompts.push(InFlightPrompt {
                         id: prompt_id,

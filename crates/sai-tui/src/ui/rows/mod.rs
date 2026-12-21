@@ -311,7 +311,7 @@ pub fn build_body(
         let entry_start = rows.len();
         entry_starts.insert(entry.id, entry_start);
         match &entry.kind {
-            EntryKind::User { images } => build_user(
+            EntryKind::User { images, .. } => build_user(
                 entry,
                 images,
                 transcript

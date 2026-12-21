@@ -550,7 +550,7 @@ fn live_steer_mid_turn_collapses_both_pre_steer_and_post_steer_process_segments(
 
     // 并发插话落入当前未收尾回合，插话前并无 done_line
     app.transcript
-        .push_user("Tailscale Funnel is ready to use".into(), Vec::new());
+        .push_steer_user("Tailscale Funnel is ready to use".into(), Vec::new());
     let steer_user_id = app.transcript.entries.last().unwrap().id;
 
     // 2. 插话后继续执行工具并给出最终答复
@@ -688,4 +688,63 @@ fn trailing_whitespace_chunks_and_post_prose_plan_still_collapse_process_before_
             && !view.contains("先检查本地端口"),
         "两轮的前置思考与工具均应处于折叠态:\n{view}"
     );
+}
+#[test]
+fn steer_ending_with_interim_assistant_prose_still_collapses_pre_steer_segment() {
+    theme::init(ThemePreset::MiyuLavender, true);
+    let mut app = App::new(None, "/tmp/sai-steer-interim".into(), None, true, false);
+    app.connecting = false;
+    app.auto_follow = false;
+    app.scroll = 0;
+
+    // 1. 插话前最后一条是尚未落款的中间助手正文，随后用户并发插话继续本轮
+    app.transcript.push_user("先分析一下".into(), Vec::new());
+    app.transcript.append_thought("检索相关实现");
+    app.transcript.upsert_tool(
+        "s1".into(),
+        Some("read_file".into()),
+        Some("src/lib.rs".into()),
+        Some("read".into()),
+        Some("completed".into()),
+        None,
+        Some("fn lib() {}".into()),
+        Vec::new(),
+    );
+    app.transcript.append_assistant("先看到了一半，准备继续确认。");
+    let interim_id = app.transcript.entries.last().unwrap().id;
+    app.transcript.push_steer_user("顺便检查测试".into(), Vec::new());
+    let steer_user_id = app.transcript.entries.last().unwrap().id;
+
+    // 2. 插话后继续执行工具并给出最终答复，随后闭合整个回合
+    app.transcript.append_thought("运行检查清单");
+    app.transcript.upsert_tool(
+        "s2".into(),
+        Some("run_command".into()),
+        Some("cargo test".into()),
+        Some("execute".into()),
+        Some("completed".into()),
+        None,
+        Some("ok".into()),
+        Vec::new(),
+    );
+    app.transcript.append_assistant("最终结论：全部检查通过。");
+    let final_id = app.transcript.entries.last().unwrap().id;
+    app.transcript.finish_turn("Gemini 4", "end_turn", None);
+
+    // 3. 插话前段整段折叠，中间正文不可见；插话与最终答复保持可见
+    assert!(!app.transcript.is_turn_fold_collapsed(interim_id));
+    assert!(app.transcript.is_turn_fold_collapsed(steer_user_id));
+    assert!(app.transcript.is_turn_fold_collapsed(final_id));
+    let view = render_text(&mut app, 120, 40);
+    assert!(view.contains("先分析一下") && view.contains("顺便检查测试") && view.contains("最终结论：全部检查通过。"));
+    assert!(
+        !view.contains("先看到了一半") && !view.contains("src/lib.rs"),
+        "steer 前的中间回复与工具过程都必须收起:
+{view}"
+    );
+
+    // 4. 历史回放折叠与实时结果保持一致
+    app.transcript.collapse_completed_turns();
+    assert!(app.transcript.is_turn_fold_collapsed(steer_user_id));
+    assert!(app.transcript.is_turn_fold_collapsed(final_id));
 }

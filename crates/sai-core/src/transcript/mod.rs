@@ -56,6 +56,8 @@ pub struct ImageChip {
 pub enum EntryKind {
     User {
         images: Vec<ImageChip>,
+        /// 是否为本轮执行期间并发插入的用户插话（steer），用于跨插话分段折叠回合过程
+        steer: bool,
     },
     Thought {
         started: Instant,
@@ -598,7 +600,7 @@ impl Transcript {
     pub fn toggle_user_images_all(&mut self, entry_id: u64) -> bool {
         for e in &mut self.entries {
             if e.id == entry_id {
-                if let EntryKind::User { images } = &mut e.kind
+                if let EntryKind::User { images, .. } = &mut e.kind
                     && !images.is_empty()
                 {
                     let next = !images.iter().any(|img| img.expanded);
@@ -624,7 +626,7 @@ impl Transcript {
     pub fn user_image_chip(&self, entry_id: u64, image_index: usize) -> Option<&ImageChip> {
         self.entries.iter().find_map(|e| {
             if e.id == entry_id
-                && let EntryKind::User { images } = &e.kind
+                && let EntryKind::User { images, .. } = &e.kind
             {
                 images.get(image_index)
             } else {
@@ -702,7 +704,7 @@ impl Transcript {
                         self.expanded_read_groups.insert(e.id);
                     }
                 }
-                EntryKind::User { images } => {
+                EntryKind::User { images, .. } => {
                     for img in images {
                         img.expanded = expand;
                     }

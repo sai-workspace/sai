@@ -281,7 +281,7 @@ pub fn project_transcript_timeline(transcript: &Transcript) -> Vec<TimelineItemD
         .entries
         .iter()
         .map(|e| match &e.kind {
-            EntryKind::User { images } => TimelineItemDto::User {
+            EntryKind::User { images, .. } => TimelineItemDto::User {
                 sent_at_ms: transcript.user_sent_at(e.id),
                 id: e.id,
                 text: e.text.clone(),

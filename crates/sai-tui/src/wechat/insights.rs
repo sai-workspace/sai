@@ -516,7 +516,7 @@ fn collect_tail_digest_lines(entries: &[Entry], limit: usize, is_generating: boo
                     continue;
                 }
             }
-            EntryKind::User { images } => {
+            EntryKind::User { images, .. } => {
                 let body = clip_inline(&entry.text, 80);
                 let img_tag = if images.is_empty() {
                     String::new()

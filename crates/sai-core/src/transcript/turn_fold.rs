@@ -163,6 +163,16 @@ impl Transcript {
             return;
         };
 
+        // 并发插话边界之前的整个分段都属于本轮未闭合过程，即使末尾是中间助手正文也一并收起
+        let next_is_steer = allow_boundary_anchor
+            && self.entries.get(seg_end).is_some_and(|entry| {
+                matches!(entry.kind, EntryKind::User { steer: true, .. })
+            });
+        if next_is_steer {
+            self.collapse_turn_before_anchor(seg_end, "end_turn");
+            return;
+        }
+
         if matches!(self.entries[last_idx].kind, EntryKind::Assistant { .. })
             && !self.entries[last_idx].text.trim().is_empty()
         {

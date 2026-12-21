@@ -21,11 +21,37 @@ impl Transcript {
 
     /// 【会话】【发送消息】接收正文 text 和附件 images，在本地发送时记录时间，无返回值。
     pub fn push_user(&mut self, text: String, images: Vec<ImageChip>) {
-        self.push_user_at(text, images, Some(chrono::Utc::now().timestamp_millis()));
+        self.push_user_at_with_steer(
+            text,
+            images,
+            Some(chrono::Utc::now().timestamp_millis()),
+            false,
+        );
+    }
+
+    /// 【会话】【写入插话】写入当前回合执行期间并发插入的用户引导消息并标记为 steer，无返回值。
+    pub fn push_steer_user(&mut self, text: String, images: Vec<ImageChip>) {
+        self.push_user_at_with_steer(
+            text,
+            images,
+            Some(chrono::Utc::now().timestamp_millis()),
+            true,
+        );
     }
 
     /// 【会话】【写入消息】接收正文、附件和可选原始时间 sent_at_ms，无返回值。
     pub fn push_user_at(&mut self, text: String, images: Vec<ImageChip>, sent_at_ms: Option<i64>) {
+        self.push_user_at_with_steer(text, images, sent_at_ms, false);
+    }
+
+    /// 【会话】【写入消息】按是否并发插话写入用户消息，供回合折叠识别跨插话分段。
+    fn push_user_at_with_steer(
+        &mut self,
+        text: String,
+        images: Vec<ImageChip>,
+        sent_at_ms: Option<i64>,
+        steer: bool,
+    ) {
         // 1. 补全占位消息时沿用原编号与已有时间
         if let Some(last) = self.entries.last_mut()
             && matches!(last.kind, EntryKind::User { .. })
@@ -33,7 +59,7 @@ impl Transcript {
             && last.text.is_empty()
         {
             last.text = text;
-            last.kind = EntryKind::User { images };
+            last.kind = EntryKind::User { images, steer };
             if let Some(at) = sent_at_ms {
                 self.user_times.entry(last.id).or_insert(at);
             }
@@ -47,7 +73,7 @@ impl Transcript {
         self.entries.push(Entry {
             id,
             text,
-            kind: EntryKind::User { images },
+            kind: EntryKind::User { images, steer },
         });
     }
 
@@ -64,7 +90,7 @@ impl Transcript {
         sent_at_ms: Option<i64>,
     ) {
         if let Some(last) = self.entries.last_mut()
-            && let EntryKind::User { images } = &mut last.kind
+            && let EntryKind::User { images, .. } = &mut last.kind
         {
             last.text.push_str(chunk);
             format::merge_user_chunk_images(&last.text, images, new_images);

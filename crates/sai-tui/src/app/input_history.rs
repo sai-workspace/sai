@@ -75,7 +75,7 @@ fn history_items(editor: &InputEditor, transcript: &Transcript) -> Vec<PickerIte
         .history_entries()
         .map(|(index, text)| (Some(index), text));
     let prompts = transcript.entries.iter().rev().filter_map(|entry| {
-        let EntryKind::User { images } = &entry.kind else {
+        let EntryKind::User { images, .. } = &entry.kind else {
             return None;
         };
         let mut text = entry.text.clone();

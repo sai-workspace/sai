@@ -114,7 +114,7 @@ impl Report {
         let mut turn = 0;
         for e in &tr.entries {
             let (label, images) = match &e.kind {
-                EntryKind::User { images } => {
+                EntryKind::User { images, .. } => {
                     turn += 1;
                     (t(lang, "用户", "User"), images.len())
                 }

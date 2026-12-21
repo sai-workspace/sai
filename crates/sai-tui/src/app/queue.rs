@@ -174,7 +174,11 @@ impl App {
             {
                 w.record_human_takeover(&display_text);
             }
-            self.transcript.push_user(display_text, chips);
+            if was_concurrent {
+                self.transcript.push_steer_user(display_text, chips);
+            } else {
+                self.transcript.push_user(display_text, chips);
+            }
             self.transcript.entries.last().map(|e| e.id)
         };
 
