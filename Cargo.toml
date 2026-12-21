@@ -4,7 +4,7 @@ members = ["crates/sai-core", "crates/sai-server", "crates/sai-tui"]
 default-members = ["crates/sai-tui"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 repository = "https://github.com/sai-workspace/sai"
 
