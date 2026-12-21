@@ -73,6 +73,7 @@ mod sticky_prompt;
 mod tests;
 mod todo_bar;
 pub mod tree_viewer;
+mod tree_viewer_rows;
 #[cfg(test)]
 mod turn_fold_tests;
 pub mod types;

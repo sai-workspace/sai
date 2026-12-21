@@ -93,9 +93,12 @@ mod startup_tests;
 mod term_events;
 mod title_commands;
 pub mod tree_viewer;
+mod tree_viewer_fold;
 mod tree_viewer_input;
 #[cfg(test)]
 mod tree_viewer_tests;
+#[cfg(test)]
+mod tree_viewer_fold_tests;
 pub mod usage_modal;
 mod wechat;
 mod wechat_audit;

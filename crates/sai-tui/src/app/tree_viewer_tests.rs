@@ -67,6 +67,7 @@ fn make_sample_tree_snapshot() -> SessionTreeSnapshot {
                 parent_id: None,
                 depth: 0,
                 kind: SessionTreeNodeKind::Root,
+                has_tool_calls: false,
                 timestamp: "2026-12-06T09:00:00Z".into(),
                 summary: "会话起点 · 排查分支跳转".into(),
                 detail_markdown: "## 会话起点".into(),
@@ -81,6 +82,7 @@ fn make_sample_tree_snapshot() -> SessionTreeSnapshot {
                 parent_id: Some("root".into()),
                 depth: 1,
                 kind: SessionTreeNodeKind::User,
+                has_tool_calls: false,
                 timestamp: "2026-12-06T09:00:01Z".into(),
                 summary: "检查项目编译错误".into(),
                 detail_markdown: "## 用户消息\n\n检查项目编译错误".into(),
@@ -95,6 +97,7 @@ fn make_sample_tree_snapshot() -> SessionTreeSnapshot {
                 parent_id: Some("user-1".into()),
                 depth: 2,
                 kind: SessionTreeNodeKind::Assistant,
+                has_tool_calls: false,
                 timestamp: "2026-12-06T09:00:02Z".into(),
                 summary: "分支 A：采用方案一修复".into(),
                 detail_markdown: "## 助手回复\n\n分支 A：采用方案一修复".into(),
@@ -109,6 +112,7 @@ fn make_sample_tree_snapshot() -> SessionTreeSnapshot {
                 parent_id: Some("asst-a1".into()),
                 depth: 3,
                 kind: SessionTreeNodeKind::ToolResult,
+                has_tool_calls: false,
                 timestamp: "2026-12-06T09:00:03Z".into(),
                 summary: "bash (成功): ok".into(),
                 detail_markdown: "## 工具结果\n\nok".into(),
@@ -123,6 +127,7 @@ fn make_sample_tree_snapshot() -> SessionTreeSnapshot {
                 parent_id: Some("user-1".into()),
                 depth: 2,
                 kind: SessionTreeNodeKind::User,
+                has_tool_calls: false,
                 timestamp: "2026-12-06T09:01:00Z".into(),
                 summary: "改用方案二重写".into(),
                 detail_markdown: "## 用户消息\n\n改用方案二重写".into(),
@@ -137,6 +142,7 @@ fn make_sample_tree_snapshot() -> SessionTreeSnapshot {
                 parent_id: Some("user-b2".into()),
                 depth: 3,
                 kind: SessionTreeNodeKind::Assistant,
+                has_tool_calls: false,
                 timestamp: "2026-12-06T09:01:05Z".into(),
                 summary: "分支 B：已完成方案二实现".into(),
                 detail_markdown: "## 助手回复\n\n分支 B：已完成方案二实现".into(),
@@ -341,11 +347,22 @@ fn interactive_tree_viewer_filters_searches_renders_and_dispatches_jump_and_fork
     let tv = app.tree_viewer.as_ref().expect("tree viewer should open");
     assert_eq!(tv.filter, TreeFilterMode::Dialogue);
     assert_eq!(tv.selected_node().map(|n| n.id.as_str()), Some("asst-b2"));
-    // Dialogue 默认隐藏 ToolResult `tool-a1`
+    // Dialogue 默认将 ToolResult `tool-a1` 折叠进工具分组，仅展示用户与最终回复
     assert!(
-        !tv.visible_rows
+        tv.visible_rows
             .iter()
-            .any(|r| tv.snapshot.nodes[r.node_idx].id == "tool-a1")
+            .filter(|r| r.tool_group.is_none())
+            .all(|r| tv.snapshot.nodes[r.node_idx].id != "tool-a1")
+    );
+    assert!(
+        tv.visible_rows.iter().any(|r| {
+            r.tool_group.as_ref().is_some_and(|g| {
+                g.node_indices
+                    .iter()
+                    .any(|&idx| tv.snapshot.nodes[idx].id == "tool-a1")
+            })
+        }),
+        "ToolResult should be folded into an expandable tool group"
     );
 
     // 宽屏与窄屏渲染均无崩溃且展示分支信息与动作栏
@@ -439,6 +456,8 @@ fn tree_viewer_ignores_empty_and_invalid_snapshots_during_rendering() {
         node_idx: usize::MAX,
         tree_prefix: String::new(),
         visible_children: 0,
+        tool_group: None,
+        in_tool_group: false,
     }];
     app.tree_viewer = Some(state);
     let _ = render_text(&mut app, 80, 20);
@@ -570,6 +589,13 @@ async fn builtin_kernel_emits_jev_tui_events_and_navigates_tree_with_branch_repl
             break s;
         }
     };
+    assert!(
+        snap1
+            .nodes
+            .iter()
+            .any(|n| n.kind == SessionTreeNodeKind::Assistant && n.has_tool_calls),
+        "kernel tree snapshot should mark assistant tool-call nodes"
+    );
     let first_user_id = snap1
         .nodes
         .iter()

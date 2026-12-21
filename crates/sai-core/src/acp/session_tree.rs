@@ -61,6 +61,8 @@ pub struct SessionTreeNode {
     pub depth: usize,
     /// 节点语义类别
     pub kind: SessionTreeNodeKind,
+    /// 该消息是否为发起工具调用的助手中间节点（含同时输出正文与工具调用的情况）
+    pub has_tool_calls: bool,
     /// 节点创建时间（RFC3339 原文或简短展示文本）
     pub timestamp: String,
     /// 列表单行摘要文案

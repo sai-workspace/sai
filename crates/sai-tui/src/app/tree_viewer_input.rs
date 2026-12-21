@@ -176,7 +176,23 @@ impl App {
                 self.fork_from_selected_tree_node();
             }
             KeyCode::Enter => {
-                self.jump_to_selected_tree_node();
+                let toggled = self
+                    .tree_viewer
+                    .as_mut()
+                    .is_some_and(|v| v.toggle_selected_tool_group());
+                if !toggled {
+                    self.jump_to_selected_tree_node();
+                }
+            }
+            KeyCode::Char('t') => {
+                if let Some(v) = &mut self.tree_viewer {
+                    v.toggle_all_tool_groups();
+                }
+            }
+            KeyCode::Right | KeyCode::Char('l') => {
+                if let Some(v) = &mut self.tree_viewer {
+                    v.toggle_selected_tool_group();
+                }
             }
             _ => {}
         }
@@ -308,6 +324,16 @@ impl App {
                 TreeViewerAction::ForkBranch => {
                     self.fork_from_selected_tree_node();
                 }
+                TreeViewerAction::ToggleSelectedToolGroup => {
+                    if let Some(v) = &mut self.tree_viewer {
+                        v.toggle_selected_tool_group();
+                    }
+                }
+                TreeViewerAction::ToggleAllTools => {
+                    if let Some(v) = &mut self.tree_viewer {
+                        v.toggle_all_tool_groups();
+                    }
+                }
             }
             return true;
         }
@@ -322,8 +348,19 @@ impl App {
                 .tree_viewer
                 .as_ref()
                 .is_some_and(|v| v.selected_idx == *visible_idx);
+            let item_group_id = self
+                .tree_viewer
+                .as_ref()
+                .and_then(|v| v.visible_rows.get(*visible_idx))
+                .and_then(|row| row.tool_group.as_ref().map(|g| g.group_id.clone()));
             if already_selected {
-                self.jump_to_selected_tree_node();
+                if let Some(group_id) = item_group_id {
+                    if let Some(v) = &mut self.tree_viewer {
+                        v.toggle_tool_group(&group_id);
+                    }
+                } else {
+                    self.jump_to_selected_tree_node();
+                }
             } else if let Some(v) = &mut self.tree_viewer {
                 v.select_index(*visible_idx);
             }

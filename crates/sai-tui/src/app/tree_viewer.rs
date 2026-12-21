@@ -5,9 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use ratatui::layout::Rect;
 
-use crate::acp::{
-    AcpCommand, SessionTreeNavigated, SessionTreeNode, SessionTreeNodeKind, SessionTreeSnapshot,
-};
+use crate::acp::{AcpCommand, SessionTreeNavigated, SessionTreeNode, SessionTreeSnapshot};
 use crate::backend::BackendHandle;
 use crate::theme;
 use crate::transcript::short_id;
@@ -15,82 +13,14 @@ use crate::ui::prompt_viewer::{RenderedPromptDoc, render_markdown_document};
 
 use super::App;
 
-/// `/tree` 分支浏览器的节点过滤模式。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TreeFilterMode {
-    /// 对话主干（起点 + 用户 + 助手 + 压缩 + 目标 + 模型/思考变更，隐藏高频工具结果）
-    Dialogue,
-    /// 仅展示用户提问节点（适合快速回跳历史轮次）
-    UsersOnly,
-    /// 展示全量可见节点（含工具结果与微压缩）
-    All,
-}
-
-impl TreeFilterMode {
-    pub const ALL: [Self; 3] = [Self::Dialogue, Self::UsersOnly, Self::All];
-
-    /// 返回面向顶栏芯片展示的简短中文名称。
-    #[allow(dead_code)]
-    pub const fn label(self) -> &'static str {
-        self.label_styled(crate::i18n::UiLang::Zh)
-    }
-
-    /// 按当前界面语言返回分支树过滤模式名称。
-    pub const fn label_styled(self, lang: crate::i18n::UiLang) -> &'static str {
-        use crate::i18n::t;
-        match self {
-            Self::Dialogue => t(lang, "对话主干", "Dialogue"),
-            Self::UsersOnly => t(lang, "仅用户", "Users"),
-            Self::All => t(lang, "全部节点", "All"),
-        }
-    }
-
-    /// 切换至下一个过滤模式（循环）。
-    pub const fn next(self) -> Self {
-        match self {
-            Self::Dialogue => Self::UsersOnly,
-            Self::UsersOnly => Self::All,
-            Self::All => Self::Dialogue,
-        }
-    }
-
-    /// 切换至上一个过滤模式（循环）。
-    pub const fn prev(self) -> Self {
-        match self {
-            Self::Dialogue => Self::All,
-            Self::UsersOnly => Self::Dialogue,
-            Self::All => Self::UsersOnly,
-        }
-    }
-
-    /// 判断给定节点类别在当前过滤模式下是否可见。
-    pub const fn accepts(self, kind: SessionTreeNodeKind) -> bool {
-        match self {
-            Self::Dialogue => kind.is_dialogue_node(),
-            Self::UsersOnly => {
-                matches!(kind, SessionTreeNodeKind::Root | SessionTreeNodeKind::User)
-            }
-            Self::All => true,
-        }
-    }
-}
-
-/// 经过过滤与树线重构后的单条可见列表行。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VisibleTreeRow {
-    /// 对应 `snapshot.nodes` 中的索引
-    pub node_idx: usize,
-    /// 面向左侧列表绘制的树状分支连接线前缀（如 `"├─ "`、`"│  └─ "`）
-    pub tree_prefix: String,
-    /// 在当前过滤视图下的直接可见子节点数
-    pub visible_children: usize,
-}
+pub use super::tree_viewer_fold::{TreeFilterMode, TreeToolGroup, VisibleTreeRow};
+use super::tree_viewer_fold::{build_dialogue_folded_rows, tool_group_preview_markdown};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PreviewCacheKey {
     snapshot_version: u64,
     theme_rev: u64,
-    node_id: String,
+    target_key: String,
     text_width: u16,
 }
 
@@ -114,6 +44,8 @@ pub struct TreeViewerState {
     pub dragging_preview_scrollbar: bool,
     pub last_preview_width: u16,
     pub cached_preview: RenderedPromptDoc,
+    /// 已展开的工具过程分组 ID 集合（默认全部折叠，仅展示用户消息与最终回复）
+    pub expanded_tool_groups: HashSet<String>,
     preview_cache_key: Option<PreviewCacheKey>,
 }
 
@@ -144,6 +76,7 @@ impl TreeViewerState {
             dragging_preview_scrollbar: false,
             last_preview_width: 48,
             cached_preview: RenderedPromptDoc::default(),
+            expanded_tool_groups: HashSet::new(),
             preview_cache_key: None,
         };
         st.rebuild_visible_rows(None);
@@ -202,6 +135,8 @@ impl TreeViewerState {
                 node_idx,
                 tree_prefix: String::new(),
                 visible_children: nodes[node_idx].child_count,
+                tool_group: None,
+                in_tool_group: false,
             })
             .collect();
             if prefer_node_id.is_none() {
@@ -213,7 +148,15 @@ impl TreeViewerState {
             return;
         }
 
-        // 2. 非搜索态按当前过滤条件构建紧凑父子拓扑并重算树状分支连接线
+        // 2. 默认对话主干将工具调用过程折叠为可展开分组，仅保留用户消息与最终回复
+        if self.filter == TreeFilterMode::Dialogue {
+            let rows = build_dialogue_folded_rows(nodes, &self.expanded_tool_groups);
+            self.visible_rows = rows;
+            self.restore_selection_after_rebuild(prefer_node_id);
+            return;
+        }
+
+        // 3. 非搜索态按当前过滤条件构建紧凑父子拓扑并重算树状分支连接线
         let mut by_id: HashMap<&str, usize> = HashMap::with_capacity(nodes.len());
         let mut included: HashSet<&str> = HashSet::with_capacity(nodes.len());
         for (idx, node) in nodes.iter().enumerate() {
@@ -261,8 +204,17 @@ impl TreeViewerState {
         }
         if let Some(target_id) = prefer_node_id
             && let Some(pos) = self.visible_rows.iter().position(|r| {
-                self.visible_node_for_row(r)
-                    .is_some_and(|n| n.id == target_id)
+                if let Some(node) = self.visible_node_for_row(r) {
+                    return node.id == target_id;
+                }
+                r.tool_group.as_ref().is_some_and(|group| {
+                    group.node_indices.iter().any(|&idx| {
+                        self.snapshot
+                            .nodes
+                            .get(idx)
+                            .is_some_and(|n| n.id == target_id)
+                    })
+                })
             })
         {
             self.selected_idx = pos;
@@ -278,26 +230,118 @@ impl TreeViewerState {
         if self.visible_rows.is_empty() {
             return;
         }
+        let group_contains = |row: &VisibleTreeRow, active_leaf_only: bool| {
+            row.tool_group.as_ref().is_some_and(|group| {
+                group.node_indices.iter().any(|&idx| {
+                    self.snapshot.nodes.get(idx).is_some_and(|n| {
+                        if active_leaf_only {
+                            n.is_active_leaf
+                        } else {
+                            n.on_active_path
+                        }
+                    })
+                })
+            })
+        };
         let target = self
             .visible_rows
             .iter()
             .position(|r| {
                 self.visible_node_for_row(r)
                     .is_some_and(|n| n.is_active_leaf)
+                    || group_contains(r, true)
             })
             .or_else(|| {
                 self.visible_rows.iter().rposition(|r| {
                     self.visible_node_for_row(r)
                         .is_some_and(|n| n.on_active_path)
+                        || group_contains(r, false)
                 })
             })
             .unwrap_or(0);
         self.select_index(target);
     }
 
-    /// 根据可见行安全取得对应的会话树节点，屏蔽异常快照中的失效索引。
+    /// 根据可见行安全取得对应的会话树节点；工具分组头行不对应单个可跳转节点。
     pub fn visible_node_for_row(&self, row: &VisibleTreeRow) -> Option<&SessionTreeNode> {
+        if row.tool_group.is_some() {
+            return None;
+        }
         self.snapshot.nodes.get(row.node_idx)
+    }
+
+    /// 返回当前高亮选中的工具分组（选中行非分组头时返回 `None`）。
+    pub fn selected_tool_group(&self) -> Option<&TreeToolGroup> {
+        self.visible_rows
+            .get(self.selected_idx)
+            .and_then(|row| row.tool_group.as_ref())
+    }
+
+    /// 判断当前可见行中是否存在可展开的工具分组。
+    pub fn has_tool_groups(&self) -> bool {
+        self.visible_rows.iter().any(|row| row.tool_group.is_some())
+    }
+
+    /// 判断当前是否存在处于折叠态的工具分组。
+    pub fn has_collapsed_tool_groups(&self) -> bool {
+        self.visible_rows.iter().any(|row| {
+            row.tool_group
+                .as_ref()
+                .is_some_and(|group| !group.expanded)
+        })
+    }
+
+    /// 切换指定工具分组的展开/折叠状态并保持分组头行处于选中态。
+    ///
+    /// 参数:
+    /// - `group_id`: 目标工具分组 ID
+    pub fn toggle_tool_group(&mut self, group_id: &str) {
+        let gid = group_id.to_owned();
+        if !self.expanded_tool_groups.remove(&gid) {
+            self.expanded_tool_groups.insert(gid.clone());
+        }
+        self.preview_cache_key = None;
+        self.rebuild_visible_rows(None);
+        if let Some(pos) = self.visible_rows.iter().position(|row| {
+            row.tool_group
+                .as_ref()
+                .is_some_and(|group| group.group_id == gid)
+        }) {
+            self.select_index(pos);
+        }
+        self.preview_scroll = 0;
+    }
+
+    /// 切换当前选中行的工具分组展开/折叠状态。
+    ///
+    /// 返回:
+    /// - 当前选中行确为工具分组头并完成切换时返回 `true`
+    pub fn toggle_selected_tool_group(&mut self) -> bool {
+        let Some(group_id) = self.selected_tool_group().map(|group| group.group_id.clone()) else {
+            return false;
+        };
+        self.toggle_tool_group(&group_id);
+        true
+    }
+
+    /// 一键展开全部折叠工具分组，或在全部已展开时统一收起。
+    pub fn toggle_all_tool_groups(&mut self) {
+        let group_ids: Vec<String> = self
+            .visible_rows
+            .iter()
+            .filter_map(|row| row.tool_group.as_ref().map(|group| group.group_id.clone()))
+            .collect();
+        if group_ids.is_empty() {
+            return;
+        }
+        if self.has_collapsed_tool_groups() {
+            self.expanded_tool_groups.extend(group_ids);
+        } else {
+            self.expanded_tool_groups.clear();
+        }
+        self.preview_cache_key = None;
+        self.rebuild_visible_rows(None);
+        self.preview_scroll = 0;
     }
 
     /// 返回当前高亮选中的树节点引用。
@@ -353,7 +397,14 @@ impl TreeViewerState {
     pub fn ensure_preview_rendered(&mut self, text_width: u16) {
         let width = text_width.max(16);
         self.last_preview_width = width;
-        let Some(node) = self.selected_node() else {
+        let (target_key, markdown) = if let Some(group) = self.selected_tool_group() {
+            (
+                format!("group:{}:{}", group.group_id, group.expanded),
+                tool_group_preview_markdown(&self.snapshot.nodes, group),
+            )
+        } else if let Some(node) = self.selected_node() {
+            (format!("node:{}", node.id), node.detail_markdown.clone())
+        } else {
             self.cached_preview = RenderedPromptDoc::default();
             self.preview_cache_key = None;
             return;
@@ -361,13 +412,13 @@ impl TreeViewerState {
         let key = PreviewCacheKey {
             snapshot_version: self.snapshot_version,
             theme_rev: theme::revision(),
-            node_id: node.id.clone(),
+            target_key,
             text_width: width,
         };
         if self.preview_cache_key.as_ref() == Some(&key) {
             return;
         }
-        self.cached_preview = render_markdown_document(&node.detail_markdown, true, width);
+        self.cached_preview = render_markdown_document(&markdown, true, width);
         self.preview_cache_key = Some(key);
     }
 
@@ -420,6 +471,8 @@ fn build_visible_rows_dfs(
             node_idx: idx,
             tree_prefix: row_prefix,
             visible_children: vis_children,
+            tool_group: None,
+            in_tool_group: false,
         });
         build_visible_rows_dfs(
             Some(node.id.as_str()),

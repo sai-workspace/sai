@@ -8,8 +8,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
-use crate::acp::{SessionTreeNode, SessionTreeNodeKind};
-use crate::app::tree_viewer::{TreeFilterMode, TreeViewerState, VisibleTreeRow};
+use crate::app::tree_viewer::{TreeFilterMode, TreeViewerState};
 use crate::linebreak;
 use crate::term_image::{self, ImagePlacement};
 use crate::theme;
@@ -19,6 +18,7 @@ use super::HoverTarget;
 use super::overlay_hits::{TreeViewerAction, TreeViewerHits};
 use super::prompt_viewer_doc::md_line_to_ratatui_line;
 use super::pulse_line::draw_scrollbar_styled;
+use super::tree_viewer_rows::{render_tool_group_row, render_tree_row};
 
 /// 宽屏左右双栏布局切换阈值。
 const WIDE_SPLIT_THRESHOLD: u16 = 88;
@@ -267,6 +267,31 @@ fn draw_control_bar(
         cursor_x = cursor_x.saturating_add(2);
     }
 
+    // 工具过程分组一键展开/折叠芯片
+    if state.filter == TreeFilterMode::Dialogue && state.has_tool_groups() {
+        let toggle_label = if state.has_collapsed_tool_groups() {
+            t(lang, "[t 展开工具]", "[t Expand Tools]")
+        } else {
+            t(lang, "[t 折叠工具]", "[t Collapse Tools]")
+        };
+        let toggle_w = toggle_label.width() as u16;
+        if cursor_x + toggle_w < area.right() {
+            spans.push(action_span(
+                toggle_label,
+                TreeViewerAction::ToggleAllTools,
+                hover,
+                theme::dim(),
+            ));
+            hits.actions.push((
+                Rect::new(cursor_x, area.y, toggle_w, 1),
+                TreeViewerAction::ToggleAllTools,
+            ));
+            cursor_x = cursor_x.saturating_add(toggle_w);
+            spans.push(Span::raw("  "));
+            cursor_x = cursor_x.saturating_add(2);
+        }
+    }
+
     // 搜索框芯片与实时硬件光标定位
     let mut hardware_cursor = None;
     let search_prefix = if state.search_mode {
@@ -381,12 +406,24 @@ fn draw_tree_list_pane(
     let mut lines = Vec::with_capacity(visible_rows);
     for (offset, vis_idx) in (scroll..(scroll + visible_rows).min(total)).enumerate() {
         let row_meta = &state.visible_rows[vis_idx];
-        let Some(node) = state.visible_node_for_row(row_meta) else {
-            continue;
-        };
         let selected = vis_idx == state.selected_idx;
         let row_rect = Rect::new(list_area.x, list_area.y + offset as u16, list_area.width, 1);
         hits.items.push((row_rect, vis_idx));
+        if let Some(group) = &row_meta.tool_group {
+            lines.push(render_tool_group_row(
+                &state.snapshot.nodes,
+                group,
+                row_meta,
+                selected,
+                content_w,
+                p.row_focus_bg,
+                lang,
+            ));
+            continue;
+        }
+        let Some(node) = state.visible_node_for_row(row_meta) else {
+            continue;
+        };
         lines.push(render_tree_row(
             node,
             row_meta,
@@ -413,111 +450,6 @@ fn draw_tree_list_pane(
     }
 }
 
-fn render_tree_row(
-    node: &SessionTreeNode,
-    row_meta: &VisibleTreeRow,
-    selected: bool,
-    width: u16,
-    focus_bg: ratatui::style::Color,
-    lang: crate::i18n::UiLang,
-) -> Line<'static> {
-    let row_bg = if selected {
-        Style::new().bg(focus_bg)
-    } else {
-        Style::new()
-    };
-    let marker_style = if node.is_active_leaf {
-        theme::good().patch(row_bg).add_modifier(Modifier::BOLD)
-    } else if node.on_active_path {
-        theme::accent().patch(row_bg)
-    } else {
-        theme::faint().patch(row_bg)
-    };
-    let marker = if node.is_active_leaf {
-        "● "
-    } else if node.on_active_path {
-        "• "
-    } else {
-        "○ "
-    };
-
-    let kind_style = match node.kind {
-        SessionTreeNodeKind::Root => theme::accent().patch(row_bg),
-        SessionTreeNodeKind::User => theme::text().add_modifier(Modifier::BOLD).patch(row_bg),
-        SessionTreeNodeKind::Assistant => theme::model().patch(row_bg),
-        SessionTreeNodeKind::Compaction | SessionTreeNodeKind::Goal => theme::warn().patch(row_bg),
-        _ => theme::dim().patch(row_bg),
-    };
-
-    let mut spans: Vec<Span<'static>> = Vec::with_capacity(8);
-    let mut used = 0usize;
-    let max_w = usize::from(width);
-
-    let pointer = if selected { "▸" } else { " " };
-    spans.push(Span::styled(pointer, theme::accent_bold().patch(row_bg)));
-    used += 1;
-
-    if !row_meta.tree_prefix.is_empty() {
-        let max_prefix = max_w / 3;
-        let shown_prefix = linebreak::clip(&row_meta.tree_prefix, max_prefix.max(4) as u16);
-        used += shown_prefix.width();
-        spans.push(Span::styled(shown_prefix, theme::faint().patch(row_bg)));
-    }
-
-    spans.push(Span::styled(marker, marker_style));
-    used += marker.width();
-
-    let badge = format!("[{}]", node.kind.badge());
-    spans.push(Span::styled(badge.clone(), kind_style));
-    used += badge.width();
-
-    if node.id != "root" && used + 10 < max_w {
-        let id_str = format!(" {}", node.short_id);
-        used += id_str.width();
-        spans.push(Span::styled(id_str, theme::faint().patch(row_bg)));
-    }
-
-    let mut tail_spans: Vec<Span<'static>> = Vec::new();
-    let mut tail_w = 0usize;
-    if node.is_active_leaf {
-        let tag = crate::i18n::t(lang, " [当前]", " [Head]");
-        tail_w += tag.width();
-        tail_spans.push(Span::styled(tag, theme::good().patch(row_bg)));
-    }
-    if node.child_count > 1 {
-        let fork_tag = if crate::i18n::is_en(lang) {
-            format!(" +{}br", node.child_count)
-        } else {
-            format!(" +{}支", node.child_count)
-        };
-        tail_w += fork_tag.width();
-        tail_spans.push(Span::styled(fork_tag, theme::warn().patch(row_bg)));
-    }
-
-    let room = max_w.saturating_sub(used + tail_w + 1);
-    if room >= 3 && !node.summary.is_empty() {
-        spans.push(Span::styled(" ", row_bg));
-        let clipped = linebreak::clip(&node.summary, room as u16);
-        let text_style = if selected {
-            theme::text().add_modifier(Modifier::BOLD).patch(row_bg)
-        } else if node.on_active_path {
-            theme::text().patch(row_bg)
-        } else {
-            theme::dim().patch(row_bg)
-        };
-        used += 1 + clipped.width();
-        spans.push(Span::styled(clipped, text_style));
-    }
-
-    spans.extend(tail_spans);
-    used += tail_w;
-
-    if selected && used < max_w {
-        spans.push(Span::styled(" ".repeat(max_w - used), row_bg));
-    }
-    Line::from(spans)
-}
-
 fn draw_preview_pane(
     frame: &mut Frame,
     area: Rect,
@@ -526,16 +458,24 @@ fn draw_preview_pane(
     hits: &mut TreeViewerHits,
     lang: crate::i18n::UiLang,
 ) -> Vec<ImagePlacement> {
-    let title = state
-        .selected_node()
-        .map(|n| {
-            if crate::i18n::is_en(lang) {
-                format!(" Node Details · {} ", n.short_id)
-            } else {
-                format!(" 节点详情 · {} ", n.short_id)
-            }
-        })
-        .unwrap_or_else(|| crate::i18n::t(lang, " 节点详情 ", " Node Details ").into());
+    let title = if let Some(group) = state.selected_tool_group() {
+        if crate::i18n::is_en(lang) {
+            format!(" Tool Group · {} items ", group.node_indices.len())
+        } else {
+            format!(" 工具过程分组 · {} 项 ", group.node_indices.len())
+        }
+    } else {
+        state
+            .selected_node()
+            .map(|n| {
+                if crate::i18n::is_en(lang) {
+                    format!(" Node Details · {} ", n.short_id)
+                } else {
+                    format!(" 节点详情 · {} ", n.short_id)
+                }
+            })
+            .unwrap_or_else(|| crate::i18n::t(lang, " 节点详情 ", " Node Details ").into())
+    };
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
@@ -549,7 +489,7 @@ fn draw_preview_pane(
 
     // 1. 顶部操作栏（跳转分支 + 从此分叉）
     let action_rect = Rect::new(inner.x, inner.y, inner.width, 1);
-    draw_node_action_bar(frame, action_rect, state.selected_node(), hover, hits, lang);
+    draw_node_action_bar(frame, action_rect, state, hover, hits, lang);
 
     if inner.height < 3 {
         return Vec::new();
@@ -645,7 +585,7 @@ fn draw_narrow_body(
         .constraints([Constraint::Length(1), Constraint::Min(2)])
         .split(area);
     if let (Some(action_row), Some(list_area)) = (chunks.first(), chunks.get(1)) {
-        draw_node_action_bar(frame, *action_row, state.selected_node(), hover, hits, lang);
+        draw_node_action_bar(frame, *action_row, state, hover, hits, lang);
         draw_tree_list_pane(frame, *list_area, state, hits, lang);
     }
 }
@@ -653,13 +593,40 @@ fn draw_narrow_body(
 fn draw_node_action_bar(
     frame: &mut Frame,
     area: Rect,
-    selected: Option<&SessionTreeNode>,
+    state: &TreeViewerState,
     hover: &HoverTarget,
     hits: &mut TreeViewerHits,
     lang: crate::i18n::UiLang,
 ) {
     use crate::i18n::t;
-    let Some(node) = selected else {
+    if let Some(group) = state.selected_tool_group() {
+        let toggle_text = if group.expanded {
+            t(lang, "[Enter 折叠工具分组]", "[Enter Collapse Tools]")
+        } else {
+            t(lang, "[Enter 展开工具分组]", "[Enter Expand Tools]")
+        };
+        let tw = toggle_text.width() as u16;
+        if tw <= area.width {
+            let mut spans = vec![action_span(
+                toggle_text,
+                TreeViewerAction::ToggleSelectedToolGroup,
+                hover,
+                theme::accent_bold(),
+            )];
+            let hint = t(lang, "  展开后可选择节点跳转或分叉", "  Expand to jump or fork");
+            if tw + hint.width() as u16 <= area.width {
+                spans.push(Span::raw("  "));
+                spans.push(Span::styled(hint, theme::dim()));
+            }
+            hits.actions.push((
+                Rect::new(area.x, area.y, tw, 1),
+                TreeViewerAction::ToggleSelectedToolGroup,
+            ));
+            frame.render_widget(Paragraph::new(Line::from(spans)), area);
+        }
+        return;
+    }
+    let Some(node) = state.selected_node() else {
         return;
     };
     let mut spans = Vec::new();
@@ -737,8 +704,8 @@ fn draw_footer_bar(
     } else {
         crate::i18n::t(
             lang,
-            "↑↓/jk 选节点 · Enter/双击 跳转分支 · f 从此分叉 · 1/2/3/Tab 过滤 · a 定位当前 · / 搜索 · J/K 滚详情 · Esc 关闭",
-            "↑↓/jk Select · Enter Switch · f Fork · 1/2/3/Tab Filter · a Head · / Search · J/K Scroll · Esc Close",
+            "↑↓/jk 选节点 · Enter 展开工具/跳转 · t 全部工具 · f 分叉 · 1/2/3/Tab 过滤 · / 搜索 · Esc 关闭",
+            "↑↓/jk Select · Enter Toggle/Jump · t Tools · f Fork · 1/2/3/Tab Filter · / Search · Esc Close",
         )
     };
     frame.render_widget(

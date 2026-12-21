@@ -294,6 +294,10 @@ pub enum TreeViewerAction {
     JumpBranch,
     /// 从当前高亮选中的节点分叉出独立新会话
     ForkBranch,
+    /// 展开或折叠当前选中的工具过程分组
+    ToggleSelectedToolGroup,
+    /// 一键展开或折叠全部工具过程分组
+    ToggleAllTools,
 }
 
 /// `/tree` 全屏离屏交互分支树视图鼠标热区与双栏滚动元数据。

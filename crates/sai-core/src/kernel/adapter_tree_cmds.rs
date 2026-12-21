@@ -88,6 +88,7 @@ pub(super) fn build_session_tree_snapshot(guard: &BuiltinSession) -> SessionTree
         parent_id: None,
         depth: 0,
         kind: SessionTreeNodeKind::Root,
+        has_tool_calls: false,
         timestamp: tree.header.timestamp.clone(),
         summary: if session_title.is_empty() {
             "会话起点（空根）".into()
@@ -259,12 +260,19 @@ fn collect_tree_nodes_dfs(
             is_active_leaf,
             on_active_path,
         );
+        let has_tool_calls = matches!(
+            &entry.kind,
+            SessionEntryKind::Message {
+                message: LlmMessage::Assistant(asst),
+            } if !asst.tool_calls().is_empty()
+        );
         out.push(SessionTreeNode {
             id: entry.id.clone(),
             short_id,
             parent_id: Some(visible_parent_id.to_string()),
             depth,
             kind,
+            has_tool_calls,
             timestamp: entry.timestamp.clone(),
             summary,
             detail_markdown,
