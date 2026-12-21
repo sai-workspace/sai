@@ -163,8 +163,11 @@ pub(super) fn append(path: &Path, entry: &SessionEntry, tree: Option<&SessionTre
                 .create_new(true)
                 .write(true)
                 .open(&temp)?;
+            let permissions = file.metadata()?.permissions();
+            // Windows 不允许替换仍被打开的目标文件，先释放读取句柄再原子替换
+            drop(file);
             let result = (|| -> Result<()> {
-                out.set_permissions(file.metadata()?.permissions())?;
+                out.set_permissions(permissions)?;
                 let mut header = before.header.clone();
                 header.version = 4;
                 writeln!(out, "{}", serde_json::to_string(&header)?)?;
