@@ -129,7 +129,7 @@ pub(super) fn append(path: &Path, entry: &SessionEntry, tree: Option<&SessionTre
     let _writer = lock_writer(path)?;
     let mut file = OpenOptions::new()
         .read(true)
-        .append(true)
+        .write(true)
         .open(path)
         .with_context(|| format!("无法打开会话文件 {}", path.display()))?;
     repair(&mut file)?;
@@ -187,6 +187,8 @@ pub(super) fn append(path: &Path, entry: &SessionEntry, tree: Option<&SessionTre
         }
     }
     // 3. 【会话存储】【发布前同步】失败回退至上一条完整记录，下次写入再次检查尾部
+    // 写锁保证单写入者，显式定位到末尾避免依赖平台 O_APPEND 与截断句柄权限差异
+    file.seek(SeekFrom::End(0))?;
     let start = file.metadata()?.len();
     if let Err(err) = file.write_all(&line).and_then(|_| {
         if tree.is_some() {
