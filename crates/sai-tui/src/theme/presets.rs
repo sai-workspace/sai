@@ -1,4 +1,4 @@
-//! 内置精选配色主题库：涵盖 10 套深色美学主题、3 套护眼浅色主题与 1 套透明原生终端主题。
+//! 内置精选配色主题库：涵盖 10 套深色美学主题与 3 套护眼浅色主题；透明背景由独立开关控制。
 
 use ratatui::style::Color;
 
@@ -33,8 +33,6 @@ pub enum ThemePreset {
     MiyuDay,
     /// 暖调纸质护眼浅色主题（暖杏底色与墨色高对比）
     MiyuPaper,
-    /// 透明继承宿主终端背景
-    Terminal,
 }
 
 impl ThemePreset {
@@ -53,7 +51,6 @@ impl ThemePreset {
         ThemePreset::CatppuccinLatte,
         ThemePreset::MiyuDay,
         ThemePreset::MiyuPaper,
-        ThemePreset::Terminal,
     ];
 
     /// 返回用于 CLI 参数、配置持久化与搜索匹配的稳定标识。
@@ -72,7 +69,6 @@ impl ThemePreset {
             Self::CatppuccinLatte => "catppuccin-latte",
             Self::MiyuDay => "miyu-day",
             Self::MiyuPaper => "miyu-paper",
-            Self::Terminal => "terminal",
         }
     }
 
@@ -96,7 +92,6 @@ impl ThemePreset {
             Self::CatppuccinLatte => "Catppuccin Latte (Soft Light)",
             Self::MiyuDay => "Miyu Day (Crisp Light)",
             Self::MiyuPaper => "Miyu Paper (Warm Paper Light)",
-            Self::Terminal => "Terminal (Transparent)",
         }
     }
 
@@ -115,17 +110,14 @@ impl ThemePreset {
             Self::CatppuccinLatte => "Catppuccin Latte (拿铁柔白)",
             Self::MiyuDay => "Miyu Day (冷调清浅)",
             Self::MiyuPaper => "Miyu Paper (暖调纸质浅色)",
-            Self::Terminal => "Terminal (透明跟随终端)",
         }
     }
 
     /// 按当前界面语言返回该内置主题的简短分类标记。
     pub fn category_tag_styled(self, lang: crate::i18n::UiLang) -> &'static str {
         match (crate::i18n::is_en(lang), self) {
-            (false, Self::Terminal) => "透明",
             (false, Self::CatppuccinLatte | Self::MiyuDay | Self::MiyuPaper) => "浅色",
             (false, _) => "深色",
-            (true, Self::Terminal) => "Transparent",
             (true, Self::CatppuccinLatte | Self::MiyuDay | Self::MiyuPaper) => "Light",
             (true, _) => "Dark",
         }
@@ -167,7 +159,6 @@ impl ThemePreset {
             "catppuccin-latte" | "latte" => Some(Self::CatppuccinLatte),
             "miyu-day" | "day" | "light" => Some(Self::MiyuDay),
             "miyu-paper" | "paper" | "warm-light" | "cream" => Some(Self::MiyuPaper),
-            "terminal" | "transparent" | "native" => Some(Self::Terminal),
             _ => None,
         }
     }
@@ -188,14 +179,6 @@ impl ThemePreset {
             Self::CatppuccinLatte => CATPPUCCIN_LATTE,
             Self::MiyuDay => DAY,
             Self::MiyuPaper => PAPER,
-            Self::Terminal => {
-                let mut t = md3_overlay(&NIGHT, 0x8b7cf6, true);
-                t.background = Color::Reset;
-                t.surface = Color::Reset;
-                t.panel_bg = Color::Reset;
-                t.md_code_bg = Color::Reset;
-                t
-            }
         }
     }
 }

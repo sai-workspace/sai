@@ -411,7 +411,7 @@ const HELP_ROWS_ZH: &[(&str, &str)] = &[
     ),
     (
         "/theme · /bg",
-        "14 套内置配色 + 自定义 JSON (/theme export|reload|dir) / 透明背景",
+        "13 套内置配色 + 自定义 JSON (/theme export|reload|dir) / 透明背景（独立开关）",
     ),
     (
         "/lang [zh|en|toggle]",
@@ -541,7 +541,7 @@ const HELP_ROWS_EN: &[(&str, &str)] = &[
     ),
     (
         "/theme · /bg",
-        "14 built-in themes + custom JSON (/theme export|reload|dir) / transparent bg",
+        "13 built-in themes + custom JSON (/theme export|reload|dir) / transparent bg (separate option)",
     ),
     (
         "/lang [zh|en|toggle]",

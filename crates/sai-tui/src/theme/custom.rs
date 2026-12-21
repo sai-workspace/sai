@@ -21,7 +21,6 @@ pub struct CustomTheme {
     pub id: String,
     pub label: String,
     pub base_preset: ThemePreset,
-    pub transparent: bool,
     pub palette: Palette,
     #[allow(dead_code)]
     pub source_path: PathBuf,
@@ -40,8 +39,6 @@ pub struct CustomThemeFile {
     pub seed: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dark: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub transparent: Option<bool>,
     #[serde(default)]
     pub colors: BTreeMap<String, String>,
 }
@@ -221,11 +218,6 @@ pub fn parse_custom_theme(raw: &str, path: &Path) -> Option<CustomTheme> {
         }
     }
 
-    // 4. 仅记录透明标记，透明覆写统一由激活态 `rebuild_active_palette` 执行，保留选择器色板可读性
-    let transparent = spec
-        .transparent
-        .unwrap_or(base_preset == ThemePreset::Terminal || palette.background == Color::Reset);
-
     let display_name = spec
         .name
         .as_deref()
@@ -238,7 +230,6 @@ pub fn parse_custom_theme(raw: &str, path: &Path) -> Option<CustomTheme> {
         id,
         label: display_name,
         base_preset,
-        transparent,
         palette,
         source_path: path.to_path_buf(),
     })
@@ -251,7 +242,6 @@ pub fn parse_custom_theme(raw: &str, path: &Path) -> Option<CustomTheme> {
 /// - `raw_name`: 用户指定的模板名称（空字符串时默认 `"custom"`）
 /// - `base_id`: 参考基底主题 ID
 /// - `palette`: 当前激活的 44 色调色板
-/// - `transparent`: 当前是否启用透明背景
 ///
 /// 返回:
 /// - 写入成功返回生成文件的绝对路径，失败返回可读错误说明
@@ -260,7 +250,6 @@ pub fn export_theme_template(
     raw_name: &str,
     base_id: &str,
     palette: &Palette,
-    transparent: bool,
 ) -> Result<PathBuf, String> {
     let slug = sanitize_theme_id(if raw_name.trim().is_empty() {
         "custom"
@@ -282,7 +271,6 @@ pub fn export_theme_template(
         base: Some(base_id.to_string()),
         seed: None,
         dark: None,
-        transparent: Some(transparent),
         colors,
     };
     let json =
@@ -421,10 +409,11 @@ mod tests {
     }
 
     #[test]
-    fn terminal_theme_toggle_bg_stays_transparent() {
-        crate::theme::init(ThemePreset::Terminal, false);
+    fn legacy_transparent_theme_id_maps_to_transparent_background_toggle() {
+        assert!(crate::theme::init_by_id("terminal", true));
         assert!(!crate::theme::paint_bg());
-        assert!(!crate::theme::toggle_bg());
-        assert!(!crate::theme::paint_bg());
+        assert_eq!(crate::theme::current_theme_id(), "miyu-lavender");
+        assert!(crate::theme::toggle_bg());
+        assert!(crate::theme::paint_bg());
     }
 }

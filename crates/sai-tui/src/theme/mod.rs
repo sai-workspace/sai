@@ -1,6 +1,6 @@
 //! 主题与配色引擎（参考 LiteMiyu `theme/` + Material Design 3 `SchemeContent` 衍生调色板）。
 //!
-//! 统一管理 14 套内置精选主题与 `$XDG_CONFIG_HOME/agy-tui/themes/*.json` 用户自定义主题，
+//! 统一管理 13 套内置精选主题与 `$XDG_CONFIG_HOME/agy-tui/themes/*.json` 用户自定义主题，
 //! 通过单调递增的 `revision()` 通知 Markdown 缓存自动失效。
 
 mod custom;
@@ -96,10 +96,9 @@ fn with_theme_write<R>(f: impl FnOnce(&mut ThemeState) -> R) -> R {
 #[cfg(test)]
 pub fn init(preset: ThemePreset, paint_bg: bool) {
     with_theme_write(|state| {
-        let effective_bg = paint_bg && preset != ThemePreset::Terminal;
         state.source = ActiveSource::Builtin(preset);
-        state.paint_bg = effective_bg;
-        state.palette = build_preset_palette(preset, effective_bg);
+        state.paint_bg = paint_bg;
+        state.palette = build_preset_palette(preset, paint_bg);
         state.revision = state.revision.wrapping_add(1);
     });
 }
@@ -116,8 +115,16 @@ pub fn init_by_id(theme_id: &str, paint_bg: bool) -> bool {
     let custom = crate::paths::themes_dir()
         .map(|dir| load_custom_themes_from_dir(&dir))
         .unwrap_or_default();
+    let legacy_transparent = is_legacy_transparent_theme_id(theme_id);
     with_theme_write(|state| {
         state.custom_themes = custom;
+        if legacy_transparent {
+            state.source = ActiveSource::Builtin(ThemePreset::MiyuLavender);
+            state.paint_bg = false;
+            state.palette = build_preset_palette(ThemePreset::MiyuLavender, false);
+            state.revision = state.revision.wrapping_add(1);
+            return true;
+        }
         if apply_source_by_id(state, theme_id, Some(paint_bg)).is_some() {
             return true;
         }
@@ -127,6 +134,30 @@ pub fn init_by_id(theme_id: &str, paint_bg: bool) -> bool {
         state.revision = state.revision.wrapping_add(1);
         false
     })
+}
+
+/// `/theme` 选择器中透明背景额外选项的稳定 ID（与普通主题 ID 隔离）。
+pub const TRANSPARENT_BG_OPTION_ID: &str = "__transparent_bg__";
+
+/// 判断配置中的旧透明主题别名是否需要兼容映射为独立透明背景开关。
+pub fn is_legacy_transparent_theme_id(raw: &str) -> bool {
+    matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "terminal" | "transparent" | "native"
+    )
+}
+
+/// 判断选择器条目是否为透明背景额外选项。
+pub fn is_transparent_bg_option_id(id: &str) -> bool {
+    id == TRANSPARENT_BG_OPTION_ID
+}
+
+/// 仅预览铺底/透明背景开关而不改动当前主题来源（供选择器高亮透明选项时实时预览）。
+pub fn preview_paint_bg(paint_bg: bool) {
+    with_theme_write(|state| {
+        state.paint_bg = paint_bg;
+        rebuild_active_palette(state);
+    });
 }
 
 /// 重新扫描用户自定义主题目录；若当前正使用自定义主题则立即热更新其调色板。
@@ -189,11 +220,6 @@ pub fn restore_state(id: &str, paint_bg: bool) {
 /// - 切换后的 `paint_bg` 状态（`true` 表示铺底色，`false` 表示透明继承终端）
 pub fn toggle_bg() -> bool {
     with_theme_write(|state| {
-        if is_source_transparent_only(state) {
-            state.paint_bg = false;
-            rebuild_active_palette(state);
-            return false;
-        }
         state.paint_bg = !state.paint_bg;
         rebuild_active_palette(state);
         state.paint_bg
@@ -209,29 +235,20 @@ pub fn toggle_bg() -> bool {
 /// - 成功返回写入路径并自动重载自定义主题列表，失败返回错误信息
 pub fn export_current_theme(raw_name: &str) -> Result<PathBuf, String> {
     let dir = crate::paths::themes_dir().ok_or_else(|| "无法解析用户配置目录".to_string())?;
-    let (base_id, base_palette, transparent) = with_theme_read(|state| match &state.source {
-        ActiveSource::Builtin(p) => (
-            p.id().to_string(),
-            p.base_palette(),
-            !state.paint_bg || *p == ThemePreset::Terminal,
-        ),
+    let (base_id, base_palette) = with_theme_read(|state| match &state.source {
+        ActiveSource::Builtin(p) => (p.id().to_string(), p.base_palette()),
         ActiveSource::Custom(cid) => {
             if let Some(ct) = state.custom_themes.iter().find(|t| t.id == *cid) {
-                (
-                    ct.base_preset.id().to_string(),
-                    ct.palette,
-                    !state.paint_bg || ct.transparent,
-                )
+                (ct.base_preset.id().to_string(), ct.palette)
             } else {
                 (
                     ThemePreset::MiyuLavender.id().to_string(),
                     state.palette,
-                    !state.paint_bg,
                 )
             }
         }
     });
-    let saved = export_theme_template(&dir, raw_name, &base_id, &base_palette, transparent)?;
+    let saved = export_theme_template(&dir, raw_name, &base_id, &base_palette)?;
     let _ = reload_custom_themes();
     Ok(saved)
 }
@@ -249,12 +266,7 @@ pub fn list_themes_styled(lang: crate::i18n::UiLang) -> Vec<ThemeDescriptor> {
             });
         }
         for custom in &state.custom_themes {
-            let mode_tag = match (is_en, custom.transparent) {
-                (false, true) => "自定义·透明",
-                (false, false) => "自定义",
-                (true, true) => "Custom · Transparent",
-                (true, false) => "Custom",
-            };
+            let mode_tag = if is_en { "Custom" } else { "自定义" };
             list.push(ThemeDescriptor {
                 id: custom.id.clone(),
                 label: custom.label.clone(),
@@ -344,21 +356,10 @@ pub fn palette() -> Palette {
 
 fn build_preset_palette(preset: ThemePreset, paint_bg: bool) -> Palette {
     let mut p = preset.base_palette();
-    if !paint_bg || preset == ThemePreset::Terminal {
+    if !paint_bg {
         apply_transparent_mode(&mut p);
     }
     p
-}
-
-fn is_source_transparent_only(state: &ThemeState) -> bool {
-    match &state.source {
-        ActiveSource::Builtin(p) => *p == ThemePreset::Terminal,
-        ActiveSource::Custom(cid) => state
-            .custom_themes
-            .iter()
-            .find(|t| t.id == *cid)
-            .is_some_and(|t| t.transparent),
-    }
 }
 
 fn apply_source_by_id(
@@ -370,7 +371,11 @@ fn apply_source_by_id(
     if needle.is_empty() {
         return None;
     }
-    let was_transparent_only = is_source_transparent_only(state);
+    if is_legacy_transparent_theme_id(needle) {
+        state.paint_bg = false;
+        rebuild_active_palette(state);
+        return Some("透明背景（继承终端）".to_string());
+    }
 
     // 1. 优先匹配精确的自定义主题 ID（避免用户显式选择自定义主题被别名截胡）
     if let Some(ct) = state
@@ -380,15 +385,7 @@ fn apply_source_by_id(
         .cloned()
     {
         state.source = ActiveSource::Custom(ct.id.clone());
-        state.paint_bg = if ct.transparent {
-            false
-        } else if let Some(bg) = explicit_paint_bg {
-            bg
-        } else if was_transparent_only {
-            true
-        } else {
-            state.paint_bg
-        };
+        state.paint_bg = explicit_paint_bg.unwrap_or(state.paint_bg);
         rebuild_active_palette(state);
         return Some(ct.label);
     }
@@ -396,15 +393,7 @@ fn apply_source_by_id(
     // 2. 匹配内置主题 ID 与常用别名
     if let Some(preset) = ThemePreset::parse(needle) {
         state.source = ActiveSource::Builtin(preset);
-        state.paint_bg = if preset == ThemePreset::Terminal {
-            false
-        } else if let Some(bg) = explicit_paint_bg {
-            bg
-        } else if was_transparent_only {
-            true
-        } else {
-            state.paint_bg
-        };
+        state.paint_bg = explicit_paint_bg.unwrap_or(state.paint_bg);
         rebuild_active_palette(state);
         return Some(preset.label().to_string());
     }
@@ -422,7 +411,7 @@ fn rebuild_active_palette(state: &mut ThemeState) {
             .map(|t| t.palette)
             .unwrap_or_else(|| ThemePreset::MiyuLavender.base_palette()),
     };
-    if !state.paint_bg || is_source_transparent_only(state) {
+    if !state.paint_bg {
         apply_transparent_mode(&mut p);
     }
     state.palette = p;
@@ -579,186 +568,4 @@ pub fn code_parameter() -> Style {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn transparent_and_terminal_theme_clear_code_block_background() {
-        let terminal = build_preset_palette(ThemePreset::Terminal, false);
-        assert_eq!(terminal.background, Color::Reset);
-        assert_eq!(terminal.surface, Color::Reset);
-        assert_eq!(terminal.panel_bg, Color::Reset);
-        assert_eq!(terminal.md_code_bg, Color::Reset);
-
-        let transparent_lavender = build_preset_palette(ThemePreset::MiyuLavender, false);
-        assert_eq!(transparent_lavender.background, Color::Reset);
-        assert_eq!(transparent_lavender.surface, Color::Reset);
-        assert_eq!(transparent_lavender.panel_bg, Color::Reset);
-        assert_eq!(transparent_lavender.md_code_bg, Color::Reset);
-
-        let opaque_lavender = build_preset_palette(ThemePreset::MiyuLavender, true);
-        assert_ne!(opaque_lavender.background, Color::Reset);
-        assert_ne!(opaque_lavender.surface, Color::Reset);
-        assert_ne!(opaque_lavender.panel_bg, Color::Reset);
-        assert_ne!(opaque_lavender.md_code_bg, Color::Reset);
-    }
-
-    #[test]
-    fn miyu_paper_and_expanded_builtin_presets_parse_with_distinct_palettes() {
-        assert_eq!(
-            ThemePreset::parse("miyu-paper"),
-            Some(ThemePreset::MiyuPaper)
-        );
-        assert_eq!(ThemePreset::parse("paper"), Some(ThemePreset::MiyuPaper));
-        assert_eq!(
-            ThemePreset::parse("warm-light"),
-            Some(ThemePreset::MiyuPaper)
-        );
-        assert_eq!(
-            ThemePreset::parse("mocha"),
-            Some(ThemePreset::CatppuccinMocha)
-        );
-        assert_eq!(ThemePreset::parse("rose"), Some(ThemePreset::RosePine));
-        assert_eq!(
-            ThemePreset::parse("kanagawa"),
-            Some(ThemePreset::KanagawaWave)
-        );
-        assert_eq!(ThemePreset::parse("nord"), Some(ThemePreset::Nord));
-        assert_eq!(
-            ThemePreset::parse("everforest"),
-            Some(ThemePreset::EverforestDark)
-        );
-        assert_eq!(
-            ThemePreset::parse("gruvbox"),
-            Some(ThemePreset::GruvboxDark)
-        );
-        assert_eq!(ThemePreset::parse("dracula"), Some(ThemePreset::Dracula));
-        assert_eq!(
-            ThemePreset::parse("latte"),
-            Some(ThemePreset::CatppuccinLatte)
-        );
-        assert_eq!(ThemePreset::ALL.len(), 14);
-
-        let paper = build_preset_palette(ThemePreset::MiyuPaper, true);
-        assert_eq!(paper.background, Color::Rgb(0xf6, 0xf2, 0xea));
-        assert_eq!(paper.text, Color::Rgb(0x2b, 0x27, 0x23));
-        assert_ne!(
-            paper.background,
-            build_preset_palette(ThemePreset::MiyuDay, true).background
-        );
-        assert_ne!(
-            build_preset_palette(ThemePreset::CatppuccinMocha, true).background,
-            build_preset_palette(ThemePreset::RosePine, true).background
-        );
-    }
-
-    #[test]
-    fn custom_theme_supports_seed_derivation_partial_override_and_export() {
-        let dir = std::env::temp_dir().join(format!("agy_tui_themes_test_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-
-        // 1. 种子派生 + 局部颜色覆写（含 #RGB 短写与 kebab-case 字段名）
-        let ocean_json = r##"{
-            "name": "Deep Ocean",
-            "base": "catppuccin-mocha",
-            "seed": "#38bdf8",
-            "colors": {
-                "background": "#0f172a",
-                "accent": "#0ef",
-                "code-keyword": "#f472b6"
-            }
-        }"##;
-        std::fs::write(dir.join("ocean.json"), ocean_json).unwrap();
-
-        // 2. 损坏的 JSON 文件应被静默跳过，不影响正常主题加载
-        std::fs::write(dir.join("broken.json"), "{ not valid json").unwrap();
-
-        let loaded = load_custom_themes_from_dir(&dir);
-        assert_eq!(loaded.len(), 1);
-        assert_eq!(loaded[0].id, "ocean");
-        assert_eq!(loaded[0].label, "Deep Ocean");
-        assert_eq!(loaded[0].palette.background, Color::Rgb(0x0f, 0x17, 0x2a));
-        assert_eq!(loaded[0].palette.accent, Color::Rgb(0x00, 0xee, 0xff));
-        assert_eq!(loaded[0].palette.code_keyword, Color::Rgb(0xf4, 0x72, 0xb6));
-
-        // 3. 导出模板后再重新加载，应完整还原所有颜色槽
-        let exported = export_theme_template(
-            &dir,
-            "My Exported",
-            "rose-pine",
-            &ThemePreset::RosePine.base_palette(),
-            false,
-        )
-        .unwrap();
-        assert!(exported.ends_with("my-exported.json"));
-        let reloaded = load_custom_themes_from_dir(&dir);
-        assert_eq!(reloaded.len(), 2);
-        let exp = reloaded.iter().find(|t| t.id == "my-exported").unwrap();
-        assert_eq!(
-            exp.palette.background,
-            ThemePreset::RosePine.base_palette().background
-        );
-        assert_eq!(
-            exp.palette.accent,
-            ThemePreset::RosePine.base_palette().accent
-        );
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn theme_picker_previews_live_renders_swatches_and_restores_on_esc() {
-        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-        use ratatui::Terminal;
-        use ratatui::backend::TestBackend;
-        use unicode_width::UnicodeWidthStr;
-
-        init(ThemePreset::MiyuLavender, true);
-        let orig_id = current_theme_id();
-        let orig_rev = revision();
-
-        let mut app = crate::app::App::new(None, "/tmp/agy-tui".into(), None, true, true);
-        app.editor.set_text("/theme");
-        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-        assert!(app.picker.is_some(), "/theme should open picker");
-
-        // 1. 渲染主题选择器，确认内置新主题与色板方块均已绘制
-        let mut term = Terminal::new(TestBackend::new(100, 32)).unwrap();
-        term.draw(|f| app.render(f)).unwrap();
-        let buf = term.backend().buffer();
-        let mut rendered = String::new();
-        for y in 0..32u16 {
-            let mut x = 0u16;
-            while x < 100 {
-                let sym = buf[(x, y)].symbol();
-                rendered.push_str(sym);
-                x += u16::try_from(sym.width()).unwrap_or(1).max(1);
-            }
-            rendered.push('\n');
-        }
-        assert!(
-            rendered.contains("Catppuccin Mocha"),
-            "missing new theme:\n{rendered}"
-        );
-        assert!(
-            rendered.contains("Rosé Pine"),
-            "missing rose pine:\n{rendered}"
-        );
-        assert!(
-            rendered.contains('■'),
-            "missing theme swatch blocks:\n{rendered}"
-        );
-
-        // 2. 下移光标触发实时预览，主题 ID 与 revision 立即变化
-        app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-        app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-        assert_ne!(current_theme_id(), orig_id);
-        assert!(revision() > orig_rev);
-
-        // 3. 按 Esc 取消选择器，应精确还原原主题
-        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-        assert!(app.picker.is_none());
-        assert_eq!(current_theme_id(), orig_id);
-    }
-}
+mod tests;

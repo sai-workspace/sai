@@ -119,7 +119,11 @@ impl App {
             return;
         };
         if let Some(item) = picker.selected_item() {
-            let _ = theme::preview_by_id(&item.id, *orig_paint_bg);
+            if theme::is_transparent_bg_option_id(&item.id) {
+                theme::preview_paint_bg(!*orig_paint_bg);
+            } else {
+                let _ = theme::preview_by_id(&item.id, *orig_paint_bg);
+            }
         }
     }
 
@@ -130,7 +134,9 @@ impl App {
         };
         let kind = picker.kind;
         if let Some(item) = picker.selected_item().cloned() {
-            self.theme_preview_origin = None;
+            if kind != PickerKind::Theme {
+                self.theme_preview_origin = None;
+            }
             self.apply_picker_choice(kind, item);
         } else if kind.searchable() {
             self.picker = Some(picker);
@@ -225,9 +231,25 @@ impl App {
                 }
             }
             PickerKind::Theme => {
-                if let Some(label) = theme::set_by_id(&item.id) {
+                let origin_paint_bg = self.theme_preview_origin.take().map(|(_, bg)| bg);
+                let lang = self.tool_labels;
+                if theme::is_transparent_bg_option_id(&item.id) {
+                    let target_paint_bg = origin_paint_bg.map_or(!theme::paint_bg(), |bg| !bg);
+                    theme::preview_paint_bg(target_paint_bg);
+                    self.save_display_pref(|prefs| prefs.paint_bg = target_paint_bg);
                     self.save_prefs();
-                    let lang = self.tool_labels;
+                    let msg = if target_paint_bg {
+                        t(lang, "已关闭透明背景，使用主题底色", "Opaque theme background enabled")
+                    } else {
+                        t(
+                            lang,
+                            "已开启透明背景（继承终端）",
+                            "Transparent terminal background enabled",
+                        )
+                    };
+                    self.toast(msg, false);
+                } else if let Some(label) = theme::set_by_id(&item.id) {
+                    self.save_prefs();
                     let shown = theme::ThemePreset::parse(&item.id)
                         .map(|p| p.label_styled(lang).to_string())
                         .unwrap_or(label);
@@ -583,13 +605,38 @@ impl App {
         let cur_id = theme::current_theme_id();
         self.theme_preview_origin = Some((cur_id.clone(), theme::paint_bg()));
         let list = theme::list_themes_styled(lang);
-        let items: Vec<PickerItem> = list
+        let mut items: Vec<PickerItem> = list
             .into_iter()
             .map(|t| {
                 let active = t.id.eq_ignore_ascii_case(&cur_id);
                 PickerItem::simple(t.id, t.label, t.detail, active)
             })
             .collect();
+        let transparent_on = !theme::paint_bg();
+        let transparent_label = t(
+            lang,
+            "透明背景（跟随终端）",
+            "Transparent Background (follow terminal)",
+        );
+        let transparent_detail = if transparent_on {
+            t(
+                lang,
+                "当前已开启 · 继承终端底色",
+                "Enabled · inherit terminal background",
+            )
+        } else {
+            t(
+                lang,
+                "当前已关闭 · 使用主题底色",
+                "Disabled · use theme background",
+            )
+        };
+        items.push(PickerItem::simple(
+            theme::TRANSPARENT_BG_OPTION_ID,
+            transparent_label,
+            transparent_detail,
+            transparent_on,
+        ));
         let selected = items.iter().position(|i| i.active).unwrap_or(0);
         let title = if custom_count > 0 {
             if is_en(lang) {

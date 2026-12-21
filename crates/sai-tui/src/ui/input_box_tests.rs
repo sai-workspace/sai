@@ -325,7 +325,7 @@ fn terminal_input_recovers_focus_while_hover_and_scroll_stay_unfocused() {
 #[test]
 fn terminal_blur_suppresses_modal_cursor_and_dims_overflow_scrollbar_and_transparent_theme() {
     // 1. 透明主题下失焦态仍可通过 Modifier::DIM 降暗正文、粘贴芯片与溢出滚动条
-    theme::init(ThemePreset::Terminal, false);
+    theme::init(ThemePreset::MiyuLavender, false);
     let mut app = App::new(None, "/tmp/demo".into(), None, false, true);
     app.connecting = false;
     let multiline = (1..=12)

@@ -110,8 +110,21 @@ impl App {
             return;
         }
 
-        // 4. 按内置 ID/别名或自定义 ID 直接切换（先热重载一次以识别新放入的文件）
+        // 4. 兼容旧透明主题别名：切换为独立透明背景开关并保持当前主题
         let _ = theme::reload_custom_themes();
+        if theme::is_legacy_transparent_theme_id(trimmed) {
+            let _ = theme::set_by_id(trimmed);
+            self.save_display_pref(|prefs| prefs.paint_bg = false);
+            self.save_prefs();
+            let msg = t(
+                lang,
+                "已开启透明背景（继承终端）",
+                "Transparent terminal background enabled",
+            );
+            self.toast(msg, false);
+            return;
+        }
+        // 5. 按内置 ID/别名或自定义 ID 直接切换
         if let Some(label) = theme::set_by_id(trimmed) {
             self.save_prefs();
             let shown = theme::ThemePreset::parse(trimmed)
