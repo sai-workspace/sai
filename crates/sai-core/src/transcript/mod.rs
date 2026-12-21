@@ -9,6 +9,7 @@ use crate::acp::{PlanItem, ToolDiff, ToolImage, TurnMetrics, TurnUsage};
 
 mod changes;
 mod fold;
+mod context_history;
 mod format;
 mod live_rate;
 mod metrics;
@@ -20,6 +21,7 @@ mod tool_labels_ui;
 mod tool_merge;
 mod turn_fold;
 mod user;
+pub use context_history::{ContextHistoryPoint, MAX_CONTEXT_HISTORY_POINTS};
 pub use changes::{FileChangeKind, FileChangeSummary};
 pub use fold::{FoldReveal, FoldSection, ThoughtDisplay};
 pub use format::{format_duration, format_short, short_id};
@@ -117,6 +119,8 @@ pub struct Transcript {
     pub default_plan_expanded: bool,
     pub context_used: u64,
     pub context_window: u64,
+    /// 每次请求后的上下文占用与窗口容量趋势历史
+    pub context_history: Vec<ContextHistoryPoint>,
     pub total_input: u64,
     pub total_output: u64,
     pub total_cached_read: u64,
@@ -163,6 +167,7 @@ impl Transcript {
             default_plan_expanded: false,
             context_used: 0,
             context_window: 0,
+            context_history: Vec::new(),
             total_input: 0,
             total_output: 0,
             total_cached_read: 0,
@@ -193,6 +198,7 @@ impl Transcript {
         self.latest_plan_entry_id = None;
         self.title = None;
         self.context_used = 0;
+        self.context_history.clear();
         self.total_input = 0;
         self.total_output = 0;
         self.total_cached_read = 0;

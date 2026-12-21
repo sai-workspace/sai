@@ -11,6 +11,9 @@ impl App {
         self.transcript.title = Some("无限工作台重启锁屏无锁图标分析".into());
         self.transcript.context_used = 18_400;
         self.transcript.context_window = 1_048_576;
+        for used in [2_400, 5_800, 9_600, 14_200, 18_400] {
+            self.transcript.record_context_usage(used, 1_048_576);
+        }
         self.transcript.total_input = 16_000;
         self.transcript.total_output = 2_400;
         self.transcript.total_cached_read = 11_200;

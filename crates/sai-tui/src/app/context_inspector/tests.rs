@@ -289,3 +289,123 @@ fn expired_request_can_be_retried_without_duplicate_content() {
     app.handle_acp_event(AcpEvent::SystemPromptSnapshot(snapshot()));
     assert!(app.prompt_viewer.is_none() && app.context_requests.is_empty());
 }
+/// 【TUI】【对话折叠】无参数，验证上下文对话区仅展示用户与最终助手正文，工具细节折叠进过程项。
+///
+/// 输入:
+/// - 无
+///
+/// 输出:
+/// - 无
+#[test]
+fn context_conversation_shows_user_and_final_reply_with_folded_process() {
+    let mut app = sample();
+    app.primary_host.is_builtin = false;
+    let tr = &mut app.transcript;
+    tr.push_user("请检查配置并运行测试".into(), vec![]);
+    tr.append_thought("先读取配置文件".into());
+    tr.upsert_tool(
+        "fold-t1".into(),
+        Some("read".into()),
+        Some("read src/lib.rs".into()),
+        Some("read".into()),
+        Some("completed".into()),
+        Some(serde_json::json!({"path":"src/lib.rs","marker":"raw-arg-secret"})),
+        Some("fn report() {}".into()),
+        vec![],
+    );
+    tr.append_assistant("中间回复：先看一下测试结果。".into());
+    tr.upsert_tool(
+        "fold-t2".into(),
+        Some("bash".into()),
+        Some("cargo test".into()),
+        Some("execute".into()),
+        Some("completed".into()),
+        Some(serde_json::json!({"command":"cargo test"})),
+        Some("ok".into()),
+        vec![],
+    );
+    tr.append_assistant("最终答复：配置与测试均已通过。".into());
+    app.submit_text("/context info".into());
+    let v = app.context_inspector.as_ref().unwrap();
+    let conversation: Vec<_> = v
+        .report
+        .items
+        .iter()
+        .filter(|item| item.category == Category::Conversation)
+        .collect();
+    assert!(
+        conversation
+            .iter()
+            .any(|item| item.title.contains("用户") && item.title.contains("请检查配置")),
+        "用户消息应直接展示"
+    );
+    assert!(
+        conversation
+            .iter()
+            .any(|item| item.title.contains("助手") && item.title.contains("最终答复")),
+        "最终助手正文应直接展示"
+    );
+    assert!(
+        !conversation
+            .iter()
+            .any(|item| item.title.contains("中间回复") && item.title.contains("助手")),
+        "中间助手回复不应作为独立可见条目"
+    );
+    let folded = conversation
+        .iter()
+        .find(|item| item.title.contains("过程") && item.title.contains("已折叠"))
+        .expect("工具调用与中间过程应汇聚为折叠过程项");
+    assert!(
+        folded.text.contains("raw-arg-secret") && folded.text.contains("中间回复："),
+        "折叠过程详情仍应保留工具参数与中间回复以便点开查看"
+    );
+}
+
+/// 【TUI】【趋势曲线】无参数，验证上下文变化曲线渲染、请求悬停与请求详情文本。
+///
+/// 输入:
+/// - 无
+///
+/// 输出:
+/// - 无
+#[test]
+fn context_trend_curve_renders_and_hover_shows_request_detail() {
+    let mut app = sample();
+    app.primary_host.is_builtin = false;
+    for used in [8_000_u64, 16_000, 32_000, 24_000] {
+        app.transcript.record_context_usage(used, 128_000);
+    }
+    app.submit_text("/context info".into());
+    let text = screen(&mut app, 100, 26);
+    assert!(
+        text.contains("上下文变化") && text.contains("4 个请求"),
+        "趋势面板应展示标题与请求数量:
+{text}"
+    );
+    assert!(
+        text.chars().any(|ch| ('\u{2800}'..='\u{28ff}').contains(&ch)),
+        "趋势曲线应使用盲文点阵绘制:
+{text}"
+    );
+    let rect = app
+        .context_inspector
+        .as_ref()
+        .unwrap()
+        .layout
+        .targets
+        .iter()
+        .find_map(|(rect, action)| (*action == Action::TrendPoint(1)).then_some(*rect))
+        .expect("趋势曲线请求点应注册悬停命中区");
+    app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Moved,
+        column: rect.x,
+        row: rect.y,
+        modifiers: KeyModifiers::NONE,
+    });
+    let hovered = screen(&mut app, 100, 26);
+    assert!(
+        hovered.contains("第 2 个请求") && hovered.contains("16k / 128k"),
+        "悬停趋势点应展示该请求的上下文用量详情:
+{hovered}"
+    );
+}

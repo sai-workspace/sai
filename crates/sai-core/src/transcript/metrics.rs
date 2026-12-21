@@ -114,6 +114,10 @@ impl Transcript {
                 }
             }
         }
+        // 历史统计回放与实时回合共用曲线数据源，窗口未知时记录为零由界面按峰值缩放
+        if metrics.context_tokens > 0 {
+            self.record_context_usage(metrics.context_tokens, self.context_window);
+        }
         if self.turn_started.is_some() {
             self.pending_turn_metrics = Some(metrics);
         } else {

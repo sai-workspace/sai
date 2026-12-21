@@ -1,6 +1,7 @@
 //! 【TUI】【上下文面板】宽屏并排显示分类与明细，窄屏逐层进入，命中区域与实际绘制共用坐标。
 
 pub(crate) mod detail;
+mod trend;
 
 use super::format::format_compact_tokens as tokens;
 use crate::app::context_inspector::{Action, Inspector, Layout, Page};
@@ -608,7 +609,13 @@ pub(crate) fn draw(frame: &mut Frame, v: &mut Inspector) {
     }
     header(frame, area, v);
     meter(frame, area, v);
-    let body = Rect::new(area.x, area.y + 6, area.width, area.height - 7);
+    let mut body = Rect::new(area.x, area.y + 6, area.width, area.height - 7);
+    if trend::should_show(v, area) {
+        let trend_r = Rect::new(body.x, body.y, body.width, trend::HEIGHT);
+        trend::draw(frame, trend_r, v);
+        body.y += trend::HEIGHT + 1;
+        body.height = body.height.saturating_sub(trend::HEIGHT + 1);
+    }
     let wide = body.width >= 88 && body.height >= 10;
     v.layout.wide = wide;
     let mut content = body;

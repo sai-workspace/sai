@@ -665,6 +665,12 @@ impl App {
                 if size > 0 {
                     self.transcript.context_window = size;
                 }
+                let window = if size > 0 {
+                    size
+                } else {
+                    self.transcript.context_window
+                };
+                self.transcript.record_context_usage(used, window);
                 if self.async_turn_last_event.is_some() {
                     self.async_turn_saw_usage = true;
                     self.async_turn_last_event = Some(std::time::Instant::now());

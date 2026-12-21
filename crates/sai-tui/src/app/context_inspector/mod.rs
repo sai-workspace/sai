@@ -41,6 +41,8 @@ pub(crate) enum Action {
     Copy,
     Next,
     Prev,
+    /// 悬停上下文变化曲线上的第 `idx` 个请求点
+    TrendPoint(usize),
 }
 
 #[derive(Default)]
