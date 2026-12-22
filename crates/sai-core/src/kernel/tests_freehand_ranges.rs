@@ -94,7 +94,7 @@ fn nested_summaries_preserve_exact_noncontiguous_origins() {
         &mut tree,
         json!({"ops":[{"op":"drop","ids":["3","3","3..4"]}]}),
     );
-    // 1. 【上下文自管理】【净收益】调用参数还要保留一份摘要，嵌套压缩为回执和标注预留空间
+    // 1. 【上下文自管理】【净收益】嵌套压缩仅需为摘要本身和来源标注预留空间
     let batch = json!({"ops":[
         {"op":"shorten","ids":["1..2"],"text":"A".repeat(1600)},
         {"op":"shorten","ids":["5..6"],"text":"B".repeat(1600)}
@@ -142,14 +142,20 @@ fn nested_summaries_preserve_exact_noncontiguous_origins() {
     assert!(recall.display_output.contains("one_response"));
 }
 
-/// 【上下文自管理】【负收益】无参数，验证调用参数会再次保存摘要，移除其他消息无法掩盖膨胀，无返回值。
+/// 【上下文自管理】【净收益】无参数，验证摘要只占一份，其他移除仍不能掩盖单份摘要膨胀，无返回值。
 #[test]
-fn retained_arguments_can_outweigh_an_apparently_smaller_summary() {
+fn terminal_arguments_are_not_charged_twice_but_each_summary_must_shrink() {
     for drop in [false, true] {
         let mut ops = vec![json!({"op":"shorten","ids":["1..2"],"text":"A".repeat(2400)})];
         if drop {
             ops.push(json!({"op":"drop","ids":["3..6"]}));
         }
+        let mut tree = history();
+        apply(&mut tree, json!({"ops":ops}));
+        let serialized = serde_json::to_string(&tree.entries).unwrap();
+        assert_eq!(serialized.matches(&"A".repeat(2400)).count(), 1);
+        assert!(!serialized.contains("queued:") && !serialized.contains("manage_"));
+        ops[0]["text"] = json!("A".repeat(4600));
         let (collector, out) = run(&mut history(), json!({"ops":ops}));
         assert!(
             out.is_error && out.display_output.contains("not_smaller"),

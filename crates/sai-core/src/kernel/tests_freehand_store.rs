@@ -20,12 +20,13 @@ use std::io::Write;
 use std::path::Path;
 use tokio::sync::watch;
 
-/// 【上下文自管理】【构造批次】在 tree 追加工具调用及结果，返回尚未写入的单条批次。
-fn pending(tree: &mut SessionTree, args: Value) -> SessionEntry {
-    let (collector, out) = run(tree, args);
+/// 【上下文自管理】【构造批次】在 tree 副本执行 args，返回直接衔接原分支的单条批次。
+fn pending(tree: &SessionTree, args: Value) -> SessionEntry {
+    let mut draft = tree.clone();
+    let (collector, out) = run(&mut draft, args);
     assert!(!out.is_error, "{}", out.display_output);
-    let receipt = result(tree, &collector, out);
-    candidate_tree(tree, &collector, &[receipt], 272_000, 500)
+    let receipt = result(&mut draft, &collector, out);
+    candidate_tree(&draft, &collector, &[receipt], 272_000, 500)
         .unwrap()
         .entries
         .pop()
@@ -52,21 +53,18 @@ fn old_sessions_upgrade_once_and_retries_are_idempotent() {
         e.ctx = None;
     }
     let path = store.create(&old).unwrap();
-    let mut before = Store::load_file(&path).unwrap();
+    let before = Store::load_file(&path).unwrap();
     let (_, out) = run(&mut before.clone(), json!({"ops":[{"op":"inspect"}]}));
     assert!(
         out.display_output
             .contains(&format!("#1  {}", old.entries[0].id))
     );
     assert_eq!(before.model_messages(), old.build_context().messages);
-    let start = before.entries.len();
     let batch = pending(
-        &mut before,
+        &before,
         json!({"ops":[{"op":"shorten","ids":["1..2"],"text":"first"},{"op":"drop","ids":["3"]}]}),
     );
-    for entry in &before.entries[start..] {
-        store.append(&path, entry).unwrap();
-    }
+    assert_eq!(batch.parent_id, before.leaf_id);
     assert!(store.append(&path, &batch).is_err());
     store.append_batch(&path, &before, &batch).unwrap();
     let after = fs::read_to_string(&path).unwrap();
@@ -106,7 +104,7 @@ fn incomplete_last_record_is_repaired_before_any_further_append() {
     let mut tree = history();
     apply(&mut tree, json!({"ops":[{"op":"drop","ids":["1"]}]}));
     let batch = pending(
-        &mut tree,
+        &tree,
         json!({"ops":[{"op":"handoff","text":"已核对，保留后文","keep_from":"5"}]}),
     );
     let path = store.create(&tree).unwrap();
@@ -207,12 +205,14 @@ async fn publication_waits_for_a_checked_commit_and_respects_cancellation() {
     let store = Store::new(dir.clone());
     let mut runtime = test_runtime(&dir);
     runtime.store = Some(store.clone());
-    let mut before = history();
-    let (collector, out) = run(
-        &mut before,
+    let before = history();
+    let mut draft = before.clone();
+    let (mut collector, out) = run(
+        &mut draft,
         json!({"ops":[{"op":"drop","ids":["1"]},{"op":"shorten","ids":["4"],"text":"compact"}]}),
     );
-    let receipts = [result(&mut before, &collector, out)];
+    let receipts = [result(&mut draft, &collector, out)];
+    collector.pending = Some(std::sync::Arc::new(draft));
     let sid = before.header.id.clone();
     let model = make_model(
         "test",
@@ -266,14 +266,16 @@ async fn publication_waits_for_a_checked_commit_and_respects_cancellation() {
     assert_eq!(session.tree.model_messages(), before.model_messages());
     // 3. 【上下文自管理】【成功提交】同一份待提交状态在健康存储中仅生效一次
     Store::create_at_path(&path, &before).unwrap();
-    assert!(commit(&mut session).unwrap());
+    assert!(commit(&mut session).unwrap().is_some());
     assert_eq!(
         Store::load_file(&path).unwrap().model_messages(),
         session.tree.model_messages()
     );
     let wire = serde_json::to_string(&session.tree.model_messages()).unwrap();
     assert!(
-        wire.contains("edits applied")
+        !wire.contains("edits applied")
+            && !wire.contains("\"name\":\"context_freehand\"")
+            && wire.contains("compact")
             && !wire.contains("one_response")
             && !wire.contains("two_response")
     );
@@ -295,8 +297,8 @@ async fn publication_waits_for_a_checked_commit_and_respects_cancellation() {
 fn concurrent_upgrades_do_not_write_to_a_replaced_file() {
     let dir = temp_dir("freehand-race");
     let store = Store::new(dir.clone());
-    let mut tree = history();
-    let first = pending(&mut tree, json!({"ops":[{"op":"drop","ids":["1"]}]}));
+    let tree = history();
+    let first = pending(&tree, json!({"ops":[{"op":"drop","ids":["1"]}]}));
     let mut second = first.clone();
     second.id = super::session::generate_entry_id();
     let path = store.create(&tree).unwrap();
@@ -323,8 +325,8 @@ fn concurrent_upgrades_do_not_write_to_a_replaced_file() {
 fn same_ids_are_insufficient_when_the_stored_target_changed() {
     let dir = temp_dir("freehand-target");
     let store = Store::new(dir.clone());
-    let mut tree = history();
-    let batch = pending(&mut tree, json!({"ops":[{"op":"drop","ids":["1"]}]}));
+    let tree = history();
+    let batch = pending(&tree, json!({"ops":[{"op":"drop","ids":["1"]}]}));
     let mut changed = tree.clone();
     changed.entries[0].kind = Kind::Message {
         message: user_msg("禁止覆盖新内容"),

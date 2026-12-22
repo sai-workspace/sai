@@ -124,8 +124,13 @@ fn same_entries(disk: &[SessionEntry], before: &[SessionEntry]) -> Result<bool> 
     Ok(true)
 }
 
-/// 【会话存储】【追加节点】锁定 path，将 entry 整行写入，批次必须传入对应的 tree 快照，失败时返回错误。
-pub(super) fn append(path: &Path, entry: &SessionEntry, tree: Option<&SessionTree>) -> Result<()> {
+/// 【会话存储】【追加节点】锁定 path，对比 tree 快照，同步写入可选的 reply 和 entry，失败时返回错误。
+pub(super) fn append(
+    path: &Path,
+    entry: &SessionEntry,
+    tree: Option<&SessionTree>,
+    reply: Option<&SessionEntry>,
+) -> Result<()> {
     let _writer = lock_writer(path)?;
     let mut file = OpenOptions::new()
         .read(true)
@@ -144,20 +149,25 @@ pub(super) fn append(path: &Path, entry: &SessionEntry, tree: Option<&SessionTre
         ensure!(disk.header.id == before.header.id, "会话 ID 已变化");
         if let Some(prev) = disk.entries.iter().find(|e| e.id == entry.id) {
             ensure!(
-                serde_json::to_vec(prev)? == line[..line.len() - 1],
+                serde_json::to_vec(prev)? == line[..line.len() - 1]
+                    && reply.is_none_or(|r| disk.entries.get(before.entries.len()) == Some(r)),
                 "批次 ID 冲突"
             );
             return Ok(());
         }
         ensure!(
             disk.leaf_id == before.leaf_id
-                && entry.parent_id == before.leaf_id
+                && match reply {
+                    None => entry.parent_id == before.leaf_id,
+                    Some(r) =>
+                        r.parent_id == before.leaf_id && entry.parent_id.as_ref() == Some(&r.id),
+                }
                 && disk.header == before.header
                 && same_entries(&disk.entries, &before.entries)?,
             "持久化分支或消息集合已变化"
         );
-        // 2. 【会话存储】【版本升级】首次写入批次时一并持久化旧消息编号，旧版读取器无法降级追加
-        if entry.batch.is_some() && disk.header.version < 4 {
+        // 2. 【会话存储】【原子替换】首次升级或同时提交答复和批次时整体替换，避免中断后只剩半个回合
+        if reply.is_some() || entry.batch.is_some() && disk.header.version < 4 {
             let temp = path.with_extension(format!("{}.tmp", super::super::generate_entry_id()));
             let mut out = OpenOptions::new()
                 .create_new(true)
@@ -168,11 +178,19 @@ pub(super) fn append(path: &Path, entry: &SessionEntry, tree: Option<&SessionTre
             drop(file);
             let result = (|| -> Result<()> {
                 out.set_permissions(permissions)?;
-                let mut header = before.header.clone();
-                header.version = 4;
-                writeln!(out, "{}", serde_json::to_string(&header)?)?;
-                for old in &before.entries {
-                    writeln!(out, "{}", serde_json::to_string(old)?)?;
+                if entry.batch.is_some() && disk.header.version < 4 {
+                    let mut header = before.header.clone();
+                    header.version = 4;
+                    writeln!(out, "{}", serde_json::to_string(&header)?)?;
+                    for old in &before.entries {
+                        writeln!(out, "{}", serde_json::to_string(old)?)?;
+                    }
+                } else {
+                    // 【会话存储】【前缀复用】无需升级时直接复用已校验的完整字节，避免重排历史或丢失扩展字段
+                    out.write_all(&bytes)?;
+                }
+                if let Some(reply) = reply {
+                    writeln!(out, "{}", serde_json::to_string(reply)?)?;
                 }
                 out.write_all(&line)?;
                 out.sync_all()?;

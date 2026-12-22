@@ -17,7 +17,7 @@ impl KernelTool for ContextFreehandTool {
     }
 
     fn description(&self) -> &'static str {
-        "Manage context in one atomic batch. Use [ctx:N] numbers or inspect. Combine edits, prefer long outputs, and preserve active constraints. Recall returns original messages, not summaries."
+        "Manage [ctx:N] history. Inspect, recall originals or preview before writing. Finish other tools and answer first. A single write-only call must be the final block. Success ends the turn without further text."
     }
 
     fn parameters(&self) -> Value {
@@ -30,7 +30,7 @@ impl KernelTool for ContextFreehandTool {
                     "properties":{
                         "op":{"type":"string","enum":["inspect","shorten","drop","recall","handoff"]},
                         "ids":{"type":"array","minItems":1,"items":{"type":"string","minLength":1},"description":"Required for shorten (one ID or one inclusive range), drop and recall. Examples: [\"3..7\"], [\"9\",\"12..15\",\"s1\"]. Recall ranges require original endpoints. Drop a user or assistant to remove its exchange or complete tool group."},
-                        "text":{"type":"string","minLength":1,"maxLength":SUMMARY_LIMIT,"description":"Required for shorten and handoff; include active constraints and IDs needed later."},
+                        "text":{"type":"string","minLength":1,"maxLength":SUMMARY_LIMIT,"description":"Shorten to facts and evidence. For handoff preserve requests, corrections, constraints, decisions, paths, fixes, verification, unfinished work, the next action and recall IDs."},
                         "keep_from":{"type":"string","description":"Handoff alone: preserve this user or assistant onward. Omit for full handoff."},
                         "offset":{"type":"integer","minimum":0,"description":"Inspect entry index or single recall character offset."},
                         "archived":{"type":"boolean","description":"Inspect archived originals rather than active entries."}
@@ -50,7 +50,7 @@ impl KernelTool for ContextFreehandTool {
     }
 
     fn is_read_only_prefetch_safe(&self) -> bool {
-        // 依赖落盘后的当前助手消息 ID 与回合收集器，禁止流式提前预执行
+        // 【上下文自管理】【执行顺序】需要完整助手消息和回合收集器，禁止流式预执行
         false
     }
 

@@ -10,8 +10,8 @@ use tokio::task::JoinSet;
 use crate::acp::{AcpEvent, SessionUpdate};
 use crate::kernel::ai::{ContentBlock, LlmMessage};
 use crate::kernel::goal::runtime::GoalRuntimeHandle;
-use crate::kernel::session::freehand::FreehandTurnCollector;
-use crate::kernel::session::freehand::turn_end::{commit_freehand_turn_end, report_failure};
+use crate::kernel::session::freehand::{FreehandTurnCollector, terminal};
+
 use crate::kernel::tools::exposure::SessionToolVisibility;
 use crate::kernel::tools::history::{
     HISTORY_READ_TOOL_NAME, HISTORY_SEARCH_TOOL_NAME, SessionHistoryHandle,
@@ -28,6 +28,15 @@ use super::tool_events::{
     emit_tool_finish, emit_tool_start, run_approved_tool, run_preflight_with_session,
 };
 use super::{BuiltinSession, TurnQueues};
+
+mod commit;
+
+/// 【内置内核】【批次完成】正常工具可能要求提前结束，末段压缩还需将剩余上下文用量交回主循环。
+pub(super) enum BatchCompletion {
+    Continue,
+    EndTurn,
+    Compacted(u64),
+}
 
 /// 已解析并可调度的单条工具调用项（区分协议名 `wire_name` 与实际执行工具名 `exec_name`）。
 struct ScheduledCall {
@@ -107,7 +116,7 @@ pub(super) async fn fail_truncated_tool_calls(
 /// - `prefetched`: 流式读取预取结果
 /// - `turn_id`: 当前回合 ID
 /// - `cwd`: 当前工作目录
-/// - `assistant_entry_id`: 产生本轮调用的助手节点
+/// - `collector`: 本轮助手与可选的末段临时分支
 /// - `fixed_prefix_tokens`: 本轮请求的固定前缀开销
 /// - `tool_calls`: 助手本轮发出的工具调用列表
 /// - `goal_runtime`: 可选 Goal 运行时句柄
@@ -116,7 +125,7 @@ pub(super) async fn fail_truncated_tool_calls(
 /// - `cancel`: 回合取消信号监听端
 ///
 /// 返回:
-/// - 若本批全部工具均要求提前终结回合则返回 `true`
+/// - 工具批次的续答或结束状态，提交失败时返回错误原因
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn execute_tool_batch(
     runtime: &LoopRuntime,
@@ -126,14 +135,14 @@ pub(super) async fn execute_tool_batch(
     session_id: &str,
     turn_id: &str,
     cwd: &str,
-    assistant_entry_id: &str,
+    collector: FreehandTurnCollector,
     fixed_prefix_tokens: u64,
     tool_calls: &[(String, String, Value)],
     goal_runtime: Option<&GoalRuntimeHandle>,
     history_handle: Option<&SessionHistoryHandle>,
     queues: &TurnQueues,
     cancel: watch::Receiver<bool>,
-) -> bool {
+) -> Result<BatchCompletion, String> {
     // 1. 读取当前会话工具可见性快照，解析网关解包与暴露面并切分并行/串行执行段
     let (visibility, is_bot) = {
         let state = session.lock().await;
@@ -156,10 +165,7 @@ pub(super) async fn execute_tool_batch(
         queues.subscribe_user_steer(),
         queues.has_pending_user_steer(),
     );
-    let freehand_collector = Arc::new(AsyncMutex::new(FreehandTurnCollector::new(
-        assistant_entry_id.to_string(),
-        tool_calls.len(),
-    )));
+    let freehand_collector = Arc::new(AsyncMutex::new(collector));
     let runtime_bridge: Arc<dyn KernelRuntimeBridge> = Arc::new(SessionRuntimeBridge {
         runtime: runtime.clone(),
         session: Arc::clone(session),
@@ -233,58 +239,20 @@ pub(super) async fn execute_tool_batch(
         }
     }
 
-    // 4. 严格按助手消息中的原始调用顺序与协议名 `wire_name` 写入 ToolResult（保障多协议回传一致）
-    let now = chrono::Utc::now().timestamp_millis();
-    let mut all_terminate = !results.is_empty();
-    let mut tool_outcomes: Vec<(String, bool)> = Vec::with_capacity(results.len());
-    let mut tool_result_entries = Vec::with_capacity(results.len());
-    let collector = freehand_collector.lock().await.clone();
-    {
+    // 4. 【上下文自管理】【批次结算】沿用会话到收集器的锁序，避免复核与发布之间切换分支
+    let (completion, tool_outcomes) = {
         let mut guard = session.lock().await;
-        if guard.tree.header.id != session_id
-            || !guard
-                .tree
-                .path_to_leaf()
-                .iter()
-                .any(|e| e.id == assistant_entry_id)
-        {
-            let _ = runtime.event_tx.send(AcpEvent::Error(
-                "【上下文自管理】【回合取消】会话分支已切换".into(),
-            ));
-            return true;
-        }
-        for item in results.into_iter().flatten() {
-            let (call_id, wire_name, exec_name, out) = item;
-            if !out.terminate {
-                all_terminate = false;
-            }
-            tool_outcomes.push((exec_name, out.is_error));
-            let entry = guard.append_input(
-                LlmMessage::ToolResult {
-                    tool_call_id: call_id,
-                    tool_name: wire_name,
-                    content: out.content,
-                    is_error: out.is_error,
-                    timestamp: now,
-                },
-                Some(assistant_entry_id),
-            );
-            persist_entry_best_effort(&runtime.store, guard.file_path.as_deref(), &entry);
-            tool_result_entries.push(entry.id);
-        }
-        // 4.5 【上下文自管理】【提交批次】不释放会话锁，避免在写入结果和复核父链之间切换分支
-        if let Err(reason) = commit_freehand_turn_end(
+        let mut collector = freehand_collector.lock().await;
+        commit::finish(
             runtime,
             &mut guard,
             session_id,
-            &collector,
-            &tool_result_entries,
+            &mut collector,
+            results,
             fixed_prefix_tokens,
             &cancel,
-        ) {
-            report_failure(runtime, &mut guard, &tool_result_entries, &reason);
-        }
-    }
+        )?
+    };
 
     // 5. 释放会话锁后按序执行 Goal 工具级增量入账与预算截断 steering 注入（遵循锁序避免死锁）
     if let Some(gr) = goal_runtime {
@@ -292,7 +260,7 @@ pub(super) async fn execute_tool_batch(
             gr.on_tool_finished_progress(turn_id, &name, is_error).await;
         }
     }
-    all_terminate
+    Ok(completion)
 }
 
 /// 【内置内核】【工具批次切段】经 `ToolRouter` 解析暴露面与 `invoke_tool` 解包、广播初始卡片，
@@ -340,7 +308,7 @@ fn partition_tool_calls(
             };
 
         // 【个人助手】【审批分离】Bot 由实际执行入口发送开始事件
-        if !is_bot {
+        if !is_bot && !terminal::is_write(&exec_name, &exec_args) {
             let title = tool.title_for_args(&exec_args);
             let kind = tool.acp_kind();
             emit_tool_start(

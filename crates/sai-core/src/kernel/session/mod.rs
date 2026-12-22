@@ -72,6 +72,18 @@ pub struct SessionEntry {
     pub kind: SessionEntryKind,
 }
 
+impl SessionEntry {
+    /// 【会话管理】【助手用量】无参数，返回普通助手答复或静默压缩回合对应的唯一一份用量。
+    pub(crate) fn assistant_usage(&self) -> Option<&crate::kernel::ai::LlmUsage> {
+        match &self.kind {
+            SessionEntryKind::Message {
+                message: LlmMessage::Assistant(reply),
+            } => Some(&reply.usage),
+            _ => self.batch.as_ref()?.silent_usage.as_ref(),
+        }
+    }
+}
+
 /// 会话标题来源分类（保证手动命名优先级严格高于兜底占位与模型自动命名，杜绝异步竞态覆盖）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -406,6 +418,9 @@ impl SessionTree {
 
         // 1. 提取路径上的模型、思考等级、费用与消息计数
         for entry in &path {
+            if let Some(usage) = entry.assistant_usage() {
+                total_cost_usd += usage.cost_usd;
+            }
             match &entry.kind {
                 SessionEntryKind::ModelChange { provider, model_id } => {
                     model = Some((provider.clone(), model_id.clone()));
@@ -417,7 +432,6 @@ impl SessionTree {
                     message_count += 1;
                     if let LlmMessage::Assistant(asst) = message {
                         model = Some((asst.provider.clone(), asst.model.clone()));
-                        total_cost_usd += asst.usage.cost_usd;
                     }
                 }
                 SessionEntryKind::Compaction { .. }

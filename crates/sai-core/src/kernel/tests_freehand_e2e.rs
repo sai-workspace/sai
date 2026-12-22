@@ -24,6 +24,8 @@ use crate::kernel::session::freehand::{
 use crate::kernel::tools::BoxFuture;
 use crate::kernel::{BuiltinBackend, BuiltinLaunchConfig};
 
+mod terminal;
+
 fn temp_ws(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "sai-freehand-e2e-{tag}-{}-{}",
@@ -112,9 +114,34 @@ impl LlmClient for ScriptedLlm {
         let msg = step(model, context);
         Box::pin(async move {
             if let Some(tx) = delta_tx {
-                let text = msg.joined_text();
-                if !text.is_empty() {
-                    let _ = tx.send(StreamDelta::Text(text));
+                // 【上下文自管理】【流式模拟】按协议顺序发送工具边界和正文，验证实时界面与回放一致
+                for block in &msg.content {
+                    match block {
+                        ContentBlock::Text { text } => {
+                            let _ = tx.send(StreamDelta::Text(text.clone()));
+                        }
+                        ContentBlock::ToolCall {
+                            id,
+                            name,
+                            arguments,
+                            ..
+                        } => {
+                            let _ = tx.send(StreamDelta::ToolCallStart {
+                                id: id.clone(),
+                                name: name.clone(),
+                            });
+                            let _ = tx.send(StreamDelta::ToolCallArguments {
+                                id: id.clone(),
+                                chunk: arguments.to_string(),
+                            });
+                            let _ = tx.send(StreamDelta::ToolCallReady {
+                                id: id.clone(),
+                                name: name.clone(),
+                                arguments: arguments.clone(),
+                            });
+                        }
+                        _ => {}
+                    }
                 }
             }
             msg
@@ -161,6 +188,12 @@ async fn run_prompt(
                 Some(AcpEvent::Update { update: SessionUpdate::AgentMessageChunk(t), .. }) => {
                     chunks.push_str(&t);
                 }
+                Some(AcpEvent::Update { update: SessionUpdate::ToolCall { call_id, .. }
+                    | SessionUpdate::ToolCallArgumentDelta { call_id, .. }
+                    | SessionUpdate::ToolCallUpdate { call_id, .. }, .. })
+                    if matches!(call_id.as_str(), "manage" | "c_short" | "c_ho") => {
+                        panic!("末段写入不应在时间线产生工具记录 {call_id}");
+                    }
                 Some(AcpEvent::PromptFinished { prompt_id: pid, .. }) if pid == prompt_id => {
                     return chunks;
                 }
@@ -229,7 +262,7 @@ async fn freehand_e2e_status_line_shorten_handoff_and_slash_toggle() {
                 timestamp: 2,
             }
         }),
-        // Turn 2: inspect -> shorten read 输出 -> 验证替换与 `1 edit applied`
+        // 2. 【上下文自管理】【末段缩短】读取标号后提交缩短，等下一条真实输入再验证
         ScriptedLlm::tool("c_insp", FREEHAND_TOOL_NAME, json!({"action": "inspect"})),
         Box::new(|spec, ctx| {
             let insp = joined_tool_result_text(ctx, Some(FREEHAND_TOOL_NAME));
@@ -271,50 +304,30 @@ async fn freehand_e2e_status_line_shorten_handoff_and_slash_toggle() {
                     && !read_text.contains("ALPHA_PAYLOAD\nALPHA_PAYLOAD"),
                 "shorten 应替换原长输出，实际: {read_text}"
             );
-            let last_text = joined_tool_result_text(ctx, None);
-            assert!(
-                last_text.contains("| 1 edit applied"),
-                "状态尺应回报已应用 1 条编辑，实际: {last_text}"
-            );
-            AssistantMessage {
-                content: vec![ContentBlock::Text {
-                    text: "shortened cleanly".into(),
-                }],
-                api: spec.api,
-                provider: spec.provider.clone(),
-                model: spec.id.clone(),
-                usage: LlmUsage {
-                    input: 350,
-                    output: 20,
-                    total_tokens: 370,
-                    ..Default::default()
-                },
-                stop_reason: StopReason::Stop,
-                error_message: None,
-                timestamp: 4,
-            }
+            let wire = serde_json::to_string(&ctx.messages).unwrap();
+            assert!(wire.contains("hand off now"));
+            assert!(!wire.contains("c_short") && !wire.contains("queued:"));
+            assert!(wire.contains("c_insp"), "仍需保留读取过的查询结果");
+            ScriptedLlm::tool(
+                "c_ho",
+                FREEHAND_TOOL_NAME,
+                json!({"action":"handoff","summary":"Phase 1 finished: verified notes.txt payload."}),
+            )(spec, ctx)
         }),
-        // Turn 3: 独占 full handoff -> 验证交接检查点与 HANDOFF_APPLIED_MARK
-        ScriptedLlm::tool(
-            "c_ho",
-            FREEHAND_TOOL_NAME,
-            json!({
-                "action": "handoff",
-                "summary": "Phase 1 finished: verified notes.txt payload."
-            }),
-        ),
         Box::new(|spec, ctx| {
             let saw_handoff = ctx.messages.iter().any(|m| match m {
                 LlmMessage::User { content, .. } => content.iter().any(|b| match b {
                     ContentBlock::Text { text } => {
                         text.contains("Phase 1 finished: verified notes.txt payload.")
-                            && text.contains(HANDOFF_APPLIED_MARK)
+                            && !text.contains(HANDOFF_APPLIED_MARK)
                     }
                     _ => false,
                 }),
                 _ => false,
             });
-            assert!(saw_handoff, "handoff 摘要与标记应作为新上下文起点");
+            assert!(saw_handoff, "交接摘要应作为新上下文起点");
+            let wire = serde_json::to_string(&ctx.messages).unwrap();
+            assert!(wire.contains("verify checkpoint") && !wire.contains("c_ho"));
             AssistantMessage {
                 content: vec![ContentBlock::Text {
                     text: "handoff done".into(),
@@ -388,11 +401,18 @@ async fn freehand_e2e_status_line_shorten_handoff_and_slash_toggle() {
         (2, "shorten the read output"),
         (3, "hand off now"),
     ] {
-        let _ = run_prompt(&backend, &mut ev_rx, &sid, pid, prompt).await;
+        let text = run_prompt(&backend, &mut ev_rx, &sid, pid, prompt).await;
+        if pid > 1 {
+            assert!(text.is_empty(), "末段写入不应再次请求确认语");
+        }
     }
+    assert_eq!(
+        run_prompt(&backend, &mut ev_rx, &sid, 4, "verify checkpoint").await,
+        "handoff done"
+    );
 
     // 校验 `/freehand status` 遥测输出
-    let status_out = run_prompt(&backend, &mut ev_rx, &sid, 4, "/freehand status").await;
+    let status_out = run_prompt(&backend, &mut ev_rx, &sid, 5, "/freehand status").await;
     assert!(
         status_out.contains("FreeHand (experimental): on"),
         "got: {status_out}"
@@ -403,7 +423,7 @@ async fn freehand_e2e_status_line_shorten_handoff_and_slash_toggle() {
     );
 
     // 校验 `/freehand auto-compact on` 与 `/freehand off` 持久化与热切换
-    let _ = run_prompt(&backend, &mut ev_rx, &sid, 5, "/freehand auto-compact on").await;
+    let _ = run_prompt(&backend, &mut ev_rx, &sid, 6, "/freehand auto-compact on").await;
     assert_eq!(
         load_freehand_config(Some(&models_path)),
         ContextFreehandConfig {
@@ -411,10 +431,10 @@ async fn freehand_e2e_status_line_shorten_handoff_and_slash_toggle() {
             auto_compact: true,
         }
     );
-    let _ = run_prompt(&backend, &mut ev_rx, &sid, 6, "/freehand off").await;
+    let _ = run_prompt(&backend, &mut ev_rx, &sid, 7, "/freehand off").await;
     assert!(!load_freehand_config(Some(&models_path)).enabled);
 
-    let reply = run_prompt(&backend, &mut ev_rx, &sid, 7, "verify disabled").await;
+    let reply = run_prompt(&backend, &mut ev_rx, &sid, 8, "verify disabled").await;
     assert!(reply.contains("back to core"));
 
     backend.send(AcpCommand::Shutdown);
@@ -577,6 +597,10 @@ async fn freehand_partial_handoff_omits_self_and_default_off_has_zero_overhead()
     let _ = run_prompt(&backend_p, &mut ev_rx_p, &sid_p, 2, "/freehand on").await;
     assert_eq!(
         run_prompt(&backend_p, &mut ev_rx_p, &sid_p, 3, "KEEP_ME_VERBATIM").await,
+        ""
+    );
+    assert_eq!(
+        run_prompt(&backend_p, &mut ev_rx_p, &sid_p, 4, "verify partial").await,
         "partial-ok"
     );
     backend_p.send(AcpCommand::Shutdown);
@@ -589,11 +613,12 @@ async fn freehand_ops_preview_commit_and_restore_through_backend() {
     use crate::kernel::session::jsonl_store::JsonlSessionStore;
     let ws = temp_ws("ops");
     let sessions = ws.join("sessions");
-    let args = json!({"ops":[
-        {"op":"shorten","ids":["1..2"],"text":"prior review"},
-        {"op":"recall","ids":["1"]}
-    ]});
+    let args = json!({"ops":[{"op":"shorten","ids":["1..2"],"text":"prior review"}]});
     let mut preview = args.clone();
+    preview["ops"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"op":"recall","ids":["1"]}));
     preview["preview"] = json!(true);
     let llm = Arc::new(ScriptedLlm::new(vec![
         ScriptedLlm::text("PRIOR_ANSWER".repeat(500)),
@@ -616,20 +641,24 @@ async fn freehand_ops_preview_commit_and_restore_through_backend() {
                     .unwrap()
                     .contains("PRIOR_ANSWER")
             );
-            ScriptedLlm::tool("manage", FREEHAND_TOOL_NAME, args.clone())(spec, ctx)
+            assert!(receipt.contains("Original entry 1 ") && receipt.contains("first question"));
+            let mut msg = ScriptedLlm::tool("manage", FREEHAND_TOOL_NAME, args.clone())(spec, ctx);
+            msg.content.insert(
+                0,
+                ContentBlock::Text {
+                    text: "answer before edit".into(),
+                },
+            );
+            msg.content.push(ContentBlock::Text {
+                text: "unnecessary confirmation".into(),
+            });
+            msg
         }),
         Box::new(|spec, ctx| {
-            // 2. 【上下文自管理】【确认生效】保留管理调用与原文召回，仅在批次发布后附着生效状态
-            let receipt = joined_tool_result_text(ctx, Some(FREEHAND_TOOL_NAME));
-            for part in [
-                "queued: merge 1,2 -> s1",
-                "Original entry 1 ",
-                "first question",
-                "2 edits applied",
-            ] {
-                assert!(receipt.contains(part), "{part}: {receipt}");
-            }
+            // 2. 【上下文自管理】【确认生效】预览回执仍可见，成功写入只保存正文和编辑
             let wire = serde_json::to_string(&ctx.messages).unwrap();
+            assert!(wire.contains("answer before edit") && wire.contains("after commit"));
+            assert!(!wire.contains("\"manage\"") && !wire.contains("queued:"));
             assert!(wire.contains("[ctx:s1 source:1..2]") && !wire.contains("PRIOR_ANSWER"));
             assert!(wire.contains("[ctx:3 assistant:2]"));
             ScriptedLlm::text("committed")(spec, ctx)
@@ -660,14 +689,22 @@ async fn freehand_ops_preview_commit_and_restore_through_backend() {
     run_prompt(&backend, &mut rx, &sid, 1, "first question").await;
     assert_eq!(
         run_prompt(&backend, &mut rx, &sid, 2, "summarize").await,
+        "answer before edit"
+    );
+    assert_eq!(
+        run_prompt(&backend, &mut rx, &sid, 3, "after commit").await,
         "committed"
     );
     // 3. 【上下文自管理】【重载】检查回放原始对话和请求副本相互独立，预览没有写入任何编辑
-    let (_, tree) = JsonlSessionStore::new(sessions).load(&sid, None).unwrap();
+    let (path, tree) = JsonlSessionStore::new(sessions).load(&sid, None).unwrap();
+    let file = std::fs::read_to_string(path).unwrap();
+    assert!(!file.contains("\"manage\"") && !file.contains("queued:"));
+    assert_eq!(file.matches("answer before edit").count(), 1);
+    assert!(!file.contains("unnecessary confirmation"));
     assert_eq!(tree.entries.iter().filter(|e| e.batch.is_some()).count(), 1);
     assert!(
         tree.stats_summary(None)
-            .contains("calls=2 operations=4 applied_entries=2")
+            .contains("calls=2 operations=3 applied_entries=2")
     );
     assert!(
         serde_json::to_string(&tree.model_messages())
@@ -676,6 +713,7 @@ async fn freehand_ops_preview_commit_and_restore_through_backend() {
     );
     let replay = format!("{:?}", tree.replay_updates());
     assert!(replay.contains("PRIOR_ANSWER") && !replay.contains("[ctx:"));
+    assert!(replay.contains("answer before edit") && !replay.contains("queued:"));
     backend.send(AcpCommand::Shutdown);
     std::fs::remove_dir_all(ws).unwrap();
 }

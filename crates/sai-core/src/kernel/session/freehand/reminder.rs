@@ -41,7 +41,7 @@ impl Reminder {
             .collect::<Vec<_>>()
             .join(",");
         let note = format!(
-            "{NOTE}{ids} | If much work remains, shorten only results you no longer need in full. Batch edits."
+            "{NOTE}{ids} | If needed, batch spent outputs in one final write after your answer. Success ends the turn."
         );
         // 3. 【上下文自管理】【预留空间】避免提醒自身触发回退或超限，给状态行的数字变化留出余量
         (limit - used > (note.len() as u64).div_ceil(4) + 2).then_some(note)

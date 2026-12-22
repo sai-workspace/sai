@@ -6,7 +6,7 @@ use std::collections::HashSet;
 
 use serde_json::Value;
 
-use crate::kernel::ai::{ContentBlock, LlmMessage};
+use crate::kernel::ai::ContentBlock;
 use crate::kernel::session::{SessionEntryKind, SessionTree};
 use crate::kernel::tools::ToolOutput;
 
@@ -41,19 +41,17 @@ pub struct UsageTotals {
 pub fn usage_totals(tree: &SessionTree) -> UsageTotals {
     let mut totals = UsageTotals::default();
     for entry in &tree.entries {
-        if let SessionEntryKind::Message {
-            message: LlmMessage::Assistant(asst),
-        } = &entry.kind
-        {
-            totals.input = totals
-                .input
-                .saturating_add(asst.usage.input)
-                .saturating_add(asst.usage.cache_read)
-                .saturating_add(asst.usage.cache_write);
-            totals.cache_read = totals.cache_read.saturating_add(asst.usage.cache_read);
-            totals.output = totals.output.saturating_add(asst.usage.output);
-            totals.cost_usd += asst.usage.cost_usd;
-        }
+        let Some(usage) = entry.assistant_usage() else {
+            continue;
+        };
+        totals.input = totals
+            .input
+            .saturating_add(usage.input)
+            .saturating_add(usage.cache_read)
+            .saturating_add(usage.cache_write);
+        totals.cache_read = totals.cache_read.saturating_add(usage.cache_read);
+        totals.output = totals.output.saturating_add(usage.output);
+        totals.cost_usd += usage.cost_usd;
     }
     totals
 }
@@ -119,14 +117,7 @@ pub(super) fn meter_at(
     let branch = tree.path_to_leaf();
     let turns = branch
         .iter()
-        .filter(|entry| {
-            matches!(
-                entry.kind,
-                SessionEntryKind::Message {
-                    message: LlmMessage::Assistant(_)
-                }
-            )
-        })
+        .filter(|entry| entry.assistant_usage().is_some())
         .count();
     let total = usage_totals(tree);
 
@@ -223,11 +214,16 @@ fn execute(
     args: &Value,
 ) -> Result<ToolOutput, String> {
     let request = batch::parse(args)?;
+    // 【上下文自管理】【末段约定】读取结果需要继续推理，只允许在预览中同时查看原文和估算写入
+    if request.writes()
+        && (collector.total_tool_calls != 1 || !request.preview && !request.terminal())
+    {
+        return Err("final_write_required: Read or preview first. Finish other tools and answer the user before one final write-only context_freehand call. Call handoff alone. No text follows a successful write.".into());
+    }
     let snapshot = Snapshot::new(tree, collector, request.legacy);
     let mut candidate = collector.clone();
     let mut reads = Reads::default();
     let mut report = Vec::new();
-    let mut writes = false;
     let mut recall_index = 0;
     // 1. 【上下文自管理】【先读快照】所有范围只针对调用前的记录，不能在同批次引用尚未生成的摘要
     for (index, op) in request.ops.iter().enumerate() {
@@ -247,21 +243,18 @@ fn execute(
                 recall_index = index;
                 reads.add(&snapshot, ids, *offset)
             }
-            _ => {
-                writes = true;
-                validation::plan(&snapshot, collector, &mut candidate.actions, op).map(|()| {
-                    if candidate.action_indices.len() < candidate.actions.len() {
-                        candidate.action_indices.push(index);
-                    }
-                })
-            }
+            _ => validation::plan(&snapshot, collector, &mut candidate.actions, op).map(|()| {
+                if candidate.action_indices.len() < candidate.actions.len() {
+                    candidate.action_indices.push(index);
+                }
+            }),
         };
         result.map_err(|e| format!("ops[{index}] {e}"))?;
     }
     let mut out = reads
         .page(&snapshot)
         .map_err(|e| format!("ops[{recall_index}] {e}"))?;
-    if writes {
+    if request.writes() {
         if let Some(error) = &collector.failed {
             return Err(format!("turn_rejected: {error}"));
         }

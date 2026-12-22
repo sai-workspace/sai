@@ -83,8 +83,9 @@ fn turn(
     let collector = FreehandTurnCollector::new(owner, 1);
     let (_tx, cancel) = watch::channel(false);
     assert!(
-        !commit_freehand_turn_end(runtime, session, &sid, &collector, &[receipt], 200, &cancel)
+        commit_freehand_turn_end(runtime, session, &sid, &collector, &[receipt], 200, &cancel)
             .unwrap()
+            .is_none()
     );
     match &session.tree.entries.last().unwrap().kind {
         Kind::ContextEdit {

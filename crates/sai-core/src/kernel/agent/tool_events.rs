@@ -12,6 +12,7 @@ use crate::acp::{
 };
 use crate::kernel::goal::runtime::GoalRuntimeHandle;
 use crate::kernel::personal::BotExecutionGuard;
+use crate::kernel::session::freehand::terminal;
 use crate::kernel::tools::history::{
     HISTORY_READ_TOOL_NAME, HISTORY_SEARCH_TOOL_NAME, SessionHistoryHandle,
 };
@@ -357,7 +358,8 @@ pub(super) async fn run_approved_tool(
         }
     }
     // 【个人助手】【开始执行】只有通过预检的 Bot 调用才显示工具卡，异步批准后也从这里开始
-    if bot_guard.is_some() {
+    let final_write = terminal::is_write(name, &args);
+    if bot_guard.is_some() && !final_write {
         emit_tool_start(
             &runtime.event_tx,
             session_id,
@@ -482,7 +484,22 @@ pub(super) async fn run_approved_tool(
         }
         bg.redact_tool_output(&mut out);
     }
-    emit_tool_finish(&runtime.event_tx, session_id, call_id, &out);
+    // 【上下文自管理】【时间线】成功写入只更新上下文用量，失败时显示错误并交给模型处理
+    if !final_write {
+        emit_tool_finish(&runtime.event_tx, session_id, call_id, &out);
+    } else if out.is_error {
+        emit_tool_start(
+            &runtime.event_tx,
+            session_id,
+            call_id,
+            name,
+            "上下文压缩失败",
+            "other",
+            "failed",
+            &Value::Null,
+            Some(out.display_output.clone()),
+        );
+    }
     out
 }
 

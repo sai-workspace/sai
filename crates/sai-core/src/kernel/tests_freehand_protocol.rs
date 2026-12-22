@@ -26,7 +26,7 @@ fn roles_are_validated_after_all_merges_and_drops() {
     let merge = json!({"op":"shorten","ids":["2..4"],"text":"historical"});
     let (_, out) = run(
         &mut history(),
-        json!({"ops":[{"op":"recall","ids":["1"]},drop]}),
+        json!({"preview":true,"ops":[{"op":"recall","ids":["1"]},drop]}),
     );
     assert!(
         out.is_error && out.display_output.contains("ops[1] invalid_roles"),
@@ -94,9 +94,9 @@ fn incomplete_or_mismatched_history_cannot_be_published() {
     }
 }
 
-/// 【上下文自管理】【混合回合】无参数，验证预览和提交都只用管理开销判断缩短收益，保留业务工具和召回结果，无返回值。
+/// 【上下文自管理】【混合回合】无参数，验证写入不能和业务工具并行，失败保留配对的业务结果，无返回值。
 #[test]
-fn unrelated_calls_and_recall_do_not_consume_the_shorten_gain() {
+fn business_tool_results_survive_a_rejected_mixed_turn() {
     for business_first in [false, true] {
         let args = json!({"ops":[{"op":"shorten","ids":["1..2"],"text":"prior"},{"op":"recall","ids":["2"]}]});
         let mut tree = history();
@@ -109,18 +109,9 @@ fn unrelated_calls_and_recall_do_not_consume_the_shorten_gain() {
         }
         let owner = add(&mut tree, asst_msg(calls, StopReason::ToolUse));
         let mut collector = Collector::new(owner.clone(), 2);
-        let mut plan = args.clone();
-        plan["preview"] = json!(true);
-        let preview = execute_freehand_action(&tree, 272_000, 500, &mut collector, &plan);
-        assert!(
-            !preview.is_error
-                && preview.display_output.contains("edit_net_saved=")
-                && !preview.display_output.contains("edit_net_saved=-"),
-            "{}",
-            preview.display_output
-        );
         let out = execute_freehand_action(&tree, 272_000, 500, &mut collector, &args);
-        assert!(!out.is_error, "{}", out.display_output);
+        assert!(out.is_error && out.display_output.contains("final_write_required"));
+        assert!(collector.actions.is_empty());
         let mut receipt = tool_res("manage", FREEHAND_TOOL_NAME, "");
         if let LlmMessage::ToolResult { content, .. } = &mut receipt {
             *content = out.content;
@@ -130,19 +121,16 @@ fn unrelated_calls_and_recall_do_not_consume_the_shorten_gain() {
             messages.reverse();
         }
         let ids = messages.map(|msg| tree.append_model_message(msg, true, Some(&owner)).id);
-        let candidate = candidate_tree(&tree, &collector, &ids, 272_000, 500).unwrap();
-        let wire = serde_json::to_string(&candidate.model_messages()).unwrap();
-        assert!(
-            wire.contains("Original entry 2")
-                && wire.contains("savedsaved")
-                && wire.contains("edits applied")
-        );
+        assert!(candidate_tree(&tree, &collector, &ids, 272_000, 500).is_err());
+        let wire = serde_json::to_string(&tree.model_messages()).unwrap();
+        assert!(wire.contains("final_write_required") && wire.contains("savedsaved"));
+        assert!(wire.contains("one_response") && !wire.contains("edits applied"));
     }
 }
 
-/// 【上下文自管理】【实际开销】无参数，验证提交按实际回执拒绝净收益为负的缩短，错误指向原始操作，无返回值。
+/// 【上下文自管理】【实际开销】无参数，验证管理回执不影响已提交的净收益，超长内容也不会进入下一次请求，无返回值。
 #[test]
-fn unexpectedly_large_receipt_rejects_the_edit_at_its_actual_index() {
+fn terminal_receipt_is_not_part_of_the_next_request() {
     let mut tree = history();
     let (collector, mut out) = run(
         &mut tree,
@@ -153,9 +141,42 @@ fn unexpectedly_large_receipt_rejects_the_edit_at_its_actual_index() {
         text: "extra".repeat(2000),
     });
     let id = result(&mut tree, &collector, out);
-    let err = candidate_tree(&tree, &collector, &[id], 272_000, 500)
-        .err()
-        .unwrap();
-    assert!(err.contains("ops[1] not_smaller"), "{err}");
+    let candidate = candidate_tree(&tree, &collector, &[id], 272_000, 500).unwrap();
+    let wire = serde_json::to_string(&candidate.entries).unwrap();
+    assert!(!wire.contains("extraextra") && !wire.contains("manage_"));
+    assert!(candidate.entries.last().unwrap().batch.is_some());
     assert!(tree.entries.iter().all(|entry| entry.batch.is_none()));
+}
+
+/// 【上下文自管理】【首轮边界】无参数，确认保留环境前缀时允许移除完整首轮，拒绝留下没有用户输入的助手回复，无返回值。
+#[test]
+fn runtime_prefix_survives_a_full_first_exchange_drop_only() {
+    let mut tree = super::session::SessionTree::new("/tmp".into(), None);
+    let prefix = user_msg("<runtime-context kind=\"session_env\">\nclock\n</runtime-context>");
+    tree.append_context_hint(prefix.clone(), false);
+    add(&mut tree, user_msg("old"));
+    add(
+        &mut tree,
+        asst_msg(
+            vec![ContentBlock::Text {
+                text: "response".into(),
+            }],
+            StopReason::Stop,
+        ),
+    );
+    add(&mut tree, user_msg("current"));
+    let (_, rejected) = run(
+        &mut tree.clone(),
+        json!({"ops":[{"op":"drop","ids":["1..1"]}]}),
+    );
+    assert!(rejected.is_error && rejected.display_output.contains("invalid_roles"));
+    apply(&mut tree, json!({"ops":[{"op":"drop","ids":["1"]}]}));
+    let messages = tree.model_messages();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0], prefix);
+    assert!(
+        serde_json::to_string(&messages[1])
+            .unwrap()
+            .contains("current")
+    );
 }

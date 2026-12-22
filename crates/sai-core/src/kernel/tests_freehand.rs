@@ -495,13 +495,15 @@ fn inspect_recall_cjk_images_and_handoff_validations_behave_faithfully() {
     assert!(bad_ho.is_error);
     assert!(bad_ho.display_output.contains("Call handoff alone"));
 
-    let ok_ho = execute_freehand_action(
-        &tree,
-        128_000,
-        500,
-        &mut collector,
-        &json!({"action": "handoff", "summary": "phase complete", "id": u2.id}),
+    // 【上下文自管理】【独占交接】真实写入在新的助手回复末段发起
+    tree.append_model_message(
+        tool_res("fh1", FREEHAND_TOOL_NAME, "inspected"),
+        true,
+        Some(&a2.id),
     );
+    let handoff = json!({"action": "handoff", "summary": "phase complete", "id": u2.id});
+    let mut collector = super::tests_freehand_ranges::start(&mut tree, &handoff);
+    let ok_ho = execute_freehand_action(&tree, 128_000, 500, &mut collector, &handoff);
     assert!(!ok_ho.is_error, "{}", ok_ho.display_output);
     assert_eq!(
         collector.actions,

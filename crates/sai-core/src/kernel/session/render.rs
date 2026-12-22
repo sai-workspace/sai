@@ -284,6 +284,14 @@ impl SessionTree {
         let mut total_cache_read = 0u64;
         let mut total_input_all = 0u64;
         for e in &path {
+            if let Some(usage) = e.assistant_usage() {
+                let denom = usage
+                    .input
+                    .saturating_add(usage.cache_read)
+                    .saturating_add(usage.cache_write);
+                total_cache_read = total_cache_read.saturating_add(usage.cache_read);
+                total_input_all = total_input_all.saturating_add(denom);
+            }
             match &e.kind {
                 SessionEntryKind::MicroCompact { tokens_saved, .. } => {
                     micro_count += 1;
@@ -293,19 +301,6 @@ impl SessionTree {
                     comp_count += 1;
                     if *incremental {
                         incr_count += 1;
-                    }
-                }
-                SessionEntryKind::Message {
-                    message: LlmMessage::Assistant(asst),
-                } => {
-                    let denom = asst
-                        .usage
-                        .input
-                        .saturating_add(asst.usage.cache_read)
-                        .saturating_add(asst.usage.cache_write);
-                    if denom > 0 {
-                        total_cache_read = total_cache_read.saturating_add(asst.usage.cache_read);
-                        total_input_all = total_input_all.saturating_add(denom);
                     }
                 }
                 _ => {}

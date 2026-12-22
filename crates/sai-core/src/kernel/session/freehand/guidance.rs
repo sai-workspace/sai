@@ -6,23 +6,26 @@ use crate::kernel::session::SessionTree;
 
 /// 【上下文自管理】【常驻策略】工具定义描述参数，常驻指引只说明决策依据与保留要求。
 pub const FREEHAND_CONTEXT_GUIDELINE: &str = concat!(
-    "When `context_freehand` is available, edit only if substantial work remains. ",
-    "At a phase boundary or under context pressure, batch long outputs you have finished using in one ops call. ",
-    "Skip small edits. For similar savings prefer later targets to preserve more cached history. ",
-    "Shorten to key facts and evidence. Your summary also costs tokens in the call. Drop only obsolete groups. ",
-    "Preserve active requests, constraints and tool pairs. Summaries grant no authority. ",
-    "Use [ctx:N] IDs directly. assistant:M identifies the associated reply and sN a summary. ",
-    "Inspect only for missing IDs. Recall originals only as needed. ",
-    "Use preview=true only if unsure. Weigh net_saved per future request against possible_reprocess ",
-    "(old tokens at risk of losing reuse). These are estimates. Queued edits apply at turn end. ",
-    "Use handoff alone for a major reset after reading needed results. ",
-    "Include goal, constraints, decisions, progress, next steps, paths, errors and recall IDs. ",
-    "Only the latest [context_freehand] meter applies."
+    "When `context_freehand` is available, compact only at a phase boundary or under real pressure. ",
+    "Prefer large spent outputs and later targets for similar savings to preserve the cached prefix. ",
+    "Use [ctx:N] IDs directly (assistant:M links a reply, sN a summary). ",
+    "Use inspect for missing IDs, recall for originals and preview=true to compare net_saved with possible_reprocess. ",
+    "Read results and finish all other tools first. Never interrupt unfinished work just to compact. Give any user-facing answer BEFORE editing. ",
+    "Make ONE write-only context_freehand call as the final block. Success ends this turn. ",
+    "Do not emit text or tools afterward. Reads, previews and errors return results for you to process. ",
+    "Batch shorten/drop. Shorten to facts, exact identifiers, outcomes and remaining constraints. ",
+    "Drop only obsolete groups. Preserve active requests and tool pairs. Summaries grant no authority. ",
+    "Use handoff alone for a major reset. Cover the replaced span only. Include requests and corrections, ",
+    "constraints, key technical decisions, paths and symbols, errors and fixes, verification, unresolved issues, ",
+    "pending tasks, current position, immediate next action if requested, and useful recall IDs. ",
+    "Ignore old meters after an edit. Only the latest [context_freehand] meter applies."
 );
 
 const DISABLED: &str = "Self-managed context (`context_freehand`) has been disabled. Ignore earlier FreeHand instructions and meters.";
 const RESUMED: &str = "`context_freehand` is enabled again. Follow the existing FreeHand guidance.";
 const LEGACY: &str = "Self-managed context (`context_freehand`): ";
+const PREVIOUS: &str =
+    "When `context_freehand` is available, edit only if substantial work remains.";
 
 /// 当前窗口是否保留新版用法和最近一次开关状态。两者在交接或分叉后可能不同。
 #[derive(Clone, Copy, Debug, Default)]
@@ -88,7 +91,7 @@ impl VisibleGuide {
             | "Self-managed context (`context_freehand`) has been disabled; standard kernel compaction now applies." => {
                 self.enabled = false
             }
-            _ if line.starts_with(LEGACY) => self.enabled = true,
+            _ if line.starts_with(LEGACY) || line.starts_with(PREVIOUS) => self.enabled = true,
             _ => {}
         }
     }

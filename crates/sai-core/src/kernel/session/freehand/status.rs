@@ -216,6 +216,28 @@ impl Counts {
         let mut stats = Self::default();
         for &entry in branch {
             if let Some(batch) = &entry.batch {
+                // 【上下文自管理】【末段统计】旧批次仍从调用记录计数，新批次没有可重放的管理调用
+                if batch.terminal {
+                    stats.calls += batch.calls;
+                    stats.operations += batch.operations;
+                    if batch.archived_entries.is_some() {
+                        stats.handoff += 1;
+                    } else {
+                        let shortened = batch
+                            .edits
+                            .iter()
+                            .filter(|edit| {
+                                matches!(
+                                    edit,
+                                    super::PendingFreehandAction::Shorten { .. }
+                                        | super::PendingFreehandAction::Merge { .. }
+                                )
+                            })
+                            .count();
+                        stats.shorten += shortened;
+                        stats.drop += batch.operations.saturating_sub(shortened);
+                    }
+                }
                 for edit in &batch.edits {
                     use super::PendingFreehandAction as Edit;
                     stats.changed += edit.targets().len();
@@ -291,7 +313,10 @@ impl Counts {
                     if *is_freehand_handoff
                         || (entry.batch.is_none() && summary.contains(HANDOFF_APPLIED_MARK))
                     {
-                        if first_kept_entry_id.is_some() {
+                        // 【上下文自管理】【交接边界】全量交接也可能保留本次调用前的答复
+                        let only_answer = entry.batch.as_ref().is_some_and(|batch| batch.terminal)
+                            && first_kept_entry_id == &entry.parent_id;
+                        if first_kept_entry_id.is_some() && !only_answer {
                             stats.partial += 1;
                         } else {
                             stats.full += 1;

@@ -151,20 +151,7 @@ impl OpenAiChatAccumulator {
                 {
                     entry.name.push_str(name);
                 }
-                if let Some(args) = tc.pointer("/function/arguments").and_then(Value::as_str) {
-                    entry.args_buf.push_str(args);
-                    if let Some(tx) = delta_tx {
-                        let id = if entry.id.is_empty() {
-                            format!("call_{idx}")
-                        } else {
-                            entry.id.clone()
-                        };
-                        let _ = tx.send(StreamDelta::ToolCallArguments {
-                            id,
-                            chunk: args.to_string(),
-                        });
-                    }
-                }
+                // 【模型协议】【流式顺序】先声明调用身份，避免第一段参数在内核识别工具前就进入时间线
                 if !entry.announced && !entry.name.is_empty() {
                     entry.announced = true;
                     let call_id = if entry.id.is_empty() {
@@ -176,6 +163,20 @@ impl OpenAiChatAccumulator {
                         let _ = tx.send(StreamDelta::ToolCallStart {
                             id: call_id,
                             name: entry.name.clone(),
+                        });
+                    }
+                }
+                if let Some(args) = tc.pointer("/function/arguments").and_then(Value::as_str) {
+                    entry.args_buf.push_str(args);
+                    if let Some(tx) = delta_tx {
+                        let id = if entry.id.is_empty() {
+                            format!("call_{idx}")
+                        } else {
+                            entry.id.clone()
+                        };
+                        let _ = tx.send(StreamDelta::ToolCallArguments {
+                            id,
+                            chunk: args.to_string(),
                         });
                     }
                 }

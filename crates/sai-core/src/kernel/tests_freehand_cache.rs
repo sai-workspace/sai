@@ -324,3 +324,21 @@ fn quoted_guidance_does_not_change_the_runtime_baseline() {
     let on = format!("Tool guidelines:\n- {GUIDE}\nEnvironment: os=linux");
     assert_eq!(VisibleGuide::restore(&on, &tree).update(true), None);
 }
+
+/// 【上下文自管理】【旧版指引】无参数，检查旧冻结规范只追加一次末段约定，已关闭时只需追加停用说明，无返回值。
+#[test]
+fn previous_freehand_guidance_is_upgraded_without_rewriting_frozen_prompts() {
+    use super::session::freehand::{FREEHAND_CONTEXT_GUIDELINE as GUIDE, guidance::VisibleGuide};
+    let old = "Tool guidelines:\n- When `context_freehand` is available, edit only if substantial work remains. Queued edits apply at turn end.";
+    let mut guide = VisibleGuide::frozen(old);
+    assert_eq!(guide.update(true), Some(GUIDE));
+    assert!(guide.update(true).is_none());
+    assert!(
+        VisibleGuide::frozen(old)
+            .update(false)
+            .unwrap()
+            .contains("disabled")
+    );
+    assert!(GUIDE.contains("final block") && GUIDE.contains("Success ends this turn"));
+    assert!(GUIDE.contains("errors and fixes") && GUIDE.contains("pending tasks"));
+}

@@ -1,4 +1,4 @@
-//! 【上下文自管理】【候选请求】预览和提交使用同一投影路径，净收益包含摘要、协议调用及回执。
+//! 【上下文自管理】【候选请求】预览和提交使用同一投影路径，只计算后续请求实际保留的内容。
 
 use super::projection::{ProjectedBranchEntry as Row, is_sent_message, project_branch_entries};
 use super::{
@@ -28,23 +28,23 @@ pub(super) fn stage(
     fixed: u64,
     reminder: Option<Reminder>,
 ) -> Result<(), String> {
-    let count = collector
-        .actions
-        .iter()
-        .map(|e| e.targets().len())
-        .sum::<usize>();
+    if collector.actions.is_empty() {
+        return append_meter(tree, results, window, fixed, reminder);
+    }
     let mut batch = ContextEditBatch {
         calls: collector.calls,
         operations: collector.operations,
         ..Default::default()
     };
-    let handoff = matches!(collector.actions.first(), Some(Edit::Handoff { .. }));
+    // 1. 【上下文自管理】【末段回收】预览和实际提交都移除管理调用，后续请求只为摘要和有效答复计费
+    let answer =
+        super::terminal::strip_call(tree, &collector.assistant_entry_id, results, &mut batch)?;
     let kind = if let Some(Edit::Handoff {
         summary,
         keep_from_id,
     }) = collector.actions.first()
     {
-        // 1. 【上下文自管理】【交接归档】从有效前缀提取文件痕迹，不从原始树中找回已删除的正文
+        // 2. 【上下文自管理】【交接归档】从有效前缀提取文件痕迹，不从原始树中找回已删除的正文
         let effective = tree.effective_entries();
         let span: Vec<_> = effective
             .iter()
@@ -63,11 +63,9 @@ pub(super) fn stage(
                 })
                 .count(),
         );
-        batch.omitted.push(collector.assistant_entry_id.clone());
-        batch.omitted.extend_from_slice(results);
         Kind::Compaction {
             summary: summary.clone(),
-            first_kept_entry_id: keep_from_id.clone(),
+            first_kept_entry_id: keep_from_id.clone().or(answer),
             tokens_before: tree.estimate_context_tokens_with_overhead(fixed),
             read_files,
             modified_files,
@@ -80,20 +78,33 @@ pub(super) fn stage(
     } else {
         batch.edits = collector.actions.clone();
         Kind::ContextEdit {
-            target_id: results.last().ok_or("missing_receipt")?.clone(),
+            target_id: batch.edits[0].targets()[0].clone(),
             replacement: None,
             kind: CONTEXT_EDIT_KIND_STATUS.into(),
         }
     };
-    // 2. 【上下文自管理】【单条提交】编辑、状态与交接省略范围都依附这一个父链节点
+    // 3. 【上下文自管理】【原子提交】只保存编辑和统计，不附带队列回执或额外的状态尺
     tree.append(kind);
-    if !collector.actions.is_empty() {
-        tree.header.version = 4;
-        tree.entries.last_mut().unwrap().batch = Some(batch);
-    }
-    // 3. 【上下文自管理】【固定状态】先估算候选，再计入状态行自身的开销，历史回放不重算状态
+    tree.header.version = 4;
+    tree.entries.last_mut().unwrap().batch = Some(batch);
+    Ok(())
+}
+
+/// 【上下文自管理】【常规状态】按 results 最后一条结果、window、fixed 和 reminder 为 tree 附加状态，返回写入结果。
+fn append_meter(
+    tree: &mut SessionTree,
+    results: &[String],
+    window: u64,
+    fixed: u64,
+    reminder: Option<Reminder>,
+) -> Result<(), String> {
+    tree.append(Kind::ContextEdit {
+        target_id: results.last().ok_or("missing_receipt")?.clone(),
+        replacement: None,
+        kind: CONTEXT_EDIT_KIND_STATUS.into(),
+    });
     for pass in 0..2 {
-        let used = if window > 0 && !handoff {
+        let used = if window > 0 {
             tree.estimate_context_tokens_with_overhead(fixed)
         } else {
             0
@@ -108,34 +119,23 @@ pub(super) fn stage(
         };
         let note = note.as_deref().unwrap_or_default();
         let total = used.saturating_add((note.len() as u64).div_ceil(4));
-        let mut meter = meter_at(tree, window, total, usize::from(count > 0), count, handoff);
+        let mut meter = meter_at(tree, window, total, 0, 0, false);
         meter.push_str(note);
-        match &mut tree.entries.last_mut().unwrap().kind {
-            Kind::Compaction { summary, .. } => {
-                if let Edit::Handoff { summary: text, .. } = &collector.actions[0] {
-                    *summary = format!("{text}\n\n{meter}");
-                }
-            }
-            Kind::ContextEdit { replacement, .. } => {
-                *replacement = Some(vec![ContentBlock::Text { text: meter }])
-            }
-            _ => unreachable!(),
+        if let Kind::ContextEdit { replacement, .. } = &mut tree.entries.last_mut().unwrap().kind {
+            *replacement = Some(vec![ContentBlock::Text { text: meter }]);
         }
     }
     Ok(())
 }
 
-/// 【上下文自管理】【收益检查】按 snapshot 和 collector 复核候选 rows，preview_id 仅标识试算回执，返回保留的管理开销。
+/// 【上下文自管理】【收益检查】按 snapshot 和 collector 复核候选 rows，返回协议和逐项缩小检查结果。
 pub(super) fn check_cost(
     snapshot: &Snapshot<'_>,
     collector: &FreehandTurnCollector,
     rows: &[Row],
-    preview_id: Option<&str>,
-) -> Result<u64, String> {
+) -> Result<(), String> {
     let checks = validation::validate(snapshot, collector)?;
-    super::protocol::validate(snapshot, collector, rows, preview_id.is_some())?;
-    let mut savings = 0;
-    let mut first_shorten = None;
+    super::protocol::validate(snapshot, collector, rows)?;
     // 1. 【上下文自管理】【单项检查】每份摘要必须比自己的来源小，不能借用另一段被移除历史的节省量
     for index in checks {
         let op = collector.action_indices[index];
@@ -144,7 +144,6 @@ pub(super) fn check_cost(
             Edit::Shorten { id, .. } | Edit::Merge { id, .. } => id,
             _ => unreachable!(),
         };
-        first_shorten.get_or_insert((op, id));
         let targets = edit.targets();
         let start = snapshot
             .rows
@@ -167,93 +166,8 @@ pub(super) fn check_cost(
                 "ops[{op}] not_smaller: {id} ({original} -> {reduced})"
             ));
         }
-        savings += original - reduced;
     }
-    // 2. 【上下文自管理】【整批净收益】预览和回合提交共用门槛，召回正文和其他业务工具均不抵扣缩短收益
-    let overhead = management_cost(rows, collector, preview_id);
-    if let Some((op, id)) = first_shorten
-        && savings <= overhead
-    {
-        return Err(format!(
-            "ops[{op}] not_smaller: {id} edits save {savings} but retained management costs {overhead}"
-        ));
-    }
-    Ok(overhead)
-}
-
-/// 【上下文自管理】【管理开销】统计 rows 中 collector 所属助手的管理参数、回执和固定状态，preview_id 表示未附召回正文的预估回执，返回估算 token 数。
-fn management_cost(
-    rows: &[Row],
-    collector: &FreehandTurnCollector,
-    preview_id: Option<&str>,
-) -> u64 {
-    let Some(start) = rows
-        .iter()
-        .position(|r| r.entry_id == collector.assistant_entry_id)
-    else {
-        // 【上下文自管理】【交接省略】交接成功时请求副本不再包含本轮调用及结果
-        return 0;
-    };
-    let mut overhead = 0;
-    let mut reads = std::collections::HashMap::new();
-    for row in &rows[start..] {
-        match &row.message {
-            LlmMessage::Assistant(msg) => {
-                let mut retained = msg.clone();
-                retained.content.retain(|b| {
-                    let ContentBlock::ToolCall {
-                        id,
-                        name,
-                        arguments,
-                        ..
-                    } = b
-                    else {
-                        return false;
-                    };
-                    if name != FREEHAND_TOOL_NAME {
-                        return false;
-                    }
-                    // 1. 【上下文自管理】【召回边界】只读召回没有回执标题，混合操作保留第一块检查或排队信息
-                    if arguments["action"] == "recall" {
-                        reads.insert(id.clone(), 0);
-                    } else if let Some(ops) = arguments["ops"].as_array()
-                        && ops.iter().any(|o| o["op"] == "recall")
-                    {
-                        reads.insert(
-                            id.clone(),
-                            usize::from(ops.iter().any(|o| o["op"] != "recall")),
-                        );
-                    }
-                    true
-                });
-                if !retained.content.is_empty() {
-                    overhead += tokens(&LlmMessage::Assistant(retained));
-                }
-            }
-            LlmMessage::ToolResult {
-                tool_name,
-                tool_call_id,
-                ..
-            } if tool_name == FREEHAND_TOOL_NAME => {
-                // 2. 【上下文自管理】【回执成本】在原始块层面分离召回正文，再统一附加标注和状态，不依赖它们的位置
-                let mut receipt = row.clone();
-                if preview_id != Some(&row.entry_id)
-                    && let Some(&keep) = reads.get(tool_call_id)
-                    && let LlmMessage::ToolResult { content, .. } = &mut receipt.message
-                {
-                    content.truncate(keep);
-                }
-                overhead += tokens(&receipt.into_model_message());
-            }
-            _ => {
-                // 3. 【上下文自管理】【独立状态】最后一条结果可能属于业务工具，此时只计状态行
-                if let Some(meter) = &row.meter {
-                    overhead += (meter.len() as u64 / 4).max(1);
-                }
-            }
-        }
-    }
-    overhead
+    Ok(())
 }
 
 /// 【上下文自管理】【请求顺序】按 tree 的图文绑定排列 rows，返回排除中止和失败回复后的实际消息副本。
@@ -315,7 +229,7 @@ pub(super) fn preview(
         None,
     )?;
     let mut rows = project_branch_entries(&copy);
-    let overhead = check_cost(snapshot, collector, &rows, Some(&result.id))?;
+    check_cost(snapshot, collector, &rows)?;
     // 1. 【上下文自管理】【历史边界】同轮业务输入只影响总占用，不纳入历史变化范围或管理成本
     let history_len = rows
         .iter()
@@ -333,7 +247,7 @@ pub(super) fn preview(
         .count();
     let invalidated: u64 = before[changed..].iter().map(tokens).sum();
     let suffix: u64 = after[changed..].iter().map(tokens).sum();
-    let edit_net = i128::from(invalidated) - i128::from(suffix) - i128::from(overhead);
+    let edit_net = i128::from(invalidated) - i128::from(suffix);
     let extra = if reads.is_empty() {
         0
     } else {

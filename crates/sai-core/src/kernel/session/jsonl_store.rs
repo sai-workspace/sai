@@ -91,7 +91,7 @@ impl JsonlSessionStore {
     /// - `entry`: 待追加的树节点
     pub fn append(&self, path: &Path, entry: &SessionEntry) -> Result<()> {
         anyhow::ensure!(entry.batch.is_none(), "批次必须通过受检写入接口提交");
-        journal::append(path, entry, None)
+        journal::append(path, entry, None, None)
     }
 
     /// 【会话存储】【批量提交】依据 tree 快照向 path 提交 entry，返回写入和同步结果。
@@ -105,6 +105,44 @@ impl JsonlSessionStore {
         self.append_checked(path, tree, entry)
     }
 
+    /// 【会话存储】【末段提交】对比 path 和 before，提交 after 中的答复与编辑批次或失败调用与回执，返回同步结果。
+    pub(crate) fn append_terminal_turn(
+        &self,
+        path: &Path,
+        before: &SessionTree,
+        after: &SessionTree,
+    ) -> Result<()> {
+        use super::SessionEntryKind as Kind;
+        use crate::kernel::ai::LlmMessage;
+        let added = after
+            .entries
+            .get(before.entries.len()..)
+            .unwrap_or_default();
+        match added {
+            [batch] => self.append_batch(path, before, batch),
+            [reply, last] => {
+                let assistant = matches!(
+                    reply.kind,
+                    Kind::Message {
+                        message: LlmMessage::Assistant(_)
+                    }
+                );
+                let failure = matches!(
+                    last.kind,
+                    Kind::Message {
+                        message: LlmMessage::ToolResult { is_error: true, .. }
+                    }
+                );
+                anyhow::ensure!(
+                    assistant && (last.batch.is_some() || failure),
+                    "无效的压缩回合"
+                );
+                journal::append(path, last, Some(before), Some(reply))
+            }
+            _ => anyhow::bail!("末段压缩只允许提交答复与编辑批次或失败回执"),
+        }
+    }
+
     /// 【会话存储】【条件写入】对比 path 上的会话与 tree，仅在父链未改变时追加 entry，返回同步结果。
     pub(crate) fn append_checked(
         &self,
@@ -112,7 +150,7 @@ impl JsonlSessionStore {
         tree: &SessionTree,
         entry: &SessionEntry,
     ) -> Result<()> {
-        journal::append(path, entry, Some(tree))
+        journal::append(path, entry, Some(tree), None)
     }
 
     /// 按会话 ID 快速探测本机目录中是否存在对应内置 JSONL 会话文件（不读取与反序列化文件内容）。

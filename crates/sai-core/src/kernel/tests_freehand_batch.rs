@@ -3,9 +3,7 @@
 use super::ai::{ContentBlock, LlmMessage};
 use super::session::{
     SessionEntryKind as Kind, SessionTree,
-    freehand::{
-        ops::execute_freehand_action, projection::project_branch_entries, turn_end::candidate_tree,
-    },
+    freehand::{ops::execute_freehand_action, turn_end::candidate_tree},
 };
 use super::tests_freehand::user_msg;
 use super::tests_freehand_ranges::{add, apply, history, result, run, start};
@@ -50,40 +48,33 @@ fn preview_and_recall_share_a_snapshot_without_allocating_ids() {
         !text.contains("queued") && collector.actions.is_empty() && collector.snapshot.is_none()
     );
     assert_eq!(original, serde_json::to_value(&tree.entries).unwrap());
-    // 1. 【上下文自管理】【正式提交】同一目标重新解析，回执与本轮工具调用都应计入最终开销
+    // 1. 【上下文自管理】【读写分离】预览可附带召回，实际写入先单独完成读取
     args["preview"] = json!(false);
     let out = execute_freehand_action(&tree, 272_000, 500, &mut collector, &args);
-    assert!(out.display_output.contains("queued: merge 3,4 -> s1"));
-    assert!(!out.display_output.contains("applied"));
-    let receipt = result(&mut tree, &collector, out);
-    let edited = candidate_tree(&tree, &collector, &[receipt], 272_000, 500).unwrap();
+    assert!(out.is_error && out.display_output.contains("final_write_required"));
+    assert!(collector.actions.is_empty());
+    // 2. 【上下文自管理】【正式提交】使用同一历史独立提交编辑，预览中未分配的首个摘要编号仍可使用
+    args["ops"].as_array_mut().unwrap().pop();
+    let mut trial = args.clone();
+    trial["preview"] = json!(true);
+    let (_, preview) = run(&mut history(), trial);
+    assert!(!preview.is_error);
+    let mut edited = history();
+    let receipt = apply(&mut edited, args);
+    assert!(receipt.contains("queued: merge 3,4 -> s1"));
     let messages = edited.model_messages();
     assert_eq!(messages[..2], before[..2]);
-    assert!(
-        serde_json::to_string(&messages[2])
-            .unwrap()
-            .contains("[ctx:s1 source:3..4]")
-    );
+    let wire = serde_json::to_string(&messages).unwrap();
+    assert!(wire.contains("[ctx:s1 source:3..4]"));
+    assert!(!wire.contains("queued:") && !wire.contains("edits applied"));
     assert_eq!(
-        project_branch_entries(&edited)
-            .last()
-            .unwrap()
-            .meter
-            .as_ref()
-            .unwrap()
-            .matches("applied")
-            .count(),
-        1
-    );
-    assert!(
-        metric(text, "after=").abs_diff(i128::from(
-            edited.estimate_context_tokens_with_overhead(500)
-        )) <= 2
+        metric(&preview.display_output, "after="),
+        i128::from(edited.estimate_context_tokens_with_overhead(500))
     );
     assert!(
         edited
             .stats_summary(None)
-            .contains("calls=1 operations=3 applied_entries=3")
+            .contains("calls=1 operations=2 applied_entries=3")
     );
 }
 
@@ -124,7 +115,7 @@ fn conflicting_calls_and_an_earlier_failed_write_invalidate_the_whole_turn() {
         let mut collector = start(&mut tree, &earlier);
         collector.total_tool_calls = 2;
         let first = execute_freehand_action(&tree, 272_000, 500, &mut collector, &earlier);
-        assert_eq!(first.is_error, earlier != write);
+        assert!(first.is_error && first.display_output.contains("final_write_required"));
         let second = execute_freehand_action(
             &tree,
             272_000,
@@ -169,7 +160,7 @@ fn constraints_report_the_original_operation_and_source() {
         let original = tree.entries[0].id.clone();
         let (collector, out) = run(
             &mut tree,
-            json!({"ops":[{"op":"recall","ids":["1"]},{"op":"shorten","ids":["1..2"],"text":summary}]}),
+            json!({"ops":[{"op":"drop","ids":["3"]},{"op":"shorten","ids":["1..2"],"text":summary}]}),
         );
         assert!(
             out.is_error

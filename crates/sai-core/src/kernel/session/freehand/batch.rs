@@ -38,6 +38,27 @@ pub(super) struct Request {
     pub legacy: bool,
 }
 
+impl Request {
+    /// 【上下文自管理】【操作分类】无参数，返回请求中是否包含改写历史的操作。
+    pub fn writes(&self) -> bool {
+        self.ops.iter().any(|op| {
+            matches!(
+                op,
+                Op::Shorten { .. } | Op::Drop { .. } | Op::Handoff { .. }
+            )
+        })
+    }
+
+    /// 【上下文自管理】【末段调用】无参数，返回是否只提交编辑且无需模型读取结果。
+    pub fn terminal(&self) -> bool {
+        !self.preview
+            && self
+                .ops
+                .iter()
+                .all(|op| !matches!(op, Op::Inspect { .. } | Op::Recall { .. }))
+    }
+}
+
 /// 【上下文自管理】【旧参数】只转换 args 中明确允许的字段，返回单条操作或错误。
 fn legacy_op(args: &Value) -> Result<Value, String> {
     let action = args["action"].as_str().ok_or("invalid_action")?;

@@ -383,8 +383,10 @@ impl KernelRuntimeBridge for SessionRuntimeBridge {
             let mut collector = self.freehand_collector.lock().await;
             collector.settings = self.runtime.compaction;
             collector.auto_compact = !guard.freehand.suppresses_auto_compaction();
+            // 【上下文自管理】【编辑快照】只有独占写入读取临时调用，普通查询始终读取会话本身
+            let pending = collector.pending.clone();
             execute_freehand_action(
-                &guard.tree,
+                pending.as_deref().unwrap_or(&guard.tree),
                 context_window,
                 self.fixed_prefix_tokens,
                 &mut collector,

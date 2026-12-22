@@ -54,18 +54,16 @@ pub(super) fn call_groups(rows: &[Row]) -> Vec<(Vec<usize>, bool)> {
     groups
 }
 
-/// 【上下文自管理】【候选请求】核对 snapshot 经 collector 编辑后的 rows，preview 只豁免尚未执行完的当前调用组，返回失败操作及边界。
+/// 【上下文自管理】【候选请求】核对 snapshot 经 collector 编辑后的 rows，返回失败操作及边界。
 pub(super) fn validate(
     snapshot: &Snapshot<'_>,
     collector: &FreehandTurnCollector,
     rows: &[Row],
-    preview: bool,
 ) -> Result<(), String> {
     let default_op = collector.action_indices[0];
-    // 1. 【上下文自管理】【调用完整性】正式提交连同当前结果全部检查，预览仅检查已经完成的历史
+    // 1. 【上下文自管理】【调用完整性】移除临时调用后，预览和正式提交均检查完整历史
     for (members, complete) in call_groups(rows) {
-        let head = &rows[members[0]];
-        if complete || preview && head.entry_id == collector.assistant_entry_id {
+        if complete {
             continue;
         }
         let ids = members
@@ -98,7 +96,13 @@ pub(super) fn validate(
         .map(|(i, r)| (&r.entry_id, i))
         .collect();
     let mut previous: Option<&Row> = None;
-    for row in rows.iter().filter(|r| is_sent_message(&r.message)) {
+    let mut prefix_only = true;
+    // 【上下文自管理】【首条消息】运行环境不能替代真实用户输入，检查点仍可作为被保留助手消息的前置上下文
+    for row in rows
+        .iter()
+        .filter(|r| is_sent_message(&r.message))
+        .skip_while(|r| r.is_internal)
+    {
         let user = is_user_like(&row.message);
         if previous.is_none_or(|p| is_user_like(&p.message) == user) {
             let start = previous
@@ -112,8 +116,11 @@ pub(super) fn validate(
                 .flatten()
                 .filter(|r| is_user_like(&r.message) != user)
                 .find_map(|r| removed.get(&r.entry_id));
+            // 【上下文自管理】【前缀保护】首轮移除后保留的环境说明和检查点可直接衔接下一条用户输入
             if !user
-                || previous.is_some_and(|p| positions.contains_key(&p.entry_id)) && cut.is_some()
+                || !prefix_only
+                    && previous.is_some_and(|p| positions.contains_key(&p.entry_id))
+                    && cut.is_some()
             {
                 let op = cut.copied().unwrap_or(default_op);
                 return Err(format!(
@@ -122,6 +129,7 @@ pub(super) fn validate(
                 ));
             }
         }
+        prefix_only &= row.is_internal || row.is_compaction;
         previous = Some(row);
     }
     Ok(())

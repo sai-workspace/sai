@@ -19,6 +19,7 @@ mod reminder;
 pub mod rules;
 mod selection;
 pub mod status;
+pub(crate) mod terminal;
 mod timeline;
 pub mod turn_end;
 mod validation;
@@ -79,6 +80,8 @@ pub struct FreehandTurnCollector {
     pub(crate) operations: usize,
     pub(crate) auto_compact: bool,
     pub(crate) settings: super::compaction::CompactionSettings,
+    /// 只有末段写入暂存原始助手与回执，提交前不修改活动会话或会话文件
+    pub(crate) pending: Option<std::sync::Arc<super::SessionTree>>,
 }
 
 impl FreehandTurnCollector {
@@ -102,6 +105,7 @@ impl FreehandTurnCollector {
             operations: 0,
             auto_compact: false,
             settings: Default::default(),
+            pending: None,
         }
     }
 

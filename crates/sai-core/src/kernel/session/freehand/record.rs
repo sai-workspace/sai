@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 /// 批次 ID、父节点与时间戳沿用所属 SessionEntry，避免两套身份发生分歧。
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextEditBatch {
     pub edits: Vec<PendingFreehandAction>,
@@ -11,6 +11,12 @@ pub struct ContextEditBatch {
     pub omitted: Vec<String>,
     pub calls: usize,
     pub operations: usize,
+    /// 新版末段写入没有可重放的管理调用，统计直接来自本批次
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub terminal: bool,
+    /// 无正文时单独结算本轮用量，有正文时沿用助手消息中的用量
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub silent_usage: Option<crate::kernel::ai::LlmUsage>,
     /// 交接覆盖的有效消息数，排除检查点、运行期消息及交接调用本身
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived_entries: Option<usize>,
