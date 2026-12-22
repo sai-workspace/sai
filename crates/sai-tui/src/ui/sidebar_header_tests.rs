@@ -55,6 +55,7 @@ fn render_model(app: &mut App, value: &str, width: u16) -> Vec<String> {
 #[test]
 fn provider_follows_the_current_model_and_preserves_context_hits() {
     let mut app = chat();
+    app.primary_host.is_builtin = false;
     app.transcript.context_window = 64_000;
     app.tier = Some("Pro".into());
 
@@ -88,6 +89,22 @@ fn provider_follows_the_current_model_and_preserves_context_hits() {
         assert!(!side.iter().any(|s| s.contains("Provider")));
         assert_eq!(app.last_hits.sidebar.context_area.y, context_y);
     }
+}
+
+/// 【终端侧栏】【供应商】无参数，验证内置内核的初始供应商不重复显示且不会随切换残留，无返回值。
+#[test]
+fn builtin_provider_replaces_the_initial_tier_on_model_switch() {
+    let mut app = chat();
+    app.tier = Some("openai".into());
+    let initial = render_model(&mut app, "openai/model", 130);
+    assert_eq!(initial.iter().filter(|s| s.contains("openai")).count(), 1);
+    let updated = render_model(&mut app, "relay/model", 130);
+    assert!(
+        updated
+            .iter()
+            .any(|s| s.contains("供应商") && s.contains("relay"))
+    );
+    assert!(!updated.iter().any(|s| s.contains("openai")));
 }
 
 /// 【终端侧栏】【窄屏显示】无参数，验证长供应商名称按显示列宽截断，无返回值。

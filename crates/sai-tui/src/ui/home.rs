@@ -317,12 +317,13 @@ fn draw_header(frame: &mut Frame, area: Rect, view: &ViewState<'_>) {
         frame.render_widget(Paragraph::new(right_line), row0);
     }
 
-    // 第 2 行：工作区路径（左）+ 账号等级或当前主题标识（右）
+    // 2. 【终端首页】【会话信息】右侧优先显示账号等级，其次为当前供应商或主题
     if area.height >= 3 {
         let row1 = Rect::new(area.x, area.y + 1, area.width, 1);
         let right_meta = view
             .tier
             .filter(|t| !t.trim().is_empty())
+            .or(view.provider_id)
             .map(String::from)
             .unwrap_or_else(|| {
                 let preset = theme::current_theme_id();

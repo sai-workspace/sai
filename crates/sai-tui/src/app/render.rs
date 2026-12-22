@@ -52,6 +52,13 @@ impl App {
         });
         let child = self.child_tabs.current();
         let options = child.map_or(&self.config_options, |tab| &tab.controls.options);
+        let provider_id = active_model_provider_id(options);
+        // 【终端侧栏】【供应商】内置内核把启动时的供应商写入 tier，模型切换后只采用当前选项
+        let tier = self.tier.as_deref().filter(|tier| {
+            child.is_none()
+                && (!self.primary_host.is_builtin || options.is_empty())
+                && !provider_id.is_some_and(|id| id.eq_ignore_ascii_case(tier.trim()))
+        });
         let permission = child
             .map_or(&self.permission, |tab| &tab.controls.permission)
             .as_ref()
@@ -93,11 +100,11 @@ impl App {
             git_branch: git_branch.as_deref().filter(|_| child.is_none()),
             agent_banner: &self.agent_banner,
             model_label: &model,
-            provider_id: active_model_provider_id(options),
+            provider_id,
             effort_label: &effort,
             mode_label: &mode,
             code_mode_badge,
-            tier: self.tier.as_deref(),
+            tier,
             busy: child.map_or_else(|| self.is_generating(), |tab| tab.busy),
             connection_label: (child.is_none() && self.connecting).then(|| {
                 crate::i18n::ui_copy::connection_label(

@@ -126,6 +126,7 @@ fn sidebar_provider_is_scoped_to_the_visible_tab() {
         options: Vec::new(),
     };
     app.config_options = vec![model("parent-cloud/main")];
+    app.tier = Some("parent-cloud".into());
     let mut term = Terminal::new(TestBackend::new(132, 42)).unwrap();
     let mut sidebar = |app: &mut App| {
         term.draw(|f| app.render(f)).unwrap();
