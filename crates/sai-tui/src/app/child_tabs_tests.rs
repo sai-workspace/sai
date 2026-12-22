@@ -113,6 +113,52 @@ fn snapshot(generation: u64, parent: &str) -> DaemonAttachEvent {
     }))
 }
 
+/// 【侧边栏】【供应商】无参数，验证子标签只展示自身供应商，切回后恢复主会话供应商，无返回值。
+#[test]
+fn sidebar_provider_is_scoped_to_the_visible_tab() {
+    use crate::acp::ConfigOption;
+    let (mut app, worker, _) = bot_sidebar();
+    let model = |value: &str| ConfigOption {
+        id: "model".into(),
+        category: String::new(),
+        name: "Model".into(),
+        current_value: value.into(),
+        options: Vec::new(),
+    };
+    app.config_options = vec![model("parent-cloud/main")];
+    let mut term = Terminal::new(TestBackend::new(132, 42)).unwrap();
+    let mut sidebar = |app: &mut App| {
+        term.draw(|f| app.render(f)).unwrap();
+        let area = app.last_hits.sidebar.area;
+        (area.y..area.bottom())
+            .map(|y| {
+                app.last_hits
+                    .screen_snapshot
+                    .slice_row_text(y, area.x, area.right())
+            })
+            .collect::<String>()
+    };
+
+    // 1. 【侧边栏】【供应商】子标签尚未收到快照时不显示主会话供应商
+    click_row(&mut app, worker);
+    assert!(!sidebar(&mut app).contains("parent-cloud"));
+    let DaemonAttachEvent::ChildSnapshot(mut update) =
+        snapshot(app.child_tabs.generation, "bot_alpha")
+    else {
+        unreachable!()
+    };
+    let detail = update.result.as_mut().unwrap().as_mut().unwrap();
+    detail.config_options = vec![model("worker-cloud/child")];
+    app.apply_child_snapshot(*update);
+    let side = sidebar(&mut app);
+    assert!(side.contains("worker-cloud") && !side.contains("parent-cloud"));
+
+    // 2. 【侧边栏】【供应商】切回主会话后不保留子标签供应商
+    app.select_child_tab(None);
+    let side = sidebar(&mut app);
+    assert!(side.contains("parent-cloud") && !side.contains("worker-cloud"));
+}
+
 /// 【侧边栏】【子标签导航】验证 Worker 和子代理都能打开子标签，返回和关闭不改变主会话
 #[test]
 fn sidebar_rows_share_interactive_child_tab_and_render_markdown() {

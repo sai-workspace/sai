@@ -172,6 +172,7 @@ pub struct ViewState<'a> {
     pub git_branch: Option<&'a str>,
     pub agent_banner: &'a str,
     pub model_label: &'a str,
+    pub provider_id: Option<&'a str>,
     pub effort_label: &'a str,
     pub mode_label: &'a str,
     pub code_mode_badge: Option<&'a str>,

@@ -49,6 +49,7 @@ pub struct SidebarHits {
 pub struct SidebarData<'a> {
     pub transcript: &'a Transcript,
     pub cwd: &'a str,
+    pub provider_id: Option<&'a str>,
     pub mode_label: &'a str,
     pub code_mode_badge: Option<&'a str>,
     pub tier: Option<&'a str>,
@@ -113,62 +114,10 @@ pub fn draw(frame: &mut Frame, area: Rect, data: &SidebarData<'_>) -> SidebarHit
     let mut bot_marks: Vec<(usize, String)> = Vec::new();
     let mut session_marks: Vec<(usize, String)> = Vec::new();
 
-    // 1. 紧凑身份头（3 行）：主标题粗体 + 右对齐 #ID / 路径 / 模式与账号档位，消除与 Sessions 首行重复
-    let collapsed_cwd = crate::paths::collapse_home_dir(data.cwd.trim());
-    let short_cwd = crate::ui::format::shorten_path_left(&collapsed_cwd, w.max(4));
-    if let Some((w_name, w_acp, parent_short, closed)) = data.active_worker_header {
-        lines.push(build_section_header(
-            &format!("Worker · {w_name}"),
-            theme::accent_bold(),
-            Vec::new(),
-            w,
-            false,
-            hover_bg,
-        ));
-        let w_meta = data
-            .tool_labels
-            .sidebar_worker_meta(w_acp, parent_short, *closed)
-            .trim_start()
-            .to_string();
-        lines.push(Line::styled(linebreak::clip(&w_meta, w), theme::dim()));
-        lines.push(Line::styled(short_cwd, theme::faint()));
-    } else {
-        let project_name = std::path::Path::new(data.cwd.trim())
-            .file_name()
-            .and_then(|n| n.to_str())
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| {
-                data.transcript
-                    .title
-                    .as_deref()
-                    .filter(|t| !t.trim().is_empty())
-            })
-            .unwrap_or_else(|| data.tool_labels.sidebar_untitled_session());
-        let id_spans = data
-            .transcript
-            .session_id
-            .as_deref()
-            .map(|sid| vec![Span::styled(format!("#{}", short_id(sid)), theme::faint())])
-            .unwrap_or_default();
-        lines.push(build_section_header(
-            project_name,
-            theme::text().add_modifier(Modifier::BOLD),
-            id_spans,
-            w,
-            false,
-            hover_bg,
-        ));
-        lines.push(Line::styled(short_cwd, theme::dim()));
-        let mut meta = match data.tier {
-            Some(tier) if !tier.trim().is_empty() => format!("{} · {tier}", data.mode_label),
-            _ => data.mode_label.to_string(),
-        };
-        if let Some(badge) = data.code_mode_badge {
-            meta.push_str(&format!(" · {badge}"));
-        }
-        lines.push(Line::styled(linebreak::clip(&meta, w), theme::faint()));
-    }
+    // 1. 【终端侧栏】【会话信息】按实际行数记录分隔线位置
+    super::sidebar_header::append_header(&mut lines, data, w);
     lines.push(divider_line.clone());
+    let header_rows = lines.len();
 
     // 2. 当前会话活跃区：Subagents / Background / Todos（全部对齐 0 列符号槽 + 2 列文字）
     if !data.subagents.is_empty() {
@@ -358,7 +307,7 @@ pub fn draw(frame: &mut Frame, area: Rect, data: &SidebarData<'_>) -> SidebarHit
     let has_switch_sections = !data.sidebar_bots.is_empty()
         || !data.sidebar_workers.is_empty()
         || !data.sidebar_sessions.is_empty();
-    if has_switch_sections && lines.len() > 4 {
+    if has_switch_sections && lines.len() > header_rows {
         // 矮视口且展示了改动单行摘要时紧贴分隔线，确保首屏可直达最近会话
         if inner.height >= 26 || changes_marks.header_row.is_none() {
             lines.push(Line::default());

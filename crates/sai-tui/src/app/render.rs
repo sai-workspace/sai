@@ -1,5 +1,6 @@
 //! 【终端界面】【渲染】构造主会话与子标签的单帧视图并更新滚动范围。
 
+use super::connect::active_model_provider_id;
 use super::{App, PendingImage, QueuedMessage, codemode_config_ui};
 use crate::ui::ViewState;
 use std::time::Duration;
@@ -50,6 +51,7 @@ impl App {
             (at.elapsed() < Duration::from_secs(3)).then_some((m.as_str(), *err))
         });
         let child = self.child_tabs.current();
+        let options = child.map_or(&self.config_options, |tab| &tab.controls.options);
         let permission = child
             .map_or(&self.permission, |tab| &tab.controls.permission)
             .as_ref()
@@ -91,6 +93,7 @@ impl App {
             git_branch: git_branch.as_deref().filter(|_| child.is_none()),
             agent_banner: &self.agent_banner,
             model_label: &model,
+            provider_id: active_model_provider_id(options),
             effort_label: &effort,
             mode_label: &mode,
             code_mode_badge,

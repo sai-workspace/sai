@@ -63,6 +63,9 @@ mod sidebar_bots;
 pub mod sidebar_changes;
 #[cfg(test)]
 mod sidebar_changes_tests;
+mod sidebar_header;
+#[cfg(test)]
+mod sidebar_header_tests;
 mod sidebar_telemetry;
 mod sidebar_workers;
 pub mod sticky_fold;
@@ -604,6 +607,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
             &SidebarData {
                 transcript: view.transcript,
                 cwd: view.cwd,
+                provider_id: view.provider_id,
                 mode_label: view.mode_label,
                 code_mode_badge: view.code_mode_badge,
                 tier: view.tier,

@@ -14,6 +14,7 @@ use std::path::PathBuf;
 
 use tokio::sync::mpsc;
 
+use crate::acp::ConfigOption;
 use crate::i18n::{UiLang, is_en, t};
 use crate::kernel::config_store::{
     ConfiguredProviderSummary, list_configured_provider_models, list_configured_providers,
@@ -144,6 +145,16 @@ fn first_selectable_row(rows: &[ConnectRow]) -> usize {
     rows.iter().position(ConnectRow::selectable).unwrap_or(0)
 }
 
+/// 【供应商接入】【识别供应商】从会话选项 options 的完整模型标识中提取供应商，缺少有效前缀时返回空值。
+pub(super) fn active_model_provider_id(options: &[ConfigOption]) -> Option<&str> {
+    let model = options
+        .iter()
+        .find(|c| c.id == "model" || c.category == "model")?;
+    let (provider, id) = model.current_value.split_once('/')?;
+    let provider = provider.trim();
+    (!provider.is_empty() && !id.trim().is_empty()).then_some(provider)
+}
+
 impl App {
     /// 绑定 `/connect` 异步探测事件通道（由 `main.rs` 注入）。
     pub fn configure_connect_channel(&mut self, tx: mpsc::UnboundedSender<ConnectEvent>) {
@@ -177,16 +188,6 @@ impl App {
         }
     }
 
-    /// 返回当前会话正在使用的供应商 ID（用于在第 1 步标注 `[当前]`）。
-    pub(super) fn active_model_provider_id(&self) -> Option<String> {
-        let cur = self
-            .config_options
-            .iter()
-            .find(|c| c.id == "model" || c.category == "model")
-            .map(|c| c.current_value.as_str())?;
-        cur.split_once('/').map(|(p, _)| p.to_string())
-    }
-
     /// 重建第 1 步分组供应商列表并自动定位首个可选行。
     pub(super) fn build_choose_preset_step(
         &self,
@@ -194,12 +195,11 @@ impl App {
         local_probing: bool,
     ) -> ConnectStep {
         let configured = self.connect_configured_providers();
-        let active_prov = self.active_model_provider_id();
         let rows = build_connect_rows(
             self.tool_labels,
             &configured,
             locals,
-            active_prov.as_deref(),
+            active_model_provider_id(&self.config_options),
         );
         let selected = first_selectable_row(&rows);
         ConnectStep::ChoosePreset {
@@ -275,7 +275,6 @@ impl App {
             ConnectEvent::ModelsRefreshed { key, models } => self.apply_model_refresh(key, models),
             ConnectEvent::LocalDetected { services } => {
                 let configured_now = self.connect_configured_providers();
-                let active_prov = self.active_model_provider_id();
                 let Some(modal) = &mut self.connect_modal else {
                     return;
                 };
@@ -293,7 +292,7 @@ impl App {
                         lang,
                         &configured_now,
                         &modal.local_services,
-                        active_prov.as_deref(),
+                        active_model_provider_id(&self.config_options),
                     );
                     // 【供应商接入】【恢复焦点】重建前后分别按筛选索引查找，避免本机探测改变选中项
                     let previous = std::mem::replace(rows, updated);
