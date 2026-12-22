@@ -266,7 +266,15 @@ async fn publication_waits_for_a_checked_commit_and_respects_cancellation() {
     assert_eq!(session.tree.model_messages(), before.model_messages());
     // 3. 【上下文自管理】【成功提交】同一份待提交状态在健康存储中仅生效一次
     Store::create_at_path(&path, &before).unwrap();
+    let title = session.tree.append(Kind::SessionInfo {
+        title: "new automatic title".into(),
+        source: Some(super::session::SessionTitleSource::Auto),
+    });
+    store.append(&path, &title).unwrap();
     assert!(commit(&mut session).unwrap().is_some());
+    let restored = Store::load_file(&path).unwrap();
+    assert_eq!(restored.derived_title(), "new automatic title");
+    assert_eq!(session.tree.derived_title(), restored.derived_title());
     assert_eq!(
         Store::load_file(&path).unwrap().model_messages(),
         session.tree.model_messages()

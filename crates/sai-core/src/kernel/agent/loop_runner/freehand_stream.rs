@@ -4,6 +4,10 @@ use super::LoopRuntime;
 use crate::acp::{AcpEvent, SessionUpdate};
 use crate::kernel::ai::{AssistantMessage, ContentBlock, StreamDelta, WireApi};
 use crate::kernel::session::freehand::{FREEHAND_TOOL_NAME, terminal};
+use crate::kernel::tools::discovery::INVOKE_TOOL_NAME;
+
+#[cfg(test)]
+mod tests;
 
 #[derive(Default)]
 pub(super) struct FreehandStream {
@@ -17,13 +21,19 @@ impl FreehandStream {
         match delta {
             StreamDelta::ToolCallStart { id, name }
             | StreamDelta::ToolCallReady { id, name, .. }
-                if name == FREEHAND_TOOL_NAME =>
+                if FREEHAND_TOOL_NAME.starts_with(name) || INVOKE_TOOL_NAME.starts_with(name) =>
             {
                 self.call_id = Some(id.clone());
                 // 【上下文自管理】【调度屏障】继续转发 Ready 给预读器，防止越过串行调用预执行
                 false
             }
-            StreamDelta::ToolCallArguments { id, .. } => self.call_id.as_ref() == Some(id),
+            StreamDelta::ToolCallArguments { id, chunk } if self.call_id.as_ref() == Some(id) => {
+                self.tail.push(SessionUpdate::ToolCallArgumentDelta {
+                    call_id: id.clone(),
+                    chunk: chunk.clone(),
+                });
+                true
+            }
             StreamDelta::Text(text) if self.call_id.is_some() => {
                 self.tail
                     .push(SessionUpdate::AgentMessageChunk(text.clone()));
@@ -49,8 +59,12 @@ impl FreehandStream {
             return;
         }
         if let Some(index) = terminal::position(reply) {
-            // 1. 【上下文自管理】【协议合并】Chat Completions 会把工具前后的文字合成同一块，只移除确实匹配的尾部
-            if reply.api == WireApi::OpenAiCompletions && index + 1 == reply.content.len() {
+            // 1. 【上下文自管理】【协议合并】部分协议会合并工具前后的文字，仅从合并块移除确定匹配的尾段
+            if matches!(
+                reply.api,
+                WireApi::OpenAiCompletions | WireApi::OpenAiResponses | WireApi::GoogleGenerativeAi
+            ) && index + 1 == reply.content.len()
+            {
                 let suffix: String = self
                     .tail
                     .iter()

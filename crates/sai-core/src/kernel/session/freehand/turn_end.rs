@@ -84,10 +84,9 @@ pub(crate) fn commit_freehand_turn_end(
         .pending
         .as_deref()
         .ok_or("final_write_required: missing pending call")?;
-    if !super::terminal::matches_base(&guard.tree, pending, &collector.assistant_entry_id) {
-        return Err("stale_snapshot: branch changed during final write".into());
-    }
-    let copy = candidate_tree(pending, collector, results, window, fixed)?;
+    let draft =
+        super::terminal::checked_draft(&guard.tree, pending, &collector.assistant_entry_id)?;
+    let copy = candidate_tree(&draft, collector, results, window, fixed)?;
     if *cancel.borrow() {
         return Err("cancelled".into());
     }
@@ -163,12 +162,16 @@ pub(crate) fn finish_pending(
         return Err("final_write_required: no valid edits were queued".into());
     }
     let draft = Arc::unwrap_or_clone(collector.pending.take().unwrap());
-    if guard.tree.header.id != session_id
-        || !super::terminal::matches_base(&guard.tree, &draft, &collector.assistant_entry_id)
-    {
-        return Err("stale_snapshot: branch changed during final write".into());
+    if guard.tree.header.id != session_id {
+        return Err("stale_snapshot: session changed during final write".into());
     }
-    publish(runtime, guard, draft)?;
+    let checked =
+        super::terminal::checked_draft(&guard.tree, &draft, &collector.assistant_entry_id)?;
+    let updated = match checked {
+        std::borrow::Cow::Owned(updated) => updated,
+        std::borrow::Cow::Borrowed(_) => draft,
+    };
+    publish(runtime, guard, updated)?;
     Ok(None)
 }
 

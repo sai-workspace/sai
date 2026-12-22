@@ -204,16 +204,19 @@ pub fn detect_prefer_zh(entries: &[&SessionEntry], goal: Option<&ThreadGoal>) ->
     false
 }
 
+/// 【上下文压缩】【用户筛选】从 content 提取可用于摘要的用户正文，内部消息或空白返回空。
+fn summary_user_text(content: &[ContentBlock]) -> Option<String> {
+    let text = join_text_blocks(content);
+    (!text.trim().is_empty() && !is_internal_context_message(&text)).then_some(text)
+}
+
 /// 【上下文压缩】【有效输入】判断 entry 能否提供可摘要的内容，返回是否存在有效文本、调用或回执。
 pub(super) fn has_summary_source(entry: &SessionEntry) -> bool {
     let SessionEntryKind::Message { message } = &entry.kind else {
         return false;
     };
     match message {
-        LlmMessage::User { content, .. } => {
-            let text = join_text_blocks(content);
-            !text.trim().is_empty() && !is_internal_context_message(&text)
-        }
+        LlmMessage::User { content, .. } => summary_user_text(content).is_some(),
         LlmMessage::Assistant(msg) => msg.content.iter().any(|block| match block {
             ContentBlock::Text { text } => !text.trim().is_empty(),
             ContentBlock::ToolCall { .. } => true,
@@ -232,8 +235,7 @@ pub fn serialize_entries_for_summary(entries: &[&SessionEntry]) -> String {
         };
         match message {
             LlmMessage::User { content, .. } => {
-                let text = join_text_blocks(content);
-                if !text.trim().is_empty() && !is_internal_context_message(&text) {
+                if let Some(text) = summary_user_text(content) {
                     lines.push(format!(
                         "[{} entry={}]: {}",
                         if entry.summarized {

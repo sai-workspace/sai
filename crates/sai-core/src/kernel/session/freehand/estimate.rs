@@ -190,30 +190,21 @@ fn preview_advice(net: i128, suffix: u64) -> &'static str {
     }
 }
 
-/// 【上下文自管理】【请求预览】以 tree 和 snapshot 为基准，按 collector、window、fixed 及回执 receipt 与召回 reads 估算前缀损失和净收益，返回说明。
+/// 【上下文自管理】【请求预览】按 tree、snapshot、collector、窗口 window 和固定费用 fixed 校验编辑，提供 reads 时返回预览及召回成本。
 pub(super) fn preview(
     tree: &SessionTree,
     snapshot: &Snapshot<'_>,
     collector: &FreehandTurnCollector,
     window: u64,
     fixed: u64,
-    receipt: &str,
-    reads: &[ContentBlock],
+    reads: Option<&[ContentBlock]>,
 ) -> Result<String, String> {
-    let before: Vec<_> = snapshot
-        .rows
-        .iter()
-        .filter(|r| !snapshot.busy.contains(&r.entry_id))
-        .cloned()
-        .collect();
     let mut copy = tree.clone();
     let result = copy.append_model_message(
         LlmMessage::ToolResult {
             tool_call_id: "preview".into(),
             tool_name: FREEHAND_TOOL_NAME.into(),
-            content: vec![ContentBlock::Text {
-                text: receipt.to_owned(),
-            }],
+            content: Vec::new(),
             is_error: false,
             timestamp: 0,
         },
@@ -230,7 +221,16 @@ pub(super) fn preview(
     )?;
     let mut rows = project_branch_entries(&copy);
     check_cost(snapshot, collector, &rows)?;
-    // 1. 【上下文自管理】【历史边界】同轮业务输入只影响总占用，不纳入历史变化范围或管理成本
+    // 1. 【上下文自管理】【按需估算】正式提交只校验编辑，显式预览才复制历史并对比缓存前缀
+    let Some(reads) = reads else {
+        return Ok(String::new());
+    };
+    let before: Vec<_> = snapshot
+        .rows
+        .iter()
+        .filter(|r| !snapshot.busy.contains(&r.entry_id))
+        .cloned()
+        .collect();
     let history_len = rows
         .iter()
         .position(|r| r.entry_id == collector.assistant_entry_id)

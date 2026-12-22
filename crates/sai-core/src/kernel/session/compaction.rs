@@ -433,7 +433,7 @@ pub async fn run_compaction_with_context(
         if *cancel.borrow() || resp.stop_reason == StopReason::Aborted {
             return Err("上下文压缩已取消".into());
         }
-        // 【上下文压缩】【完整性检查】即使带有正文，误调工具、截断或只有引擎占位节的响应也不能覆盖历史
+        // 3.1 【上下文压缩】【完整性检查】即使带有正文，误调工具、截断或只有引擎占位节的响应也不能覆盖历史
         let tool_use = resp.stop_reason == StopReason::ToolUse || !resp.tool_calls().is_empty();
         let raw_summary = resp.joined_text();
         let invalid = match resp.stop_reason {
@@ -451,7 +451,7 @@ pub async fn run_compaction_with_context(
         };
         if let Some(reason) = invalid {
             last_err = reason;
-            // 【上下文压缩】【回退隔离】仅切换一次，给无工具请求保留重试额度，不复用失败的尾部反馈
+            // 3.2 【上下文压缩】【回退隔离】仅切换一次，给无工具请求保留重试额度，不复用失败的尾部反馈
             if shared.is_some() && (tool_use || is_context_overflow_error(&last_err)) {
                 shared = None;
                 effort = initial_standalone_thinking(model, run_ctx.session_thinking);
@@ -513,7 +513,7 @@ pub async fn run_compaction_with_context(
             None => final_with_pin.clone(),
         };
 
-        // 【上下文压缩】【重试隔离】只精简本次候选的文件清单，下一次生成仍从完整证据开始
+        // 7.1 【上下文压缩】【重试隔离】只精简本次候选的文件清单，下一次生成仍从完整证据开始
         let (mut read_files, mut modified_files) =
             (source_reads.clone(), source_modifications.clone());
         if run_ctx.enforce_strict_shrink && shadowed_tokens > 0 && shadowed_bytes > 0 {

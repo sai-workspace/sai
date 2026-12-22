@@ -285,19 +285,13 @@ fn execute(
             });
         }
         let receipt = format!("queued: {}", effects.join("; "));
-        let base_report = if report.is_empty() {
-            receipt.clone()
-        } else {
-            format!("{}\n{}", report.join("\n"), receipt)
-        };
         let costs = estimate::preview(
             tree,
             &snapshot,
             &candidate,
             window,
             fixed,
-            &base_report,
-            &out.content,
+            request.preview.then_some(out.content.as_slice()),
         )?;
         // 2. 【上下文自管理】【发布草稿】预览不占用摘要编号、不修改收集器，正式回执只标记为排队
         if request.preview {

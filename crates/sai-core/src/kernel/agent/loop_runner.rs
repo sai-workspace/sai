@@ -7,14 +7,12 @@ use std::sync::{Arc as StdArc, Mutex as StdMutex};
 use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
 
 use crate::acp::{AcpEvent, SessionUpdate, ThreadGoalStatus};
-use crate::kernel::ai::{
-    ContentBlock, LlmMessage, LlmUsage, StopReason, StreamDelta, StreamOptions,
-};
+use crate::kernel::ai::{ContentBlock, LlmUsage, StopReason, StreamDelta, StreamOptions};
 use crate::kernel::goal::accounting::{
     ActiveGoalStopReason, BudgetLimitedGoalDisposition, is_usage_limit_error,
 };
 use crate::kernel::session::compaction::is_context_overflow_error;
-use crate::kernel::session::freehand::{FreehandTurnCollector, terminal};
+use crate::kernel::session::freehand::{FREEHAND_TOOL_NAME, terminal};
 use crate::kernel::session::microcompact::is_image_request_error;
 use crate::kernel::session::title::build_fallback_title;
 use crate::kernel::session::{
@@ -81,6 +79,7 @@ pub async fn run_agent_turn_with_options(
     let mut settled_prompt_ids: Vec<u64> = vec![initial_prompt.prompt_id];
     let mut total_usage = LlmUsage::default();
     let mut final_stop_reason = "end_turn".to_string();
+    let mut persist_metrics = true;
     let mut last_model_label = String::new();
     let mut last_context_tokens = 0u64;
     let turn_id = format!("turn-{}", generate_entry_id());
@@ -323,6 +322,10 @@ pub async fn run_agent_turn_with_options(
             let fwd_cancel = cancel.clone();
             let fwd_timing = StdArc::clone(&stream_timing);
             let is_bot = bot_run_profile.is_some();
+            let freehand_exposed = llm_ctx
+                .tools
+                .iter()
+                .any(|tool| tool.name == FREEHAND_TOOL_NAME);
             let stream_steer = fwd_steer.clone();
             let mut fwd_task = tokio::spawn(async move {
                 let mut prefetcher = StreamedReadPrefetcher::default();
@@ -346,7 +349,7 @@ pub async fn run_agent_turn_with_options(
                             .first_token
                             .get_or_insert_with(std::time::Instant::now);
                     }
-                    if freehand.hold(&delta) {
+                    if freehand_exposed && freehand.hold(&delta) {
                         continue;
                     }
                     let update = match delta {
@@ -450,22 +453,18 @@ pub async fn run_agent_turn_with_options(
                 );
             }
             let used_ctx = assistant_msg.usage.context_tokens();
+            // 1. 【上下文自管理】【取消边界】退出时没有工具回执，只记录已经产生的有效内容
+            terminal::discard_interrupted_calls(&mut assistant_msg, *cancel.borrow());
             let tool_calls = assistant_msg.tool_calls();
             let collector = {
                 let mut guard = session.lock().await;
                 guard.touch_activity();
-                // 【上下文自管理】【延迟写入】末段压缩通过正常权限和工具调度后才提交，不提前落盘调用参数
-                let pending = if guard.freehand.enabled && !*cancel.borrow() {
-                    terminal::prepare(&guard.tree, &assistant_msg)
-                } else {
-                    None
-                };
-                let collector = pending.unwrap_or_else(|| {
-                    let entry =
-                        guard.append_input(LlmMessage::Assistant(assistant_msg.clone()), None);
-                    persist_entry_best_effort(&runtime.store, guard.file_path.as_deref(), &entry);
-                    FreehandTurnCollector::new(entry.id, tool_calls.len())
-                });
+                let collector = support::record_assistant(
+                    &runtime,
+                    &mut guard,
+                    &assistant_msg,
+                    tool_calls.len(),
+                );
                 let reported_used = if used_ctx > 0 {
                     used_ctx
                 } else {
@@ -570,8 +569,13 @@ pub async fn run_agent_turn_with_options(
                     Ok(BatchCompletion::Continue) => has_more_tool_calls = true,
                     Ok(BatchCompletion::EndTurn) => {}
                     Ok(BatchCompletion::Compacted(used)) => last_context_tokens = used,
-                    Err(_) if *cancel.borrow() => final_stop_reason = "cancelled".into(),
                     Err(reason) => {
+                        // 3. 【上下文自管理】【分支保护】复核失败后只上报指标，不能沿旧父节点追加任何记录
+                        persist_metrics = false;
+                        if *cancel.borrow() {
+                            final_stop_reason = "cancelled".into();
+                            break 'outer;
+                        }
                         final_stop_reason = "error".into();
                         let _ = runtime.event_tx.send(AcpEvent::Error(format!(
                             "【上下文自管理】【回合未提交】{reason}"
@@ -685,17 +689,17 @@ pub async fn run_agent_turn_with_options(
         model_label: last_model_label,
         stop_reason: final_stop_reason.clone(),
     };
-    {
+    if persist_metrics {
         let mut guard = session.lock().await;
         let entry = guard.tree.append(SessionEntryKind::TurnMetrics {
             metrics: metrics.clone(),
         });
         persist_entry_best_effort(&runtime.store, guard.file_path.as_deref(), &entry);
-        let _ = runtime.event_tx.send(AcpEvent::Update {
-            session_id: session_id.clone(),
-            update: SessionUpdate::TurnMetrics(metrics),
-        });
     }
+    let _ = runtime.event_tx.send(AcpEvent::Update {
+        session_id: session_id.clone(),
+        update: SessionUpdate::TurnMetrics(metrics),
+    });
     let usage_opt = (total_usage.total_tokens > 0).then(|| total_usage.to_turn_usage());
     let real_prompt_ids: Vec<u64> = settled_prompt_ids
         .into_iter()

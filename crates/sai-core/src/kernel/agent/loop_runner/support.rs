@@ -1,7 +1,8 @@
 //! 【内置内核】【回合辅助】提供回合主循环使用的消息提取、Token 统计与会话落盘辅助。
 
-use crate::kernel::ai::{ContentBlock, LlmMessage, LlmUsage};
+use crate::kernel::ai::{AssistantMessage, ContentBlock, LlmMessage, LlmUsage};
 use crate::kernel::session::SessionEntry;
+use crate::kernel::session::freehand::{FreehandTurnCollector, terminal};
 use crate::kernel::session::jsonl_store::JsonlSessionStore;
 
 use super::super::BuiltinSession;
@@ -9,6 +10,25 @@ use super::super::BuiltinSession;
 #[derive(Default)]
 pub(super) struct StreamTiming {
     pub(super) first_token: Option<std::time::Instant>,
+}
+
+/// 【上下文自管理】【记录回复】根据 runtime、guard 和 reply 确定助手回复是否需要暂存，返回包含 call_count 个调用的回合收集器。
+pub(super) fn record_assistant(
+    runtime: &super::LoopRuntime,
+    guard: &mut BuiltinSession,
+    reply: &AssistantMessage,
+    call_count: usize,
+) -> FreehandTurnCollector {
+    // 1. 【上下文自管理】【延迟写入】末段压缩通过正常权限和工具调度后才提交，不提前落盘调用参数
+    if guard.freehand.enabled
+        && let Some(pending) = terminal::prepare(&guard.tree, reply)
+    {
+        return pending;
+    }
+    // 2. 【上下文自管理】【普通回复】查询、预览与业务工具沿用原有持久化顺序
+    let entry = guard.append_input(LlmMessage::Assistant(reply.clone()), None);
+    persist_entry_best_effort(&runtime.store, guard.file_path.as_deref(), &entry);
+    FreehandTurnCollector::new(entry.id, call_count)
 }
 
 /// 根据用量字段推导本回合实际生成的 Token 数，兼容包含思考 Token 的不同后端口径。

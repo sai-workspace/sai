@@ -180,3 +180,63 @@ fn runtime_prefix_survives_a_full_first_exchange_drop_only() {
             .contains("current")
     );
 }
+
+/// 【上下文自管理】【中断边界】无参数，验证流结束前后的取消和异常都不会留下没有配对结果的调用，无返回值。
+#[test]
+fn interrupted_final_calls_do_not_leave_orphan_tool_records() {
+    use super::session::freehand::terminal;
+    for (reason, cancelled) in [
+        (StopReason::ToolUse, true),
+        (StopReason::Aborted, false),
+        (StopReason::Error, false),
+    ] {
+        let LlmMessage::Assistant(mut reply) = asst_msg(
+            vec![
+                ContentBlock::Text {
+                    text: "answer".into(),
+                },
+                call(
+                    "edit",
+                    FREEHAND_TOOL_NAME,
+                    json!({"ops":[{"op":"drop","ids":["1"]}]}),
+                ),
+            ],
+            reason,
+        ) else {
+            panic!()
+        };
+        terminal::discard_interrupted_calls(&mut reply, cancelled);
+        assert!(reply.tool_calls().is_empty());
+        assert_eq!(reply.joined_text(), "answer");
+        assert!(matches!(
+            reply.stop_reason,
+            StopReason::Aborted | StopReason::Error
+        ));
+        let mut tree = history();
+        add(&mut tree, LlmMessage::Assistant(reply));
+        add(&mut tree, user_msg("retry"));
+        apply(&mut tree, json!({"ops":[{"op":"drop","ids":["1"]}]}));
+        assert!(tree.entries.last().unwrap().batch.is_some());
+    }
+}
+
+/// 【上下文自管理】【范围统计】无参数，验证静默交接只保留最后一条用户消息时仍统计为部分交接，无返回值。
+#[test]
+fn last_user_as_keep_from_is_a_partial_handoff() {
+    use super::session::freehand::{ContextFreehandConfig, status::format_freehand_status_report};
+    let mut tree = history();
+    apply(
+        &mut tree,
+        json!({"ops":[{"op":"handoff","text":"prior work","keep_from":"7"}]}),
+    );
+    let report = format_freehand_status_report(
+        &tree,
+        200_000,
+        0,
+        ContextFreehandConfig {
+            enabled: true,
+            auto_compact: false,
+        },
+    );
+    assert!(report.contains("handoff 1 (1 partial, 0 full)"), "{report}");
+}
