@@ -20,9 +20,8 @@ use super::audit::{
     verify_strict_shrink,
 };
 use super::compaction_prompt::{
-    COMPACTION_SYSTEM_PROMPT, build_cache_sharing_compaction_prompt,
-    build_v2_compaction_user_prompt, compile_v2_checkpoint, detect_prefer_zh,
-    render_checkpoint_preview_size, serialize_entries_for_summary,
+    COMPACTION_SYSTEM_PROMPT, CheckpointPrompt, checkpoint_body, compile_v2_checkpoint,
+    detect_prefer_zh, render_checkpoint_preview_size, serialize_entries_for_summary,
 };
 use super::microcompact::{
     archived_range_metadata, collect_verbatim_user_anchors, extract_deterministic_tool_evidence,
@@ -317,13 +316,9 @@ pub async fn run_compaction_with_context(
         select_incremental_or_merge_span(&path, cut_idx, settings, run_ctx.force_full_merge);
     let span = &path[span_start..cut_idx];
 
-    let (mut read_files, mut modified_files) = if incremental {
-        extract_file_operations(span)
-    } else {
-        extract_file_operations(&path[..cut_idx])
-    };
-    let tool_evidence = extract_deterministic_tool_evidence(span);
     let covered = if incremental { span } else { &path[..cut_idx] };
+    let (source_reads, source_modifications) = extract_file_operations(covered);
+    let tool_evidence = extract_deterministic_tool_evidence(span);
     let (active, ledger) = DeterministicConstraintLedger::for_compaction(tree, &path, covered);
     let anchors = collect_verbatim_user_anchors(
         &active.anchors(span),
@@ -335,64 +330,52 @@ pub async fn run_compaction_with_context(
     let (archived_from_id, archived_to_id, archived_msg_count) = archived_range_metadata(span);
     let (shadowed_tokens, shadowed_bytes) = measure_shadowed_span(span, &prior_summaries);
 
-    // 2. 校验待压缩跨度有效内容并构建共享前缀 / 独立回退双通道提示词
-    let transcript_text = serialize_entries_for_summary(span);
-    if transcript_text.trim().is_empty() && prior_summaries.is_empty() {
+    // 2. 【上下文压缩】【摘要规范】按实际覆盖范围决定详略，独立回退才序列化历史，保留尾段不进入独立请求
+    if prior_summaries.is_empty()
+        && !span
+            .iter()
+            .any(|entry| super::compaction_prompt::has_summary_source(entry))
+    {
         return Err("未找到可供摘要的历史对话内容".into());
     }
     let prefer_zh = detect_prefer_zh(span, run_ctx.active_goal);
-    let standalone_prompt = build_v2_compaction_user_prompt(
-        &prior_summaries,
-        &transcript_text,
-        run_ctx.active_goal,
-        run_ctx.active_plan,
-        &tool_evidence,
-        run_ctx.custom_instructions,
+    let prompt = CheckpointPrompt {
+        active_goal: run_ctx.active_goal,
+        active_plan: run_ctx.active_plan,
+        tool_evidence: &tool_evidence,
+        custom_instructions: run_ctx.custom_instructions,
         incremental,
         prefer_zh,
-    );
-
+        covered_tokens: shadowed_tokens,
+    };
     let base_session_messages =
         if run_ctx.allow_cache_sharing && run_ctx.session_system_prompt.is_some() {
             tree.model_messages()
         } else {
             Vec::new()
         };
-    let mut use_cache_sharing = run_ctx.allow_cache_sharing
-        && run_ctx.session_system_prompt.is_some()
-        && !base_session_messages.is_empty();
-    let cache_sharing_prompt = use_cache_sharing.then(|| {
-        build_cache_sharing_compaction_prompt(
-            run_ctx.active_goal,
-            run_ctx.active_plan,
-            &tool_evidence,
-            run_ctx.custom_instructions,
-            incremental,
-            prefer_zh,
-        )
+    let mut shared = (!base_session_messages.is_empty()).then(|| prompt.shared(&path[cut_idx..]));
+    let standalone = std::cell::LazyCell::new(|| {
+        let transcript = serialize_entries_for_summary(span);
+        prompt.standalone(&prior_summaries, &transcript)
     });
 
     // 3. 优先以共享主会话前缀模式执行摘要（命中前序 KV 缓存）；超限或误调工具时无缝回退独立模式
-    let mut effort = if use_cache_sharing {
+    let mut effort = if shared.is_some() {
         initial_cache_sharing_thinking(model, run_ctx.session_thinking)
     } else {
         initial_standalone_thinking(model, run_ctx.session_thinking)
     };
     let mut feedback_block: Option<String> = None;
-    let mut fell_back_to_standalone = false;
     let mut last_err = String::from("生成压缩摘要失败");
     let mut attempt = 0usize;
 
     while attempt <= MAX_SUMMARY_RETRIES {
-        let base_text = if use_cache_sharing {
-            cache_sharing_prompt
-                .as_deref()
-                .unwrap_or(&standalone_prompt)
-        } else {
-            standalone_prompt.as_str()
-        };
+        if *cancel.borrow() {
+            return Err("上下文压缩已取消".into());
+        }
         let mut content_blocks = vec![ContentBlock::Text {
-            text: base_text.to_string(),
+            text: shared.as_ref().unwrap_or_else(|| &standalone).clone(),
         }];
         if let Some(fb) = &feedback_block {
             content_blocks.push(ContentBlock::Text { text: fb.clone() });
@@ -402,7 +385,7 @@ pub async fn run_compaction_with_context(
             timestamp: chrono::Utc::now().timestamp_millis(),
         };
 
-        let (ctx, opts) = if use_cache_sharing {
+        let (ctx, opts) = if shared.is_some() {
             let mut messages = base_session_messages.clone();
             messages.push(trailing_user);
             (
@@ -447,41 +430,34 @@ pub async fn run_compaction_with_context(
         };
 
         let resp = llm.stream(model, &ctx, &opts, None, cancel.clone()).await;
-        if resp.stop_reason == StopReason::Aborted {
+        if *cancel.borrow() || resp.stop_reason == StopReason::Aborted {
             return Err("上下文压缩已取消".into());
         }
-        if resp.stop_reason == StopReason::Error {
-            last_err = resp
-                .error_message
-                .unwrap_or_else(|| "生成压缩摘要失败".into());
-            // 共享前缀请求自身触及窗口上限时，无缝切至独立摘要模式且保留完整重试额度
-            if use_cache_sharing && !fell_back_to_standalone && is_context_overflow_error(&last_err)
-            {
-                use_cache_sharing = false;
-                fell_back_to_standalone = true;
+        // 【上下文压缩】【完整性检查】即使带有正文，误调工具、截断或只有引擎占位节的响应也不能覆盖历史
+        let tool_use = resp.stop_reason == StopReason::ToolUse || !resp.tool_calls().is_empty();
+        let raw_summary = resp.joined_text();
+        let invalid = match resp.stop_reason {
+            StopReason::Error => Some(
+                resp.error_message
+                    .unwrap_or_else(|| "生成压缩摘要失败".into()),
+            ),
+            _ if tool_use => Some("压缩摘要包含工具调用".into()),
+            StopReason::Length => {
+                feedback_block = Some("Output was truncated. Shorten sections 1–3, retain exact constraints and finish all sections. Use no tools.".into());
+                Some("压缩摘要因达到输出上限而截断".into())
+            }
+            _ if checkpoint_body(&raw_summary).is_empty() => Some("模型返回了空的压缩摘要".into()),
+            _ => None,
+        };
+        if let Some(reason) = invalid {
+            last_err = reason;
+            // 【上下文压缩】【回退隔离】仅切换一次，给无工具请求保留重试额度，不复用失败的尾部反馈
+            if shared.is_some() && (tool_use || is_context_overflow_error(&last_err)) {
+                shared = None;
                 effort = initial_standalone_thinking(model, run_ctx.session_thinking);
                 feedback_block = None;
                 continue;
             }
-            if attempt < MAX_SUMMARY_RETRIES {
-                effort = downgrade_thinking(effort);
-                attempt += 1;
-                continue;
-            }
-            return Err(last_err);
-        }
-
-        let raw_summary = resp.joined_text().trim().to_string();
-        if raw_summary.is_empty() {
-            // 共享前缀模式带工具定义时若弱模型执意发 tool_call，直接退回无工具独立摘要模式
-            if use_cache_sharing && !fell_back_to_standalone && !resp.tool_calls().is_empty() {
-                use_cache_sharing = false;
-                fell_back_to_standalone = true;
-                effort = initial_standalone_thinking(model, run_ctx.session_thinking);
-                feedback_block = None;
-                continue;
-            }
-            last_err = "模型返回了空的压缩摘要".into();
             if attempt < MAX_SUMMARY_RETRIES {
                 effort = downgrade_thinking(effort);
                 attempt += 1;
@@ -537,6 +513,9 @@ pub async fn run_compaction_with_context(
             None => final_with_pin.clone(),
         };
 
+        // 【上下文压缩】【重试隔离】只精简本次候选的文件清单，下一次生成仍从完整证据开始
+        let (mut read_files, mut modified_files) =
+            (source_reads.clone(), source_modifications.clone());
         if run_ctx.enforce_strict_shrink && shadowed_tokens > 0 && shadowed_bytes > 0 {
             let full_rendered =
                 render_checkpoint_preview_size(&candidate_summary, &read_files, &modified_files);

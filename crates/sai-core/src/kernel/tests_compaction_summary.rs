@@ -1,0 +1,212 @@
+//! 【上下文压缩】【摘要规范回归】核对实际请求的覆盖边界、前缀、降级和重试结果。
+
+use super::ai::{CacheRetention, ContentBlock, LlmContext, LlmMessage, StopReason, WireApi};
+use super::session::SessionTree;
+use super::session::compaction::{
+    CompactionOutput, CompactionRunContext, CompactionSettings, run_compaction_with_context,
+};
+use super::tests_freehand::user_msg;
+use super::tests_prefix_cache_helpers::{RecordingMockLlm as Mock, make_model, sample_tools};
+use serde_json::json;
+
+/// 【上下文压缩】【测试历史】按 user、body、tail 构造带固定标注的两轮会话，返回待压缩树。
+fn history(user: &str, body: &str, tail: &str) -> SessionTree {
+    let mut tree = SessionTree::new("/tmp".into(), None);
+    tree.append_model_message(user_msg(user), true, None);
+    tree.append_model_message(LlmMessage::Assistant(Mock::text_reply(body)), true, None);
+    tree.append_model_message(user_msg(tail), true, None);
+    tree
+}
+
+/// 【上下文压缩】【请求执行】向 llm 提交 tree，按 share 决定是否复用前缀，返回严格缩小后的结果或错误。
+async fn compact(llm: &Mock, tree: &SessionTree, share: bool) -> Result<CompactionOutput, String> {
+    let model = make_model(
+        "anthropic",
+        "claude",
+        WireApi::AnthropicMessages,
+        "https://example.invalid",
+    );
+    let (_tx, cancel) = tokio::sync::watch::channel(false);
+    run_compaction_with_context(
+        llm,
+        &model,
+        tree,
+        CompactionSettings {
+            keep_recent_tokens: 1,
+            ..Default::default()
+        },
+        &CompactionRunContext {
+            allow_cache_sharing: share,
+            session_id: Some("main"),
+            session_system_prompt: Some("frozen"),
+            session_tools: &sample_tools(),
+            session_cache_retention: CacheRetention::Long,
+            enforce_strict_shrink: true,
+            custom_instructions: Some("keep test evidence"),
+            ..Default::default()
+        },
+        cancel,
+    )
+    .await
+}
+
+/// 【上下文压缩】【请求尾部】读取 ctx 的摘要请求，返回第一块正文。
+fn instructions(ctx: &LlmContext) -> &str {
+    let Some(LlmMessage::User { content, .. }) = ctx.messages.last() else {
+        panic!("缺少摘要指令")
+    };
+    let ContentBlock::Text { text } = &content[0] else {
+        panic!("摘要指令不是文本")
+    };
+    text
+}
+
+/// 【上下文压缩】【大型摘要】无参数，校验中英文规范、消息前缀和正文夹带工具调用时的独立回退，无返回值。
+#[tokio::test]
+async fn large_summary_uses_one_spec_and_rejects_mixed_tool_output() {
+    for (user, details, boundary) in [
+        ("请检查接口", "失败尝试", "最后 1 条消息"),
+        ("Check the interface", "failed attempts", "last message"),
+    ] {
+        let tree = history(user, &"working ".repeat(10_000), "RETAINED_TAIL");
+        let mut bad = Mock::text_reply("incomplete output");
+        bad.content.push(ContentBlock::ToolCall {
+            id: "bad".into(),
+            name: "read".into(),
+            arguments: json!({"path":"bad"}),
+            raw_arguments: None,
+        });
+        let llm = Mock::new(vec![bad, Mock::text_reply("verified result")]);
+        let result = compact(&llm, &tree, true).await.unwrap();
+        assert!(result.summary.contains("verified result"));
+        assert!(!result.summary.contains("incomplete output"));
+        let calls = llm.calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        // 1. 【上下文压缩】【共享缓存】原请求原样作为前缀，范围说明仅位于新增消息
+        let (shared, opts) = &calls[0];
+        assert_eq!(
+            shared.messages[..shared.messages.len() - 1],
+            tree.model_messages()
+        );
+        assert_eq!(shared.system_prompt, "frozen");
+        assert_eq!(shared.tools, sample_tools());
+        assert_eq!(opts.cache_retention, CacheRetention::Long);
+        assert!(instructions(shared).contains(boundary));
+        assert!(instructions(shared).contains("[ctx:3 assistant:2]"));
+        // 2. 【上下文压缩】【独立请求】保留尾段与工具定义均不进入回退请求，原文被裁切也沿用大型摘要规范
+        let (fallback, opts) = &calls[1];
+        assert_eq!(opts.session_id.as_deref(), Some("main-compact"));
+        assert!(fallback.tools.is_empty());
+        assert_eq!(fallback.messages.len(), 1);
+        assert!(instructions(fallback).contains(user));
+        for (ctx, _) in calls.iter() {
+            let text = instructions(ctx);
+            assert!(text.contains(details));
+            assert!(text.contains("6000"));
+            assert!(text.contains("keep test evidence"));
+            assert_eq!(text.matches("## 4.").count(), 1);
+            assert!(!text.contains("RETAINED_TAIL"));
+        }
+    }
+}
+
+/// 【上下文压缩】【近期尾段】无参数，校验保留内容很长时仍按实际替换量选择普通摘要，截断只在尾部追加反馈，无返回值。
+#[tokio::test]
+async fn retained_tail_does_not_inflate_the_target_or_change_the_retry_prefix() {
+    let tree = history("Review", &"work ".repeat(500), &"recent ".repeat(12_000));
+    let mut truncated = Mock::text_reply("partial result");
+    truncated.stop_reason = StopReason::Length;
+    let llm = Mock::new(vec![truncated, Mock::text_reply("finished")]);
+    let result = compact(&llm, &tree, true).await.unwrap();
+    assert!(result.summary.contains("finished"));
+    assert!(!result.summary.contains("partial result"));
+    let calls = llm.calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    let first = instructions(&calls[0].0);
+    assert_eq!(first, instructions(&calls[1].0));
+    assert!(first.contains("2000"));
+    assert!(!first.contains("failed attempts"));
+    for (ctx, _) in calls.iter() {
+        assert!(ctx.messages.starts_with(&tree.model_messages()));
+    }
+    assert!(
+        matches!(calls[1].0.messages.last(), Some(LlmMessage::User {content,..})
+        if matches!(&content[1], ContentBlock::Text {text} if text.contains("truncated")))
+    );
+}
+
+/// 【上下文压缩】【异常响应】无参数，验证独立请求拒绝未完成调用、占位节和截断文本且重试有界，无返回值。
+#[tokio::test]
+async fn invalid_standalone_responses_never_replace_history() {
+    let tree = history("Review", &"work ".repeat(500), "next");
+    let mut tool = Mock::text_reply("not a summary");
+    tool.stop_reason = StopReason::ToolUse;
+    let mut length = Mock::text_reply("partial");
+    length.stop_reason = StopReason::Length;
+    let llm = Mock::new(vec![
+        tool,
+        Mock::text_reply("## 4. Verbatim User Anchors\n[filled by engine]"),
+        length,
+    ]);
+    let error = compact(&llm, &tree, false).await.unwrap_err();
+    assert!(error.contains("截断"));
+    assert_eq!(llm.calls.lock().unwrap().len(), 3);
+}
+
+/// 【上下文压缩】【增量与清单】无参数，验证旧检查点不计入本次增量，首次过长的候选不会清空重试所需的文件清单，无返回值。
+#[tokio::test]
+async fn incremental_retry_keeps_prior_checkpoint_and_original_file_list() {
+    let mut tree = SessionTree::new("/tmp".into(), None);
+    tree.append(super::session::SessionEntryKind::Compaction {
+        summary: "prior ".repeat(15_000),
+        first_kept_entry_id: None,
+        tokens_before: 80_000,
+        read_files: vec!["prior.rs".into()],
+        modified_files: vec![],
+        incremental: false,
+        archived_from_id: None,
+        archived_to_id: None,
+        is_snip: false,
+        is_freehand_handoff: false,
+    });
+    tree.append_model_message(user_msg("Review the file"), true, None);
+    let mut msg = Mock::text_reply("checking");
+    msg.stop_reason = StopReason::ToolUse;
+    msg.content.push(ContentBlock::ToolCall {
+        id: "read1".into(),
+        name: "read".into(),
+        arguments: json!({"path":"current.rs"}),
+        raw_arguments: None,
+    });
+    let owner = tree.append_model_message(LlmMessage::Assistant(msg), true, None);
+    tree.append_model_message(
+        LlmMessage::ToolResult {
+            tool_call_id: "read1".into(),
+            tool_name: "read".into(),
+            content: vec![ContentBlock::Text {
+                text: "content ".repeat(3_000),
+            }],
+            is_error: false,
+            timestamp: 2,
+        },
+        true,
+        Some(&owner.id),
+    );
+    tree.append_model_message(user_msg("Next"), true, None);
+    let llm = Mock::new(vec![
+        Mock::text_reply(&"too long ".repeat(4_000)),
+        Mock::text_reply("verified"),
+    ]);
+    let output = compact(&llm, &tree, true).await.unwrap();
+    assert!(output.incremental);
+    assert_eq!(output.read_files, ["current.rs"]);
+    let calls = llm.calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    for (ctx, _) in calls.iter() {
+        assert!(ctx.messages.starts_with(&tree.model_messages()));
+        let text = instructions(ctx);
+        assert!(text.contains("INCREMENTAL"));
+        assert!(text.contains("2000"));
+        assert!(!text.contains("failed attempts"));
+    }
+}

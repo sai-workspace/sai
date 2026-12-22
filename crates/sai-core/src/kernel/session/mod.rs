@@ -13,6 +13,7 @@ pub mod microcompact;
 mod model_context;
 pub mod render;
 pub mod snip;
+mod summary_guidance;
 pub mod title;
 pub mod title_config;
 pub mod tool_preview;
