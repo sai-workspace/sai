@@ -50,6 +50,8 @@ pub(crate) struct Layout {
     pub targets: Vec<(Rect, Action)>,
     pub categories: Rect,
     pub content: Rect,
+    /// 当前内容页滚动条轨道区域，无滚动内容时为零尺寸
+    pub content_bar: Rect,
     pub page: usize,
     pub wide: bool,
 }
@@ -79,6 +81,8 @@ pub(crate) struct Inspector {
     pub layout: Layout,
     pub hover: Option<Action>,
     pub pressed: Option<Action>,
+    /// 是否正在拖拽内容滚动条滑块
+    pub dragging_bar: bool,
     loading: Option<Instant>,
     pub source: &'static str,
     pub notice: Option<&'static str>,
@@ -234,6 +238,7 @@ impl App {
             layout: Default::default(),
             hover: None,
             pressed: None,
+            dragging_bar: false,
             notice: None,
         };
         view.filter();

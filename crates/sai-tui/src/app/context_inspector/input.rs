@@ -39,6 +39,28 @@ impl Inspector {
         self.current().map(|i| self.report.items[i].text.as_str())
     }
 
+    /// 【TUI】【滚动条定位】按轨道行 row 映射到当前页的选中项或正文偏移，越界时收敛到边缘，无返回值。
+    fn jump_bar(&mut self, row: u16) {
+        let bar = self.layout.content_bar;
+        if bar.height == 0 || bar.width == 0 {
+            return;
+        }
+        let row = row.clamp(bar.y, bar.bottom().saturating_sub(1));
+        let span = bar.height.saturating_sub(1).max(1) as usize;
+        let pos = row.saturating_sub(bar.y) as usize;
+        let map = |max: usize| (pos * max + span / 2) / span;
+        match self.page {
+            Page::Entries if !self.matches.is_empty() => {
+                let max = self.matches.len().saturating_sub(1);
+                self.selected = map(max).min(max);
+            }
+            Page::Detail => {
+                self.detail.offset = map(self.detail.max_scroll());
+            }
+            _ => {}
+        }
+    }
+
     /// 【TUI】【操作分派】接收动作 action，返回需要外层应用执行的切换或关闭动作。
     fn apply(&mut self, action: Action) -> Option<Action> {
         self.notice = None;
@@ -85,6 +107,7 @@ impl Inspector {
         }
         self.pressed = None;
         self.hover = None;
+        self.dragging_bar = false;
         self.layout.targets.clear();
         None
     }
@@ -162,6 +185,13 @@ impl Inspector {
     /// 【TUI】【鼠标导航】根据事件 event 返回上层动作；按下和松开须命中同一控件。
     fn mouse(&mut self, event: MouseEvent) -> Option<Action> {
         let at = |r| rect_contains(r, event.column, event.row);
+        // 1. 【TUI】【滚动条拖拽】拖拽期间持续按行定位，不要求指针仍停留在轨道内
+        if matches!(event.kind, MouseEventKind::Drag(MouseButton::Left)) && self.dragging_bar {
+            self.hover = None;
+            self.jump_bar(event.row);
+            return None;
+        }
+        let bar_hit = self.layout.content_bar.height > 0 && at(self.layout.content_bar);
         let target = self
             .layout
             .targets
@@ -171,8 +201,18 @@ impl Inspector {
             .map(|(_, a)| *a);
         self.hover = target;
         match event.kind {
+            MouseEventKind::Down(MouseButton::Left) if bar_hit => {
+                self.dragging_bar = true;
+                self.pressed = None;
+                self.jump_bar(event.row);
+            }
             MouseEventKind::Down(MouseButton::Left) => self.pressed = target,
             MouseEventKind::Up(MouseButton::Left) => {
+                if self.dragging_bar {
+                    self.dragging_bar = false;
+                    self.jump_bar(event.row);
+                    return None;
+                }
                 if let Some(selected) = self.pressed.take()
                     && target == Some(selected)
                 {

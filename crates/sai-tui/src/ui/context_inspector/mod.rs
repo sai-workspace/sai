@@ -403,9 +403,18 @@ fn entries(frame: &mut Frame, area: Rect, v: &mut Inspector) {
         };
         text(frame, row(area, 1, 1), msg, theme::dim());
     }
+    // 1. 【TUI】【滚动条】列表超过可见行数时在右缘登记轨道并预留一列间距
+    let bar = Rect::new(area.right().saturating_sub(1), area.y + 1, 1, size as u16);
+    let has_bar = area.width >= 12 && v.matches.len() > size && size > 0;
+    if has_bar {
+        v.layout.content_bar = bar;
+    }
     for (y, &idx) in v.matches.iter().skip(v.offset).take(size).enumerate() {
         let item = &v.report.items[idx];
-        let r = row(area, y as u16 + 1, 1);
+        let mut r = row(area, y as u16 + 1, 1);
+        if has_bar {
+            r.width = r.width.saturating_sub(1);
+        }
         if r.height == 0 {
             break;
         }
@@ -453,6 +462,16 @@ fn entries(frame: &mut Frame, area: Rect, v: &mut Inspector) {
         }
         v.layout.targets.push((r, action));
     }
+    if has_bar {
+        super::pulse_line::draw_scrollbar_styled(
+            frame,
+            bar,
+            v.matches.len(),
+            size,
+            v.offset,
+            v.dragging_bar,
+        );
+    }
 }
 
 /// 【TUI】【徽标判断】检查 label 是否以分类徽标 badge 起头，返回是否带徽标前缀。
@@ -470,8 +489,20 @@ fn detail(frame: &mut Frame, area: Rect, v: &mut Inspector) {
     let item = &v.report.items[index];
     let d = &mut v.detail;
     let h = area.height - 1;
-    let w = area.width.saturating_sub(4);
-    d.prepare(item, v.raw, w, h);
+    let base_w = area.width.saturating_sub(4);
+    d.prepare(item, v.raw, base_w, h);
+    // 1. 【TUI】【滚动条】正文超出当前页可见高度时缩窄一列并登记滚动条轨道
+    let has_bar = area.width >= 12 && d.max_scroll() > 0;
+    let w = if has_bar {
+        base_w.saturating_sub(1)
+    } else {
+        base_w
+    };
+    let bar = Rect::new(area.right().saturating_sub(1), area.y + 1, 1, h);
+    if has_bar {
+        d.prepare(item, v.raw, w, h);
+        v.layout.content_bar = bar;
+    }
     let pos = if d.pages > 1 {
         format!("{}/{} · ", d.page + 1, d.pages)
     } else {
@@ -501,6 +532,16 @@ fn detail(frame: &mut Frame, area: Rect, v: &mut Inspector) {
             break;
         }
         frame.render_widget(line, r);
+    }
+    if has_bar {
+        super::pulse_line::draw_scrollbar_styled(
+            frame,
+            bar,
+            d.lines.len(),
+            h as usize,
+            d.offset,
+            v.dragging_bar,
+        );
     }
     v.layout.page = h as usize;
 }

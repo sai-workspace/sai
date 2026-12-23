@@ -383,7 +383,8 @@ fn context_trend_curve_renders_and_hover_shows_request_detail() {
 {text}"
     );
     assert!(
-        text.chars().any(|ch| ('\u{2800}'..='\u{28ff}').contains(&ch)),
+        text.chars()
+            .any(|ch| ('\u{2800}'..='\u{28ff}').contains(&ch)),
         "趋势曲线应使用盲文点阵绘制:
 {text}"
     );
@@ -408,4 +409,85 @@ fn context_trend_curve_renders_and_hover_shows_request_detail() {
         "悬停趋势点应展示该请求的上下文用量详情:
 {hovered}"
     );
+}
+
+/// 【TUI】【滚动条】无参数，验证条目列表与正文详情绘制滚动条并支持点击、拖拽定位，无返回值。
+#[test]
+fn content_scrollbar_renders_and_drags_scroll_position() {
+    let mut app = sample();
+    app.primary_host.is_builtin = false;
+    for i in 0..30 {
+        app.transcript.push_user(format!("额外消息 {i}"), vec![]);
+    }
+    app.transcript
+        .push_user("长文段落内容\n".repeat(160), vec![]);
+    app.submit_text("/context info".into());
+    screen(&mut app, 96, 20);
+
+    // 1. 【TUI】【条目滚动条】全部条目超过可见行时显示轨道，点击底部跳到列表末尾
+    app.handle_key(KeyCode::Char('0').into());
+    let list = screen(&mut app, 96, 20);
+    assert!(
+        list.contains('┃') && list.contains('│'),
+        "条目列表应显示滚动条:\n{list}"
+    );
+    let bar = app.context_inspector.as_ref().unwrap().layout.content_bar;
+    assert!(bar.height > 4 && bar.width == 1);
+    let bottom = bar.y + bar.height - 1;
+    for (kind, row) in [
+        (MouseEventKind::Down(MouseButton::Left), bottom),
+        (MouseEventKind::Up(MouseButton::Left), bottom),
+    ] {
+        app.handle_mouse(MouseEvent {
+            kind,
+            column: bar.x,
+            row,
+            modifiers: KeyModifiers::NONE,
+        });
+    }
+    assert!(app.context_inspector.as_ref().unwrap().selected > 10);
+
+    // 2. 【TUI】【拖拽】按住滑块拖回顶部后选中项回到首行
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Drag(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        app.handle_mouse(MouseEvent {
+            kind,
+            column: bar.x,
+            row: bar.y,
+            modifiers: KeyModifiers::NONE,
+        });
+    }
+    assert_eq!(app.context_inspector.as_ref().unwrap().selected, 0);
+
+    // 3. 【TUI】【详情滚动条】超长正文在详情页显示滚动条，点击底部可滚到末尾
+    app.handle_key(KeyCode::Char('/').into());
+    app.handle_paste("长文段落内容".into());
+    app.handle_key(KeyCode::Enter.into());
+    assert_eq!(app.context_inspector.as_ref().unwrap().matches.len(), 1);
+    app.handle_key(KeyCode::Enter.into());
+    let detail = screen(&mut app, 96, 20);
+    assert!(
+        detail.contains('┃') && detail.contains('│'),
+        "详情正文应显示滚动条:\n{detail}"
+    );
+    let bar = app.context_inspector.as_ref().unwrap().layout.content_bar;
+    let bottom = bar.y + bar.height - 1;
+    app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: bar.x,
+        row: bottom,
+        modifiers: KeyModifiers::NONE,
+    });
+    app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        column: bar.x,
+        row: bottom,
+        modifiers: KeyModifiers::NONE,
+    });
+    assert!(app.context_inspector.as_ref().unwrap().detail.offset > 0);
+    let after = screen(&mut app, 96, 20);
+    assert!(after.contains("长文段落内容"));
 }

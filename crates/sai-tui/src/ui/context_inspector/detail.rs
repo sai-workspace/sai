@@ -32,9 +32,14 @@ fn wrap(text: &str, width: u16) -> Vec<Line<'static>> {
 }
 
 impl Preview {
+    /// 【TUI】【详情范围】无参数，返回当前页正文可滚动的最大行偏移。
+    pub fn max_scroll(&self) -> usize {
+        self.lines.len().saturating_sub(self.height)
+    }
+
     /// 【TUI】【滚动详情】移动 delta 行，到达边界后换页，无返回值。
     pub fn scroll(&mut self, delta: isize) {
-        let max = self.lines.len().saturating_sub(self.height);
+        let max = self.max_scroll();
         if delta == isize::MIN {
             self.page = 0;
             self.offset = 0;
