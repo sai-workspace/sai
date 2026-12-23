@@ -201,6 +201,9 @@ pub(super) fn extract_target_summary(tool_name: &str, args: &Value) -> String {
             .unwrap_or_default()
             .to_owned();
     }
+    if tool_name == "read" {
+        return crate::kernel::tools::read::permission_targets(args).join(", ");
+    }
     for key in [
         "command",
         "cmd",

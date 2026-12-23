@@ -150,7 +150,8 @@ impl BotExecutionGuard {
                 }
                 Err(reason) => return deny(reason),
             },
-            "read" | "ls" | "find" | "grep" | "write" | "edit" => {
+            "read" => paths.extend(crate::kernel::tools::read::permission_targets(args)),
+            "ls" | "find" | "grep" | "write" | "edit" => {
                 paths.push(args["path"].as_str().unwrap_or(".").to_owned())
             }
             "worker" if args["action"] == "spawn" => {

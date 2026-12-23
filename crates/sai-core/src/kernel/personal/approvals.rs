@@ -82,7 +82,8 @@ impl PendingAction {
                     .map_err(anyhow::Error::msg)?
                     .0
             }
-            "write" | "read" | "edit" | "ls" | "find" | "grep" => {
+            "read" => crate::kernel::tools::read::permission_targets(&self.args),
+            "write" | "edit" | "ls" | "find" | "grep" => {
                 vec![self.args["path"].as_str().unwrap_or(".").to_string()]
             }
             _ => Vec::new(),
