@@ -14,7 +14,7 @@ use std::path::PathBuf;
 
 use tokio::sync::mpsc;
 
-use crate::acp::ConfigOption;
+use super::model_identity::active_model_provider_id;
 use crate::i18n::{UiLang, is_en, t};
 use crate::kernel::config_store::{
     ConfiguredProviderSummary, list_configured_provider_models, list_configured_providers,
@@ -143,16 +143,6 @@ fn is_local_url(url: &str) -> bool {
 
 fn first_selectable_row(rows: &[ConnectRow]) -> usize {
     rows.iter().position(ConnectRow::selectable).unwrap_or(0)
-}
-
-/// 【供应商接入】【识别供应商】从会话选项 options 的完整模型标识中提取供应商，缺少有效前缀时返回空值。
-pub(super) fn active_model_provider_id(options: &[ConfigOption]) -> Option<&str> {
-    let model = options
-        .iter()
-        .find(|c| c.id == "model" || c.category == "model")?;
-    let (provider, id) = model.current_value.split_once('/')?;
-    let provider = provider.trim();
-    (!provider.is_empty() && !id.trim().is_empty()).then_some(provider)
 }
 
 impl App {

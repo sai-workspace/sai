@@ -1,4 +1,4 @@
-//! 【终端侧栏】【会话信息】显示工作目录、执行模式和当前模型的供应商。
+//! 【终端侧栏】【会话信息】显示工作目录、执行模式与当前模型路由信息。
 
 use ratatui::style::{Color, Modifier};
 use ratatui::text::{Line, Span};
@@ -66,20 +66,83 @@ pub(super) fn append_header(lines: &mut Vec<Line<'static>>, data: &SidebarData<'
         lines.push(Line::styled(linebreak::clip(&meta, w), theme::faint()));
     }
 
-    // 2. 【终端侧栏】【供应商】按终端显示宽度给标签留出空间，完整保留左右栏间隔
-    if let Some(provider) = data.provider_id {
-        let label = i18n::t(data.tool_labels, "供应商", "Provider");
-        let room = w.saturating_sub(label.width() as u16 + 1);
-        lines.push(build_section_header(
-            label,
-            theme::dim(),
-            vec![Span::styled(
-                linebreak::clip(provider, room),
+    // 2. 【终端侧栏】【模型路由】主行展示完整模型键，下方按供应商、分组、模型对齐拆解
+    if let Some(identity) = data.model_identity
+        && !identity.full.trim().is_empty()
+    {
+        let route_label = i18n::t(data.tool_labels, "模型路由", "Route");
+        let provider_label = i18n::t(data.tool_labels, "供应商", "Provider");
+        let group_label = i18n::t(data.tool_labels, "分组", "Group");
+        let model_label = i18n::t(data.tool_labels, "模型", "Model");
+        let default_group = i18n::t(data.tool_labels, "默认", "Default");
+        let labels: &[&str] = if identity.provider.is_some() {
+            if data.compact {
+                &[route_label]
+            } else {
+                &[route_label, provider_label, group_label, model_label]
+            }
+        } else {
+            &[model_label]
+        };
+        let label_w = labels.iter().map(|s| s.width()).max().unwrap_or(0) as u16 + 2;
+        let room = w.saturating_sub(label_w).max(1);
+
+        // 1. 【终端侧栏】【模型路由】缺少供应商前缀时只保留一行模型名，避免出现空分区
+        if let Some(provider) = identity.provider.as_deref() {
+            lines.push(kv_row(
+                route_label,
+                &identity.full,
+                label_w,
+                room,
+                theme::model().add_modifier(Modifier::BOLD),
+            ));
+            // 2. 【终端侧栏】【紧凑排版】短终端只保留完整模型键，其余拆解行在常规高度展开
+            if data.compact {
+                return;
+            }
+            lines.push(kv_row(
+                provider_label,
+                provider,
+                label_w,
+                room,
+                theme::text(),
+            ));
+            let (group, group_style) = match identity.group.as_deref() {
+                Some(group) => (group, theme::text()),
+                None => (default_group, theme::faint()),
+            };
+            lines.push(kv_row(group_label, group, label_w, room, group_style));
+            lines.push(kv_row(
+                model_label,
+                &identity.model,
+                label_w,
+                room,
                 theme::model(),
-            )],
-            w,
-            false,
-            Color::Reset,
-        ));
+            ));
+        } else {
+            lines.push(kv_row(
+                model_label,
+                &identity.full,
+                label_w,
+                room,
+                theme::model().add_modifier(Modifier::BOLD),
+            ));
+        }
     }
+}
+
+/// 【终端侧栏】【键值行】按固定标签列宽 label_w 与数值可用宽度 room 构造单行键值对，返回样式化文本行。
+fn kv_row(
+    label: &str,
+    value: &str,
+    label_w: u16,
+    room: u16,
+    value_style: ratatui::style::Style,
+) -> Line<'static> {
+    let gap = label_w.saturating_sub(label.width() as u16);
+    Line::from(vec![
+        Span::styled(label.to_string(), theme::dim()),
+        Span::styled(" ".repeat(gap as usize), theme::dim()),
+        Span::styled(linebreak::clip(value, room), value_style),
+    ])
 }

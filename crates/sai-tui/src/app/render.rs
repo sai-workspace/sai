@@ -1,6 +1,6 @@
 //! 【终端界面】【渲染】构造主会话与子标签的单帧视图并更新滚动范围。
 
-use super::connect::active_model_provider_id;
+use super::model_identity::ModelIdentity;
 use super::{App, PendingImage, QueuedMessage, codemode_config_ui};
 use crate::ui::ViewState;
 use std::time::Duration;
@@ -52,7 +52,14 @@ impl App {
         });
         let child = self.child_tabs.current();
         let options = child.map_or(&self.config_options, |tab| &tab.controls.options);
-        let provider_id = active_model_provider_id(options);
+        let fallback_model = child.map_or(model.as_str(), |tab| tab.controls.model.as_str());
+        let has_model_option = options
+            .iter()
+            .any(|c| c.id == "model" || c.category == "model");
+        let model_identity = has_model_option
+            .then(|| ModelIdentity::from_options(options, fallback_model))
+            .filter(|identity| !identity.full.trim().is_empty());
+        let provider_id = model_identity.as_ref().and_then(|m| m.provider.as_deref());
         // 【终端侧栏】【供应商】内置内核把启动时的供应商写入 tier，模型切换后只采用当前选项
         let tier = self.tier.as_deref().filter(|tier| {
             child.is_none()
@@ -101,6 +108,7 @@ impl App {
             agent_banner: &self.agent_banner,
             model_label: &model,
             provider_id,
+            model_identity: model_identity.as_ref(),
             effort_label: &effort,
             mode_label: &mode,
             code_mode_badge,

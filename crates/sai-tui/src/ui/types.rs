@@ -11,6 +11,7 @@ use crate::app::{
     GoalViewState, KnowledgeManagerState, ModelConfigModalState, PendingImage,
     PromptConfigModalState, PromptViewerState, QueuedMode, SidebarBotItem, SidebarSessionItem,
     SidebarWorkerItem, TreeViewerState, UsageCacheState, UsageModalState, WechatLoginOverlay,
+    model_identity::ModelIdentity,
 };
 use crate::background::BackgroundTask;
 use crate::completion::CompletionMenu;
@@ -173,6 +174,7 @@ pub struct ViewState<'a> {
     pub agent_banner: &'a str,
     pub model_label: &'a str,
     pub provider_id: Option<&'a str>,
+    pub model_identity: Option<&'a ModelIdentity>,
     pub effort_label: &'a str,
     pub mode_label: &'a str,
     pub code_mode_badge: Option<&'a str>,

@@ -51,6 +51,7 @@ mod message_overview;
 mod mode_commands;
 mod model_cache;
 pub mod model_config;
+pub(crate) mod model_identity;
 mod model_picker;
 #[cfg(test)]
 mod model_picker_tests;

@@ -12,6 +12,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::app::{
     GoalViewState, SessionLiveStatus, SidebarBotItem, SidebarSessionItem, SidebarWorkerItem,
+    model_identity::ModelIdentity,
 };
 use crate::background::BackgroundTask;
 use crate::linebreak;
@@ -49,7 +50,9 @@ pub struct SidebarHits {
 pub struct SidebarData<'a> {
     pub transcript: &'a Transcript,
     pub cwd: &'a str,
-    pub provider_id: Option<&'a str>,
+    pub model_identity: Option<&'a ModelIdentity>,
+    /// 终端高度不足时只显示完整模型键一行，避免挤压会话与改动区
+    pub compact: bool,
     pub mode_label: &'a str,
     pub code_mode_badge: Option<&'a str>,
     pub tier: Option<&'a str>,

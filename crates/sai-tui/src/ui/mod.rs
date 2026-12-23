@@ -607,7 +607,8 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
             &SidebarData {
                 transcript: view.transcript,
                 cwd: view.cwd,
-                provider_id: view.provider_id,
+                model_identity: view.model_identity,
+                compact: side_area.height < 28,
                 mode_label: view.mode_label,
                 code_mode_badge: view.code_mode_badge,
                 tier: view.tier,
