@@ -1,6 +1,7 @@
 //! 【正文渲染】【Code Mode 专用工具卡片】以 JavaScript 词法高亮与 Cell 运行元信息清晰呈现
 //! `exec` / `wait` 持久沙箱编排调用，支持脚本折叠、pragma 参数提取与无损软折行划词复制。
 
+use ratatui::style::Modifier;
 use ratatui::text::Span;
 use serde_json::Value;
 use unicode_width::UnicodeWidthStr;
@@ -98,22 +99,38 @@ pub(super) fn build_code_mode_tool(
         .map(|b| format!(" · {b}"))
         .unwrap_or_default();
     let reserve_w = prefix_w + badge_text.width() + fold_mark.width();
-    let summary_raw = if brief.is_empty() {
-        verb.to_string()
+    let summary_room = usize::from(width).saturating_sub(reserve_w).max(8);
+    let verb_style = if matches!(status, "failed" | "error" | "cancelled") {
+        theme::error()
+    } else if is_terminate {
+        theme::warn().add_modifier(Modifier::BOLD)
     } else {
-        format!("{verb} · {brief}")
+        theme::code_keyword().add_modifier(Modifier::BOLD)
     };
-    let summary_clipped = linebreak::clip(
-        &summary_raw,
-        u16::try_from(usize::from(width).saturating_sub(reserve_w).max(8)).unwrap_or(u16::MAX),
-    );
-
-    let mut header_spans = vec![
-        Span::styled(format!("{icon} "), icon_style),
-        Span::styled(summary_clipped, theme::text()),
-    ];
+    let mut header_spans = vec![Span::styled(format!("{icon} "), icon_style)];
+    if brief.is_empty() {
+        header_spans.push(Span::styled(
+            linebreak::clip(verb, u16::try_from(summary_room).unwrap_or(u16::MAX)),
+            verb_style,
+        ));
+    } else {
+        let verb_clipped = linebreak::clip(verb, u16::try_from(summary_room).unwrap_or(u16::MAX));
+        let verb_w = verb_clipped.width();
+        header_spans.push(Span::styled(verb_clipped, verb_style));
+        header_spans.push(Span::styled(" · ", theme::faint()));
+        let brief_room = summary_room.saturating_sub(verb_w + 3).max(4);
+        header_spans.push(Span::styled(
+            linebreak::clip(&brief, u16::try_from(brief_room).unwrap_or(u16::MAX)),
+            theme::text(),
+        ));
+    }
     if !badge_text.is_empty() {
-        header_spans.push(Span::styled(badge_text, theme::accent()));
+        let badge_style = if is_terminate {
+            theme::warn()
+        } else {
+            theme::accent()
+        };
+        header_spans.push(Span::styled(badge_text, badge_style));
     }
     if !fold_mark.is_empty() {
         header_spans.push(Span::styled(fold_mark, theme::faint()));
@@ -141,12 +158,31 @@ pub(super) fn build_code_mode_tool(
 
     // 3. 展示 `// @exec:` pragma 或 `wait` 控制参数元行
     if let Some(meta_line) = pragma_summary {
+        let (head, rest) = meta_line
+            .split_once(" · ")
+            .unwrap_or((meta_line.as_str(), ""));
+        let head_clipped = linebreak::clip(head, inner_w as u16);
+        let head_w = head_clipped.width();
+        let head_style = if head == "@exec" {
+            theme::code_macro()
+        } else {
+            theme::accent()
+        };
+        let mut spans = vec![
+            Span::styled("│ ", theme::faint()),
+            Span::styled(head_clipped, head_style),
+        ];
+        if !rest.is_empty() {
+            spans.push(Span::styled(" · ", theme::faint()));
+            let rest_room = inner_w.saturating_sub(head_w + 3).max(4);
+            spans.push(Span::styled(
+                linebreak::clip(rest, u16::try_from(rest_room).unwrap_or(u16::MAX)),
+                theme::dim(),
+            ));
+        }
         out.push(RenderRow {
             entry_id,
-            spans: vec![
-                Span::styled("│ ", theme::faint()),
-                Span::styled(linebreak::clip(&meta_line, inner_w as u16), theme::dim()),
-            ],
+            spans,
             links: Vec::new(),
             buttons: Vec::new(),
             action: RowAction::Toggle,
@@ -178,10 +214,15 @@ pub(super) fn build_code_mode_tool(
         let out_limit = transcript
             .fold_reveal(entry_id, FoldSection::ToolOutput)
             .effective_limit(24);
+        let output_style = if matches!(status, "failed" | "error" | "cancelled") {
+            theme::error()
+        } else {
+            theme::dim()
+        };
         push_detail_lines(
             entry_id,
             trimmed_out,
-            theme::dim(),
+            output_style,
             inner_w,
             (FoldSection::ToolOutput, out_limit),
             true,
@@ -359,5 +400,173 @@ fn push_js_script_lines(
         },
     ) {
         out.push(bar);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::{self, ThemePreset};
+    use serde_json::json;
+
+    /// 【正文渲染】【Code Mode 配色】无参数，验证 exec 头部动词、元徽标、pragma 行与失败输出使用主题语义色，无返回值。
+    #[test]
+    fn colors_exec_header_pragma_and_error_output() {
+        theme::init(ThemePreset::MiyuLavender, true);
+        let mut tr = Transcript::new();
+        let input = json!({ "code": "const a = 1;", "yield_time_ms": 5000 });
+        let output = "cell-1\nScript completed\nWall time 10ms";
+        let id = tr.upsert_tool(
+            "cm1".into(),
+            Some("exec".into()),
+            Some("exec".into()),
+            Some("code_mode".into()),
+            Some("completed".into()),
+            Some(input.clone()),
+            Some(output.into()),
+            Vec::new(),
+        );
+        let mut rows = Vec::new();
+        build_code_mode_tool(
+            id,
+            &tr,
+            "exec",
+            "exec",
+            "code_mode",
+            "completed",
+            Some(&input),
+            output,
+            true,
+            80,
+            false,
+            0,
+            ToolLabelStyle::Zh,
+            &mut rows,
+        );
+        let header = &rows[0];
+        assert_eq!(header.spans[0].style, theme::good());
+        let verb = header
+            .spans
+            .iter()
+            .find(|s| s.style == theme::code_keyword().add_modifier(Modifier::BOLD))
+            .expect("exec verb should use code keyword bold style");
+        assert!(!verb.content.trim().is_empty());
+        let badge = header
+            .spans
+            .iter()
+            .find(|s| s.content.contains("JS"))
+            .expect("JS meta badge");
+        assert_eq!(badge.style, theme::accent());
+        let pragma = rows
+            .iter()
+            .find(|r| r.spans.iter().any(|s| s.content.as_ref() == "@exec"))
+            .expect("pragma row");
+        let pragma_head = pragma
+            .spans
+            .iter()
+            .find(|s| s.content.as_ref() == "@exec")
+            .expect("pragma head");
+        assert_eq!(pragma_head.style, theme::code_macro());
+
+        let fail_input = json!({ "code": "throw new Error('boom');" });
+        let fid = tr.upsert_tool(
+            "cm2".into(),
+            Some("exec".into()),
+            Some("exec".into()),
+            Some("code_mode".into()),
+            Some("failed".into()),
+            Some(fail_input.clone()),
+            Some("boom".into()),
+            Vec::new(),
+        );
+        rows.clear();
+        build_code_mode_tool(
+            fid,
+            &tr,
+            "exec",
+            "exec",
+            "code_mode",
+            "failed",
+            Some(&fail_input),
+            "boom",
+            true,
+            80,
+            false,
+            0,
+            ToolLabelStyle::Zh,
+            &mut rows,
+        );
+        let failed_header = &rows[0];
+        assert_eq!(failed_header.spans[0].style, theme::error());
+        let failed_verb = failed_header
+            .spans
+            .iter()
+            .find(|s| s.content.as_ref() != "✕ " && s.style == theme::error())
+            .expect("failed verb should use error style");
+        assert!(!failed_verb.content.trim().is_empty());
+        let output_span = rows
+            .iter()
+            .flat_map(|r| r.spans.iter())
+            .find(|s| s.content.as_ref() == "boom")
+            .expect("error output span");
+        assert_eq!(output_span.style, theme::error());
+    }
+
+    /// 【正文渲染】【Code Mode 配色】无参数，验证 wait 终止卡动词与徽标使用告警色且参数行首段使用强调色，无返回值。
+    #[test]
+    fn colors_terminate_wait_header_and_params() {
+        theme::init(ThemePreset::MiyuLavender, true);
+        let mut tr = Transcript::new();
+        let input = json!({ "cell_id": "cell-9", "terminate": true });
+        let id = tr.upsert_tool(
+            "cm3".into(),
+            Some("wait".into()),
+            Some("wait".into()),
+            Some("code_mode".into()),
+            Some("completed".into()),
+            Some(input.clone()),
+            Some("terminated".into()),
+            Vec::new(),
+        );
+        let mut rows = Vec::new();
+        build_code_mode_tool(
+            id,
+            &tr,
+            "wait",
+            "wait",
+            "code_mode",
+            "completed",
+            Some(&input),
+            "terminated",
+            true,
+            80,
+            false,
+            0,
+            ToolLabelStyle::Zh,
+            &mut rows,
+        );
+        let header = &rows[0];
+        let verb = header
+            .spans
+            .iter()
+            .find(|s| s.style == theme::warn().add_modifier(Modifier::BOLD))
+            .expect("terminate verb should use warn bold style");
+        assert!(verb.content.contains("Cell"));
+        let badge = header
+            .spans
+            .iter()
+            .find(|s| s.content.contains("已终止"))
+            .expect("terminated badge");
+        assert_eq!(badge.style, theme::warn());
+        let meta = rows
+            .iter()
+            .find(|r| r.spans.iter().any(|s| s.content.as_ref() == "cell=cell-9"))
+            .expect("wait params row");
+        let head = meta
+            .spans
+            .iter()
+            .find(|s| s.content.as_ref() == "cell=cell-9")
+            .expect("wait param head");
+        assert_eq!(head.style, theme::accent());
     }
 }

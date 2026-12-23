@@ -211,7 +211,7 @@ pub(super) fn build_collapsed_read_group(
         String::new()
     };
 
-    // 2. 在可用宽度内按文件逐段拼装 Span：前缀与成功文件保持克制 dim，仅失败文件名与失败计数着色
+    // 2. 在可用宽度内按文件逐段拼装 Span：组前缀用主题强调色，成功文件名用代码色，失败项单独标红
     let prefix = tool_labels.read_group_prefix(any_running);
     let fold_mark = " ▸";
     let fixed_w =
@@ -220,7 +220,7 @@ pub(super) fn build_collapsed_read_group(
 
     let mut spans = vec![
         Span::styled(format!("{icon} "), icon_style),
-        Span::styled(prefix, theme::dim()),
+        Span::styled(prefix, theme::accent_bold()),
     ];
     let mut used = 0usize;
     let mut shown = 0usize;
@@ -236,7 +236,7 @@ pub(super) fn build_collapsed_read_group(
         let item_style = if *failed {
             theme::error()
         } else {
-            theme::dim()
+            theme::md_code()
         };
         if idx == 0 {
             if name_w + tail_reserve <= names_budget {
@@ -327,7 +327,7 @@ pub(super) fn build_expanded_read_group_header(
     let clipped = linebreak::clip(&label, budget);
     let mut spans = vec![
         Span::styled(format!("{icon} "), icon_style),
-        Span::styled(clipped, theme::dim()),
+        Span::styled(clipped, theme::accent_bold()),
     ];
     if !failed_suffix.is_empty() {
         spans.push(Span::styled(

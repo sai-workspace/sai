@@ -654,7 +654,7 @@ fn top_right_more_modal_hover_scrollbar_sidebar_i18n_and_partial_read_failure() 
         "jumping to first user prompt should scroll to top"
     );
 
-    // 4. 连续读取组部分失败：仅失败文件名标红，前缀与成功文件保持克制 dim，图标为橙色对勾 `✓`（theme::warn()）
+    // 4. 连续读取组部分失败：前缀用主题强调色，成功文件名用代码色，仅失败文件名标红，图标为橙色对勾 `✓`（theme::warn()）
     let mut tr = crate::transcript::Transcript::new();
     for (id, file, status) in [
         ("r1", "src/ok_a.rs", "completed"),
@@ -701,13 +701,23 @@ fn top_right_more_modal_hover_scrollbar_sidebar_i18n_and_partial_read_failure() 
         .expect("missing span");
     assert_eq!(
         ok_span.style,
-        theme::dim(),
-        "succeeded file must remain dim, not red"
+        theme::md_code(),
+        "succeeded file should use code color, not red"
     );
     assert_eq!(
         err_span.style,
         theme::error(),
         "only failed file should be error red"
+    );
+    let prefix_span = row
+        .spans
+        .iter()
+        .find(|s| s.content.contains("Explored"))
+        .expect("explore prefix span");
+    assert_eq!(
+        prefix_span.style,
+        theme::accent_bold(),
+        "explore prefix should use theme accent"
     );
 }
 
