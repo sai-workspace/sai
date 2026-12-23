@@ -61,6 +61,11 @@ pub(super) async fn handle_incoming(
                     PendingKind::QuotaStatus(reply) => {
                         let _ = reply.send(Err(QuotaError::from_rpc(err)));
                     }
+                    PendingKind::ListSessions => {
+                        // 【ACP 协议】【兼容缺省实现】部分后端（如 CodeBuddy）未实现 session/list，
+                        // 返回空历史列表即可，避免把非致命的列表查询错误误报为连接失败
+                        let _ = event_tx.send(AcpEvent::SessionsListed(Vec::new()));
+                    }
                     PendingKind::Prompt { prompt_id } => {
                         let _ = event_tx.send(AcpEvent::PromptRejected { prompt_id, message });
                     }

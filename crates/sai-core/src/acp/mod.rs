@@ -10,6 +10,8 @@ mod config_tests;
 mod elicitation_parse;
 pub mod env;
 mod incoming;
+#[cfg(test)]
+mod incoming_tests;
 mod parse;
 mod process;
 pub mod quota;
