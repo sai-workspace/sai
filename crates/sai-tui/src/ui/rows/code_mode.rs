@@ -121,7 +121,7 @@ pub(super) fn build_code_mode_tool(
         let brief_room = summary_room.saturating_sub(verb_w + 3).max(4);
         header_spans.push(Span::styled(
             linebreak::clip(&brief, u16::try_from(brief_room).unwrap_or(u16::MAX)),
-            theme::text(),
+            theme::md_code(),
         ));
     }
     if !badge_text.is_empty() {
@@ -409,7 +409,7 @@ mod tests {
     use crate::theme::{self, ThemePreset};
     use serde_json::json;
 
-    /// 【正文渲染】【Code Mode 配色】无参数，验证 exec 头部动词、元徽标、pragma 行与失败输出使用主题语义色，无返回值。
+    /// 【正文渲染】【Code Mode 配色】无参数，验证 exec 头部动词、右侧命令片段、元徽标、pragma 行与失败输出使用主题语义色，无返回值。
     #[test]
     fn colors_exec_header_pragma_and_error_output() {
         theme::init(ThemePreset::MiyuLavender, true);
@@ -451,6 +451,12 @@ mod tests {
             .find(|s| s.style == theme::code_keyword().add_modifier(Modifier::BOLD))
             .expect("exec verb should use code keyword bold style");
         assert!(!verb.content.trim().is_empty());
+        let command = header
+            .spans
+            .iter()
+            .find(|s| s.content.contains("const a = 1;"))
+            .expect("exec command snippet");
+        assert_eq!(command.style, theme::md_code());
         let badge = header
             .spans
             .iter()
@@ -504,6 +510,12 @@ mod tests {
             .find(|s| s.content.as_ref() != "✕ " && s.style == theme::error())
             .expect("failed verb should use error style");
         assert!(!failed_verb.content.trim().is_empty());
+        let failed_command = failed_header
+            .spans
+            .iter()
+            .find(|s| s.content.contains("throw new Error('boom');"))
+            .expect("failed exec command snippet");
+        assert_eq!(failed_command.style, theme::md_code());
         let output_span = rows
             .iter()
             .flat_map(|r| r.spans.iter())
