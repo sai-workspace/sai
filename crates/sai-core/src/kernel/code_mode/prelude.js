@@ -14,6 +14,8 @@
     let finished = false;
     let outputBytes = 0;
     let outputItems = 0;
+    let imageBytes = 0;
+    let imageItems = 0;
     let drainWaiter = null;
 
     function maybeResolveDrain() {
@@ -45,11 +47,41 @@
 
     function pushOutput(kind, value) {
         const formatted = formatValue(value);
-        outputBytes += formatted.length;
-        if (outputBytes > 8 * 1024 * 1024 || ++outputItems > 50_000) {
-            throw new Error("Code Mode output exceeds safety limit");
+        if (kind === "image") {
+            imageBytes += formatted.length;
+            if (imageBytes > 32 * 1024 * 1024 || ++imageItems > 64) {
+                throw new Error("Code Mode image output exceeds safety limit");
+            }
+        } else {
+            outputBytes += formatted.length;
+            if (outputBytes > 8 * 1024 * 1024 || ++outputItems > 50_000) {
+                throw new Error("Code Mode output exceeds safety limit");
+            }
         }
         emit(stringify({ type: "output", kind, value: formatted }));
+    }
+
+    function emitImageValue(value) {
+        let url = typeof value === "string" ? value : value?.image_url;
+        if (!url && value?.type === "image" && value?.data && value?.mimeType) {
+            url = `data:${value.mimeType};base64,${value.data}`;
+        }
+        if (typeof url !== "string" || !/^data:image\/(png|jpeg|jpg|gif|webp|bmp);base64,[A-Za-z0-9+/=\r\n]+$/i.test(url)) {
+            throw new Error("image() requires a base64 data:image/... URL or ImageContent block");
+        }
+        pushOutput("image", url);
+    }
+
+    function unwrapNestedResult(value) {
+        if (!value || typeof value !== "object" || value.__sai_multimodal__ !== true) {
+            return value;
+        }
+        const images = Array.isArray(value.images) ? value.images : [];
+        for (const item of images) {
+            emitImageValue(item);
+        }
+        const text = typeof value.text === "string" ? value.text : "";
+        return text || `[${images.length} image(s) attached]`;
     }
 
     function callNestedTool(toolName, argsValue) {
@@ -102,7 +134,7 @@
     const toolsObj = Object.create(null);
     const nsNodes = new WeakSet();
     for (const entry of seed.catalog) {
-        const invoker = (args) => callNestedTool(entry.tool_name, args);
+        const invoker = (args) => callNestedTool(entry.tool_name, args).then(unwrapNestedResult);
         toolsObj[entry.js_name] = invoker;
         if (!(entry.tool_name in toolsObj)) {
             toolsObj[entry.tool_name] = invoker;
@@ -181,16 +213,7 @@
 
     // 3. 暴露对标 Codex 的全局输出、通知、主动 yield、定时器与会话持久化存储原语
     exposeGlobal("text", (value) => pushOutput("text", value));
-    exposeGlobal("image", (value) => {
-        let url = typeof value === "string" ? value : value?.image_url;
-        if (!url && value?.type === "image" && value?.data && value?.mimeType) {
-            url = `data:${value.mimeType};base64,${value.data}`;
-        }
-        if (typeof url !== "string" || !/^data:image\/(png|jpeg|jpg|gif|webp|bmp);base64,[A-Za-z0-9+/=\r\n]+$/i.test(url)) {
-            throw new Error("image() requires a base64 data:image/... URL or ImageContent block");
-        }
-        pushOutput("image", url);
-    });
+    exposeGlobal("image", emitImageValue);
     exposeGlobal("notify", (value) => {
         emit(stringify({ type: "notify", value: formatValue(value) }));
     });

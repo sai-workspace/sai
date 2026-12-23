@@ -179,6 +179,7 @@ pub fn build_exec_tool_description(
          - If a script takes longer than `yield_time_ms` or calls `yield_control()`, `exec` returns `Script running with cell ID <id>` with buffered output; resume or terminate it with `wait`.\n\
          - Global helpers:\n\
            - `text(value)` / `image(dataUrlOrBlock)` / `notify(value)` / `yield_control()` / `exit()`\n\
+           - Images returned by nested tools (such as `tools.read` on jpg/png/gif/webp/bmp files) are attached to the model automatically; `image(dataUrlOrBlock)` forwards additional image data URLs or `{{ type: \"image\", mimeType, data }}` blocks manually.\n\
            - `store(key, value)` / `load(key)`: persist JSON values across `exec` cells in this session.\n\
            - `inputs`: frozen object populated from `// @input:` Heredoc blocks.\n\
            - `tools.llm({{ prompt, system?, schema?, model?, max_tokens? }})`: fast zero-tool single-shot LLM call (supports JSON Schema validation and `Promise.all` parallelism; use `model: \"fast\"` for lightweight model).\n\

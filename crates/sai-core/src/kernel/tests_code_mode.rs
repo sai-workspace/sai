@@ -258,6 +258,100 @@ text('loaded:' + saved.a.includes('ALPHA_VAL') + ':' + saved.b.includes('BETA_VA
     let _ = std::fs::remove_dir_all(&ws);
 }
 
+/// 【内置内核】【Code Mode 图片】无参数，验证嵌套 read 的多文件文本与图片自动回传到模型上下文，无返回值。
+#[tokio::test]
+async fn code_mode_nested_read_forwards_images_and_batch_text_to_model() {
+    let ws = temp_ws("codemode-images");
+    std::fs::write(ws.join("one.txt"), "ONE_MULTI_TEXT").unwrap();
+    std::fs::write(ws.join("two.txt"), "TWO_MULTI_TEXT").unwrap();
+    std::fs::write(ws.join("shot.png"), b"fake-png-bytes").unwrap();
+    std::fs::write(ws.join("shot2.png"), b"shot2-png").unwrap();
+
+    let script = "\
+const [bundle, gallery] = await Promise.all([
+  tools.read({ paths: ['one.txt', 'two.txt'] }),
+  tools.read({ paths: ['shot.png', 'shot2.png'] }),
+]);
+text('bundle:' + bundle.includes('ONE_MULTI_TEXT') + ':' + bundle.includes('TWO_MULTI_TEXT'));
+text('gallery:' + gallery.includes('shot.png') + ':' + gallery.includes('shot2.png'));
+";
+
+    let llm = Arc::new(CodeModeMockLlm::new(vec![
+        CodeModeMockLlm::tool_calls(vec![("e1", "exec", json!({ "code": script }))]),
+        CodeModeMockLlm::text("images ok"),
+    ]));
+
+    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+    let backend = BuiltinBackend::spawn_with_clients(
+        ws.to_string_lossy().into_owned(),
+        Vec::new(),
+        BuiltinLaunchConfig {
+            ephemeral: true,
+            default_mode: Some(ExecutionMode::Yolo),
+            tool_policy: Some(ToolPolicyConfig {
+                mode: ToolMode::CodeMode,
+                ..ToolPolicyConfig::default()
+            }),
+            ..BuiltinLaunchConfig::default()
+        },
+        llm.clone(),
+        None,
+        ev_tx,
+    );
+    backend.send(AcpCommand::NewSession {
+        cwd: ws.to_string_lossy().into_owned(),
+    });
+    let sid = wait_session_ready(&mut ev_rx).await;
+
+    backend.send(AcpCommand::Prompt {
+        prompt_id: 1,
+        session_id: sid,
+        text: "read multiple files and an image".into(),
+        images: Vec::new(),
+    });
+    let (reply, _) = collect_until_prompt_finished(&mut ev_rx, 1).await;
+    assert!(reply.contains("images ok"));
+
+    let seen = llm.seen_contexts();
+    let exec_content = seen[1]
+        .messages
+        .iter()
+        .find_map(|message| match message {
+            LlmMessage::ToolResult {
+                tool_name, content, ..
+            } if tool_name == "exec" => Some(content),
+            _ => None,
+        })
+        .expect("exec tool result should exist");
+    let text = exec_content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(text.contains("bundle:true:true"), "{text}");
+    assert!(text.contains("gallery:true:true"), "{text}");
+    let images: Vec<_> = exec_content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Image { mime_type, data }
+            | ContentBlock::ToolImage { mime_type, data } => {
+                Some((mime_type.as_str(), data.as_str()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(images.len(), 2, "批量图片应全部附加且不重复");
+    assert!(images.iter().all(|(mime, _)| *mime == "image/png"));
+    let payloads: Vec<&str> = images.iter().map(|(_, data)| *data).collect();
+    assert_eq!(payloads, ["ZmFrZS1wbmctYnl0ZXM=", "c2hvdDItcG5n"]);
+
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&ws);
+}
+
 #[tokio::test]
 async fn code_mode_yield_wait_and_terminate_infinite_loop() {
     let ws = temp_ws("codemode-yield-kill");

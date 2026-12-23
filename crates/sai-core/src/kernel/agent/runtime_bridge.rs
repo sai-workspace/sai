@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex as AsyncMutex, RwLock, watch};
 
 use crate::acp::{AcpEvent, SessionUpdate};
+use crate::kernel::ai::ContentBlock;
 use crate::kernel::code_mode::{
     CODE_MODE_LLM_TOOL_NAME, CodeModeDiffCollector, CodeModeLlmBudget, DEFAULT_MAX_OUTPUT_TOKENS,
     DEFAULT_WAIT_YIELD_TIME_MS, NestedToolDispatcher, execute_code_mode_llm,
@@ -615,9 +616,52 @@ impl NestedToolDispatcher for CellNestedDispatcher {
             if out.is_error {
                 Err(out.display_output)
             } else {
-                Ok(serde_json::from_str::<Value>(&out.display_output)
-                    .unwrap_or(Value::String(out.display_output)))
+                Ok(nested_tool_value(&out))
             }
         })
     }
+}
+
+/// 【内置内核】【嵌套回传】将嵌套工具成功产出转换为 JS 可消费值：含图片时返回信封，多文本分节时保留完整正文。
+fn nested_tool_value(out: &ToolOutput) -> Value {
+    let texts: Vec<&str> = out
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    let joined = texts.join("\n");
+    let images: Vec<Value> = out
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Image { mime_type, data } => Some(json!({
+                "type": "image",
+                "mimeType": mime_type,
+                "data": data,
+            })),
+            _ => None,
+        })
+        .collect();
+    // 1. 图片块交给沙箱 prelude 自动附加到模型输出，JS 侧只保留可读文本
+    if !images.is_empty() {
+        let text = if joined.is_empty() {
+            out.display_output.clone()
+        } else {
+            joined
+        };
+        return json!({
+            "__sai_multimodal__": true,
+            "text": text,
+            "images": images,
+        });
+    }
+    // 2. 多文件读取等工具正文与展示摘要不同时，优先回传完整正文
+    if !joined.is_empty() && joined != out.display_output {
+        return Value::String(joined);
+    }
+    serde_json::from_str::<Value>(&out.display_output)
+        .unwrap_or_else(|_| Value::String(out.display_output.clone()))
 }
