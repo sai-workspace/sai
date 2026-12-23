@@ -145,6 +145,8 @@ pub struct Transcript {
     pub turn_metrics: HashMap<u64, TurnMetrics>,
     pending_turn_metrics: Option<TurnMetrics>,
     pub(crate) question_records: HashMap<u64, QuestionRecord>,
+    /// 正在流式准备参数、尚未进入时间线工具卡片的调用：`call_id -> name`。
+    preparing_tools: HashMap<String, String>,
     next_id: u64,
 }
 
@@ -186,6 +188,7 @@ impl Transcript {
             turn_metrics: HashMap::new(),
             pending_turn_metrics: None,
             question_records: HashMap::new(),
+            preparing_tools: HashMap::new(),
             next_id: 1,
         }
     }
@@ -217,6 +220,7 @@ impl Transcript {
         self.turn_metrics.clear();
         self.pending_turn_metrics = None;
         self.question_records.clear();
+        self.preparing_tools.clear();
     }
 
     /// 标记新回合开始，重置首字延迟与流式输出块计数。
@@ -228,6 +232,7 @@ impl Transcript {
         self.live_rate = Default::default();
         self.turn_first_token = None;
         self.turn_stream_chunks = 0;
+        self.preparing_tools.clear();
     }
 
     /// 记录当前活跃回合首个模型输出到达时刻并累计流式输出块数。
@@ -282,6 +287,34 @@ impl Transcript {
                 *elapsed = Some(started.elapsed());
             }
         }
+    }
+
+    /// 标记模型已开始准备一个工具调用（参数尚在流式生成、未产生时间线卡片），并关闭未结束思考块。
+    pub fn mark_tool_call_preparing(&mut self, call_id: &str, name: &str) {
+        let call_id = call_id.trim();
+        if call_id.is_empty() {
+            return;
+        }
+        if !self.preparing_tools.contains_key(call_id) {
+            self.finish_open_thoughts();
+            self.preparing_tools
+                .insert(call_id.to_string(), name.trim().to_string());
+        } else if let Some(existing) = self.preparing_tools.get_mut(call_id)
+            && existing.trim().is_empty()
+            && !name.trim().is_empty()
+        {
+            *existing = name.trim().to_string();
+        }
+    }
+
+    /// 返回当前是否有正在流式准备参数的工具调用。
+    pub fn is_preparing_tool_call(&self) -> bool {
+        !self.preparing_tools.is_empty()
+    }
+
+    /// 清除全部工具准备态（用于错误收尾、断连或回合结束）。
+    pub fn clear_preparing_tool_calls(&mut self) {
+        self.preparing_tools.clear();
     }
 
     pub fn append_assistant(&mut self, chunk: &str) {
@@ -390,6 +423,7 @@ impl Transcript {
 
     pub fn finish_turn(&mut self, model_label: &str, stop_reason: &str, usage: Option<&TurnUsage>) {
         self.finish_open_thoughts();
+        self.preparing_tools.clear();
         let finished_at = Instant::now();
         let persisted_metrics = self.pending_turn_metrics.take();
         if let Some(rate) = self.live_rate.last_valid_rate() {

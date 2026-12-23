@@ -499,8 +499,12 @@ impl SessionSlot {
                     self.mark_async_turn_activity();
                 }
             }
-            SessionUpdate::ToolCallArgumentDelta { chunk, .. } => {
-                self.transcript.append_tool_argument_delta(&chunk);
+            SessionUpdate::ToolCallPreparing { call_id, name } => {
+                self.transcript.mark_tool_call_preparing(&call_id, &name);
+                self.mark_async_turn_activity();
+            }
+            SessionUpdate::ToolCallArgumentDelta { call_id, chunk } => {
+                self.transcript.append_tool_argument_delta(&call_id, &chunk);
                 self.mark_async_turn_activity();
             }
             SessionUpdate::Plan(items) => {

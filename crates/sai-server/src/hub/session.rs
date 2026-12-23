@@ -620,8 +620,11 @@ impl LiveSessionState {
                     });
                 }
             }
+            SessionUpdate::ToolCallPreparing { call_id, name } => {
+                self.transcript.mark_tool_call_preparing(call_id, name);
+            }
             SessionUpdate::ToolCallArgumentDelta { call_id, chunk } => {
-                self.transcript.append_tool_argument_delta(chunk);
+                self.transcript.append_tool_argument_delta(call_id, chunk);
                 let _ = self
                     .events_tx
                     .send(ServerSessionEvent::ToolCallArgumentDelta {

@@ -252,6 +252,7 @@ pub fn infer_work_status_styled(
             EntryKind::Assistant { done_line: None } if !last.text.trim().is_empty() => {
                 WorkStatusKind::Generating
             }
+            _ if transcript.is_preparing_tool_call() => WorkStatusKind::PreparingTool,
             _ => WorkStatusKind::Waiting,
         },
     };
@@ -432,6 +433,85 @@ mod tests {
 
         tr.append_assistant("已更新底部动效。");
         assert_eq!(infer_work_status(&tr), "正在生成");
+    }
+
+    #[test]
+    fn tool_argument_streaming_reports_preparing_instead_of_waiting() {
+        use crate::acp::{AcpEvent, SessionUpdate};
+        use crate::app::App;
+        use crate::transcript::EntryKind;
+        use crate::ui::rows::ToolLabelStyle;
+        use crate::ui::rows::tool_labels::WorkStatusKind;
+
+        let mut app = App::new(None, ".".into(), None, false, false);
+        app.connecting = false;
+        app.busy = true;
+        app.tool_labels = ToolLabelStyle::Semantic;
+        app.transcript.session_id = Some("sess-preparing".into());
+        app.transcript.push_user("question".into(), vec![]);
+        app.transcript.begin_turn();
+        app.transcript.append_thought("thinking...");
+        // 空白正文会关闭思考块，随后工具参数流尚无时间线条目，之前会回落到 Waiting。
+        app.transcript.append_assistant("\n");
+        assert_eq!(
+            infer_work_status_styled(&app.transcript, app.tool_labels),
+            "Waiting"
+        );
+
+        app.handle_acp_event(AcpEvent::Update {
+            session_id: "sess-preparing".into(),
+            update: SessionUpdate::ToolCallPreparing {
+                call_id: "call-1".into(),
+                name: "exec".into(),
+            },
+        });
+        assert_eq!(
+            infer_work_status_styled(&app.transcript, app.tool_labels),
+            "Preparing tool call"
+        );
+        assert!(
+            !app.transcript
+                .entries
+                .iter()
+                .any(|e| matches!(e.kind, EntryKind::Tool { .. })),
+            "preparing a tool call must not create a timeline tool card"
+        );
+
+        app.handle_acp_event(AcpEvent::Update {
+            session_id: "sess-preparing".into(),
+            update: SessionUpdate::ToolCallArgumentDelta {
+                call_id: "call-1".into(),
+                chunk: "{\"code\":".into(),
+            },
+        });
+        assert_eq!(
+            infer_work_status_styled(&app.transcript, app.tool_labels),
+            "Preparing tool call"
+        );
+
+        app.handle_acp_event(AcpEvent::Update {
+            session_id: "sess-preparing".into(),
+            update: SessionUpdate::ToolCall {
+                call_id: "call-1".into(),
+                name: "exec".into(),
+                title: "exec".into(),
+                kind: "code_mode".into(),
+                status: "in_progress".into(),
+                raw_input: None,
+                output: None,
+                diffs: Vec::new(),
+                images: Vec::new(),
+            },
+        });
+        assert!(!app.transcript.is_preparing_tool_call());
+        assert_eq!(
+            infer_work_status_styled(&app.transcript, app.tool_labels),
+            "Running Code Mode"
+        );
+        assert_eq!(
+            ToolLabelStyle::Zh.work_status_label(WorkStatusKind::PreparingTool),
+            "正在准备工具调用"
+        );
     }
 
     #[test]

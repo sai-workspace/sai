@@ -100,6 +100,14 @@ fn semantic_verbs_reflect_tool_kind_and_tense() {
         "Generating"
     );
     assert_eq!(
+        s.work_status_label(WorkStatusKind::PreparingTool),
+        "Preparing tool call"
+    );
+    assert_eq!(
+        ToolLabelStyle::Zh.work_status_label(WorkStatusKind::PreparingTool),
+        "正在准备工具调用"
+    );
+    assert_eq!(
         s.work_status_label(WorkStatusKind::JevRouting),
         "Jev Routing"
     );

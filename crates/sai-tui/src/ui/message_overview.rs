@@ -224,6 +224,8 @@ fn draw_preview(
         _ => None,
     }) {
         summary(tool)
+    } else if transcript.is_preparing_tool_call() {
+        t(lang, "正在准备工具调用", "Preparing tool call").into()
     } else if running {
         t(lang, "等待回复", "Waiting for reply").into()
     } else {

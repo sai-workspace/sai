@@ -37,6 +37,7 @@ impl Transcript {
         diffs: Vec<ToolDiff>,
     ) -> u64 {
         self.finish_open_thoughts();
+        self.preparing_tools.remove(&call_id);
         // 1. 优先命中已有同 call_id 的工具条目，安全合并非占位字段并重归一化标题
         if let Some(e) = self.entries.iter_mut().rev().find(
             |entry| matches!(&entry.kind, EntryKind::Tool { call_id: cid, .. } if *cid == call_id),
@@ -146,8 +147,11 @@ impl Transcript {
         id
     }
 
-    /// 【会话】【工具参数测速】记录工具参数流式增量，不创建工具时间线条目。
-    pub fn append_tool_argument_delta(&mut self, chunk: &str) {
+    /// 【会话】【工具参数测速】记录工具参数流式增量，不创建工具时间线条目，但会进入准备态。
+    pub fn append_tool_argument_delta(&mut self, call_id: &str, chunk: &str) {
+        if !call_id.trim().is_empty() && !self.preparing_tools.contains_key(call_id.trim()) {
+            self.mark_tool_call_preparing(call_id, "");
+        }
         if !chunk.is_empty() {
             self.note_tool_argument_chunk(chunk);
         }

@@ -400,7 +400,12 @@ pub enum SessionUpdate {
         call_id: String,
         chunk: String,
     },
-    /// 模型流式准备工具参数的增量片段，仅用于实时 Token 速率采样。
+    /// 模型开始流式准备工具调用（仅提示前端显示准备态，不创建时间线工具卡片）。
+    ToolCallPreparing {
+        call_id: String,
+        name: String,
+    },
+    /// 模型流式准备工具参数的增量片段，用于实时 Token 速率采样与准备态更新。
     ToolCallArgumentDelta {
         call_id: String,
         chunk: String,

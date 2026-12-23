@@ -358,7 +358,9 @@ pub async fn run_agent_turn_with_options(
                         StreamDelta::ToolCallArguments { id, chunk } => {
                             SessionUpdate::ToolCallArgumentDelta { call_id: id, chunk }
                         }
-                        StreamDelta::ToolCallStart { .. } => continue,
+                        StreamDelta::ToolCallStart { id, name } => {
+                            SessionUpdate::ToolCallPreparing { call_id: id, name }
+                        }
                         StreamDelta::ToolCallReady {
                             id,
                             name,

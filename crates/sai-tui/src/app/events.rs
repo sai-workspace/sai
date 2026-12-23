@@ -370,6 +370,7 @@ impl App {
                     {
                         client.send(AcpCommand::ListSessions { cwd: None });
                     }
+                    self.transcript.clear_preparing_tool_calls();
                     self.transcript.push_notice(msg.clone(), true);
                 }
                 self.toast(msg.clone(), true);
@@ -406,6 +407,7 @@ impl App {
                     self.background.clear();
                     self.subagents.clear();
                     self.todo_call_ids.clear();
+                    self.transcript.clear_preparing_tool_calls();
                     self.transcript.push_notice(reason.clone(), true);
                 }
                 for wid in &lost_worker_ids {
@@ -621,8 +623,12 @@ impl App {
                     self.mark_async_turn_activity();
                 }
             }
-            SessionUpdate::ToolCallArgumentDelta { chunk, .. } => {
-                self.transcript.append_tool_argument_delta(&chunk);
+            SessionUpdate::ToolCallPreparing { call_id, name } => {
+                self.transcript.mark_tool_call_preparing(&call_id, &name);
+                self.mark_async_turn_activity();
+            }
+            SessionUpdate::ToolCallArgumentDelta { call_id, chunk } => {
+                self.transcript.append_tool_argument_delta(&call_id, &chunk);
                 self.mark_async_turn_activity();
             }
             SessionUpdate::Plan(items) => {

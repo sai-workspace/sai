@@ -335,8 +335,11 @@ impl WorkerActorState {
             SessionUpdate::ToolCallOutputDelta { call_id, chunk } => {
                 w.transcript.append_tool_output_delta(&call_id, &chunk);
             }
-            SessionUpdate::ToolCallArgumentDelta { chunk, .. } => {
-                w.transcript.append_tool_argument_delta(&chunk);
+            SessionUpdate::ToolCallPreparing { call_id, name } => {
+                w.transcript.mark_tool_call_preparing(&call_id, &name);
+            }
+            SessionUpdate::ToolCallArgumentDelta { call_id, chunk } => {
+                w.transcript.append_tool_argument_delta(&call_id, &chunk);
             }
             SessionUpdate::Plan(items) => w.transcript.update_plan(items),
             SessionUpdate::GoalTurnStarted {

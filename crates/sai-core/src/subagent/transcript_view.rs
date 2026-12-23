@@ -257,8 +257,11 @@ fn apply_replay_update(transcript: &mut Transcript, update: SessionUpdate) {
         SessionUpdate::ToolCallOutputDelta { call_id, chunk } => {
             transcript.append_tool_output_delta(&call_id, &chunk);
         }
-        SessionUpdate::ToolCallArgumentDelta { chunk, .. } => {
-            transcript.append_tool_argument_delta(&chunk);
+        SessionUpdate::ToolCallPreparing { call_id, name } => {
+            transcript.mark_tool_call_preparing(&call_id, &name);
+        }
+        SessionUpdate::ToolCallArgumentDelta { call_id, chunk } => {
+            transcript.append_tool_argument_delta(&call_id, &chunk);
         }
         SessionUpdate::TurnMetrics(metrics) => transcript.apply_turn_metrics(metrics),
         SessionUpdate::Plan(items) => transcript.update_plan(items),
