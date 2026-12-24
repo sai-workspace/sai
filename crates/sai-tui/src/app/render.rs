@@ -129,6 +129,8 @@ impl App {
             sidebar_changes_items: &sidebar_changes_items,
             auto_follow: child.map_or(self.auto_follow, |tab| tab.follow),
             show_sidebar: self.show_sidebar,
+            sidebar_ratio: self.sidebar_ratio,
+            sidebar_resizing: self.dragging_sidebar,
             show_message_overview: self.show_message_overview,
             display_width: self.display_width,
             todo_bar_expanded: child.map_or(self.todo_bar_expanded, |t| t.controls.todo_expanded),

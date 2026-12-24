@@ -2,15 +2,11 @@
 
 use crossterm::event::{KeyCode, KeyEvent};
 
-use crate::acp::{AcpCommand, SessionSummary};
+use crate::acp::AcpCommand;
 use crate::clipboard;
 use crate::i18n::{is_en, localize_builtin_choice_desc, t};
 use crate::theme;
-use crate::transcript::short_id;
-use crate::ui::overlay::{
-    PickerItem, PickerKind, PickerState, ResumeScope, format_relative_time_styled,
-    parse_timestamp_secs, same_directory,
-};
+use crate::ui::overlay::{PickerItem, PickerKind, PickerState};
 use crate::ui::rows::ToolLabelStyle;
 
 use super::{App, QueuedMode};
@@ -221,7 +217,7 @@ impl App {
                     );
                 }
             }
-            PickerKind::Resume => {
+            PickerKind::Resume | PickerKind::Sessions => {
                 self.load_session(item.id);
             }
             PickerKind::InputHistory => self.apply_input_history(item),
@@ -484,118 +480,6 @@ impl App {
             items,
             0,
         ));
-    }
-
-    fn build_resume_items(&self) -> Vec<PickerItem> {
-        let lang = self.tool_labels;
-        let cur = self.transcript.session_id.as_deref();
-        let mut seen = std::collections::HashSet::new();
-        let mut out = Vec::new();
-
-        // 1. 优先置顶展示并行池中活跃的会话（含新建后尚未被 ListSessions 返回的会话）
-        for slot in self.parallel_sessions.values() {
-            seen.insert(slot.session_id.clone());
-            let st = slot.live_status();
-            let rel = format_relative_time_styled(&slot.updated_at, lang);
-            let badge = st.badge_label_styled(lang);
-            let meta = if rel.is_empty() {
-                format!("[{badge}]")
-            } else {
-                format!("[{badge}] {rel}")
-            };
-            out.push(PickerItem {
-                id: slot.session_id.clone(),
-                label: slot.display_title(),
-                detail: slot.cwd.clone(),
-                meta,
-                same_cwd: same_directory(&slot.cwd, &self.cwd),
-                active: false,
-            });
-        }
-
-        // 2. 合入历史会话列表，并为每条标注实时状态
-        let mut sessions: Vec<&SessionSummary> = self.recent_sessions.iter().collect();
-        sessions.sort_by(|a, b| {
-            let ta = parse_timestamp_secs(&a.updated_at).unwrap_or(0);
-            let tb = parse_timestamp_secs(&b.updated_at).unwrap_or(0);
-            tb.cmp(&ta)
-        });
-        for s in sessions {
-            if !seen.insert(s.session_id.clone()) {
-                continue;
-            }
-            let title = if s.title.trim().is_empty() {
-                crate::i18n::ui_copy::untitled_session_with_id(lang, &short_id(&s.session_id))
-            } else {
-                s.title.clone()
-            };
-            let st = self.session_live_status_for(&s.session_id);
-            let rel = format_relative_time_styled(&s.updated_at, lang);
-            let badge = st.badge_label_styled(lang);
-            let meta = if rel.is_empty() {
-                format!("[{badge}]")
-            } else {
-                format!("[{badge}] {rel}")
-            };
-            out.push(PickerItem {
-                id: s.session_id.clone(),
-                label: title,
-                detail: s.cwd.clone(),
-                meta,
-                same_cwd: same_directory(&s.cwd, &self.cwd),
-                active: cur == Some(s.session_id.as_str()),
-            });
-        }
-        out
-    }
-
-    pub(super) fn refresh_resume_picker_items(&mut self) {
-        let is_resume_open = self
-            .picker
-            .as_ref()
-            .is_some_and(|p| p.kind == PickerKind::Resume);
-        if !is_resume_open {
-            return;
-        }
-        let items = self.build_resume_items();
-        if let Some(picker) = &mut self.picker {
-            let prev_empty_cur = picker.current_dir_count() == 0;
-            picker.items = items;
-            if prev_empty_cur && picker.current_dir_count() > 0 && picker.query.is_empty() {
-                picker.scope = ResumeScope::CurrentDir;
-            }
-            let len = picker.filtered().len();
-            if len == 0 {
-                picker.selected = 0;
-            } else {
-                picker.selected = picker.selected.min(len - 1);
-            }
-        }
-    }
-
-    pub(super) fn open_resume_picker(&mut self) {
-        if let Some(client) = &self.client {
-            client.send(AcpCommand::ListSessions { cwd: None });
-        }
-        let items = self.build_resume_items();
-        let has_current_dir = items.iter().any(|i| i.same_cwd);
-        let scope = if has_current_dir {
-            ResumeScope::CurrentDir
-        } else {
-            ResumeScope::All
-        };
-        let mut picker = PickerState::new(
-            PickerKind::Resume,
-            t(self.tool_labels, "恢复历史会话", "Resume Session"),
-            items,
-            0,
-        );
-        picker.scope = scope;
-        picker.current_cwd = self.cwd.clone();
-        if let Some(pos) = picker.filtered().iter().position(|(_, item)| item.active) {
-            picker.selected = pos;
-        }
-        self.picker = Some(picker);
     }
 
     pub(super) fn open_theme_picker(&mut self) {

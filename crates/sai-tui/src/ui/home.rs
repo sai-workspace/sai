@@ -10,6 +10,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::acp::SessionSummary;
 use crate::app::QueuedMode;
 use crate::linebreak;
+use super::home_logo;
 use crate::theme;
 use crate::transcript::short_id;
 
@@ -282,18 +283,46 @@ fn draw_header(frame: &mut Frame, area: Rect, view: &ViewState<'_>) {
     if area.height == 0 || area.width < 12 {
         return;
     }
-    let row0 = Rect::new(area.x, area.y, area.width, 1);
     let ver = format!(" v{}", env!("CARGO_PKG_VERSION"));
-    let left_spans = vec![
-        Span::styled("◈ ", theme::accent()),
-        Span::styled("sai", theme::accent_bold()),
-        Span::styled(ver.clone(), theme::faint()),
-    ];
-    let left_w = 2 + "sai".width() + ver.width();
-    frame.render_widget(Paragraph::new(Line::from(left_spans)), row0);
+    let row0 = Rect::new(area.x, area.y, area.width, 1);
+    // 1. 高度与宽度充足时展示 2 行像素块 Logo 与品牌行，路径行顺延到第 3 行
+    let logo_fit = area.height >= 3 && area.width >= 36;
+    let (left_w, brand_indent) = if logo_fit {
+        let logo = home_logo::logo_lines();
+        let logo_w = home_logo::LOGO_COLS.min(area.width);
+        frame.render_widget(
+            Paragraph::new(logo[0].clone()),
+            Rect::new(area.x, area.y, logo_w, 1),
+        );
+        frame.render_widget(
+            Paragraph::new(logo[1].clone()),
+            Rect::new(area.x, area.y + 1, logo_w, 1),
+        );
+        let indent = home_logo::LOGO_COLS + 2;
+        let brand_x = area.x.saturating_add(indent);
+        let brand_w = area.right().saturating_sub(brand_x);
+        let left_spans = vec![
+            Span::styled("sai", theme::accent_bold()),
+            Span::styled(ver.clone(), theme::faint()),
+        ];
+        frame.render_widget(
+            Paragraph::new(Line::from(left_spans)),
+            Rect::new(brand_x, area.y, brand_w, 1),
+        );
+        ("sai".width() + ver.width(), indent)
+    } else {
+        let left_spans = vec![
+            Span::styled("◈ ", theme::accent()),
+            Span::styled("sai", theme::accent_bold()),
+            Span::styled(ver.clone(), theme::faint()),
+        ];
+        frame.render_widget(Paragraph::new(Line::from(left_spans)), row0);
+        (2 + "sai".width() + ver.width(), 0)
+    };
 
     let lang = view.tool_labels;
-    let right_room = usize::from(area.width).saturating_sub(left_w + 3);
+    let right_room =
+        usize::from(area.width).saturating_sub(usize::from(brand_indent) + left_w + 3);
     if let Some(label) = view.connection_label {
         if right_room >= 8 {
             let anim_frame = activity::frame_at(view.started_at.elapsed());
@@ -317,9 +346,10 @@ fn draw_header(frame: &mut Frame, area: Rect, view: &ViewState<'_>) {
         frame.render_widget(Paragraph::new(right_line), row0);
     }
 
-    // 2. 【终端首页】【会话信息】右侧优先显示账号等级，其次为当前供应商或主题
+    // 2. 【终端首页】【会话信息】路径行在 Logo 布局下位于第 3 行，右侧优先显示账号等级、供应商或主题
     if area.height >= 3 {
-        let row1 = Rect::new(area.x, area.y + 1, area.width, 1);
+        let meta_offset = if logo_fit { 2 } else { 1 };
+        let row1 = Rect::new(area.x, area.y + meta_offset, area.width, 1);
         let right_meta = view
             .tier
             .filter(|t| !t.trim().is_empty())

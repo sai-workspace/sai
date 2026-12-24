@@ -25,6 +25,8 @@ pub enum OverlayFooterAction {
     Close,
     /// `/resume` 切换当前目录与全部会话范围（等效 `Tab`）
     ToggleResumeScope,
+    /// 会话选择器中删除当前选中的历史会话（等效 `Delete` / `Ctrl+D`）
+    DeleteSession,
     /// URL 模式代理提问直接打开链接（等效 `O`）
     OpenUrl,
     /// 补全菜单接受当前高亮项（等效 `Enter`）

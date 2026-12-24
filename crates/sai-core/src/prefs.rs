@@ -121,6 +121,9 @@ pub struct AgentPrefs {
     pub paint_bg: bool,
     #[serde(default = "default_true")]
     pub show_sidebar: bool,
+    /// 【终端】【侧栏宽度】用户拖拽右侧边栏分割线后持久化的宽度占比（0~1，缺省使用内置自适应宽度）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidebar_ratio: Option<f32>,
     /// 【终端】【消息速览】独立控制正文右侧的轮次刻度
     #[serde(default)]
     pub show_message_overview: bool,
@@ -176,6 +179,7 @@ impl Default for AgentPrefs {
             theme: default_theme_id(),
             paint_bg: true,
             show_sidebar: true,
+            sidebar_ratio: None,
             show_message_overview: false,
             display_width: DisplayWidth::default(),
             queued_mode: QueuedMode::default(),
@@ -235,3 +239,24 @@ impl AgentPrefs {
 
 /// 兼容 `sai-tui` 与内核历史引用导出的 `UserPrefs` 别名。
 pub type UserPrefs = AgentPrefs;
+
+#[cfg(test)]
+mod tests {
+    use super::AgentPrefs;
+
+    /// 【用户偏好】【侧栏比例】无参数，验证旧配置缺失 sidebar_ratio 时回退 None 且新比例可往返序列化，无返回值。
+    #[test]
+    fn sidebar_ratio_is_optional_for_legacy_prefs_and_roundtrips() {
+        // 1. 旧版 prefs.json 不含 sidebar_ratio 字段时按 None 兼容解析
+        let legacy = r#"{"theme":"miyu-lavender","paint_bg":true,"show_sidebar":true}"#;
+        let parsed: AgentPrefs = serde_json::from_str(legacy).unwrap();
+        assert!(parsed.sidebar_ratio.is_none());
+
+        // 2. 拖拽后写入的比例值可完整往返序列化
+        let mut prefs = parsed;
+        prefs.sidebar_ratio = Some(0.31);
+        let raw = serde_json::to_string(&prefs).unwrap();
+        let back: AgentPrefs = serde_json::from_str(&raw).unwrap();
+        assert_eq!(back.sidebar_ratio, Some(0.31));
+    }
+}

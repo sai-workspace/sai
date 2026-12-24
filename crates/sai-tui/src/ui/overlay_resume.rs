@@ -14,7 +14,7 @@ use crate::transcript::short_id;
 
 use super::HoverTarget;
 use super::format::shorten_path_left;
-use super::overlay::{PickerState, ResumeScope};
+use super::overlay::{PickerKind, PickerState, ResumeScope};
 use super::overlay_hits::{OverlayFooterAction, PickerHits, build_right_hint_line};
 
 /// 专属 `/resume` 会话恢复面板：双行结构化卡片、当前目录/全部范围 Tab 切换、最近时间右对齐、路径尾部保留。
@@ -62,38 +62,79 @@ pub(super) fn draw_resume_picker(
     let total_count = picker.items.len();
     let sel = picker.selected.min(filtered.len().saturating_sub(1));
 
-    let title_line = Line::from(vec![Span::styled(
-        t(lang, " 恢复历史会话 ", " Resume Session "),
-        theme::accent_bold(),
-    )]);
+    let title_text = if picker.kind == PickerKind::Sessions {
+        t(lang, " 会话管理 ", " Session Manager ")
+    } else {
+        t(lang, " 恢复历史会话 ", " Resume Session ")
+    };
+    let title_line = Line::from(vec![Span::styled(title_text, theme::accent_bold())]);
     let pos_label = if filtered.is_empty() {
         t(lang, " 0 条 ", " 0 ").to_string()
     } else {
         format!(" {}/{} ", sel + 1, filtered.len())
     };
     let bottom_y = popup.bottom().saturating_sub(1);
-    let (hint_line, footer_actions) = build_right_hint_line(
-        popup,
-        bottom_y,
-        &[
-            (t(lang, "↑↓/点击 恢复 · ", "↑↓/Click Resume · "), None),
-            (
-                t(lang, "Tab 切换范围", "Tab Scope"),
-                Some(OverlayFooterAction::ToggleResumeScope),
-            ),
-            (" · ", None),
-            (
-                t(lang, "Enter 确认", "Enter Confirm"),
-                Some(OverlayFooterAction::Confirm),
-            ),
-            (" · ", None),
-            (
-                t(lang, "Esc/点外部 关闭", "Esc/Outside Close"),
-                Some(OverlayFooterAction::Close),
-            ),
-        ],
-        hover,
-    );
+    let pending_title = picker.pending_delete.as_deref().and_then(|id| {
+        picker
+            .items
+            .iter()
+            .find(|item| item.id == id)
+            .map(|item| item.label.clone())
+    });
+    let (hint_line, footer_actions) = if let Some(title) = pending_title {
+        let short = linebreak::clip(&title, 18);
+        let prompt = if is_en(lang) {
+            format!("Delete \"{short}\"? ")
+        } else {
+            format!("删除「{short}」？ ")
+        };
+        let prompt = prompt.as_str();
+        build_right_hint_line(
+            popup,
+            bottom_y,
+            &[
+                (prompt, None),
+                (
+                    t(lang, "y/Enter 确认", "y/Enter Confirm"),
+                    Some(OverlayFooterAction::Confirm),
+                ),
+                (" · ", None),
+                (
+                    t(lang, "n/Esc 取消", "n/Esc Cancel"),
+                    Some(OverlayFooterAction::Close),
+                ),
+            ],
+            hover,
+        )
+    } else {
+        build_right_hint_line(
+            popup,
+            bottom_y,
+            &[
+                (t(lang, "↑↓/点击 恢复 · ", "↑↓/Click Resume · "), None),
+                (
+                    t(lang, "Tab 切换范围", "Tab Scope"),
+                    Some(OverlayFooterAction::ToggleResumeScope),
+                ),
+                (" · ", None),
+                (
+                    t(lang, "Del 删除", "Del Delete"),
+                    Some(OverlayFooterAction::DeleteSession),
+                ),
+                (" · ", None),
+                (
+                    t(lang, "Enter 确认", "Enter Confirm"),
+                    Some(OverlayFooterAction::Confirm),
+                ),
+                (" · ", None),
+                (
+                    t(lang, "Esc/点外部 关闭", "Esc/Outside Close"),
+                    Some(OverlayFooterAction::Close),
+                ),
+            ],
+            hover,
+        )
+    };
     hits.footer_actions = footer_actions;
 
     let block = Block::default()

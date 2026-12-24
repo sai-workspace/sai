@@ -46,6 +46,8 @@ pub mod overlay_hits;
 mod overlay_resume;
 mod permission_drawer;
 #[cfg(test)]
+mod home_logo_tests;
+#[cfg(test)]
 mod preview_tests;
 mod prompt_config_modal;
 pub mod prompt_viewer;
@@ -58,6 +60,7 @@ mod search_highlight;
 pub mod selection;
 #[cfg(test)]
 mod selection_tests;
+mod home_logo;
 pub mod sidebar;
 mod sidebar_bots;
 pub mod sidebar_changes;
@@ -66,7 +69,11 @@ mod sidebar_changes_tests;
 mod sidebar_header;
 #[cfg(test)]
 mod sidebar_header_tests;
+#[cfg(test)]
+mod sidebar_resize_tests;
 mod sidebar_telemetry;
+mod sidebar_width;
+pub(crate) use sidebar_width::{clamp_sidebar_width, sidebar_width};
 mod sidebar_workers;
 pub mod sticky_fold;
 #[cfg(test)]
@@ -165,11 +172,9 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
         return hits;
     }
 
-    // 宽屏双栏拆分（115~129 列采用 30 列弹性侧栏，>= 130 列采用 36 列标准侧栏，缓解断点跳变）
-    let side_w: u16 = if view.show_sidebar && full.width >= 130 {
-        36
-    } else if view.show_sidebar && full.width >= 115 {
-        30
+    // 宽屏双栏拆分：未拖拽时沿用 115~129 列 30 列 / >=130 列 36 列断点，拖拽后按持久化比例缩放
+    let side_w: u16 = if view.show_sidebar {
+        sidebar_width(full.width, view.sidebar_ratio)
     } else {
         0
     };
@@ -608,7 +613,8 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
                 transcript: view.transcript,
                 cwd: view.cwd,
                 model_identity: view.model_identity,
-                compact: side_area.height < 28,
+                divider_active: view.sidebar_resizing
+                    || matches!(view.hover, HoverTarget::SidebarDivider),
                 mode_label: view.mode_label,
                 code_mode_badge: view.code_mode_badge,
                 tier: view.tier,

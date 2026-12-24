@@ -228,6 +228,10 @@ impl App {
                 self.open_resume_picker();
                 true
             }
+            "sessions" => {
+                self.open_sessions_picker();
+                true
+            }
             "new" | "clear" => {
                 if arg.is_empty() {
                     self.start_new_session();

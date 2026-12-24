@@ -63,63 +63,20 @@ pub(super) fn append_header(lines: &mut Vec<Line<'static>>, data: &SidebarData<'
         lines.push(build_meta_line(meta, data.code_mode_badge, w));
     }
 
-    // 2. 【终端侧栏】【模型路由】主行展示完整模型键，下方按供应商、分组、模型对齐拆解
-    if let Some(identity) = data.model_identity
-        && !identity.full.trim().is_empty()
-    {
-        let route_label = i18n::t(data.tool_labels, "模型路由", "Route");
-        let provider_label = i18n::t(data.tool_labels, "供应商", "Provider");
-        let group_label = i18n::t(data.tool_labels, "分组", "Group");
-        let model_label = i18n::t(data.tool_labels, "模型", "Model");
-        let default_group = i18n::t(data.tool_labels, "默认", "Default");
-        let labels: &[&str] = if identity.provider.is_some() {
-            if data.compact {
-                &[route_label]
-            } else {
-                &[route_label, provider_label, group_label, model_label]
-            }
+    // 2. 【终端侧栏】【模型信息】仅保留单行模型名，不再展开供应商、分组与完整路由
+    if let Some(identity) = data.model_identity {
+        let model = if !identity.model.trim().is_empty() {
+            identity.model.trim()
         } else {
-            &[model_label]
+            identity.full.trim()
         };
-        let label_w = labels.iter().map(|s| s.width()).max().unwrap_or(0) as u16 + 2;
-        let room = w.saturating_sub(label_w).max(1);
-
-        // 1. 【终端侧栏】【模型路由】缺少供应商前缀时只保留一行模型名，避免出现空分区
-        if let Some(provider) = identity.provider.as_deref() {
-            lines.push(kv_row(
-                route_label,
-                &identity.full,
-                label_w,
-                room,
-                theme::model().add_modifier(Modifier::BOLD),
-            ));
-            // 2. 【终端侧栏】【紧凑排版】短终端只保留完整模型键，其余拆解行在常规高度展开
-            if data.compact {
-                return;
-            }
-            lines.push(kv_row(
-                provider_label,
-                provider,
-                label_w,
-                room,
-                theme::text(),
-            ));
-            let (group, group_style) = match identity.group.as_deref() {
-                Some(group) => (group, theme::text()),
-                None => (default_group, theme::faint()),
-            };
-            lines.push(kv_row(group_label, group, label_w, room, group_style));
+        if !model.is_empty() {
+            let model_label = i18n::t(data.tool_labels, "模型", "Model");
+            let label_w = model_label.width() as u16 + 2;
+            let room = w.saturating_sub(label_w).max(1);
             lines.push(kv_row(
                 model_label,
-                &identity.model,
-                label_w,
-                room,
-                theme::model(),
-            ));
-        } else {
-            lines.push(kv_row(
-                model_label,
-                &identity.full,
+                model,
                 label_w,
                 room,
                 theme::model().add_modifier(Modifier::BOLD),

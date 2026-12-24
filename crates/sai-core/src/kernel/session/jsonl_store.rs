@@ -260,6 +260,50 @@ impl JsonlSessionStore {
         rows.sort_by_key(|row| std::cmp::Reverse(row.0));
         rows.into_iter().map(|(_, s)| s).collect()
     }
+
+    /// 【内置内核】【删除会话】按完整会话 ID 查找并删除对应 JSONL 会话文件及其写锁边车文件。
+    ///
+    /// 参数:
+    /// - `session_id`: 目标会话完整 ID（仅接受精确匹配，避免误删前缀相近的会话）
+    ///
+    /// 返回:
+    /// - 成功时返回被删除会话文件的绝对路径
+    pub fn delete(&self, session_id: &str) -> Result<PathBuf> {
+        let target = session_id.trim();
+        if target.is_empty() {
+            return Err(anyhow!("会话 ID 不能为空"));
+        }
+        // 1. 遍历全部工作目录桶，仅列目录与读取候选文件首行头部
+        let Ok(buckets) = std::fs::read_dir(&self.root) else {
+            return Err(anyhow!("未找到内置会话: {target}"));
+        };
+        for bucket in buckets.filter_map(Result::ok) {
+            let dir = bucket.path();
+            if !dir.is_dir() {
+                continue;
+            }
+            let Ok(files) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for file_entry in files.filter_map(Result::ok) {
+                let path = file_entry.path();
+                if path.extension().and_then(|s| s.to_str()) != Some("jsonl") {
+                    continue;
+                }
+                if session_id_from_header(&path).as_deref() != Some(target) {
+                    continue;
+                }
+                // 2. 命中精确 ID 后删除会话文件，并尽力清理同名写锁文件
+                std::fs::remove_file(&path)
+                    .with_context(|| format!("删除会话文件失败 {}", path.display()))?;
+                let mut lock_path = path.as_os_str().to_owned();
+                lock_path.push(".lock");
+                let _ = std::fs::remove_file(PathBuf::from(lock_path));
+                return Ok(path);
+            }
+        }
+        Err(anyhow!("未找到内置会话: {target}"))
+    }
 }
 
 /// 【内置内核】【读取标识】从 path 的首个非空行读取会话 ID，跳过损坏或不可读的文件。
@@ -334,6 +378,37 @@ mod tests {
             "target-other"
         );
         assert!(store.load("missing", None).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// 【内置内核】【删除会话】验证仅删除精确匹配 ID 的会话文件并清理锁文件。
+    #[test]
+    fn delete_removes_only_exact_session_and_lock_sidecar() {
+        let dir = std::env::temp_dir().join(format!("sai-delete-{:x}", rand::random::<u64>()));
+        let store = JsonlSessionStore::new(dir.clone());
+        let mut tree = SessionTree::new("/first".into(), None);
+        tree.header.id = "keep-target".into();
+        let keep_path = store.create(&tree).unwrap();
+        tree.header.id = "target".into();
+        tree.header.cwd = "/second".into();
+        let delete_path = store.create(&tree).unwrap();
+        let mut lock_path = delete_path.clone().into_os_string();
+        lock_path.push(".lock");
+        let lock_path = PathBuf::from(lock_path);
+        std::fs::write(&lock_path, b"").unwrap();
+
+        // 1. 前缀相近的会话不受影响
+        assert!(store.delete("keep").is_err());
+        assert!(keep_path.exists());
+        assert!(delete_path.exists());
+
+        // 2. 精确 ID 删除文件并清理锁文件
+        assert_eq!(store.delete("target").unwrap(), delete_path);
+        assert!(!delete_path.exists());
+        assert!(!lock_path.exists());
+        assert!(keep_path.exists());
+        assert!(store.load("target", None).is_err());
+        assert!(store.delete("target").is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -9,7 +9,10 @@ use std::path::PathBuf;
 
 use chrono::{DateTime, TimeZone, Utc};
 
+use anyhow::{Result, anyhow};
+
 use crate::acp::SessionSummary;
+use crate::kernel::session::jsonl_store::JsonlSessionStore;
 use crate::paths;
 
 /// 每个后端默认最多扫描的最近历史会话条数，保证列表刷新在毫秒级完成。
@@ -130,6 +133,59 @@ pub fn discover_sessions_from_roots(
     }
     sort_sessions_newest_first(&mut all);
     all
+}
+
+/// 【会话管理】【删除会话】按后端标识与完整会话 ID 删除本地磁盘上的对应会话记录。
+///
+/// 参数:
+/// - `backend`: 会话所属后端标识（`builtin` / `agy` / `codex` / `claude`）
+/// - `session_id`: 目标会话完整 ID
+/// - `roots`: 各后端本地落盘目录集合
+///
+/// 返回:
+/// - 成功时返回被删除会话文件或目录的路径
+pub fn delete_session(backend: &str, session_id: &str, roots: &DiscoveryRoots) -> Result<PathBuf> {
+    let id = session_id.trim();
+    if id.is_empty() {
+        return Err(anyhow!("会话 ID 不能为空"));
+    }
+    let backend = canonical_backend_id(backend);
+    match backend.as_str() {
+        "builtin" => {
+            let root = roots
+                .builtin_sessions
+                .clone()
+                .unwrap_or_else(paths::kernel_sessions_dir);
+            JsonlSessionStore::new(root).delete(id)
+        }
+        "codex" => {
+            let root = roots
+                .codex_sessions
+                .as_deref()
+                .ok_or_else(|| anyhow!("Codex 会话目录未配置"))?;
+            scanners::delete_codex_session(root, id)
+        }
+        "claude" => {
+            let root = roots
+                .claude_projects
+                .as_deref()
+                .ok_or_else(|| anyhow!("Claude 会话目录未配置"))?;
+            scanners::delete_claude_session(root, id)
+        }
+        "agy" => {
+            let root = roots
+                .agy_root
+                .as_deref()
+                .ok_or_else(|| anyhow!("AGY 数据目录未配置"))?;
+            scanners::delete_agy_session(root, id)
+        }
+        other => Err(anyhow!("暂不支持删除 {other} 后端会话")),
+    }
+}
+
+/// 【会话管理】【删除会话】使用本机默认多后端目录删除指定后端与 ID 的会话，返回被删除路径。
+pub fn delete_session_with_default_roots(backend: &str, session_id: &str) -> Result<PathBuf> {
+    delete_session(backend, session_id, &DiscoveryRoots::system_default())
 }
 
 /// 将活跃后端实时上报的会话列表与多后端本地扫描结果去重合并。
@@ -412,6 +468,89 @@ mod tests {
         assert_eq!(sai_matches[0].title, "内置内核重构");
         assert!(merged.len() >= 5);
 
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn deletes_builtin_codex_claude_and_agy_sessions_by_exact_id() {
+        let base = std::env::temp_dir().join(format!(
+            "sai-delete-discovery-test-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let builtin_dir = base.join("builtin/--tmp-demo--");
+        std::fs::create_dir_all(&builtin_dir).unwrap();
+        let builtin_file = builtin_dir.join("2026-12-06_sai-1.jsonl");
+        std::fs::write(
+            &builtin_file,
+            concat!(
+                r#"{"type":"session","version":3,"id":"sai-1","timestamp":"2026-12-06T05:00:00Z","cwd":"/tmp/demo"}"#,
+                "\n",
+                r#"{"id":"m1","parentId":null,"timestamp":"2026-12-06T05:00:01Z","type":"session_info","title":"内置内核重构"}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+        let agy_dir = base.join("agy");
+        std::fs::create_dir_all(agy_dir.join("brain/agy-2/.system_generated/logs")).unwrap();
+        let agy_history = agy_dir.join("history.jsonl");
+        std::fs::write(
+            &agy_history,
+            concat!(
+                r#"{"display":"排查 AGY","conversationId":"agy-2"}"#,
+                "\n",
+                r#"{"display":"保留","conversationId":"agy-1"}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+        let codex_dir = base.join("codex/2026/12/06");
+        std::fs::create_dir_all(&codex_dir).unwrap();
+        let codex_file = codex_dir.join("rollout-cdx1.jsonl");
+        std::fs::write(
+            &codex_file,
+            r#"{"type":"session_meta","payload":{"session_id":"cdx-1","cwd":"/tmp/demo"}}"#,
+        )
+        .unwrap();
+        let claude_dir = base.join("claude/-tmp-demo");
+        std::fs::create_dir_all(&claude_dir).unwrap();
+        let claude_file = claude_dir.join("cld-1.jsonl");
+        std::fs::write(
+            &claude_file,
+            r#"{"type":"user","isSidechain":false,"sessionId":"cld-1","cwd":"/tmp/demo"}"#,
+        )
+        .unwrap();
+
+        let roots = DiscoveryRoots {
+            builtin_sessions: Some(base.join("builtin")),
+            agy_root: Some(agy_dir.clone()),
+            codex_sessions: Some(base.join("codex")),
+            claude_projects: Some(base.join("claude")),
+        };
+
+        // 1. 各后端按精确 ID 删除对应存储
+        assert_eq!(
+            delete_session("builtin", "sai-1", &roots).unwrap(),
+            builtin_file
+        );
+        assert!(!builtin_file.exists());
+        assert_eq!(delete_session("codex", "cdx-1", &roots).unwrap(), codex_file);
+        assert!(!codex_file.exists());
+        assert_eq!(
+            delete_session("claude", "cld-1", &roots).unwrap(),
+            claude_file
+        );
+        assert!(!claude_file.exists());
+        delete_session("agy", "agy-2", &roots).unwrap();
+        assert!(!agy_dir.join("brain/agy-2").exists());
+        let history = std::fs::read_to_string(&agy_history).unwrap();
+        assert!(!history.contains("agy-2") && history.contains("agy-1"));
+
+        // 2. 重复删除或不存在的 ID 返回错误，不支持的后端给出明确提示
+        assert!(delete_session("builtin", "sai-1", &roots).is_err());
+        assert!(delete_session("codex", "missing", &roots).is_err());
+        assert!(delete_session("gemini", "any", &roots).is_err());
         let _ = std::fs::remove_dir_all(&base);
     }
 }

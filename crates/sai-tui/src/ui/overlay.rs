@@ -72,6 +72,8 @@ pub enum PickerKind {
     TitleModel,
     Wechat,
     Resume,
+    /// 会话管理面板（列表切换 + 删除历史会话）
+    Sessions,
     UserMessages,
     InputHistory,
     Theme,
@@ -96,6 +98,14 @@ impl PickerKind {
                 | Self::YoloConfirm
         )
     }
+
+    /// 【终端】【选择器】判断当前类型是否使用会话选择面板（恢复历史会话或会话管理）。
+    ///
+    /// 返回:
+    /// - 当前选择器为 `Resume` 或 `Sessions` 时返回 `true`
+    pub(crate) fn is_session_picker(self) -> bool {
+        matches!(self, Self::Resume | Self::Sessions)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,6 +124,8 @@ pub struct PickerState {
     pub scope: ResumeScope,
     pub current_cwd: String,
     pub refreshing_models: bool,
+    /// 待二次确认删除的会话 ID（为空表示未进入删除确认态）
+    pub pending_delete: Option<String>,
 }
 
 impl PickerState {
@@ -132,12 +144,13 @@ impl PickerState {
             scope: ResumeScope::All,
             current_cwd: String::new(),
             refreshing_models: false,
+            pending_delete: None,
         }
     }
 
     /// 【终端搜索】【选择器】无参数，返回范围内按匹配程度排列的原始下标和条目引用。
     pub fn filtered(&self) -> Vec<(usize, &PickerItem)> {
-        let local = self.kind == PickerKind::Resume && self.scope == ResumeScope::CurrentDir;
+        let local = self.kind.is_session_picker() && self.scope == ResumeScope::CurrentDir;
         let candidates = self
             .items
             .iter()
@@ -197,7 +210,7 @@ impl PickerState {
     }
 
     pub fn toggle_scope(&mut self) {
-        if self.kind != PickerKind::Resume {
+        if !self.kind.is_session_picker() {
             return;
         }
         self.scope = match self.scope {
@@ -266,7 +279,7 @@ pub fn draw_picker(
     lang: crate::i18n::UiLang,
 ) -> (PickerHits, Option<(u16, u16)>) {
     use crate::i18n::t;
-    if picker.kind == PickerKind::Resume {
+    if picker.kind.is_session_picker() {
         return draw_resume_picker(frame, area, picker, hover, lang);
     }
 

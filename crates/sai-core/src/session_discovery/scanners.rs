@@ -10,6 +10,8 @@ use std::time::SystemTime;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
+use anyhow::{Context, Result, anyhow};
+
 use crate::acp::SessionSummary;
 use crate::kernel::session::jsonl_store::JsonlSessionStore;
 use crate::paths;
@@ -499,6 +501,158 @@ fn collect_jsonl_files_recursive(dir: &Path, depth: usize, out: &mut Vec<(System
             out.push((mtime, path));
         }
     }
+}
+
+/// 【会话管理】【删除会话】删除指定根目录下的 Codex rollout 会话文件。
+pub(super) fn delete_codex_session(root: &Path, session_id: &str) -> Result<PathBuf> {
+    if !root.is_dir() {
+        return Err(anyhow!("未找到 Codex 会话目录: {}", root.display()));
+    }
+    let mut files = Vec::new();
+    collect_jsonl_files_recursive(root, 4, &mut files);
+    for (_, path) in files {
+        if codex_session_id(&path).as_deref() != Some(session_id) {
+            continue;
+        }
+        std::fs::remove_file(&path)
+            .with_context(|| format!("删除 Codex 会话失败 {}", path.display()))?;
+        return Ok(path);
+    }
+    Err(anyhow!("未找到 Codex 会话: {session_id}"))
+}
+
+/// 【会话管理】【删除会话】删除指定根目录下的 Claude 项目会话文件。
+pub(super) fn delete_claude_session(root: &Path, session_id: &str) -> Result<PathBuf> {
+    if !root.is_dir() {
+        return Err(anyhow!("未找到 Claude 会话目录: {}", root.display()));
+    }
+    let mut files = Vec::new();
+    collect_jsonl_files_recursive(root, 2, &mut files);
+    for (_, path) in files {
+        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        if name.starts_with("agent-") {
+            continue;
+        }
+        if claude_session_id(&path).as_deref() != Some(session_id) {
+            continue;
+        }
+        std::fs::remove_file(&path)
+            .with_context(|| format!("删除 Claude 会话失败 {}", path.display()))?;
+        return Ok(path);
+    }
+    Err(anyhow!("未找到 Claude 会话: {session_id}"))
+}
+
+/// 【会话管理】【删除会话】删除 AGY 的 brain 会话目录并清理 history.jsonl 中对应记录。
+pub(super) fn delete_agy_session(agy_root: &Path, session_id: &str) -> Result<PathBuf> {
+    let mut removed_path: Option<PathBuf> = None;
+    // 1. 安全校验后移除 brain/<conversationId> 目录
+    if paths::is_safe_session_id(session_id) {
+        let brain_dir = agy_root.join("brain").join(session_id);
+        if brain_dir.is_dir() {
+            std::fs::remove_dir_all(&brain_dir)
+                .with_context(|| format!("删除 AGY 会话目录失败 {}", brain_dir.display()))?;
+            removed_path = Some(brain_dir);
+        }
+    }
+    // 2. 从 history.jsonl 中剔除该 conversationId 对应的全部索引行
+    let history_path = agy_root.join("history.jsonl");
+    if history_path.is_file() {
+        let content = std::fs::read_to_string(&history_path)
+            .with_context(|| format!("读取 AGY 历史索引失败 {}", history_path.display()))?;
+        let mut kept = String::with_capacity(content.len());
+        let mut matched = false;
+        for raw in content.split_inclusive('\n') {
+            let trimmed = raw.trim();
+            let same = !trimmed.is_empty()
+                && serde_json::from_str::<Value>(trimmed)
+                    .ok()
+                    .and_then(|val| {
+                        val["conversationId"]
+                            .as_str()
+                            .map(|cid| cid.trim() == session_id)
+                    })
+                    .unwrap_or(false);
+            if same {
+                matched = true;
+            } else {
+                kept.push_str(raw);
+            }
+        }
+        if matched {
+            let temp = history_path.with_extension(format!("jsonl.tmp-{}", std::process::id()));
+            std::fs::write(&temp, kept.as_bytes())
+                .with_context(|| format!("写入 AGY 临时索引失败 {}", temp.display()))?;
+            if let Err(err) = std::fs::rename(&temp, &history_path) {
+                let _ = std::fs::remove_file(&temp);
+                return Err(err).with_context(|| {
+                    format!("替换 AGY 历史索引失败 {}", history_path.display())
+                });
+            }
+            if removed_path.is_none() {
+                removed_path = Some(history_path);
+            }
+        }
+    }
+    removed_path.ok_or_else(|| anyhow!("未找到 AGY 会话: {session_id}"))
+}
+
+/// 从 Codex rollout 文件头部 `session_meta` 提取会话 ID。
+fn codex_session_id(path: &Path) -> Option<String> {
+    let file = File::open(path).ok()?;
+    let reader = BufReader::new(file);
+    for line in reader.lines().take(MAX_SCAN_LINES).map_while(|l| l.ok()) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        if val["type"].as_str() != Some("session_meta") {
+            continue;
+        }
+        let payload = &val["payload"];
+        let id = payload["session_id"]
+            .as_str()
+            .or_else(|| payload["id"].as_str())
+            .unwrap_or("")
+            .trim();
+        if !id.is_empty() {
+            return Some(id.to_owned());
+        }
+    }
+    None
+}
+
+/// 从 Claude 项目 JSONL 提取会话 ID（忽略子代理侧链，缺失时回退文件名）。
+fn claude_session_id(path: &Path) -> Option<String> {
+    let file = File::open(path).ok()?;
+    let reader = BufReader::new(file);
+    for line in reader.lines().take(MAX_SCAN_LINES).map_while(|l| l.ok()) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        if val["isSidechain"].as_bool() == Some(true) {
+            return None;
+        }
+        if let Some(sid) = val["sessionId"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(sid.to_owned());
+        }
+    }
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
 }
 
 /// 提取成对标签之间的内部文本切片。

@@ -743,6 +743,7 @@ impl App {
 
         // 2. 同步侧边栏、排队模式、工具标签风格、思考/Todo 折叠与默认思考等级偏好
         self.show_sidebar = prefs.show_sidebar;
+        self.sidebar_ratio = prefs.sidebar_ratio.filter(|r| r.is_finite());
         self.show_message_overview = prefs.show_message_overview;
         self.display_width = prefs.display_width;
         self.queued_mode = prefs.queued_mode;

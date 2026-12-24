@@ -59,6 +59,8 @@ pub enum HoverTarget {
     SidebarChangesMore,
     SidebarGoal,
     SidebarContext,
+    /// 鼠标悬停在右侧边栏左侧分隔线上，按下拖动可调整左右宽度比例
+    SidebarDivider,
     TodoBarToggle,
     StickyUserPrompt(u64),
     StickyFold,
@@ -188,6 +190,10 @@ pub struct ViewState<'a> {
     pub sidebar_changes_items: &'a [FileChangeSummary],
     pub auto_follow: bool,
     pub show_sidebar: bool,
+    /// 用户拖拽调整后的右侧边栏宽度占比（`None` 使用内置自适应宽度）
+    pub sidebar_ratio: Option<f32>,
+    /// 当前是否正在拖动右侧边栏分隔线
+    pub sidebar_resizing: bool,
     pub show_message_overview: bool,
     pub display_width: sai_core::prefs::DisplayWidth,
     pub todo_bar_expanded: bool,

@@ -117,6 +117,7 @@ impl App {
         self.selection = None;
         self.dragging = false;
         self.dragging_scrollbar = false;
+        self.dragging_sidebar = false;
 
         let col = mouse.column;
         let row = mouse.row;
@@ -188,12 +189,35 @@ impl App {
                 // 1. 底部边框动作按钮（Enter 确认 / Tab 切换范围 / Esc/点外部 关闭）
                 if let Some(action) = footer_hit {
                     match action {
-                        OverlayFooterAction::Confirm => self.confirm_picker_selection(),
-                        OverlayFooterAction::Close => self.dismiss_picker(),
+                        OverlayFooterAction::Confirm => {
+                            if self
+                                .picker
+                                .as_ref()
+                                .is_some_and(|p| p.pending_delete.is_some())
+                            {
+                                self.confirm_picker_session_delete();
+                            } else {
+                                self.confirm_picker_selection();
+                            }
+                        }
+                        OverlayFooterAction::Close => {
+                            if self
+                                .picker
+                                .as_ref()
+                                .is_some_and(|p| p.pending_delete.is_some())
+                            {
+                                self.cancel_picker_pending_delete();
+                            } else {
+                                self.dismiss_picker();
+                            }
+                        }
                         OverlayFooterAction::ToggleResumeScope => {
                             if let Some(p) = &mut self.picker {
                                 p.toggle_scope();
                             }
+                        }
+                        OverlayFooterAction::DeleteSession => {
+                            self.request_picker_session_delete();
                         }
                         _ => {}
                     }
@@ -218,6 +242,13 @@ impl App {
                     .iter()
                     .find(|(rect, _)| rect_contains(*rect, col, row))
                 {
+                    if self
+                        .picker
+                        .as_ref()
+                        .is_some_and(|p| p.pending_delete.is_some())
+                    {
+                        return true;
+                    }
                     if let Some(p) = &mut self.picker
                         && p.kind != PickerKind::Help
                     {

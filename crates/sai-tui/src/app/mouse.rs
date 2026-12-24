@@ -5,7 +5,7 @@ use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use crate::clipboard;
 use crate::ui::overlay::PickerKind;
 use crate::ui::selection::{Region, Selection, Viewport};
-use crate::ui::{HomeAction, HoverTarget};
+use crate::ui::{HomeAction, HoverTarget, clamp_sidebar_width};
 
 use super::App;
 
@@ -33,7 +33,7 @@ impl App {
         }
         match mouse.kind {
             MouseEventKind::Moved => {
-                if self.dragging || self.dragging_scrollbar {
+                if self.dragging || self.dragging_scrollbar || self.dragging_sidebar {
                     return false;
                 }
                 let next = self.resolve_hover_target(mouse.column, mouse.row);
@@ -82,7 +82,16 @@ impl App {
                     self.selection = None;
                     self.dragging = false;
                     self.dragging_scrollbar = false;
+                    self.dragging_sidebar = false;
                     self.jump_to_bottom();
+                    return true;
+                }
+                // 2. 按住右侧侧栏分隔线：开始拖动调整左右比例，不建立文本选区
+                if self.sidebar_divider_at(col, row) {
+                    self.selection = None;
+                    self.dragging = false;
+                    self.dragging_scrollbar = false;
+                    self.dragging_sidebar = true;
                     return true;
                 }
                 // 2. 点击/按住正文右侧滚动条：立即按比例定位并开始拖动
@@ -90,12 +99,14 @@ impl App {
                     self.selection = None;
                     self.dragging = false;
                     self.dragging_scrollbar = true;
+                    self.dragging_sidebar = false;
                     self.scroll_to_scrollbar_row(row);
                     return true;
                 }
                 self.selection = Some(self.begin_selection(col, row));
                 self.dragging = false;
                 self.dragging_scrollbar = false;
+                self.dragging_sidebar = false;
                 true
             }
             MouseEventKind::Down(MouseButton::Right) => {
@@ -107,6 +118,10 @@ impl App {
             MouseEventKind::Drag(MouseButton::Left) => {
                 let col = mouse.column;
                 let row = mouse.row;
+                if self.dragging_sidebar {
+                    self.resize_sidebar_to_col(col);
+                    return true;
+                }
                 if self.dragging_scrollbar {
                     self.scroll_to_scrollbar_row(row);
                     return true;
@@ -122,6 +137,13 @@ impl App {
             MouseEventKind::Up(MouseButton::Left) => {
                 let col = mouse.column;
                 let row = mouse.row;
+                if self.dragging_sidebar {
+                    self.dragging_sidebar = false;
+                    let ratio = self.sidebar_ratio;
+                    self.save_display_pref(move |prefs| prefs.sidebar_ratio = ratio);
+                    self.hover = self.resolve_hover_target(col, row);
+                    return true;
+                }
                 if self.dragging_scrollbar {
                     self.dragging_scrollbar = false;
                     self.scroll_to_scrollbar_row(row);
@@ -209,6 +231,10 @@ impl App {
         if rect_contains(self.last_hits.footer.usage_cell, col, row) {
             return HoverTarget::UsageCell;
         }
+        // 1.5 右侧边栏分隔线：悬停高亮并提示可拖动
+        if self.sidebar_divider_at(col, row) {
+            return HoverTarget::SidebarDivider;
+        }
         // 2. 右侧边栏紧凑交互项（待办、子代理、后台任务、上下文进度区、最近会话）
         let side = &self.last_hits.sidebar;
         if side.area.width > 0 && col >= side.area.x && col < side.area.right() {
@@ -293,6 +319,42 @@ impl App {
             return HoverTarget::PreviewRow(row);
         }
         HoverTarget::None
+    }
+
+    /// 判断坐标是否落在右侧边栏左侧分隔线上。
+    ///
+    /// 参数:
+    /// - `col`: 终端列坐标
+    /// - `row`: 终端行坐标
+    ///
+    /// 返回:
+    /// - 命中侧栏分隔线时返回 `true`
+    fn sidebar_divider_at(&self, col: u16, row: u16) -> bool {
+        self.last_hits.sidebar_divider_col == Some(col)
+            && row < self.last_hits.screen_snapshot.height
+    }
+
+    /// 按拖动到的终端列坐标重新计算并更新侧栏宽度占比。
+    ///
+    /// 参数:
+    /// - `col`: 鼠标拖动事件当前所在的终端列坐标
+    fn resize_sidebar_to_col(&mut self, col: u16) {
+        let full_w = self
+            .last_hits
+            .main_area
+            .width
+            .saturating_add(self.last_hits.sidebar.area.width);
+        let full_w = if full_w > 0 {
+            full_w
+        } else {
+            self.last_hits.screen_snapshot.width
+        };
+        if full_w < 115 {
+            return;
+        }
+        let desired = full_w.saturating_sub(col);
+        let clamped = clamp_sidebar_width(full_w, desired);
+        self.sidebar_ratio = Some(clamped as f32 / full_w as f32);
     }
 
     /// 【划词复制】【滚轮跟随】仅当选区所在区域滚动时，用 mouse 更新按住左键的终点，无返回值。

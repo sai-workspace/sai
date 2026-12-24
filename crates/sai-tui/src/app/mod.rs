@@ -61,6 +61,7 @@ mod mouse_permission;
 mod picker;
 mod picker_info;
 mod picker_input;
+mod picker_sessions;
 mod prefs;
 mod prefs_commands;
 mod preview;
@@ -77,6 +78,8 @@ mod render;
 mod search_input;
 #[cfg(test)]
 mod search_tests;
+#[cfg(test)]
+mod session_manager_tests;
 mod session_slot;
 mod sessions;
 #[cfg(test)]
@@ -247,6 +250,8 @@ pub struct App {
     pub sidebar_changes: crate::ui::sidebar_changes::SidebarChangesState,
     pub auto_follow: bool,
     pub show_sidebar: bool,
+    /// 用户拖拽右侧边栏分隔线后持久化的宽度占比（`None` 使用内置自适应宽度）
+    pub sidebar_ratio: Option<f32>,
     pub show_message_overview: bool,
     pub display_width: sai_core::prefs::DisplayWidth,
     pub tool_labels: ToolLabelStyle,
@@ -269,6 +274,8 @@ pub struct App {
     pub hover: HoverTarget,
     pub dragging: bool,
     pub dragging_scrollbar: bool,
+    /// 当前是否正在拖动右侧边栏分隔线调整左右比例
+    pub dragging_sidebar: bool,
     pub picker: Option<PickerState>,
     model_directory: model_picker::ModelDirectory,
     pub model_config_modal: Option<ModelConfigModalState>,
@@ -389,6 +396,7 @@ impl App {
             sidebar_changes: Default::default(),
             auto_follow: true,
             show_sidebar,
+            sidebar_ratio: None,
             show_message_overview: false,
             display_width: Default::default(),
             tool_labels: ToolLabelStyle::default(),
@@ -410,6 +418,7 @@ impl App {
             hover: HoverTarget::None,
             dragging: false,
             dragging_scrollbar: false,
+            dragging_sidebar: false,
             picker: None,
             model_directory: Default::default(),
             model_config_modal: None,

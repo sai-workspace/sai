@@ -51,8 +51,8 @@ pub struct SidebarData<'a> {
     pub transcript: &'a Transcript,
     pub cwd: &'a str,
     pub model_identity: Option<&'a ModelIdentity>,
-    /// 终端高度不足时只显示完整模型键一行，避免挤压会话与改动区
-    pub compact: bool,
+    /// 鼠标悬停或正在拖动侧栏分隔线时高亮显示分隔线
+    pub divider_active: bool,
     pub mode_label: &'a str,
     pub code_mode_badge: Option<&'a str>,
     pub tier: Option<&'a str>,
@@ -85,8 +85,13 @@ pub fn draw(frame: &mut Frame, area: Rect, data: &SidebarData<'_>) -> SidebarHit
     // 左侧柔和竖线分隔符（上下各缩进 1 行，与内容顶底对齐，呈现悬浮面板质感）
     let sep_h = area.height.saturating_sub(2);
     if sep_h > 0 {
+        let sep_style = if data.divider_active {
+            theme::accent().add_modifier(Modifier::BOLD)
+        } else {
+            theme::faint()
+        };
         let sep_lines: Vec<Line<'static>> = (0..sep_h)
-            .map(|_| Line::styled("│", theme::faint()))
+            .map(|_| Line::styled("│", sep_style))
             .collect();
         frame.render_widget(
             Paragraph::new(sep_lines),

@@ -9,10 +9,38 @@ use crate::ui::overlay::PickerKind;
 impl App {
     /// 【终端搜索】【键盘输入】按选择器类型处理按键 key，搜索变化时将焦点移至首项，无返回值。
     pub(super) fn handle_picker_key(&mut self, key: KeyEvent) {
-        let Some(picker) = &mut self.picker else {
+        let Some(kind) = self.picker.as_ref().map(|p| p.kind) else {
             return;
         };
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        // 0. 删除确认态只响应 y/Enter 确认与 n/Esc 取消，屏蔽其他按键避免误操作
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|p| p.pending_delete.is_some())
+        {
+            match key.code {
+                KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
+                    self.confirm_picker_session_delete();
+                }
+                KeyCode::Char('n' | 'N') | KeyCode::Esc => {
+                    self.cancel_picker_pending_delete();
+                }
+                _ => {}
+            }
+            return;
+        }
+        // 1. 会话选择器中使用 Delete 或 Ctrl+D 发起删除二次确认
+        if kind.is_session_picker()
+            && (key.code == KeyCode::Delete
+                || (ctrl && matches!(key.code, KeyCode::Char('d' | 'D'))))
+        {
+            self.request_picker_session_delete();
+            return;
+        }
+        let Some(picker) = &mut self.picker else {
+            return;
+        };
         let mut selection_moved = false;
         match key.code {
             KeyCode::Esc => {
@@ -25,7 +53,7 @@ impl App {
                 }
                 return;
             }
-            KeyCode::Tab | KeyCode::BackTab if picker.kind == PickerKind::Resume => {
+            KeyCode::Tab | KeyCode::BackTab if picker.kind.is_session_picker() => {
                 picker.toggle_scope();
             }
             KeyCode::Tab | KeyCode::BackTab if picker.kind == PickerKind::Model => {

@@ -94,6 +94,7 @@ pub const LOCAL_COMMANDS_ZH: &[(&str, &str)] = &[
     ("plan", "开启 / 关闭 Plan 只读规划模式"),
     ("queue", "切换排队等待 / 即时插话模式或管理待发队列"),
     ("resume", "浏览并恢复历史会话"),
+    ("sessions", "管理并删除历史会话"),
     ("new", "开启新会话"),
     ("clear", "清空并开启新会话"),
     ("image", "粘贴剪贴板图片或附加本地图片路径 (/image [路径])"),
@@ -234,6 +235,7 @@ pub const LOCAL_COMMANDS_EN: &[(&str, &str)] = &[
         "Switch Queue / Steer mode or manage queued messages",
     ),
     ("resume", "Browse and resume previous sessions"),
+    ("sessions", "Manage and delete previous sessions"),
     ("new", "Start a new session"),
     ("clear", "Clear and start a new session"),
     (
@@ -398,8 +400,8 @@ const HELP_ROWS_ZH: &[(&str, &str)] = &[
         "打开 Code Mode 持久 QuickJS 沙箱配置页或切换工具暴露模式",
     ),
     (
-        "/resume · /new",
-        "按当前目录/全部与最近时间搜索恢复会话（Tab 切换范围）",
+        "/resume · /sessions · /new",
+        "搜索恢复会话，或用 /sessions 管理并删除历史会话（Tab 切换范围）",
     ),
     (
         "/theme · /bg",
@@ -528,8 +530,8 @@ const HELP_ROWS_EN: &[(&str, &str)] = &[
         "Open Code Mode persistent QuickJS sandbox config or switch tool mode",
     ),
     (
-        "/resume · /new",
-        "Search & resume sessions by current folder or all (Tab switches scope)",
+        "/resume · /sessions · /new",
+        "Search & resume sessions, or manage and delete history with /sessions (Tab switches scope)",
     ),
     (
         "/theme · /bg",

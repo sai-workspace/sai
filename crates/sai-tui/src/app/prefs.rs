@@ -38,6 +38,7 @@ impl App {
             theme: theme::current_theme_id(),
             paint_bg: stored.paint_bg,
             show_sidebar: self.show_sidebar,
+            sidebar_ratio: self.sidebar_ratio,
             show_message_overview: stored.show_message_overview,
             display_width: stored.display_width,
             queued_mode: self.queued_mode,
