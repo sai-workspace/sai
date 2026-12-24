@@ -108,6 +108,222 @@ fn openai_chat_accumulator_merges_thinking_text_tools_and_usage() {
 }
 
 #[test]
+fn openai_responses_gateway_reasoning_text_and_summary_fallback() {
+    // 1. 兼容 gateway-vercel-sh 的 response.reasoning_text.delta 流式思考链。
+    let model = sample_model(
+        "magpie",
+        "gateway-vercel-sh/deepseek/deepseek-v4.1-flash-1214",
+        WireApi::OpenAiResponses,
+    );
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut acc = OpenAiResponsesAccumulator::default();
+    let events = [
+        json!({
+            "type": "response.output_item.added",
+            "item": {"type": "reasoning", "id": "rs_1", "summary": []}
+        }),
+        json!({
+            "type": "response.reasoning_text.delta",
+            "delta": "先分析"
+        }),
+        json!({
+            "type": "response.reasoning_text.delta",
+            "delta": "再回答"
+        }),
+        json!({
+            "type": "response.reasoning_text.done",
+            "text": "先分析再回答"
+        }),
+        json!({
+            "type": "response.output_item.done",
+            "item": {
+                "id": "rs_1",
+                "status": "completed",
+                "summary": [{"text": "先分析再回答", "type": "summary_text"}],
+                "type": "reasoning"
+            }
+        }),
+        json!({"type": "response.output_text.delta", "delta": "结论"}),
+        json!({
+            "type": "response.completed",
+            "response": {
+                "status": "completed",
+                "usage": {
+                    "input_tokens": 10,
+                    "output_tokens": 5,
+                    "total_tokens": 15,
+                    "output_tokens_details": {"reasoning_tokens": 3}
+                }
+            }
+        }),
+    ];
+    for event in events {
+        let keep_going = acc.apply_event(
+            &SseEvent {
+                event: None,
+                data: event.to_string(),
+            },
+            Some(&tx),
+        );
+        assert_eq!(keep_going, event["type"] != "response.completed");
+    }
+    let msg = acc.finish(&model);
+    assert!(matches!(
+        &msg.content[0],
+        ContentBlock::Thinking { thinking, .. } if thinking == "先分析再回答"
+    ));
+    assert_eq!(msg.joined_text(), "结论");
+    assert_eq!(msg.usage.thought, 3);
+    let mut thinking_deltas = String::new();
+    let mut text_deltas = String::new();
+    while let Ok(delta) = rx.try_recv() {
+        match delta {
+            StreamDelta::Thinking(text) => thinking_deltas.push_str(&text),
+            StreamDelta::Text(text) => text_deltas.push_str(&text),
+            _ => {}
+        }
+    }
+    assert_eq!(thinking_deltas, "先分析再回答");
+    assert_eq!(text_deltas, "结论");
+
+    // 2. 只有 reasoning output_item.done 的 summary 时，也能补齐思考内容。
+    let mut fallback = OpenAiResponsesAccumulator::default();
+    assert!(
+        fallback.apply_event(
+            &SseEvent {
+                event: None,
+                data: json!({
+                    "type": "response.output_item.done",
+                    "item": {
+                        "id": "rs_2",
+                        "status": "completed",
+                        "summary": [{"text": "离线思考", "type": "summary_text"}],
+                        "type": "reasoning"
+                    }
+                })
+                .to_string(),
+            },
+            None,
+        )
+    );
+    assert!(fallback.apply_event(
+        &SseEvent {
+            event: None,
+            data: json!({"type": "response.output_text.delta", "delta": "答案"}).to_string(),
+        },
+        None,
+    ));
+    let fallback_msg = fallback.finish(&model);
+    assert!(matches!(
+        &fallback_msg.content[0],
+        ContentBlock::Thinking { thinking, .. } if thinking == "离线思考"
+    ));
+    assert_eq!(fallback_msg.joined_text(), "答案");
+}
+
+#[test]
+fn openai_responses_replays_plain_reasoning_item_for_followup_turn() {
+    let model = sample_model(
+        "magpie",
+        "gateway-vercel-sh/deepseek/deepseek-v4.1-flash-1214",
+        WireApi::OpenAiResponses,
+    );
+    let mut acc = OpenAiResponsesAccumulator::default();
+    let events = [
+        json!({
+            "type": "response.reasoning_text.delta",
+            "delta": "先检查冲突，再修复。"
+        }),
+        json!({
+            "type": "response.output_item.done",
+            "item": {
+                "id": "rs_replay_1",
+                "status": "completed",
+                "summary": [{"text": "先检查冲突，再修复。", "type": "summary_text"}],
+                "type": "reasoning"
+            }
+        }),
+        json!({
+            "type": "response.output_item.done",
+            "item": {
+                "id": "fc_replay_1",
+                "call_id": "call_replay_1",
+                "name": "exec",
+                "arguments": "{\"code\":\"1+1\"}",
+                "type": "function_call"
+            }
+        }),
+        json!({
+            "type": "response.completed",
+            "response": {"status": "completed"}
+        }),
+    ];
+    for event in events {
+        acc.apply_event(
+            &SseEvent {
+                event: None,
+                data: event.to_string(),
+            },
+            None,
+        );
+    }
+    let asst = acc.finish(&model);
+    assert!(matches!(
+        &asst.content[0],
+        ContentBlock::Thinking { signature: Some(sig), .. }
+            if sig.contains("rs_replay_1")
+    ));
+
+    let body = openai_resp::build_request_body(
+        &model,
+        &LlmContext {
+            system_prompt: "sys".into(),
+            messages: vec![
+                LlmMessage::User {
+                    content: vec![ContentBlock::Text {
+                        text: "fix conflict".into(),
+                    }],
+                    timestamp: 1,
+                },
+                LlmMessage::Assistant(asst),
+                LlmMessage::ToolResult {
+                    tool_call_id: "call_replay_1".into(),
+                    tool_name: "exec".into(),
+                    content: vec![ContentBlock::Text {
+                        text: "done".into(),
+                    }],
+                    is_error: false,
+                    timestamp: 2,
+                },
+            ],
+            tools: Vec::new(),
+        },
+        &StreamOptions::default(),
+    );
+    let input = body["input"].as_array().expect("input array");
+    let reasoning_pos = input
+        .iter()
+        .position(|item| item["type"] == "reasoning" && item["id"] == "rs_replay_1")
+        .expect("plain reasoning item should be replayed");
+    let call_pos = input
+        .iter()
+        .position(|item| item["type"] == "function_call" && item["call_id"] == "call_replay_1")
+        .expect("function call should be replayed");
+    let output_pos = input
+        .iter()
+        .position(|item| {
+            item["type"] == "function_call_output" && item["call_id"] == "call_replay_1"
+        })
+        .expect("function call output should be replayed");
+    assert!(reasoning_pos < call_pos && call_pos < output_pos);
+    assert_eq!(
+        input[reasoning_pos]["summary"][0]["text"],
+        "先检查冲突，再修复。"
+    );
+    assert!(input[reasoning_pos].get("encrypted_content").is_none());
+}
+
+#[test]
 fn openai_responses_and_anthropic_and_gemini_accumulators_parse_all_blocks() {
     // 1. OpenAI Responses
     let oai = sample_model("openai", "gpt-5", WireApi::OpenAiResponses);
@@ -149,6 +365,10 @@ fn openai_responses_and_anthropic_and_gemini_accumulators_parse_all_blocks() {
     ));
     let r_msg = r_acc.finish(&oai);
     assert_eq!(r_msg.joined_text(), "结论");
+    assert!(matches!(
+        &r_msg.content[0],
+        ContentBlock::Thinking { thinking, .. } if thinking == "推理中"
+    ));
     assert_eq!(r_msg.tool_calls().len(), 1);
     assert_eq!(r_msg.tool_calls()[0].0, "call_r1");
     let r_body = openai_resp::build_request_body(

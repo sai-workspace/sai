@@ -27,6 +27,8 @@ struct PendingFnCall {
 pub struct OpenAiResponsesAccumulator {
     text: String,
     thinking: String,
+    /// 无 encrypted_content 时保留原始 reasoning 输出项，供后续 Responses 请求无损回放。
+    reasoning_signature: Option<String>,
     reasoning_items: Vec<ContentBlock>,
     fn_order: Vec<String>,
     fn_calls: HashMap<String, PendingFnCall>,
@@ -72,7 +74,9 @@ impl OpenAiResponsesAccumulator {
                     }
                 }
             }
-            "response.reasoning_summary_text.delta" | "response.reasoning.delta" => {
+            "response.reasoning_text.delta"
+            | "response.reasoning_summary_text.delta"
+            | "response.reasoning.delta" => {
                 if let Some(delta) = payload["delta"].as_str()
                     && !delta.is_empty()
                 {
@@ -80,6 +84,13 @@ impl OpenAiResponsesAccumulator {
                     if let Some(tx) = delta_tx {
                         let _ = tx.send(StreamDelta::Thinking(delta.to_string()));
                     }
+                }
+            }
+            "response.reasoning_text.done"
+            | "response.reasoning_summary_text.done"
+            | "response.reasoning.done" => {
+                if let Some(text) = payload["text"].as_str() {
+                    self.absorb_reasoning_done(text, delta_tx);
                 }
             }
             "response.output_item.added" => {
@@ -157,6 +168,10 @@ impl OpenAiResponsesAccumulator {
                 let item = &payload["item"];
                 match item["type"].as_str().unwrap_or("") {
                     "reasoning" => {
+                        let summary = extract_reasoning_summary_text(item);
+                        if let Some(text) = summary.as_deref() {
+                            self.absorb_reasoning_done(text, delta_tx);
+                        }
                         if let Some(enc) =
                             item["encrypted_content"].as_str().filter(|s| !s.is_empty())
                         {
@@ -164,7 +179,7 @@ impl OpenAiResponsesAccumulator {
                                 .as_str()
                                 .filter(|s| !s.is_empty())
                                 .map(str::to_string);
-                            let summary = extract_reasoning_summary_text(item).or_else(|| {
+                            let summary = summary.or_else(|| {
                                 (!self.thinking.is_empty()).then(|| self.thinking.clone())
                             });
                             self.reasoning_items.push(ContentBlock::OpaqueReasoning {
@@ -173,6 +188,8 @@ impl OpenAiResponsesAccumulator {
                                 data: enc.to_string(),
                                 summary,
                             });
+                        } else if !self.thinking.is_empty() {
+                            self.reasoning_signature = serde_json::to_string(item).ok();
                         }
                     }
                     "function_call" => {
@@ -250,6 +267,24 @@ impl OpenAiResponsesAccumulator {
                         .as_u64()
                         .unwrap_or_else(|| input.saturating_add(output));
                 }
+                if let Some(output) = resp["output"].as_array() {
+                    for item in output {
+                        if item["type"].as_str() != Some("reasoning") {
+                            continue;
+                        }
+                        if self.thinking.is_empty()
+                            && let Some(text) = extract_reasoning_summary_text(item)
+                        {
+                            self.absorb_reasoning_done(&text, delta_tx);
+                        }
+                        if self.reasoning_signature.is_none()
+                            && item["encrypted_content"].as_str().is_none_or(str::is_empty)
+                            && !self.thinking.is_empty()
+                        {
+                            self.reasoning_signature = serde_json::to_string(item).ok();
+                        }
+                    }
+                }
                 let status = resp["status"].as_str().unwrap_or("completed");
                 if status == "incomplete" {
                     self.stop_reason = StopReason::Length;
@@ -277,6 +312,30 @@ impl OpenAiResponsesAccumulator {
         true
     }
 
+    /// 以终态推理文本补齐未流式收到的思考内容，避免重复发送已经到达的增量。
+    fn absorb_reasoning_done(
+        &mut self,
+        text: &str,
+        delta_tx: Option<&mpsc::UnboundedSender<StreamDelta>>,
+    ) {
+        if text.is_empty() || self.thinking == text {
+            return;
+        }
+        if self.thinking.is_empty() {
+            self.thinking.push_str(text);
+            if let Some(tx) = delta_tx {
+                let _ = tx.send(StreamDelta::Thinking(text.to_string()));
+            }
+        } else if let Some(tail) = text.strip_prefix(self.thinking.as_str())
+            && !tail.is_empty()
+        {
+            self.thinking.push_str(tail);
+            if let Some(tx) = delta_tx {
+                let _ = tx.send(StreamDelta::Thinking(tail.to_string()));
+            }
+        }
+    }
+
     /// 将累积内容收口为标准 `AssistantMessage`。
     pub fn finish(mut self, model: &ModelSpec) -> AssistantMessage {
         let mut content = Vec::new();
@@ -285,7 +344,7 @@ impl OpenAiResponsesAccumulator {
         } else if !self.thinking.is_empty() {
             content.push(ContentBlock::Thinking {
                 thinking: self.thinking,
-                signature: None,
+                signature: self.reasoning_signature,
             });
         }
         if !self.text.is_empty() {
@@ -385,6 +444,24 @@ pub fn build_request_body(
                             obj.insert("summary".into(), Value::Array(summary_arr));
                             obj.insert("encrypted_content".into(), json!(data));
                             input_items.push(Value::Object(obj));
+                        }
+                        ContentBlock::Thinking {
+                            signature: Some(signature),
+                            ..
+                        } => {
+                            if let Some(item) =
+                                serde_json::from_str::<Value>(signature).ok().filter(|v| {
+                                    v.get("type").and_then(Value::as_str) == Some("reasoning")
+                                })
+                            {
+                                if !text_parts.is_empty() {
+                                    input_items.push(json!({
+                                        "role": "assistant",
+                                        "content": std::mem::take(&mut text_parts),
+                                    }));
+                                }
+                                input_items.push(item);
+                            }
                         }
                         ContentBlock::Text { text } => {
                             text_parts.push(json!({ "type": "output_text", "text": text }));
@@ -583,14 +660,21 @@ pub async fn stream_openai_responses(
     }
 }
 
-/// 从 OpenAI Responses `reasoning` 输出项的 `summary` 数组提取可读推理摘要文本。
+/// 从 OpenAI Responses `reasoning` 输出项的 `summary` 或 `content` 提取可读推理文本。
 fn extract_reasoning_summary_text(item: &Value) -> Option<String> {
-    let arr = item["summary"].as_array()?;
-    let joined: String = arr
-        .iter()
-        .filter_map(|part| part["text"].as_str())
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n");
-    (!joined.is_empty()).then_some(joined)
+    for key in ["summary", "content"] {
+        let Some(arr) = item[key].as_array() else {
+            continue;
+        };
+        let joined: String = arr
+            .iter()
+            .filter_map(|part| part["text"].as_str())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !joined.is_empty() {
+            return Some(joined);
+        }
+    }
+    None
 }
