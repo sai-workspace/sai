@@ -428,6 +428,18 @@ pub async fn run_agent_turn_with_options(
 
             // 4.5 刷新真实 LLM 活动时间、持久化助手消息、更新 Goal 账本并上报上下文占用
             total_usage.accumulate(&assistant_msg.usage);
+            let request_usage = assistant_msg.usage.to_turn_usage();
+            if request_usage.input_tokens > 0
+                || request_usage.output_tokens > 0
+                || request_usage.cached_read_tokens > 0
+                || request_usage.thought_tokens > 0
+                || request_usage.total_tokens > 0
+            {
+                let _ = runtime.event_tx.send(AcpEvent::Update {
+                    session_id: session_id.clone(),
+                    update: SessionUpdate::RequestUsage(request_usage),
+                });
+            }
             if let Some(gr) = &goal_runtime {
                 let accounting = gr.accounting();
                 let _ = accounting.record_token_usage(&turn_id, &total_usage);

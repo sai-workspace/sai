@@ -539,3 +539,116 @@ async fn new_session_clamps_fixed_thinking_model_and_reports_wire_preview_in_ses
     let _ = std::fs::remove_dir_all(&ws);
     let _ = std::fs::remove_dir_all(&sessions_dir);
 }
+
+/// 【上下文压缩】【逐请求用量】校验内置内核在每个模型请求结束后即上报 RequestUsage，而非仅在回合结束上报。
+#[tokio::test]
+async fn builtin_kernel_emits_request_usage_for_each_model_request() {
+    let ws = temp_workspace("request-usage");
+    let sessions_dir = temp_workspace("request-usage-sessions");
+    let tool_step: MockStep = Box::new(|model, _ctx, _delta_tx| AssistantMessage {
+        content: vec![ContentBlock::ToolCall {
+            id: "call_ls".into(),
+            name: "ls".into(),
+            arguments: json!({ "path": "." }),
+            raw_arguments: None,
+        }],
+        api: model.api,
+        provider: model.provider.clone(),
+        model: model.id.clone(),
+        usage: LlmUsage {
+            input: 100,
+            output: 10,
+            cache_read: 300,
+            total_tokens: 410,
+            ..LlmUsage::default()
+        },
+        stop_reason: StopReason::ToolUse,
+        error_message: None,
+        timestamp: 1,
+    });
+    let final_step: MockStep = Box::new(|model, _ctx, delta_tx| {
+        if let Some(tx) = delta_tx {
+            let _ = tx.send(StreamDelta::Text("完成".into()));
+        }
+        AssistantMessage {
+            content: vec![ContentBlock::Text {
+                text: "完成".into(),
+            }],
+            api: model.api,
+            provider: model.provider.clone(),
+            model: model.id.clone(),
+            usage: LlmUsage {
+                input: 50,
+                output: 20,
+                cache_read: 700,
+                total_tokens: 770,
+                ..LlmUsage::default()
+            },
+            stop_reason: StopReason::Stop,
+            error_message: None,
+            timestamp: 2,
+        }
+    });
+    let llm = Arc::new(ScriptedLlm::new(vec![tool_step, final_step]));
+    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+    let launch = BuiltinLaunchConfig {
+        sessions_dir: Some(sessions_dir.clone()),
+        ..BuiltinLaunchConfig::default()
+    };
+    let backend = BuiltinBackend::spawn_with_client(
+        ws.to_string_lossy().into_owned(),
+        Vec::new(),
+        launch,
+        llm.clone(),
+        ev_tx,
+    );
+
+    let _ = recv_event(&mut ev_rx).await;
+    backend.send(AcpCommand::NewSession {
+        cwd: ws.to_string_lossy().into_owned(),
+    });
+    let sid = loop {
+        if let AcpEvent::SessionReady { session_id, .. } = recv_event(&mut ev_rx).await {
+            break session_id;
+        }
+    };
+    backend.send(AcpCommand::Prompt {
+        prompt_id: 301,
+        session_id: sid.clone(),
+        text: "列出当前目录".into(),
+        images: Vec::new(),
+    });
+
+    let mut request_usages = Vec::new();
+    loop {
+        match recv_event(&mut ev_rx).await {
+            AcpEvent::Update {
+                update: SessionUpdate::RequestUsage(usage),
+                ..
+            } => request_usages.push(usage),
+            AcpEvent::PromptFinished {
+                prompt_id: 301,
+                usage,
+                ..
+            } => {
+                assert_eq!(request_usages.len(), 2, "每个模型请求都应产生一条即时用量事件");
+                assert_eq!(request_usages[0].input_tokens, 100);
+                assert_eq!(request_usages[0].output_tokens, 10);
+                assert_eq!(request_usages[0].cached_read_tokens, 300);
+                assert_eq!(request_usages[1].input_tokens, 50);
+                assert_eq!(request_usages[1].output_tokens, 20);
+                assert_eq!(request_usages[1].cached_read_tokens, 700);
+                let total = usage.expect("回合结束应携带整轮累计用量");
+                assert_eq!(total.input_tokens, 150);
+                assert_eq!(total.output_tokens, 30);
+                assert_eq!(total.cached_read_tokens, 1_000);
+                break;
+            }
+            _ => {}
+        }
+    }
+
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&ws);
+    let _ = std::fs::remove_dir_all(&sessions_dir);
+}

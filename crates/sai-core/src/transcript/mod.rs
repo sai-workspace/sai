@@ -17,6 +17,8 @@ mod question;
 pub mod tool_labels;
 #[cfg(test)]
 mod tool_labels_tests;
+#[cfg(test)]
+mod usage_tests;
 mod tool_labels_ui;
 mod tool_merge;
 mod turn_fold;
@@ -124,6 +126,8 @@ pub struct Transcript {
     pub total_input: u64,
     pub total_output: u64,
     pub total_cached_read: u64,
+    /// 当前回合通过逐请求事件已经累加的用量，用于在回合结束结算时避免重复累计
+    turn_request_usage: TurnUsage,
     pub turn_started: Option<Instant>,
     pub turn_first_token: Option<Instant>,
     /// 当前回合最近测速值与上一回合最终测速值分离保存。
@@ -173,6 +177,7 @@ impl Transcript {
             total_input: 0,
             total_output: 0,
             total_cached_read: 0,
+            turn_request_usage: TurnUsage::default(),
             turn_started: None,
             turn_first_token: None,
             last_turn_speed: None,
@@ -205,6 +210,7 @@ impl Transcript {
         self.total_input = 0;
         self.total_output = 0;
         self.total_cached_read = 0;
+        self.turn_request_usage = TurnUsage::default();
         self.turn_started = None;
         self.turn_first_token = None;
         self.last_turn_speed = None;
@@ -232,7 +238,29 @@ impl Transcript {
         self.live_rate = Default::default();
         self.turn_first_token = None;
         self.turn_stream_chunks = 0;
+        self.turn_request_usage = TurnUsage::default();
         self.preparing_tools.clear();
+    }
+
+    /// 【会话】【逐请求用量】将单次模型请求的用量即时累加到会话累计统计，并登记本回合已应用部分。
+    ///
+    /// 参数:
+    /// - `usage`: 单次模型请求返回的用量快照
+    pub fn apply_request_usage(&mut self, usage: &TurnUsage) {
+        self.add_usage_totals(usage);
+        self.turn_request_usage.accumulate(usage);
+    }
+
+    /// 【会话】【累计用量】把用量快照累加到会话级输入、输出与缓存读取合计。
+    ///
+    /// 参数:
+    /// - `usage`: 待累加的用量快照
+    fn add_usage_totals(&mut self, usage: &TurnUsage) {
+        self.total_input = self.total_input.saturating_add(usage.input_tokens);
+        self.total_output = self.total_output.saturating_add(usage.output_tokens);
+        self.total_cached_read = self
+            .total_cached_read
+            .saturating_add(usage.cached_read_tokens);
     }
 
     /// 记录当前活跃回合首个模型输出到达时刻并累计流式输出块数。
@@ -450,10 +478,10 @@ impl Transcript {
             });
 
         if let Some(u) = usage {
-            self.total_input = self.total_input.saturating_add(u.input_tokens);
-            self.total_output = self.total_output.saturating_add(u.output_tokens);
-            self.total_cached_read = self.total_cached_read.saturating_add(u.cached_read_tokens);
+            let remaining = u.saturating_sub(&self.turn_request_usage);
+            self.add_usage_totals(&remaining);
         }
+        self.turn_request_usage = TurnUsage::default();
 
         let meta = format_turn_done_line(
             model_label,

@@ -685,6 +685,9 @@ impl App {
             SessionUpdate::GoalUpdated(goal) => {
                 self.current_goal = goal.map(super::GoalViewState::new);
             }
+            SessionUpdate::RequestUsage(usage) => {
+                self.transcript.apply_request_usage(&usage);
+            }
             SessionUpdate::TurnMetrics(metrics) => {
                 self.transcript.apply_turn_metrics(metrics);
             }

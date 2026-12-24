@@ -166,6 +166,41 @@ pub struct TurnUsage {
     pub total_tokens: u64,
 }
 
+impl TurnUsage {
+    /// 将另一份用量累加到当前用量快照。
+    ///
+    /// 参数:
+    /// - `other`: 待累加的用量快照
+    pub fn accumulate(&mut self, other: &Self) {
+        self.input_tokens = self.input_tokens.saturating_add(other.input_tokens);
+        self.output_tokens = self.output_tokens.saturating_add(other.output_tokens);
+        self.cached_read_tokens = self
+            .cached_read_tokens
+            .saturating_add(other.cached_read_tokens);
+        self.thought_tokens = self.thought_tokens.saturating_add(other.thought_tokens);
+        self.total_tokens = self.total_tokens.saturating_add(other.total_tokens);
+    }
+
+    /// 返回从当前用量中扣除已计入部分后的剩余用量，逐字段饱和相减。
+    ///
+    /// 参数:
+    /// - `applied`: 已经累加过的用量部分
+    ///
+    /// 返回:
+    /// - 仍需补记的剩余用量
+    pub fn saturating_sub(&self, applied: &Self) -> Self {
+        Self {
+            input_tokens: self.input_tokens.saturating_sub(applied.input_tokens),
+            output_tokens: self.output_tokens.saturating_sub(applied.output_tokens),
+            cached_read_tokens: self
+                .cached_read_tokens
+                .saturating_sub(applied.cached_read_tokens),
+            thought_tokens: self.thought_tokens.saturating_sub(applied.thought_tokens),
+            total_tokens: self.total_tokens.saturating_sub(applied.total_tokens),
+        }
+    }
+}
+
 /// 已完成模型回合的展示统计，随会话树持久化并在历史回放时恢复。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -419,6 +454,8 @@ pub enum SessionUpdate {
         used: u64,
         size: u64,
     },
+    /// 单次模型请求完成后的即时用量，供前端逐请求刷新累计 Token 与缓存命中统计
+    RequestUsage(TurnUsage),
     /// 会话级长程目标（Goal）最新状态快照（`None` 表示已清空）
     GoalUpdated(Option<ThreadGoal>),
     /// 长程目标（Goal）新一轮自动续跑回合开始标记（实时续跑与历史回放均按轮次发出）

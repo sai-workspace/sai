@@ -357,6 +357,7 @@ impl WorkerActorState {
                     time_used_seconds,
                 );
             }
+            SessionUpdate::RequestUsage(usage) => w.transcript.apply_request_usage(&usage),
             SessionUpdate::TurnMetrics(metrics) => w.transcript.apply_turn_metrics(metrics),
             SessionUpdate::ConfigOptions(opts) => {
                 if let Some(model) = opts

@@ -99,6 +99,8 @@ mod tree_viewer_tests;
 #[cfg(test)]
 mod tree_viewer_fold_tests;
 pub mod usage_modal;
+#[cfg(test)]
+mod usage_event_tests;
 mod wechat;
 mod wechat_audit;
 #[cfg(test)]
