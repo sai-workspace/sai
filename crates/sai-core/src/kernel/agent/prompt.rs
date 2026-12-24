@@ -134,7 +134,7 @@ pub fn effective_base_system_prompt(base_prompt_override: Option<&str>) -> &str 
 }
 
 /// 上下文压缩后的无损历史回查工具使用说明（仅在 `history_search`/`history_read` 暴露后注入）。
-pub const HISTORY_RECALL_GUIDELINE: &str = "Lossless history recall (`history_search`, `history_read`): when earlier turns or tool outputs were compacted into checkpoints or folded into structural cards, batch up to 4 queries in `history_search` and slice exact `[L#]` lines with `history_read` only when missing details are truly needed; avoid repeated recall loops and always verify current disk state before editing files.";
+pub const HISTORY_RECALL_GUIDELINE: &str = "Lossless history recall (`history_search`, `history_read`): these tools stay in the deferred tool catalog and never change the top-level tool schema; discover/load them with `tool_search` and invoke via `invoke_tool` (or directly on `tools.*` inside Code Mode) when earlier turns or tool outputs were compacted into checkpoints or folded into structural cards. Batch up to 4 queries in `history_search` and slice exact `[L#]` lines with `history_read` only when missing details are truly needed; avoid repeated recall loops and always verify current disk state before editing files.";
 
 /// 长程线程目标工具使用说明（仅在 `get_goal`/`create_goal`/`update_goal` 暴露后注入）。
 pub const GOAL_TOOLS_GUIDELINE: &str = "Thread goals (`get_goal`, `create_goal`, `update_goal`): create a goal only when explicitly requested by the user. When a thread goal is active, persist across turns toward the full requested end state without shrinking scope, verify every requirement against authoritative current evidence before calling `update_goal(complete)`, and only set `blocked` after the same blocking condition recurs for 3 consecutive goal turns.";

@@ -377,13 +377,16 @@ impl BuiltinSession {
         false
     }
 
-    /// 判断当前会话是否已向模型暴露上下文压缩回查工具（顶层直连或已解锁延迟工具）。
+    /// 判断当前会话是否需要向模型提示上下文压缩回查工具（压缩后通过延迟目录按需发现）。
     pub fn has_exposed_history_recall_tools(&self) -> bool {
-        COMPACTION_RECALL_TOOLS.iter().any(|name| {
-            self.tool_router.get(name).is_some_and(|e| {
-                e.exposure.is_direct() || self.tool_visibility.is_tool_loaded(name)
+        self.has_compacted
+            && COMPACTION_RECALL_TOOLS.iter().any(|name| {
+                self.tool_router.get(name).is_some_and(|e| {
+                    e.exposure.is_deferred()
+                        || e.exposure.is_direct()
+                        || self.tool_visibility.is_tool_loaded(name)
+                })
             })
-        })
     }
 
     /// 判断当前会话是否已向模型暴露 Goal 工具（用户已启用 Goal / 策略直连，或已由 Jev 预选/能力申请解锁）。

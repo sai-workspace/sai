@@ -1,7 +1,7 @@
 //! 【内置内核】【上下文压缩回查工具动态注入回归测试】验证：
-//! 1. 未发生压缩前，`history_search` / `history_read` 对模型、检索与 Code Mode 完全隐藏，静态系统提示词也不输出回查说明；
-//! 2. 首轮 `/compact` 共享前缀压缩请求仍复用压缩前工具定义以命中 KV 缓存，落盘后立即自动注入 `history_search` / `history_read` 并经 `<runtime-context>` 补充使用指引；
-//! 3. 0-LLM `MicroCompact` 首次落盘同样自动触发注入；`denyTools` / `forceDirect` / `forceDeferred` 策略覆盖保持最高优先级。
+//! 1. `history_search` / `history_read` 始终位于延迟工具目录，不进入顶层 `tools`，全会话 Schema 稳定；
+//! 2. 首轮 `/compact` 共享前缀压缩请求与压缩后请求复用完全相同的顶层工具定义，压缩后经 `<runtime-context>` 补充回查指引；
+//! 3. `denyTools` / `forceDirect` / `forceDeferred` 策略覆盖保持最高优先级。
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -172,38 +172,50 @@ async fn run_prompt(
 }
 
 #[test]
-fn compaction_recall_tools_hidden_before_compaction_and_injected_after() {
+fn compaction_recall_tools_always_deferred_and_top_level_tools_stable() {
     let reg = ToolRegistry::default_coding_tools();
     let policy = ToolPolicyConfig {
         mode: ToolMode::CodeMode,
         ..Default::default()
     };
 
-    // 1. 未压缩前：history_search / history_read 不得出现在直连、延迟或 Code Mode 目录中
+    // 1. 未压缩前：history_search / history_read 已存在于延迟目录与 Code Mode 目录，但不在顶层 tools
     let before = ToolRouter::build_with_compaction(&reg, &policy, false, false);
-    assert!(before.get("history_search").is_none());
-    assert!(before.get("history_read").is_none());
-    assert!(!before.direct_names().contains(&"history_search"));
-    assert!(!before.direct_names().contains(&"history_read"));
+    for name in ["history_search", "history_read"] {
+        assert_eq!(
+            before.get(name).map(|e| e.exposure),
+            Some(ToolExposure::Deferred),
+            "未压缩前 `{name}` 应位于延迟工具目录"
+        );
+        assert!(!before.direct_names().contains(&name));
+    }
     assert!(
-        !before
+        before
             .code_mode_catalog()
             .iter()
             .any(|e| e.tool_name == "history_search" || e.tool_name == "history_read")
     );
 
-    // 2. 首轮压缩后：即便开启 Jev 路由或 defer_non_core 也自动注入为 Direct
-    let after = ToolRouter::build_with_compaction(&reg, &policy, true, true);
-    assert!(after.direct_names().contains(&"history_search"));
-    assert!(after.direct_names().contains(&"history_read"));
-    assert!(
-        after
-            .code_mode_catalog()
-            .iter()
-            .any(|e| e.tool_name == "history_search")
+    // 2. 压缩后：仍保持 Deferred，顶层 tools 与 Code Mode 目录结构完全不变
+    let after = ToolRouter::build_with_compaction(&reg, &policy, false, true);
+    assert_eq!(
+        before.direct_names(),
+        after.direct_names(),
+        "压缩前后顶层工具名列表必须保持一致"
     );
+    assert_eq!(
+        before.direct_schemas(),
+        after.direct_schemas(),
+        "压缩前后顶层工具 Schema 必须保持一致，避免击穿缓存"
+    );
+    for name in ["history_search", "history_read"] {
+        assert_eq!(
+            after.get(name).map(|e| e.exposure),
+            Some(ToolExposure::Deferred)
+        );
+    }
 
-    // 3. 策略覆写优先级：denyTools 始终拦截，forceDirect 可提前强制暴露，forceDeferred 可压缩后延迟
+    // 3. 策略覆写优先级：denyTools 始终拦截，forceDirect 可强制直连，forceDeferred 保持延迟
     let mut custom = ToolPolicyConfig::default();
     custom.deny_tools.push("history_read".into());
     custom.force_direct.push("history_search".into());
@@ -257,7 +269,12 @@ async fn e2e_hides_history_tools_before_compact_and_auto_injects_after_first_com
         ScriptedLlm::text("turn 2 ok"),
         // /compact 摘要请求
         ScriptedLlm::text(summary_body),
-        // Turn 3: 首轮压缩后自动注入 history_search，模型可直接调用
+        // Turn 3: 压缩后通过延迟目录检索并加载 history_search/history_read
+        ScriptedLlm::tool_calls(vec![(
+            "h0",
+            "tool_search",
+            json!({ "query": "history_search history_read" }),
+        )]),
         ScriptedLlm::tool_calls(vec![(
             "h1",
             "history_search",
@@ -296,12 +313,13 @@ async fn e2e_hides_history_tools_before_compact_and_auto_injects_after_first_com
         "首轮 /compact 应成功: {compact_out}"
     );
 
-    // 3. 压缩后 Turn 3 直接调用自动注入的 history_search
+    // 3. 压缩后 Turn 3 通过延迟目录加载后调用 history_search
     let recall_reply = run_prompt(&backend, &mut ev_rx, &sid, 4, "回查 ALPHA_ANCHOR_7788").await;
     assert!(recall_reply.contains("recalled ALPHA_ANCHOR_7788"));
 
     let seen = llm.seen_contexts();
-    // seen[0]: Turn 1 第 1 步；seen[1]: Turn 1 第 2 步；seen[2]: Turn 2；seen[3]: /compact 共享前缀；seen[4]: Turn 3 第 1 步
+    // seen[0]: Turn 1 tool_search；seen[1]: Turn 1 答复；seen[2]: Turn 2；seen[3]: /compact；
+    // seen[4]: Turn 3 tool_search；seen[5]: Turn 3 history_search
     assert!(!seen[0].tools.iter().any(|t| t.name == "history_search"));
     assert!(!seen[0].tools.iter().any(|t| t.name == "history_read"));
     assert!(
@@ -309,7 +327,7 @@ async fn e2e_hides_history_tools_before_compact_and_auto_injects_after_first_com
         "未压缩前静态系统提示词不应暴露历史回查工具说明"
     );
 
-    // tool_search 在未压缩前也不应暴露 history_search / history_read
+    // 未压缩前 tool_search 已可发现延迟目录中的 history_search / history_read
     let search_out = seen[1]
         .messages
         .iter()
@@ -326,18 +344,20 @@ async fn e2e_hides_history_tools_before_compact_and_auto_injects_after_first_com
     let search_json: Value = serde_json::from_str(search_out).unwrap();
     let searched_tools = search_json["tools"].as_array().unwrap();
     assert!(
-        !searched_tools
+        searched_tools
             .iter()
             .any(|t| t["name"] == "history_search" || t["name"] == "history_read"),
-        "未压缩前 tool_search 的 tools 命中列表中不得包含 history_search / history_read"
+        "延迟目录中的 history_search / history_read 应可被 tool_search 检索"
     );
 
-    // /compact 共享前缀请求复用压缩前工具定义，保证命中前缀缓存
+    // 压缩前后顶层工具定义必须完全一致，保证命中前缀缓存
     assert_eq!(seen[3].tools, seen[2].tools);
+    assert_eq!(seen[4].tools, seen[2].tools);
+    assert_eq!(seen[5].tools, seen[2].tools);
+    assert!(!seen[5].tools.iter().any(|t| t.name == "history_search"));
+    assert!(!seen[5].tools.iter().any(|t| t.name == "history_read"));
 
-    // 首轮压缩后 Turn 3 自动注入 history_search 与 history_read，并在 <runtime-context> 补充回查指引
-    assert!(seen[4].tools.iter().any(|t| t.name == "history_search"));
-    assert!(seen[4].tools.iter().any(|t| t.name == "history_read"));
+    // 首轮压缩后 Turn 3 通过 <runtime-context> 补充回查指引
     let announced_recall = seen[4].messages.iter().any(|m| match m {
         LlmMessage::User { content, .. } => content.iter().any(|b| match b {
             ContentBlock::Text { text } => {
@@ -390,7 +410,13 @@ async fn microcompact_commit_also_auto_injects_history_recall_tools() {
     {
         let guard = session.lock().await;
         assert!(!guard.has_compacted);
-        assert!(guard.tool_router.get("history_search").is_none());
+        assert_eq!(
+            guard
+                .tool_router
+                .get("history_search")
+                .map(|e| e.exposure),
+            Some(ToolExposure::Deferred)
+        );
     }
 
     let (ev_tx, _ev_rx) = mpsc::unbounded_channel();
@@ -434,6 +460,15 @@ async fn microcompact_commit_also_auto_injects_history_recall_tools() {
 
     let guard = session.lock().await;
     assert!(guard.has_compacted);
-    assert!(guard.tool_router.get("history_search").is_some());
-    assert!(guard.tool_router.get("history_read").is_some());
+    assert_eq!(
+        guard
+            .tool_router
+            .get("history_search")
+            .map(|e| e.exposure),
+        Some(ToolExposure::Deferred)
+    );
+    assert_eq!(
+        guard.tool_router.get("history_read").map(|e| e.exposure),
+        Some(ToolExposure::Deferred)
+    );
 }

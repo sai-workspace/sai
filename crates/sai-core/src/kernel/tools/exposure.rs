@@ -116,8 +116,8 @@ pub const CORE_DIRECT_TOOLS: &[&str] = &[
     "update_plan",
 ];
 
-/// 上下文压缩回查类工具：会话尚未发生任何压缩/微压缩前不暴露（零前缀 Token 占用），
-/// 首轮压缩完成后自动注入为直连工具以便模型无损检索归档历史。
+/// 上下文压缩回查类工具：始终放入延迟工具目录（由 `tool_search` / 延迟目录按需加载），
+/// 不随压缩状态改变顶层 `tools` Schema，避免压缩后工具前缀变化击穿 KV Cache。
 pub const COMPACTION_RECALL_TOOLS: &[&str] = &["history_search", "history_read"];
 
 /// 长程线程目标类工具：默认隐藏（零前缀 Token 占用）；用户使用 Goal 后自动注入为直连工具，
@@ -319,7 +319,7 @@ impl ToolPolicyConfig {
     /// 【内置内核】【解析工具最终暴露面】综合黑/白名单、显式覆盖、动态门控（压缩回查 / Goal 激活）与 Jev 路由开关。
     ///
     /// 动态门控规则：
-    /// 1. `COMPACTION_RECALL_TOOLS`：未压缩前返回 `Hidden`，首轮压缩后自动注入为 `Direct`（受 `deny_tools`/`allow_tools`/`force_deferred` 约束）；
+    /// 1. `COMPACTION_RECALL_TOOLS`：始终返回 `Deferred`（由延迟目录按需加载，顶层 Schema 全会话稳定；受 `force_direct`/`deny_tools` 等策略覆盖）；
     /// 2. `GOAL_TOOLS`：用户使用 Goal（`has_goal == true`）时自动注入为 `Direct`（受 `force_deferred` 约束）；
     ///    未使用 Goal 时仅在开启 Jev 路由（`jev_routing_enabled == true`）下暴露为 `Deferred`，否则返回 `Hidden`。
     ///
@@ -362,15 +362,9 @@ impl ToolPolicyConfig {
             return ToolExposure::DirectModelOnly;
         }
 
-        // 2. 动态门控工具：压缩回查工具与 Goal 工具按会话态条件暴露
+        // 2. 动态门控工具：压缩回查工具始终延迟暴露；Goal 工具按会话态条件暴露
         if COMPACTION_RECALL_TOOLS.contains(&name) {
-            if !gates.has_compacted {
-                return ToolExposure::Hidden;
-            }
-            if self.force_deferred.iter().any(|f| f == name) {
-                return ToolExposure::Deferred;
-            }
-            return ToolExposure::Direct;
+            return ToolExposure::Deferred;
         }
         if GOAL_TOOLS.contains(&name) {
             if gates.has_goal {

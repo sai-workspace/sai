@@ -257,6 +257,38 @@ pub(crate) fn apply_common_headers(
             .unwrap_or("sai-ephemeral");
         req = req.header("x-opencode-session", sid);
     }
+    // 为 OpenAI 协议补充会话亲和头，使网关/上游尽量将同一会话路由到同一缓存分片：
+    // OpenRouter 使用 `x-session-id`，其他 OpenAI 兼容端点对齐 pi 发送 `session_id`、
+    // `x-client-request-id` 与 `x-session-affinity`；用户自定义同名 Header 优先。
+    if options.cache_retention != CacheRetention::None
+        && matches!(
+            model.api,
+            WireApi::OpenAiResponses | WireApi::OpenAiCompletions
+        )
+        && let Some(sid) = options
+            .session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        let lower_base = model.base_url.to_ascii_lowercase();
+        let is_openrouter = model.provider.eq_ignore_ascii_case("openrouter")
+            || lower_base.contains("openrouter.ai");
+        let affinity_headers: &[&str] = if is_openrouter {
+            &["x-session-id"]
+        } else {
+            &["session_id", "x-client-request-id", "x-session-affinity"]
+        };
+        for header in affinity_headers {
+            let has_custom = model
+                .headers
+                .keys()
+                .any(|k| k.eq_ignore_ascii_case(header));
+            if !has_custom {
+                req = req.header(*header, sid);
+            }
+        }
+    }
     let merged_beta = (model.api == WireApi::AnthropicMessages)
         .then(|| merged_anthropic_beta_header(model, options.cache_retention))
         .flatten();

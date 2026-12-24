@@ -575,7 +575,12 @@ async fn compaction_v2_a1_retry_pin_and_lossless_history_recall_e2e() {
              ## 3. 关键决策与下一步\n- 等待用户核对第 42 行载荷\n\
              ## 4. 近期关键原话锚点\n[由引擎填充]",
         ),
-        // Turn 3: 压缩后通过 history_search -> history_read 取回已归档的精确 [L42] 行，并验证重复回查短路
+        // Turn 3: 先从延迟目录加载 history_search/history_read，再通过 history_search -> history_read 取回已归档的精确 [L42] 行
+        ScriptedLlm::tool_call_reply(
+            "call_hist_discover",
+            "tool_search",
+            json!({ "query": "history_search history_read" }),
+        ),
         ScriptedLlm::tool_call_reply(
             "call_hist_search_1",
             "history_search",
