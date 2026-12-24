@@ -334,9 +334,12 @@ pub async fn run_compaction_with_context(
         return Err("未找到可供摘要的历史对话内容".into());
     }
     let prefer_zh = detect_prefer_zh(span, run_ctx.active_goal);
+    // 优先从会话树回溯最近成功更新的任务清单，确保外部调用方遗漏缓存时也能保留 Todo 状态
+    let resolved_plan = super::active_state::resolve_active_plan(tree, run_ctx.active_plan);
+    let active_plan = resolved_plan.as_slice();
     let prompt = CheckpointPrompt {
         active_goal: run_ctx.active_goal,
-        active_plan: run_ctx.active_plan,
+        active_plan,
         tool_evidence: &tool_evidence,
         custom_instructions: run_ctx.custom_instructions,
         incremental,
@@ -462,8 +465,14 @@ pub async fn run_compaction_with_context(
         }
 
         // 4. 统一编译 v2 四节检查点：引擎确定性填入第 4 节原话锚点 + 确定性工具证据 + 归档指针
-        let compiled_core =
-            compile_v2_checkpoint(&raw_summary, &anchors, &tool_evidence, prefer_zh);
+        let compiled_core = compile_v2_checkpoint(
+            &raw_summary,
+            &anchors,
+            &tool_evidence,
+            run_ctx.active_goal,
+            active_plan,
+            prefer_zh,
+        );
 
         // 5. 执行 A1 确定性机器级红线审计
         let audit = audit_checkpoint_summary(&ledger, &compiled_core);

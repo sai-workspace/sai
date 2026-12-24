@@ -3,9 +3,8 @@
 
 use serde_json::{Value, json};
 
-use crate::acp::{
-    ElicitationField, ElicitationFieldKind, ElicitationOption, ElicitationRequest, PlanItem,
-};
+use crate::acp::{ElicitationField, ElicitationFieldKind, ElicitationOption, ElicitationRequest};
+use crate::kernel::session::active_state::parse_plan_items;
 
 use super::exposure::{ToolExposure, ToolSearchMeta};
 use super::{BoxFuture, KernelTool, ToolContext, ToolExecutionMode, ToolOutput, ToolRisk};
@@ -243,27 +242,9 @@ impl KernelTool for UpdatePlanTool {
         ctx: ToolContext,
     ) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
-            let Some(steps) = args["steps"].as_array() else {
+            let Some(items) = parse_plan_items(&args) else {
                 return ToolOutput::err_text("update_plan 参数缺失: steps 必须为数组");
             };
-            let items: Vec<PlanItem> = steps
-                .iter()
-                .filter_map(|s| {
-                    let content = s["title"]
-                        .as_str()
-                        .or_else(|| s["content"].as_str())
-                        .map(str::trim)
-                        .filter(|v| !v.is_empty())?
-                        .to_string();
-                    let status = s["status"]
-                        .as_str()
-                        .map(str::trim)
-                        .filter(|v| !v.is_empty())
-                        .unwrap_or("pending")
-                        .to_string();
-                    Some(PlanItem { content, status })
-                })
-                .collect();
             let count = items.len();
             ctx.host.update_plan(&ctx.session_id, items);
             ToolOutput::ok_text(format!("Plan updated ({count} steps)."))

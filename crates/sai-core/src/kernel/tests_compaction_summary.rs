@@ -214,3 +214,139 @@ async fn incremental_retry_keeps_prior_checkpoint_and_original_file_list() {
         assert!(!text.contains("failed attempts"));
     }
 }
+
+/// 【上下文压缩】【状态保留】校验压缩检查点即使模型摘要省略也会确定性保留活跃 Goal 与 Todo 状态。
+#[tokio::test]
+async fn compaction_checkpoint_preserves_active_goal_and_todo_state() {
+    use crate::acp::{PlanItem, ThreadGoal, ThreadGoalStatus};
+
+    let tree = history("请保留目标与待办状态", &"working ".repeat(1_200), "RETAINED_TAIL");
+    let goal = ThreadGoal {
+        goal_id: "goal-preserve".into(),
+        objective: "完成上下文压缩状态保留".into(),
+        status: ThreadGoalStatus::Active,
+        token_budget: Some(50_000),
+        tokens_used: 12_000,
+        time_used_seconds: 75,
+        created_at: 1,
+        updated_at: 2,
+        wake_at: None,
+        wake_reason: None,
+    };
+    let plan = vec![
+        PlanItem {
+            content: "已修复压缩链路".into(),
+            status: "done".into(),
+        },
+        PlanItem {
+            content: "补充回归测试".into(),
+            status: "in_progress".into(),
+        },
+    ];
+    let llm = Mock::new(vec![Mock::text_reply(
+        "## 1. Active Constraints and Parameters\n- keep\n## 2. Verified State and Artifacts\n- state\n## 3. Decisions, Open Issues and Next\n- next",
+    )]);
+    let model = make_model(
+        "anthropic",
+        "claude",
+        WireApi::AnthropicMessages,
+        "https://example.invalid",
+    );
+    let (_tx, cancel) = tokio::sync::watch::channel(false);
+    let output = run_compaction_with_context(
+        &llm,
+        &model,
+        &tree,
+        CompactionSettings {
+            keep_recent_tokens: 1,
+            ..Default::default()
+        },
+        &CompactionRunContext {
+            active_goal: Some(&goal),
+            active_plan: &plan,
+            allow_cache_sharing: true,
+            session_id: Some("main"),
+            session_system_prompt: Some("frozen"),
+            session_tools: &sample_tools(),
+            session_cache_retention: CacheRetention::Long,
+            enforce_strict_shrink: true,
+            ..Default::default()
+        },
+        cancel,
+    )
+    .await
+    .expect("compaction succeeds");
+
+    assert!(output.summary.contains("<active-state>"));
+    assert!(output.summary.contains("status=\"active\""));
+    assert!(output.summary.contains("tokens=\"12000/50000\""));
+    assert!(output.summary.contains("完成上下文压缩状态保留"));
+    assert!(output.summary.contains("- [done] 已修复压缩链路"));
+    assert!(output.summary.contains("- [in_progress] 补充回归测试"));
+
+    let calls = llm.calls.lock().unwrap();
+    let prompt = instructions(&calls[0].0);
+    assert!(prompt.contains("<active-goal"));
+    assert!(prompt.contains("<active-plan"));
+    assert!(prompt.contains("补充回归测试"));
+}
+
+/// 【上下文压缩】【急救裁剪】校验 L4 Snip 裁剪同样保留 Goal 与 Todo 状态。
+#[test]
+fn emergency_snip_preserves_active_goal_and_todo_state() {
+    use crate::acp::{ThreadGoal, ThreadGoalStatus};
+    use crate::kernel::session::microcompact::build_emergency_snip_compaction;
+
+    let mut tree = SessionTree::new("/tmp".into(), None);
+    append_message(
+        &mut tree,
+        user_msg(&format!("重构认证模块并跑通测试：{}", "详情说明 ".repeat(800))),
+    );
+    let mut plan_call = Mock::text_reply("updating plan");
+    plan_call.stop_reason = StopReason::ToolUse;
+    plan_call.content = vec![ContentBlock::ToolCall {
+        id: "plan-snip-1".into(),
+        name: "update_plan".into(),
+        arguments: json!({
+            "steps": [
+                { "title": "定位压缩入口", "status": "done" },
+                { "title": "验证状态保留", "status": "pending" }
+            ]
+        }),
+        raw_arguments: None,
+    }];
+    append_message(&mut tree, LlmMessage::Assistant(plan_call));
+    append_message(
+        &mut tree,
+        LlmMessage::ToolResult {
+            tool_call_id: "plan-snip-1".into(),
+            tool_name: "update_plan".into(),
+            content: vec![ContentBlock::Text {
+                text: "Plan updated (2 steps).".into(),
+            }],
+            is_error: false,
+            timestamp: 3,
+        },
+    );
+    append_message(&mut tree, user_msg("继续"));
+
+    let goal = ThreadGoal {
+        goal_id: "goal-snip".into(),
+        objective: "重构认证模块并保证全套测试通过".into(),
+        status: ThreadGoalStatus::Paused,
+        token_budget: Some(50_000),
+        tokens_used: 12_000,
+        time_used_seconds: 60,
+        created_at: 1,
+        updated_at: 2,
+        wake_at: None,
+        wake_reason: None,
+    };
+    let snip = build_emergency_snip_compaction(&tree, Some(&goal), 100)
+        .expect("snip checkpoint succeeds");
+    assert!(snip.is_snip);
+    assert!(snip.summary.contains("status=\"paused\""));
+    assert!(snip.summary.contains("重构认证模块并保证全套测试通过"));
+    assert!(snip.summary.contains("- [done] 定位压缩入口"));
+    assert!(snip.summary.contains("- [pending] 验证状态保留"));
+}

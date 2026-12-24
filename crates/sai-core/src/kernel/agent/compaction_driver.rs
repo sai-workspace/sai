@@ -171,7 +171,10 @@ pub async fn maybe_auto_compact(
             flag.then(|| guard.tree.clone()),
             built_goal,
             if flag {
-                guard.latest_plan.clone()
+                crate::kernel::session::active_state::resolve_active_plan(
+                    &guard.tree,
+                    &guard.latest_plan,
+                )
             } else {
                 Vec::new()
             },
@@ -225,6 +228,7 @@ pub async fn maybe_auto_compact(
                 && let Ok(snip_out) = crate::kernel::session::snip::build_snip(
                     &snapshot,
                     active_goal.as_ref(),
+                    &active_plan,
                     runtime.compaction.keep_recent_tokens,
                 )
             {
@@ -295,7 +299,10 @@ pub async fn force_compact_now(
             prefix_tok,
             guard.tree.clone(),
             goal,
-            guard.latest_plan.clone(),
+            crate::kernel::session::active_state::resolve_active_plan(
+                &guard.tree,
+                &guard.latest_plan,
+            ),
         )
     };
 
@@ -343,6 +350,7 @@ pub async fn force_compact_now(
     if let Ok(snip_out) = crate::kernel::session::snip::build_snip(
         &snapshot,
         active_goal.as_ref(),
+        &active_plan,
         aggressive.keep_recent_tokens,
     ) {
         return commit_compaction_output(

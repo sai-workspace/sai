@@ -228,7 +228,10 @@ pub(super) async fn handle_kernel_slash_command(
                     prefix_tok,
                     guard.tree.clone(),
                     goal,
-                    guard.latest_plan.clone(),
+                    crate::kernel::session::active_state::resolve_active_plan(
+                        &guard.tree,
+                        &guard.latest_plan,
+                    ),
                 )
             };
             let (_cancel_tx, cancel_rx) = watch::channel(false);

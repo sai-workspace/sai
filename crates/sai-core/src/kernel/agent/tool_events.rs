@@ -8,10 +8,11 @@ use serde_json::Value;
 use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
 
 use crate::acp::{
-    AcpEvent, ElicitationField, ElicitationFieldKind, ElicitationRequest, PlanItem, SessionUpdate,
+    AcpEvent, ElicitationField, ElicitationFieldKind, ElicitationRequest, SessionUpdate,
 };
 use crate::kernel::goal::runtime::GoalRuntimeHandle;
 use crate::kernel::personal::BotExecutionGuard;
+use crate::kernel::session::active_state::parse_plan_items;
 use crate::kernel::tools::history::{
     HISTORY_READ_TOOL_NAME, HISTORY_SEARCH_TOOL_NAME, SessionHistoryHandle,
 };
@@ -537,23 +538,9 @@ pub(super) fn build_tool_context(
 
 /// 从 `update_plan` 工具参数中同步提取并缓存当前最新任务清单。
 async fn capture_latest_plan(session: &Arc<AsyncMutex<BuiltinSession>>, args: &Value) {
-    let Some(arr) = args["items"].as_array() else {
+    let Some(items) = parse_plan_items(args) else {
         return;
     };
-    let items: Vec<PlanItem> = arr
-        .iter()
-        .filter_map(|v| {
-            let content = v["content"].as_str()?.trim();
-            if content.is_empty() {
-                return None;
-            }
-            let status = v["status"].as_str().unwrap_or("pending").to_string();
-            Some(PlanItem {
-                content: content.to_string(),
-                status,
-            })
-        })
-        .collect();
     session.lock().await.latest_plan = items;
 }
 

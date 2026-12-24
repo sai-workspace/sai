@@ -3,7 +3,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::acp::ThreadGoal;
+use super::active_state::{format_active_state_block, latest_plan_from_tree};
+use crate::acp::{PlanItem, ThreadGoal};
 use crate::kernel::agent::runtime_context::is_internal_context_message;
 use crate::kernel::ai::{ContentBlock, LlmMessage};
 
@@ -108,13 +109,15 @@ pub fn build_emergency_snip_compaction(
     active_goal: Option<&ThreadGoal>,
     keep_recent_tokens: u64,
 ) -> Result<CompactionOutput, String> {
-    build_snip(tree, active_goal, keep_recent_tokens)
+    let active_plan = latest_plan_from_tree(tree).unwrap_or_default();
+    build_snip(tree, active_goal, &active_plan, keep_recent_tokens)
 }
 
-/// 【上下文压缩】【紧急裁剪】按 tree 有效内容、active_goal 目标和 keep_recent_tokens 保留预算生成检查点，失败返回原因。
+/// 【上下文压缩】【紧急裁剪】按 tree 有效内容、active_goal 目标、active_plan 清单与 keep_recent_tokens 保留预算生成检查点，失败返回原因。
 pub(crate) fn build_snip(
     tree: &SessionTree,
     active_goal: Option<&ThreadGoal>,
+    active_plan: &[PlanItem],
     keep_recent_tokens: u64,
 ) -> Result<CompactionOutput, String> {
     let effective = tree.effective_entries();
@@ -154,12 +157,9 @@ pub(crate) fn build_snip(
         "[Emergency Snip Checkpoint — generated deterministically without LLM after compaction fallback]\n\n",
     );
     summary.push_str("## 1. Active Constraints and Parameters\n");
-    if let Some(goal) = active_goal {
-        summary.push_str(&format!(
-            "- Active Thread Goal (`{}`): {}\n",
-            goal.status.display_label(),
-            goal.objective.lines().next().unwrap_or("").trim()
-        ));
+    if let Some(active_state) = format_active_state_block(active_goal, active_plan) {
+        summary.push_str(&active_state);
+        summary.push('\n');
     } else {
         summary.push_str(&format!(
             "(see verbatim user anchors below; verify full earlier rules via {recall} if needed)\n"

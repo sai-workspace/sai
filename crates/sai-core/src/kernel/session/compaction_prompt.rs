@@ -5,6 +5,7 @@ use crate::acp::{PlanItem, ThreadGoal};
 use crate::kernel::agent::runtime_context::is_internal_context_message;
 use crate::kernel::ai::{ContentBlock, LlmMessage};
 
+use super::active_state::format_active_state_block;
 pub use super::summary_guidance::SUMMARY_TARGET_CHARS;
 use super::{SessionEntry, SessionEntryKind, summary_guidance};
 
@@ -124,11 +125,25 @@ impl CheckpointPrompt<'_> {
     }
 }
 
-/// 统一编译 v2 四节检查点：引擎确定性填入第 4 节近期关键原话锚点，并附带缺失的确定性 `[tool_evidence]`。
+/// 统一编译 v2 四节检查点：引擎确定性填入第 4 节近期关键原话锚点、活跃 Goal 与 Todo 状态块，
+/// 并附带缺失的确定性 `[tool_evidence]`。
+///
+/// 参数:
+/// - model_summary: 模型生成的第 1-3 节摘要正文
+/// - anchors: 引擎提取的近期用户原话锚点
+/// - tool_evidence: 引擎提取的确定性工具操作证据
+/// - active_goal: 当前长程目标快照
+/// - active_plan: 当前任务清单
+/// - prefer_zh: 是否优先使用中文检查点标题
+///
+/// 返回:
+/// - 拼装完成的压缩检查点正文
 pub fn compile_v2_checkpoint(
     model_summary: &str,
     anchors: &[(String, String)],
     tool_evidence: &[String],
+    active_goal: Option<&ThreadGoal>,
+    active_plan: &[PlanItem],
     prefer_zh: bool,
 ) -> String {
     let sec4_heading = if prefer_zh {
@@ -153,6 +168,12 @@ pub fn compile_v2_checkpoint(
     let body_before_sec4 = checkpoint_body(model_summary);
 
     let mut out = format!("{body_before_sec4}\n\n{sec4_heading}\n{anchor_body}");
+
+    // 引擎确定性保留活跃 Goal 与 Todo 状态，避免摘要模型遗漏或改写压缩前任务进度
+    if let Some(active_state) = format_active_state_block(active_goal, active_plan) {
+        out.push_str("\n\n");
+        out.push_str(&active_state);
+    }
 
     // 补充确定性 `[tool_evidence]`（确保改过的文件与测试构建退出码绝不因摘要漏写而丢失）
     if !tool_evidence.is_empty() {

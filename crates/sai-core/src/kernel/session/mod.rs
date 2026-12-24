@@ -1,6 +1,7 @@
 //! 【内置内核】【树状会话模型】参考 pi 实现带 `id`/`parentId` 指针的树状会话数据结构，
 //! 支持零拷贝原地分支切换（`/tree`）、分叉新会话（`/fork`）、压缩检查点回放与前缀一致性投影。
 
+pub mod active_state;
 pub mod audit;
 pub mod compaction;
 pub mod compaction_prompt;
