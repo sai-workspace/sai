@@ -121,6 +121,7 @@ impl WechatBridgeHandle {
 
     /// 【微信接入】【发送文件】向 `to_user_id` 对应的会话 `context_token` 投递本地文件。
     /// `path` 为绝对路径，`caption` 为可选说明，`kind` 为媒体类型，成功入队返回 `true`。
+    #[allow(dead_code)]
     pub fn send_file_direct(
         &self,
         to_user_id: String,
