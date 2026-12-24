@@ -18,7 +18,7 @@ impl App {
     /// 返回:
     /// - 界面状态实际发生变化（需要重绘）时返回 `true`，空白区移动等无效事件返回 `false`
     pub fn handle_mouse(&mut self, mouse: MouseEvent) -> bool {
-        if self.stopping_bot || self.should_quit {
+        if self.should_quit {
             return false;
         }
         if let Some(redraw) = self.handle_overlay_mouse(mouse) {
@@ -584,7 +584,7 @@ impl App {
                 .cloned()
             {
                 self.select_child_tab(None);
-                self.enter_daemon_bot_session(&bid);
+                self.enter_bot_session(&bid);
                 return;
             }
             if let Some((_, sid)) = self

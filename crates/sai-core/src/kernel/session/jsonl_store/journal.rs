@@ -1,23 +1,18 @@
-//! 【会话存储】【追加日志】完整换行作为批次提交边界；版本升级使用同目录原子替换。
+//! 【会话存储】【追加日志】完整换行作为提交边界；版本升级使用同目录原子替换。
 
 use super::{SessionEntry, SessionHeader, SessionTree};
 use anyhow::{Context, Result, ensure};
-use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
-/// 【会话存储】【版本保护】旧程序只接受数字版本，批次会话使用显式版本串，防止旧程序忽略批次继续改写。
+/// 【会话存储】【版本保护】读取并校验会话格式版本。
 pub(crate) mod version {
     use serde::{Deserialize, Deserializer, Serializer};
 
     /// 【会话存储】【序列化版本】使用 serializer 写入 value，返回序列化结果。
     pub fn serialize<S: Serializer>(value: &u32, serializer: S) -> Result<S::Ok, S::Error> {
-        if *value == 4 {
-            serializer.serialize_str("4-freehand")
-        } else {
-            serializer.serialize_u32(*value)
-        }
+        serializer.serialize_u32(*value)
     }
 
     /// 【会话存储】【读取版本】从 deserializer 读取兼容版本，不认识的格式返回错误。
@@ -40,7 +35,6 @@ pub(super) fn decode(bytes: &[u8]) -> Result<(SessionTree, usize)> {
     let header: SessionHeader = serde_json::from_slice(first).context("解析会话头失败")?;
     ensure!(header.record_type == "session", "非法会话头类型");
     let mut entries: Vec<SessionEntry> = Vec::new();
-    let mut previous = HashMap::new();
     let mut end = bytes.len();
     for line in lines {
         if line.iter().all(u8::is_ascii_whitespace) {
@@ -48,25 +42,14 @@ pub(super) fn decode(bytes: &[u8]) -> Result<(SessionTree, usize)> {
         }
         let done = line.ends_with(b"\n");
         let entry = match serde_json::from_slice::<SessionEntry>(line) {
-            Ok(entry) if done || entry.batch.is_none() => entry,
+            Ok(entry) => entry,
             _ if !done => {
                 end -= line.len();
                 break;
             }
             Err(_) if header.version < 4 => continue,
-            _ => anyhow::bail!("批次会话含不可识别的完整记录，拒绝跳过"),
+            _ => anyhow::bail!("会话含不可识别的完整记录，拒绝跳过"),
         };
-        if entry.batch.is_some() {
-            ensure!(header.version == 4, "批次记录与会话版本不符");
-            if let Some(&index) = previous.get(&entry.id) {
-                ensure!(
-                    serde_json::to_vec(&entries[index])? == serde_json::to_vec(&entry)?,
-                    "重复的批次 ID 内容不同"
-                );
-                continue;
-            }
-            previous.insert(entry.id.clone(), entries.len());
-        }
         entries.push(entry);
     }
     Ok((SessionTree::from_parts(header, entries), end))
@@ -167,7 +150,7 @@ pub(super) fn append(
             "持久化分支或消息集合已变化"
         );
         // 2. 【会话存储】【原子替换】首次升级或同时提交答复和批次时整体替换，避免中断后只剩半个回合
-        if reply.is_some() || entry.batch.is_some() && disk.header.version < 4 {
+        if reply.is_some() {
             let temp = path.with_extension(format!("{}.tmp", super::super::generate_entry_id()));
             let mut out = OpenOptions::new()
                 .create_new(true)
@@ -178,7 +161,7 @@ pub(super) fn append(
             drop(file);
             let result = (|| -> Result<()> {
                 out.set_permissions(permissions)?;
-                if entry.batch.is_some() && disk.header.version < 4 {
+                if false {
                     let mut header = before.header.clone();
                     header.version = 4;
                     writeln!(out, "{}", serde_json::to_string(&header)?)?;

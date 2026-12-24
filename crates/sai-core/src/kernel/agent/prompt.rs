@@ -6,7 +6,6 @@
 use std::path::{Path, PathBuf};
 
 use crate::completion::{SkillEntry, discover_kernel_skills};
-use crate::kernel::session::freehand::{FREEHAND_CONTEXT_GUIDELINE, FREEHAND_TOOL_NAME};
 use crate::kernel::tools::shell::prompt_shell_label;
 use crate::kernel::tools::skill_policy::{SkillExposure, SkillPolicyConfig};
 
@@ -227,9 +226,6 @@ pub fn build_static_system_prompt_with_base(
     }
     if tool_names.contains(&"history_search") || tool_names.contains(&"history_read") {
         extra_guidelines.push_str(&format!("- {HISTORY_RECALL_GUIDELINE}\n"));
-    }
-    if tool_names.contains(&FREEHAND_TOOL_NAME) {
-        extra_guidelines.push_str(&format!("- {FREEHAND_CONTEXT_GUIDELINE}\n"));
     }
     if tool_names.contains(&"get_goal")
         || tool_names.contains(&"create_goal")

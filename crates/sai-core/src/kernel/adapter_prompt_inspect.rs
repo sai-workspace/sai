@@ -65,7 +65,6 @@ pub(super) fn build_system_prompt_snapshot(
         let tool_guides = RuntimeToolGuides {
             history_recall_exposed: session.has_exposed_history_recall_tools(),
             goal_tools_exposed: session.has_exposed_goal_tools(),
-            freehand_exposed: session.has_exposed_freehand_tool(),
             code_mode_catalog: session.tool_router.code_mode_catalog_snapshot().clone(),
         };
         if let Some(msg) = diff_runtime_context_message_with_options(
@@ -255,14 +254,6 @@ pub(super) fn apply_runtime_reload_option(
         "__reload_memory__" => {
             // 6. `/memory` 更新 `models.json -> memory` 后原地热重载压缩后记忆提炼开关与模型配置
             let _ = runtime.config.reload_from_disk(false);
-            true
-        }
-        "__reload_freehand__" => {
-            // 7. `/freehand` 更新 `agent.json -> freehand` 后原地热重载实验性上下文自管理配置并同步路由器
-            let _ = runtime.config.reload_from_disk(false);
-            let cfg = runtime.freehand_config();
-            session.set_freehand(cfg, &runtime.tools);
-            session.pending_disk_context_refresh = true;
             true
         }
         _ => false,

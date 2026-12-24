@@ -1,6 +1,6 @@
 //! 【上下文压缩】【有效历史】统一摘要切分、证据提取和微压缩使用的分支视图。
 
-use super::freehand::projection::project_branch_entries;
+use super::projection::project_branch_entries;
 use super::{SessionEntry, SessionEntryKind as Kind, SessionTree};
 
 impl SessionTree {
@@ -41,11 +41,9 @@ impl SessionTree {
                 .map(|&i| &self.entries[i]);
             entries.push(SessionEntry {
                 id: item.entry_id,
-                batch: None,
                 before_image: source.and_then(|e| e.before_image.clone()),
                 summarized: item.shortened,
                 source_ids: item.sources,
-                ctx: source.and_then(|e| e.ctx.clone()),
                 parent_id: source.and_then(|e| e.parent_id.clone()),
                 timestamp: source
                     .map_or_else(|| self.header.timestamp.clone(), |e| e.timestamp.clone()),
@@ -58,11 +56,7 @@ impl SessionTree {
     }
 }
 
-/// 【上下文压缩】【回查提示】根据本次工具可见性 freehand 返回归档原文的检索方式。
-pub(super) fn recall_hint(freehand: bool) -> &'static str {
-    if freehand {
-        "`context_freehand` (ops: inspect archived=true, then recall by ID)"
-    } else {
-        "`history_search` / `history_read`"
-    }
+/// 【上下文压缩】【回查提示】返回归档原文的标准检索方式。
+pub(super) fn recall_hint() -> &'static str {
+    "`history_search` / `history_read`"
 }

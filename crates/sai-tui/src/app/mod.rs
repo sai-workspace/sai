@@ -29,7 +29,6 @@ mod elicitation;
 #[cfg(test)]
 mod elicitation_tests;
 mod events;
-mod freehand_commands;
 pub mod git_changes;
 pub mod goal;
 pub mod goal_files;
@@ -74,8 +73,6 @@ pub mod prompt_viewer;
 mod prompt_viewer_tests;
 mod queue;
 mod quit;
-#[cfg(test)]
-mod quit_tests;
 mod render;
 mod search_input;
 #[cfg(test)]
@@ -85,8 +82,6 @@ mod sessions;
 #[cfg(test)]
 mod sessions_tests;
 mod sidebar_scope;
-#[cfg(test)]
-mod sidebar_scope_tests;
 mod sidebar_sessions;
 mod slash_completion;
 #[cfg(test)]
@@ -314,7 +309,6 @@ pub struct App {
     pub elicitation: Option<ElicitationState>,
     pub wechat: WechatRuntime,
     pub last_ctrl_c: Option<Instant>,
-    stopping_bot: bool,
     pub should_quit: bool,
     pub md_cache: MdCache,
     pub last_hits: FrameHits,
@@ -446,7 +440,6 @@ impl App {
             elicitation: None,
             wechat: WechatRuntime::default(),
             last_ctrl_c: None,
-            stopping_bot: false,
             should_quit: false,
             md_cache: MdCache::new(),
             last_hits: FrameHits::default(),

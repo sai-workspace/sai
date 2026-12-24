@@ -19,7 +19,6 @@ const AGENT_KEYS: &[&str] = &[
     "title",
     "memory",
     "web",
-    "freehand",
 ];
 
 /// 分别保存三个文件的原始 JSON 对象，迁移时不经过类型默认值或规范化。

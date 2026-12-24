@@ -10,7 +10,6 @@ use tokio::task::JoinSet;
 use crate::acp::{AcpEvent, SessionUpdate};
 use crate::kernel::ai::{ContentBlock, LlmMessage};
 use crate::kernel::goal::runtime::GoalRuntimeHandle;
-use crate::kernel::session::freehand::{FreehandTurnCollector, terminal};
 
 use crate::kernel::tools::exposure::SessionToolVisibility;
 use crate::kernel::tools::history::{
@@ -35,7 +34,6 @@ mod commit;
 pub(super) enum BatchCompletion {
     Continue,
     EndTurn,
-    Compacted(u64),
 }
 
 /// 已解析并可调度的单条工具调用项（区分协议名 `wire_name` 与实际执行工具名 `exec_name`）。
@@ -116,7 +114,7 @@ pub(super) async fn fail_truncated_tool_calls(
 /// - `prefetched`: 流式读取预取结果
 /// - `turn_id`: 当前回合 ID
 /// - `cwd`: 当前工作目录
-/// - `collector`: 本轮助手与可选的末段临时分支
+/// - `assistant_entry_id`: 本轮助手在会话树中的节点 ID
 /// - `fixed_prefix_tokens`: 本轮请求的固定前缀开销
 /// - `tool_calls`: 助手本轮发出的工具调用列表
 /// - `goal_runtime`: 可选 Goal 运行时句柄
@@ -135,8 +133,7 @@ pub(super) async fn execute_tool_batch(
     session_id: &str,
     turn_id: &str,
     cwd: &str,
-    collector: FreehandTurnCollector,
-    fixed_prefix_tokens: u64,
+    assistant_entry_id: &str,
     tool_calls: &[(String, String, Value)],
     goal_runtime: Option<&GoalRuntimeHandle>,
     history_handle: Option<&SessionHistoryHandle>,
@@ -165,7 +162,6 @@ pub(super) async fn execute_tool_batch(
         queues.subscribe_user_steer(),
         queues.has_pending_user_steer(),
     );
-    let freehand_collector = Arc::new(AsyncMutex::new(collector));
     let runtime_bridge: Arc<dyn KernelRuntimeBridge> = Arc::new(SessionRuntimeBridge {
         runtime: runtime.clone(),
         session: Arc::clone(session),
@@ -178,8 +174,6 @@ pub(super) async fn execute_tool_batch(
         cancel: cancel.clone(),
         user_steer: batch_steer_signal.clone(),
         approval_gate: Arc::new(AsyncMutex::new(())),
-        freehand_collector: Arc::clone(&freehand_collector),
-        fixed_prefix_tokens,
     });
 
     for (seg_idx, segment) in segments.into_iter().enumerate() {
@@ -239,18 +233,15 @@ pub(super) async fn execute_tool_batch(
         }
     }
 
-    // 4. 【上下文自管理】【批次结算】沿用会话到收集器的锁序，避免复核与发布之间切换分支
+    // 4. 【内置内核】【批次结算】按原调用顺序落盘全部工具结果
     let (completion, tool_outcomes) = {
         let mut guard = session.lock().await;
-        let mut collector = freehand_collector.lock().await;
         commit::finish(
             runtime,
             &mut guard,
             session_id,
-            &mut collector,
+            assistant_entry_id,
             results,
-            fixed_prefix_tokens,
-            &cancel,
         )?
     };
 
@@ -308,7 +299,7 @@ fn partition_tool_calls(
             };
 
         // 【个人助手】【审批分离】Bot 由实际执行入口发送开始事件
-        if !is_bot && !terminal::is_write(&exec_name, &exec_args) {
+        if !is_bot {
             let title = tool.title_for_args(&exec_args);
             let kind = tool.acp_kind();
             emit_tool_start(

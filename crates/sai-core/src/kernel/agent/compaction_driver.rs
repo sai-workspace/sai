@@ -98,7 +98,7 @@ pub async fn maybe_idle_microcompact(
     session_id: &str,
 ) {
     let mut guard = session.lock().await;
-    if guard.freehand.enabled || guard.tree.header.id != session_id {
+    if guard.tree.header.id != session_id {
         return;
     }
     if let Some(plan) = plan_microcompact(
@@ -141,7 +141,6 @@ pub async fn maybe_auto_compact(
         let mut guard = session.lock().await;
         if *cancel.borrow()
             || guard.tree.header.id != session_id
-            || guard.freehand.suppresses_auto_compaction()
         {
             return;
         }
@@ -227,9 +226,6 @@ pub async fn maybe_auto_compact(
                     &snapshot,
                     active_goal.as_ref(),
                     runtime.compaction.keep_recent_tokens,
-                    tools
-                        .iter()
-                        .any(|s| s.name == crate::kernel::session::freehand::FREEHAND_TOOL_NAME),
                 )
             {
                 commit_compaction_output(
@@ -348,9 +344,6 @@ pub async fn force_compact_now(
         &snapshot,
         active_goal.as_ref(),
         aggressive.keep_recent_tokens,
-        tools
-            .iter()
-            .any(|s| s.name == crate::kernel::session::freehand::FREEHAND_TOOL_NAME),
     ) {
         return commit_compaction_output(
             runtime,
@@ -465,7 +458,7 @@ pub async fn commit_compaction_output(
             || guard.tree.leaf_id != snapshot.leaf_id
             || guard.tree.entries != snapshot.entries
             || output.first_kept_entry_id.as_ref().is_some_and(|id| {
-                !crate::kernel::session::freehand::projection::project_branch_entries(&guard.tree)
+                !crate::kernel::session::projection::project_branch_entries(&guard.tree)
                     .iter()
                     .any(|e| !e.is_compaction && e.entry_id == *id)
             })
@@ -484,13 +477,10 @@ pub async fn commit_compaction_output(
             archived_from_id: output.archived_from_id,
             archived_to_id: output.archived_to_id,
             is_snip: output.is_snip,
-            is_freehand_handoff: false,
         });
         persist_entry_best_effort(&runtime.store, guard.file_path.as_deref(), &entry);
         // 首轮压缩落盘后自动注入上下文回查工具（history_search / history_read）
         let router_changed = guard.sync_compaction_state(&runtime.tools);
-        // 【上下文自管理】【指引复核】增量检查点也可能归档运行期指引
-        guard.runtime_context.freehand_guide = None;
         if is_full_compaction {
             guard.runtime_context.initialized = false;
             guard.tool_visibility.reset_after_full_compaction();

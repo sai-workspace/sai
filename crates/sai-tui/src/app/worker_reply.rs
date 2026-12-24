@@ -529,10 +529,7 @@ impl App {
                 },
             ));
         }
-        // 合入当前活跃常驻 Bot 在 sai daemon 中派发的直属子 Worker（允许跨 cwd 显示，严禁混入他 Bot）
-        items.extend(
-            self.collect_active_bot_daemon_sidebar_workers(&local_slot_keys, &local_session_ids),
-        );
+        let _ = (&local_slot_keys, &local_session_ids);
         items.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
         items.into_iter().map(|(_, _, item)| item).collect()
     }

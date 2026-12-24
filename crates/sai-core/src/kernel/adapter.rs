@@ -186,7 +186,6 @@ pub async fn run_builtin_kernel_with_clients(
                     g.always_allowed_kinds.clone_from(&allowed_kinds);
                     g.goal_runtime = Some(goal_rt);
                     g.history_handle = Some(hist_handle);
-                    g.set_freehand(runtime.freehand_config(), &runtime.tools);
                     if let Some(guard) = &worker_guard {
                         g.bot_guard = Some(Arc::clone(guard));
                     } else if let Some(ref bot_id) = default_bot_id
@@ -308,8 +307,7 @@ pub async fn run_builtin_kernel_with_clients(
                             g.goal_runtime = Some(goal_rt.clone());
                             g.history_handle = Some(hist_handle);
                             g.bot_guard = worker_guard.clone();
-                            g.set_freehand(runtime.freehand_config(), &runtime.tools);
-                        }
+                                }
                         goal_rt.restore_after_resume().await;
                         if let Some(bridge) = &runtime.worker_bridge {
                             bridge.bind_parent(&real_sid, reply_tx.clone());

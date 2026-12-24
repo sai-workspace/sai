@@ -12,7 +12,6 @@ use crate::kernel::goal::accounting::{
     ActiveGoalStopReason, BudgetLimitedGoalDisposition, is_usage_limit_error,
 };
 use crate::kernel::session::compaction::is_context_overflow_error;
-use crate::kernel::session::freehand::{FREEHAND_TOOL_NAME, terminal};
 use crate::kernel::session::microcompact::is_image_request_error;
 use crate::kernel::session::title::build_fallback_title;
 use crate::kernel::session::{
@@ -31,7 +30,6 @@ use super::title_driver::maybe_spawn_auto_title;
 use super::tool_executor::{BatchCompletion, execute_tool_batch, fail_truncated_tool_calls};
 use super::{BuiltinSession, QueuedPromptEntry, TurnQueues};
 
-mod freehand_stream;
 mod inbox;
 mod support;
 use support::{
@@ -322,14 +320,9 @@ pub async fn run_agent_turn_with_options(
             let fwd_cancel = cancel.clone();
             let fwd_timing = StdArc::clone(&stream_timing);
             let is_bot = bot_run_profile.is_some();
-            let freehand_exposed = llm_ctx
-                .tools
-                .iter()
-                .any(|tool| tool.name == FREEHAND_TOOL_NAME);
             let stream_steer = fwd_steer.clone();
             let mut fwd_task = tokio::spawn(async move {
                 let mut prefetcher = StreamedReadPrefetcher::default();
-                let mut freehand = freehand_stream::FreehandStream::default();
                 while let Some(delta) = delta_rx.recv().await {
                     if is_bot && fwd_steer.has_new_steer() {
                         break;
@@ -348,9 +341,6 @@ pub async fn run_agent_turn_with_options(
                         timing
                             .first_token
                             .get_or_insert_with(std::time::Instant::now);
-                    }
-                    if freehand_exposed && freehand.hold(&delta) {
-                        continue;
                     }
                     let update = match delta {
                         StreamDelta::Text(t) => SessionUpdate::AgentMessageChunk(t),
@@ -392,7 +382,7 @@ pub async fn run_agent_turn_with_options(
                         update,
                     });
                 }
-                (prefetcher, freehand)
+                prefetcher
             });
 
             let stream = runtime.llm.stream(
@@ -402,7 +392,7 @@ pub async fn run_agent_turn_with_options(
                 Some(delta_tx),
                 cancel.clone(),
             );
-            let mut assistant_msg = if is_bot {
+            let assistant_msg = if is_bot {
                 match super::bot_execution::stream(stream, stream_steer, cancel.clone()).await {
                     Ok(message) => message,
                     Err(reason) => {
@@ -424,7 +414,7 @@ pub async fn run_agent_turn_with_options(
                 stream.await
             };
             // 【个人助手】【结束流】防止异常供应商保留发送端而使回合永远无法结束
-            let (mut prefetcher, freehand) = if is_bot {
+            let mut prefetcher = if is_bot {
                 match tokio::time::timeout(std::time::Duration::from_secs(1), &mut fwd_task).await {
                     Ok(result) => result.unwrap_or_default(),
                     Err(_) => {
@@ -435,8 +425,6 @@ pub async fn run_agent_turn_with_options(
             } else {
                 fwd_task.await.unwrap_or_default()
             };
-
-            freehand.finish(&mut assistant_msg, &runtime, &session_id);
 
             // 4.5 刷新真实 LLM 活动时间、持久化助手消息、更新 Goal 账本并上报上下文占用
             total_usage.accumulate(&assistant_msg.usage);
@@ -455,18 +443,11 @@ pub async fn run_agent_turn_with_options(
                 );
             }
             let used_ctx = assistant_msg.usage.context_tokens();
-            // 1. 【上下文自管理】【取消边界】退出时没有工具回执，只记录已经产生的有效内容
-            terminal::discard_interrupted_calls(&mut assistant_msg, *cancel.borrow());
             let tool_calls = assistant_msg.tool_calls();
             let collector = {
                 let mut guard = session.lock().await;
                 guard.touch_activity();
-                let collector = support::record_assistant(
-                    &runtime,
-                    &mut guard,
-                    &assistant_msg,
-                    tool_calls.len(),
-                );
+                let collector = support::record_assistant(&runtime, &mut guard, &assistant_msg);
                 let reported_used = if used_ctx > 0 {
                     used_ctx
                 } else {
@@ -543,7 +524,7 @@ pub async fn run_agent_turn_with_options(
                         &runtime,
                         &session,
                         &session_id,
-                        &collector.assistant_entry_id,
+                        &collector,
                         &tool_calls,
                     )
                     .await;
@@ -557,8 +538,7 @@ pub async fn run_agent_turn_with_options(
                         &session_id,
                         &turn_id,
                         &cwd,
-                        collector,
-                        fixed_prefix_tokens,
+                        &collector,
                         &tool_calls,
                         goal_runtime.as_ref(),
                         history_handle.as_ref(),
@@ -570,7 +550,6 @@ pub async fn run_agent_turn_with_options(
                 match completion {
                     Ok(BatchCompletion::Continue) => has_more_tool_calls = true,
                     Ok(BatchCompletion::EndTurn) => {}
-                    Ok(BatchCompletion::Compacted(used)) => last_context_tokens = used,
                     Err(reason) => {
                         // 3. 【上下文自管理】【分支保护】复核失败后只上报指标，不能沿旧父节点追加任何记录
                         persist_metrics = false;

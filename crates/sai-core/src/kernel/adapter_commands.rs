@@ -59,10 +59,6 @@ pub(super) fn kernel_slash_commands() -> Vec<SlashCommandInfo> {
             description: "查看或切换 Code Mode 执行模式 (/codemode [status|off|on|only])".into(),
         },
         SlashCommandInfo {
-            name: "freehand".into(),
-            description: "实验性 FreeHand 模型上下文自管理开关与状态 (/freehand [status|on|off|toggle|auto-compact on|off])".into(),
-        },
-        SlashCommandInfo {
             name: "skills".into(),
             description: "查看与管理技能暴露策略 (/skills [list|show|set|reset|default|reload])"
                 .into(),
@@ -97,7 +93,6 @@ pub(super) fn is_kernel_slash_command(text: &str) -> bool {
             | "tools"
             | "jev"
             | "codemode"
-            | "freehand"
             | "skills"
             | "memory"
     )
@@ -130,9 +125,6 @@ pub(super) async fn handle_kernel_slash_command(
         "/tools" => handle_tools_slash(&session).await,
         "/jev" => handle_jev_slash(&runtime, &session, arg).await,
         "/codemode" => handle_codemode_slash(&runtime, &session, arg).await,
-        "/freehand" => {
-            super::adapter_freehand_cmds::handle_freehand_slash(&runtime, &session, arg).await
-        }
         "/skills" => {
             super::adapter_knowledge_cmds::handle_skills_slash(&runtime, &session, arg).await
         }

@@ -20,7 +20,6 @@ use crate::kernel::{BuiltinBackend, BuiltinLaunchConfig};
 /// 测试辅助：等待内核握手并创建一个临时会话，返回会话 ID。
 async fn start_ephemeral_session(
     llm: Arc<dyn LlmClient>,
-    freehand: bool,
 ) -> (BuiltinBackend, mpsc::UnboundedReceiver<AcpEvent>, String) {
     let tmp = std::env::temp_dir().join(format!(
         "sai-btw-test-{}",
@@ -30,10 +29,6 @@ async fn start_ephemeral_session(
     let (tx, mut rx) = mpsc::unbounded_channel();
     let launch = BuiltinLaunchConfig {
         ephemeral: true,
-        freehand: Some(super::session::freehand::ContextFreehandConfig {
-            enabled: freehand,
-            auto_compact: false,
-        }),
         ..BuiltinLaunchConfig::default()
     };
     let backend = BuiltinBackend::spawn_with_client(
@@ -63,7 +58,7 @@ async fn btw_reuses_cache_prefix_without_mutating_main_session_history() {
         ScriptedLlm::text_reply("旁路答复：因为 adapter.rs 负责非阻塞事件循环。"),
         ScriptedLlm::text_reply("主回合第 2 轮答复：收到。"),
     ]));
-    let (backend, mut rx, sid) = start_ephemeral_session(llm.clone(), true).await;
+    let (backend, mut rx, sid) = start_ephemeral_session(llm.clone()).await;
 
     // 1. 先运行第 1 轮主对话，确立冻结系统提示词与历史上下文
     backend.send(AcpCommand::Prompt {
@@ -177,7 +172,7 @@ async fn btw_falls_back_to_tool_free_plain_reply_when_model_tries_tool_call() {
         ScriptedLlm::tool_call_reply("call-btw-1", "read", json!({ "path": "Cargo.toml" })),
         ScriptedLlm::text_reply("无工具兜底答复：直接根据已有上下文回答完成。"),
     ]));
-    let (backend, mut rx, sid) = start_ephemeral_session(llm.clone(), false).await;
+    let (backend, mut rx, sid) = start_ephemeral_session(llm.clone()).await;
 
     backend.send(AcpCommand::Prompt {
         prompt_id: 1,
@@ -325,7 +320,7 @@ async fn btw_runs_concurrently_during_busy_main_turn_and_cancels_independently()
         hold_btw_until_cancel: true,
         calls: Mutex::new(Vec::new()),
     });
-    let (backend, mut rx, sid) = start_ephemeral_session(llm, false).await;
+    let (backend, mut rx, sid) = start_ephemeral_session(llm).await;
 
     // 1. 启动长耗时主回合并等待其进入流式请求
     backend.send(AcpCommand::Prompt {

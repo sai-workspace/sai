@@ -5,16 +5,26 @@ use super::session::SessionTree;
 use super::session::compaction::{
     CompactionOutput, CompactionRunContext, CompactionSettings, run_compaction_with_context,
 };
-use super::tests_freehand::user_msg;
 use super::tests_prefix_cache_helpers::{RecordingMockLlm as Mock, make_model, sample_tools};
 use serde_json::json;
 
-/// 【上下文压缩】【测试历史】按 user、body、tail 构造带固定标注的两轮会话，返回待压缩树。
+fn user_msg(text: &str) -> LlmMessage {
+    LlmMessage::User {
+        content: vec![ContentBlock::Text { text: text.into() }],
+        timestamp: 1,
+    }
+}
+
+fn append_message(tree: &mut SessionTree, message: LlmMessage) -> super::session::SessionEntry {
+    tree.append(super::session::SessionEntryKind::Message { message })
+}
+
+/// 【上下文压缩】【测试历史】按 user、body、tail 构造两轮会话，返回待压缩树。
 fn history(user: &str, body: &str, tail: &str) -> SessionTree {
     let mut tree = SessionTree::new("/tmp".into(), None);
-    tree.append_model_message(user_msg(user), true, None);
-    tree.append_model_message(LlmMessage::Assistant(Mock::text_reply(body)), true, None);
-    tree.append_model_message(user_msg(tail), true, None);
+    append_message(&mut tree, user_msg(user));
+    append_message(&mut tree, LlmMessage::Assistant(Mock::text_reply(body)));
+    append_message(&mut tree, user_msg(tail));
     tree
 }
 
@@ -92,7 +102,6 @@ async fn large_summary_uses_one_spec_and_rejects_mixed_tool_output() {
         assert_eq!(shared.tools, sample_tools());
         assert_eq!(opts.cache_retention, CacheRetention::Long);
         assert!(instructions(shared).contains(boundary));
-        assert!(instructions(shared).contains("[ctx:3 assistant:2]"));
         // 2. 【上下文压缩】【独立请求】保留尾段与工具定义均不进入回退请求，原文被裁切也沿用大型摘要规范
         let (fallback, opts) = &calls[1];
         assert_eq!(opts.session_id.as_deref(), Some("main-compact"));
@@ -167,9 +176,8 @@ async fn incremental_retry_keeps_prior_checkpoint_and_original_file_list() {
         archived_from_id: None,
         archived_to_id: None,
         is_snip: false,
-        is_freehand_handoff: false,
     });
-    tree.append_model_message(user_msg("Review the file"), true, None);
+    append_message(&mut tree, user_msg("Review the file"));
     let mut msg = Mock::text_reply("checking");
     msg.stop_reason = StopReason::ToolUse;
     msg.content.push(ContentBlock::ToolCall {
@@ -178,9 +186,8 @@ async fn incremental_retry_keeps_prior_checkpoint_and_original_file_list() {
         arguments: json!({"path":"current.rs"}),
         raw_arguments: None,
     });
-    let owner = tree.append_model_message(LlmMessage::Assistant(msg), true, None);
-    tree.append_model_message(
-        LlmMessage::ToolResult {
+    append_message(&mut tree, LlmMessage::Assistant(msg));
+    append_message(&mut tree, LlmMessage::ToolResult {
             tool_call_id: "read1".into(),
             tool_name: "read".into(),
             content: vec![ContentBlock::Text {
@@ -188,11 +195,8 @@ async fn incremental_retry_keeps_prior_checkpoint_and_original_file_list() {
             }],
             is_error: false,
             timestamp: 2,
-        },
-        true,
-        Some(&owner.id),
-    );
-    tree.append_model_message(user_msg("Next"), true, None);
+    });
+    append_message(&mut tree, user_msg("Next"));
     let llm = Mock::new(vec![
         Mock::text_reply(&"too long ".repeat(4_000)),
         Mock::text_reply("verified"),

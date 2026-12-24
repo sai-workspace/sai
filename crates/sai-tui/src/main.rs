@@ -8,8 +8,6 @@ pub use sai_core::{
 };
 
 mod app;
-mod attach;
-mod attach_bot;
 mod cli_args;
 mod clipboard;
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -72,42 +70,16 @@ use crate::worker::{WorkerControlCall, server::WorkerControlServer};
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    // 1. 若指定了子命令（serve / wechat / worker）或 --attach，执行对应模式后直接退出，不进入 TUI 备用屏
+    // 1. 若指定了子命令（config / wechat / worker / bot / inbox / schedule），执行对应模式后直接退出，不进入 TUI 备用屏
     if let Some(cmd) = cli.command {
         return match cmd {
             RootCommand::Config(command) => config_cli::run(command),
-            RootCommand::Serve(serve_args) => {
-                let launch = BuiltinLaunchConfig {
-                    provider: cli.provider.clone(),
-                    model: cli.model.clone(),
-                    instruction_file: cli.instruction_file.clone(),
-                    default_bot_id: cli.bot.clone(),
-                    ..BuiltinLaunchConfig::default()
-                };
-                let daemon_cwd = serve_args.cwd.clone().unwrap_or_else(|| {
-                    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
-                });
-                let wx_enabled = !cli.no_wechat;
-                let wx_launch = launch.clone();
-                sai_server::cli::run_serve_with_hook(serve_args, launch, move |handle| {
-                    personal::wechat_settings::install(handle, daemon_cwd, wx_launch, wx_enabled)
-                })
-                .await
-            }
             RootCommand::Wechat(wx_args) => wechat::cli::run_cli(wx_args).await,
             RootCommand::Worker(worker_args) => worker::cli::run_cli(worker_args).await,
             RootCommand::Bot(bot_args) => run_bot_cli(bot_args).await,
             RootCommand::Inbox(inbox_args) => run_inbox_cli(inbox_args).await,
             RootCommand::Schedule(sched_args) => run_schedule_cli(sched_args).await,
         };
-    }
-    if cli.attach {
-        return attach::run_attach(
-            cli.resume.clone(),
-            cli.cwd.clone(),
-            cli.acp.clone().or(cli.cmd.clone()),
-        )
-        .await;
     }
     let prefs = UserPrefs::load();
 
@@ -201,25 +173,12 @@ async fn main() -> Result<()> {
                 tx: worker_call_tx.clone(),
             }) as std::sync::Arc<dyn sai_core::WorkerHostBridge>
         });
-    let cli_freehand = if cli.freehand || cli.freehand_auto_compact {
-        let mut cfg = kernel::config_store::load_freehand_config(None);
-        if cli.freehand {
-            cfg.enabled = true;
-        }
-        if cli.freehand_auto_compact {
-            cfg.auto_compact = true;
-        }
-        Some(cfg)
-    } else {
-        None
-    };
     let builtin_launch = BuiltinLaunchConfig {
         provider: cli.provider.clone(),
         model: cli.model.clone(),
         default_mode: builtin_mode,
         instruction_file: cli.instruction_file.clone(),
         fallback_instruction_file,
-        freehand: cli_freehand,
         worker_bridge: tui_worker_bridge,
         default_bot_id: cli.bot.clone(),
         ..BuiltinLaunchConfig::default()
@@ -332,21 +291,9 @@ async fn main() -> Result<()> {
         prefs.wechat_enabled
     };
     app.init_wechat(wechat_tx, !cli.demo && wechat_enabled, prefs.wechat_enabled);
-    let (daemon_tx, mut daemon_rx) =
-        mpsc::unbounded_channel::<personal::daemon_attach::DaemonAttachEvent>();
-    app.attach_daemon_tx(daemon_tx.clone());
-    if let Some(host_bridge) =
-        personal::host_mirror::spawn_tui_host_mirror(!cli.demo, daemon_tx.clone())
-    {
-        app.attach_host_bridge(host_bridge);
-    }
-    personal::daemon_attach::spawn_bots_sidebar_watcher(!cli.demo, daemon_tx);
+    app.refresh_local_bots();
     if let Some(bot_id) = cli.bot.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        if cli.local || cli.demo {
-            app.set_initial_bot(Some(bot_id.to_owned()));
-        } else {
-            app.enter_daemon_bot_session(bot_id);
-        }
+        app.set_initial_bot(Some(bot_id.to_owned()));
     }
     let (mut personal_runner, mut personal_rx) =
         personal::live_sync::spawn_tui_personal_watcher(!cli.demo);
@@ -389,7 +336,6 @@ async fn main() -> Result<()> {
         &mut completion_rx,
         &mut git_changes_rx,
         &mut personal_rx,
-        &mut daemon_rx,
         initial_events,
     )
     .await;
@@ -402,7 +348,6 @@ async fn main() -> Result<()> {
         srv.shutdown();
     }
     app.workers.shutdown_all().await;
-    app.shutdown_host_bridge();
     app.shutdown_wechat();
     if let Some(client) = &app.client {
         client.shutdown().await;
@@ -478,7 +423,6 @@ async fn run_loop(
     completion_rx: &mut mpsc::UnboundedReceiver<CompletionIndexEvent>,
     git_changes_rx: &mut mpsc::UnboundedReceiver<GitChangesEvent>,
     personal_rx: &mut mpsc::UnboundedReceiver<sai_core::kernel::personal::PersonalRuntimeEvent>,
-    daemon_rx: &mut mpsc::UnboundedReceiver<personal::daemon_attach::DaemonAttachEvent>,
     initial_events: Vec<Event>,
 ) -> Result<()> {
     let mut term_input = TerminalInputReader::spawn();
@@ -559,10 +503,6 @@ async fn run_loop(
         }
         while let Ok(ev) = personal_rx.try_recv() {
             app.handle_personal_runtime_event(ev);
-            dirty = true;
-        }
-        while let Ok(ev) = daemon_rx.try_recv() {
-            app.handle_daemon_attach_event(ev);
             dirty = true;
         }
 
@@ -713,15 +653,6 @@ async fn run_loop(
                     dirty = true;
                     while let Ok(next_ev) = personal_rx.try_recv() {
                         app.handle_personal_runtime_event(next_ev);
-                    }
-                }
-            }
-            maybe_daemon = daemon_rx.recv() => {
-                if let Some(ev) = maybe_daemon {
-                    app.handle_daemon_attach_event(ev);
-                    dirty = true;
-                    while let Ok(next_ev) = daemon_rx.try_recv() {
-                        app.handle_daemon_attach_event(next_ev);
                     }
                 }
             }

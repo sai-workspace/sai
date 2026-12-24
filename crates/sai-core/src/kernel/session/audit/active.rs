@@ -143,9 +143,6 @@ impl Ledger {
         let sources = |entries: &[&SessionEntry]| {
             let mut ids = std::collections::HashSet::new();
             for entry in entries {
-                if entry.ctx.is_some() {
-                    ids.insert(entry.id.clone());
-                }
                 ids.extend(entry.source_ids.iter().cloned());
             }
             ids

@@ -1,6 +1,6 @@
 //! 【会话管理】【请求顺序】为图文输入绑定本轮路由提示，主请求、摘要及旁路提问重放同一消息顺序。
 
-use super::freehand::projection::{
+use super::projection::{
     ProjectedBranchEntry, is_internal_user_message, project_branch_entries,
 };
 use super::{SessionEntry, SessionEntryKind as Kind, SessionTree};
@@ -79,8 +79,22 @@ impl SessionTree {
 /// 【个人助手】【图文重放】无参数，验证连续内部消息、追加回复、恢复、分叉和普通用户追问不改变已发送的顺序，无返回值。
 #[test]
 fn image_prompt_follows_routing_hints_but_not_later_questions() {
-    use crate::kernel::ai::StopReason;
-    use crate::kernel::tests_freehand::{asst_msg, user_msg};
+    use crate::kernel::ai::{AssistantMessage, LlmUsage, StopReason};
+    fn user_msg(text: &str) -> LlmMessage {
+        LlmMessage::User { content: vec![ContentBlock::Text { text: text.into() }], timestamp: 1 }
+    }
+    fn asst_msg(content: Vec<ContentBlock>, stop_reason: StopReason) -> LlmMessage {
+        LlmMessage::Assistant(AssistantMessage {
+            content,
+            api: crate::kernel::ai::WireApi::OpenAiCompletions,
+            provider: "test".into(),
+            model: "test".into(),
+            usage: LlmUsage::default(),
+            stop_reason,
+            error_message: None,
+            timestamp: 1,
+        })
+    }
     let image = LlmMessage::User {
         content: vec![ContentBlock::Image {
             mime_type: "image/png".into(),
@@ -90,9 +104,9 @@ fn image_prompt_follows_routing_hints_but_not_later_questions() {
     };
     let route = user_msg("<jev-preselect>tips</jev-preselect>");
     let delta = user_msg("<runtime-context>catalog</runtime-context>");
-    for enabled in [false, true] {
+    for _enabled in [false, true] {
         let mut tree = SessionTree::new("/tmp".into(), None);
-        tree.append_model_message(image.clone(), enabled, None);
+        tree.append(Kind::Message { message: image.clone() });
         tree.append_context_hint(route.clone(), true);
         tree.append_context_hint(delta.clone(), true);
         let first = tree.model_messages();
@@ -101,17 +115,15 @@ fn image_prompt_follows_routing_hints_but_not_later_questions() {
             matches!(&first[2],LlmMessage::User{content,..} if matches!(content.last(),Some(ContentBlock::Image{..})))
         );
         assert_eq!(tree.build_context().messages[0], image);
-        tree.append_model_message(
-            asst_msg(
+        tree.append(Kind::Message {
+            message: asst_msg(
                 vec![ContentBlock::Text {
                     text: "done".into(),
                 }],
                 StopReason::Stop,
             ),
-            enabled,
-            None,
-        );
-        tree.append_model_message(user_msg("follow"), !enabled, None);
+        });
+        tree.append(Kind::Message { message: user_msg("follow") });
         tree.append_context_hint(delta.clone(), true);
         assert!(tree.model_messages().starts_with(&first));
         assert_eq!(tree.model_messages().last(), Some(&delta));
@@ -126,7 +138,7 @@ fn image_prompt_follows_routing_hints_but_not_later_questions() {
         );
     }
     let mut ordinary = SessionTree::new("/tmp".into(), None);
-    ordinary.append_model_message(image.clone(), false, None);
+    ordinary.append(Kind::Message { message: image.clone() });
     ordinary.append_context_hint(route.clone(), false);
     assert_eq!(ordinary.model_messages(), vec![image, route]);
 }

@@ -324,7 +324,7 @@ impl SessionTree {
                 }
             });
         format!(
-            "会话 ID: {}\n工作目录: {}\n持久化路径: {}\n树节点总数: {}（当前分支消息: {}）\n估算上下文占用: ~{} tokens\n压缩统计: L1 微压缩 {} 次（累计省 ~{} tok）· L2 检查点 {} 次（增量 {} 次）· KV 缓存命中率 {}\n{}\n累计估算费用: ${:.4}",
+            "会话 ID: {}\n工作目录: {}\n持久化路径: {}\n树节点总数: {}（当前分支消息: {}）\n估算上下文占用: ~{} tokens\n压缩统计: L1 微压缩 {} 次（累计省 ~{} tok）· L2 检查点 {} 次（增量 {} 次）· KV 缓存命中率 {}\n累计估算费用: ${:.4}",
             self.header.id,
             self.header.cwd,
             path_str,
@@ -336,7 +336,6 @@ impl SessionTree {
             comp_count,
             incr_count,
             cache_hit_str,
-            super::freehand::status::operation_totals(self),
             ctx.total_cost_usd
         )
     }
@@ -563,12 +562,9 @@ fn summarize_entry_label(entry: &SessionEntry) -> String {
             tokens_before,
             incremental,
             is_snip,
-            is_freehand_handoff,
             ..
         } => {
-            let tag = if *is_freehand_handoff {
-                "freehand-handoff"
-            } else if *is_snip {
+            let tag = if *is_snip {
                 "snip"
             } else if *incremental {
                 "compaction+incr"
@@ -577,9 +573,7 @@ fn summarize_entry_label(entry: &SessionEntry) -> String {
             };
             format!("[{tag} before ~{tokens_before} tokens]")
         }
-        SessionEntryKind::ContextEdit {
-            target_id, kind, ..
-        } => format!("[context_edit:{kind} -> {target_id}]"),
+        SessionEntryKind::ContextEdit { .. } => "[legacy context_edit ignored]".into(),
         SessionEntryKind::MicroCompact {
             folded_tool_results,
             offloaded_image_entries,

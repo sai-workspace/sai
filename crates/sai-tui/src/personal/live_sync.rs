@@ -4,19 +4,25 @@
 //! - 当新条目进入 `Needs You` 且当前实例已接入微信守护时，自动调用 `WechatChannelAdapter`
 //!   向手机微信主动推送审批/出站/巡检建议卡片，彻底打通出站推送闭环。
 
-use std::collections::HashMap;
 use std::time::Duration;
 
 use sai_core::kernel::personal::{
-    BotRuntimeScheduler, InboxStore, NeedsYouKind, PersonalRunnerHandle, PersonalRuntimeEvent,
-    format_needs_you_card, short_inbox_id, spawn_personal_scheduler_loop,
+    BotRuntimeScheduler, BotStore, InboxStore, NeedsYouKind, PersonalRunnerHandle,
+    PersonalRuntimeEvent, format_needs_you_card, short_inbox_id, spawn_personal_scheduler_loop,
 };
-use sai_core::worker::WorkerSummary;
 use tokio::sync::mpsc;
 
-use crate::app::App;
-use crate::personal::daemon_attach::{CachedBotEntry, DaemonAttachEvent};
+use crate::app::{App, SessionLiveStatus, SidebarBotItem};
 use crate::wechat::OutboundKind;
+
+/// 侧栏缓存的单条 Bot 基础状态快照。
+#[derive(Debug, Clone)]
+pub struct CachedBotEntry {
+    pub bot_id: String,
+    pub name: String,
+    pub online: bool,
+    pub active_workers: usize,
+}
 
 /// 启动 TUI 后台 Personal Agent 巡检通道（非 demo 模式下每 10 秒轮询一次到期计划与收件箱变更）。
 pub fn spawn_tui_personal_watcher(
@@ -46,52 +52,49 @@ pub struct PersonalLiveState {
     pub(crate) inbox_revision: u64,
     /// 最近一次已主动推送至微信的 `Needs You` 条目 ID（防止重复推送刷屏）
     pub last_pushed_inbox_id: Option<String>,
-    /// 供右侧边栏「Bots」独立分区零阻塞渲染的 Bot 与在线态缓存
+    /// 供右侧边栏「Bots」独立分区零阻塞渲染的 Bot 缓存
     pub cached_bots: Vec<CachedBotEntry>,
-    /// 按规范小写 `bot_id` 缓存各在线 Bot 在 `sai daemon` 中托管的子 Worker 摘要（供侧栏跨目录子代理展示）
-    pub cached_bot_workers: HashMap<String, Vec<WorkerSummary>>,
-    /// 后台常驻 Daemon 附着与状态刷新回传通道
-    pub daemon_tx: Option<mpsc::UnboundedSender<DaemonAttachEvent>>,
-    /// 【终端】【退出确认】保存已附着的本机客户端，停止时复用同一网关
-    pub daemon_client: Option<sai_server::ipc::attach::AttachClient>,
-    /// 向本机 `sai daemon` 实时镜像普通/ACP 会话的非阻塞客户端
-    pub host_bridge: Option<sai_server::ipc::host_bridge_client::HostBridgeClient>,
-    /// 最近一次已镜像到 `sai daemon` 的主后端会话 ID（切换/重建时用于摘除旧会话）
-    pub last_mirrored_primary_sid: Option<String>,
-    /// 正在处理来自 `sai daemon` 的下行 `Prompt` 时置为 `true`，防止回环回声重复写入 `SessionHub`
-    pub suppress_mirror_prompt: bool,
 }
 
 impl App {
-    /// 【子会话】【待办刷新】收到权限卡或跨端回执时异步核对数量，返回值为空
+    /// 从本地 BotStore 刷新侧栏 Bot 缓存（纯磁盘读取，无守护进程）。
+    pub fn refresh_local_bots(&mut self) {
+        if let Ok(list) = BotStore::default_store().list_bots() {
+            self.personal_live.cached_bots = list
+                .into_iter()
+                .map(|p| CachedBotEntry {
+                    bot_id: p.config.id,
+                    name: p.config.name,
+                    online: false,
+                    active_workers: 0,
+                })
+                .collect();
+        }
+    }
+
+    /// 【子会话】【待办刷新】收到权限卡或跨端回执时核对本地收件箱数量，返回值为空。
     pub(crate) fn refresh_review_count(&mut self) {
-        let Some(tx) = self.personal_live.daemon_tx.clone() else {
-            return;
-        };
-        let Ok(rt) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
-        self.personal_live.inbox_revision = self.personal_live.inbox_revision.wrapping_add(1);
-        let revision = self.personal_live.inbox_revision;
         #[cfg(test)]
-        let Some(inbox) = self
+        let count = self
             .personal_live
             .test_scheduler
             .as_ref()
-            .map(|s| s.inbox.clone())
-        else {
-            return;
-        };
+            .and_then(|s| s.inbox.list_pending(None, chrono::Utc::now()).ok())
+            .map(|items| items.len());
         #[cfg(not(test))]
-        let inbox = InboxStore::default_store();
-        rt.spawn_blocking(move || {
-            if let Ok(items) = inbox.list_pending_now(None) {
-                let _ = tx.send(DaemonAttachEvent::ReviewCount {
-                    revision,
-                    count: items.len(),
-                });
-            }
+        let count: Option<usize> = None;
+        let count = count.unwrap_or_else(|| {
+            InboxStore::default_store()
+                .list_pending_now(None)
+                .map(|items| items.len())
+                .unwrap_or(0)
         });
+        self.personal_live.inbox_revision = self.personal_live.inbox_revision.wrapping_add(1);
+        self.personal_live.pending_inbox_count = count;
+        if let Some(hub) = self.personal_hub.as_mut() {
+            hub.refresh();
+            self.personal_live.pending_inbox_count = hub.inbox_items.len();
+        }
     }
 
     /// 消费后台 `spawn_personal_scheduler_loop` 发来的运行时事件，完成角标刷新与微信主动推卡。
@@ -166,10 +169,7 @@ impl App {
                 }
                 if due.catch_up_due {
                     self.toast(
-                        format!(
-                            "Up Next 待补跑：[{}] {}（可用 sai daemon 自动后台执行）",
-                            due.bot_name, due.title
-                        ),
+                        format!("Up Next 待补跑：[{}] {}", due.bot_name, due.title),
                         false,
                     );
                 }
@@ -182,4 +182,70 @@ impl App {
     pub(crate) fn personal_scheduler_for_wechat(&self) -> BotRuntimeScheduler {
         BotRuntimeScheduler::default_scheduler()
     }
+
+    /// 汇总供右侧边栏「Bots」独立分区展示的本地条目列表。
+    pub fn build_sidebar_bots(&self) -> Vec<SidebarBotItem> {
+        let fg_slot = self.active_slot_key();
+        let mut out: Vec<SidebarBotItem> = self
+            .personal_live
+            .cached_bots
+            .iter()
+            .map(|b| {
+                let slot_key = bot_session_key(&b.bot_id);
+                let is_fg = fg_slot.as_deref() == Some(slot_key.as_str())
+                    || self
+                        .active_bot
+                        .as_ref()
+                        .is_some_and(|(id, _)| id == &b.bot_id);
+                let status = if is_fg {
+                    self.current_session_live_status()
+                } else if let Some(slot) = self.parallel_sessions.get(&slot_key) {
+                    slot.live_status()
+                } else if b.online {
+                    SessionLiveStatus::ActiveIdle { unread_done: false }
+                } else {
+                    SessionLiveStatus::Inactive
+                };
+                SidebarBotItem {
+                    bot_id: b.bot_id.clone(),
+                    name: b.name.clone(),
+                    online: b.online || is_fg || self.parallel_sessions.contains_key(&slot_key),
+                    active_workers: b.active_workers,
+                    is_current: is_fg,
+                    status,
+                }
+            })
+            .collect();
+
+        // 若当前绑定了尚未进入缓存的新 Bot，兜底补入一行确保侧栏立即可见
+        if let Some((cur_id, cur_name)) = &self.active_bot
+            && !out.iter().any(|b| b.bot_id == *cur_id)
+        {
+            out.insert(
+                0,
+                SidebarBotItem {
+                    bot_id: cur_id.clone(),
+                    name: cur_name.clone(),
+                    online: true,
+                    active_workers: 0,
+                    is_current: true,
+                    status: self.current_session_live_status(),
+                },
+            );
+        }
+
+        // 当前焦点与在线 Bot 置顶，其余按名称稳定排序
+        out.sort_by(|a, b| {
+            b.is_current
+                .cmp(&a.is_current)
+                .then_with(|| b.online.cmp(&a.online))
+                .then_with(|| a.bot_id.cmp(&b.bot_id))
+        });
+        out
+    }
+}
+
+/// 生成持久化 Bot 会话槽位键。
+pub(crate) fn bot_session_key(bot_id: &str) -> String {
+    format!("bot_{}", bot_id.trim())
 }

@@ -1,16 +1,15 @@
 //! 【Personal Agent】【CLI 子命令】提供 `sai bot`、`sai inbox` 与 `sai schedule` 无头命令行管理，
 //! 支持脚本调用与终端快捷运维（创建/开关/安全导入/记忆回滚/密钥管理/审批裁决/计划查看）。
 
-use std::io::Read;
 use std::path::PathBuf;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use chrono::Utc;
 use clap::{Args, Subcommand};
 
 use sai_core::kernel::personal::{
     BotConfig, BotPermissionMode, BotRuntimeScheduler, ChannelApproveScope, ChannelInboundAction,
-    ENV_SAI_BOT_ID, ENV_SAI_WORKER_ID, ENV_SAI_WORKER_NAME, execute_bot_import,
+    execute_bot_import,
     execute_channel_action, format_needs_you_card, plan_bot_import, short_inbox_id,
 };
 
@@ -25,32 +24,6 @@ pub struct BotCliArgs {
 pub enum BotCliAction {
     /// 列出全部已配置 Bot
     List,
-    /// 启动指定常驻 Bot（自动 ensure 本机 sai daemon 并连入已配置 IM）
-    Start { id: String },
-    /// 停止指定常驻 Bot（保留持久化会话与记忆）
-    Stop { id: String },
-    /// 查看守护进程内所有 Bot 的实时在线状态、活跃 Worker 与挂起审批数
-    Status,
-    /// 同屏进入指定常驻 Bot 会话（与微信 / Winc / 手机共享同一长期上下文）
-    Chat { id: String },
-    /// Worker 在轮次未结束时向父 Bot 上报实时进展、提问或阻塞（供 agy/codex/claude 等外部 ACP Worker 调用）
-    Report {
-        /// 目标父 Bot ID（缺省读取环境变量 SAI_BOT_ID）
-        #[arg(long)]
-        bot: Option<String>,
-        /// 当前 Worker ID（缺省读取环境变量 SAI_WORKER_ID）
-        #[arg(long)]
-        worker: Option<String>,
-        /// 可选 Worker 展示名称（缺省读取环境变量 SAI_WORKER_NAME）
-        #[arg(long)]
-        name: Option<String>,
-        /// 上报类别（progress / question / blocker / done / error，默认 progress）
-        #[arg(long, default_value = "progress")]
-        kind: String,
-        /// 汇报正文（支持多词位置参数，或传 `-` 从标准输入读取）
-        #[arg(required = true, num_args = 1..)]
-        message: Vec<String>,
-    },
     /// 创建新 Bot（默认允许工作区内编辑）
     Create {
         /// 唯一短标识（小写字母、数字、连字符）
@@ -160,108 +133,6 @@ pub struct ScheduleCliArgs {
 /// 返回:
 /// - 执行成功返回 `Ok(())`
 pub async fn run_bot_cli(args: BotCliArgs) -> Result<()> {
-    match args.action {
-        BotCliAction::Start { id } => {
-            let client = super::daemon_ensure::ensure_daemon_running(None).await?;
-            let sid = client.start_bot(&id).await?;
-            println!(
-                "常驻 Bot `{id}` 已上线（会话键: {sid}）。守护进程将保持在线并自动维护 IM 连接。"
-            );
-            return Ok(());
-        }
-        BotCliAction::Stop { id } => {
-            let client = sai_server::ipc::attach::AttachClient::discover(None).await?;
-            let stopped = client.stop_bot(&id).await?;
-            if stopped {
-                println!("已停止常驻 Bot `{id}`（历史会话与记忆已保留）。");
-            } else {
-                println!("Bot `{id}` 当前未处于在线状态。");
-            }
-            return Ok(());
-        }
-        BotCliAction::Status => {
-            match sai_server::ipc::attach::AttachClient::discover(None).await {
-                Ok(client) => {
-                    let list = client.list_bot_runtimes().await?;
-                    if list.is_empty() {
-                        println!("当前未配置任何 Personal Bot。");
-                    } else {
-                        println!("sai daemon 在线 · Personal Bot 运行态（{}）：", list.len());
-                        for b in list {
-                            let state = if !b.online {
-                                "离线"
-                            } else if b.paused {
-                                "已暂停"
-                            } else {
-                                "在线"
-                            };
-                            println!(
-                                "- {} ({}) [{} | {:?}] session={} workers={} approvals={} entries={}",
-                                b.bot_id,
-                                b.name,
-                                state,
-                                b.role_mode,
-                                b.session_id,
-                                b.active_workers,
-                                b.pending_approvals,
-                                b.session_entries
-                            );
-                        }
-                    }
-                }
-                Err(_) => {
-                    println!(
-                        "sai daemon 当前未运行。运行 `sai daemon` 或 `sai bot start <id>` 可立即上线。"
-                    );
-                }
-            }
-            return Ok(());
-        }
-        BotCliAction::Chat { id } => {
-            return crate::attach_bot::run_bot_attach(&id, None).await;
-        }
-        BotCliAction::Report {
-            bot,
-            worker,
-            name,
-            kind,
-            message,
-        } => {
-            let bot_id = bot
-                .or_else(|| std::env::var(ENV_SAI_BOT_ID).ok())
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty());
-            let Some(bot_id) = bot_id else {
-                bail!("缺少目标 Bot ID，请通过 `--bot <id>` 或环境变量 {ENV_SAI_BOT_ID} 指定");
-            };
-            let worker_id = worker
-                .or_else(|| std::env::var(ENV_SAI_WORKER_ID).ok())
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "external-worker".to_owned());
-            let worker_name = name
-                .or_else(|| std::env::var(ENV_SAI_WORKER_NAME).ok())
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty());
-            let body = if message.len() == 1 && message[0] == "-" {
-                let mut buf = String::new();
-                std::io::stdin().read_to_string(&mut buf)?;
-                buf.trim().to_owned()
-            } else {
-                message.join(" ").trim().to_owned()
-            };
-            if body.is_empty() {
-                bail!("汇报正文不能为空");
-            }
-            let client = sai_server::ipc::attach::AttachClient::discover(None).await?;
-            let reply = client
-                .report_worker_to_bot(&bot_id, &worker_id, worker_name.as_deref(), &kind, &body)
-                .await?;
-            println!("{reply}");
-            return Ok(());
-        }
-        _ => {}
-    }
     let scheduler = BotRuntimeScheduler::default_scheduler();
     let out = execute_bot_cli(&scheduler, args)?;
     println!("{out}");
@@ -280,13 +151,6 @@ pub fn execute_bot_cli(scheduler: &BotRuntimeScheduler, args: BotCliArgs) -> Res
     match args.action {
         BotCliAction::List => {
             execute_channel_action(scheduler, ChannelInboundAction::ListBots, "cli")
-        }
-        BotCliAction::Start { .. }
-        | BotCliAction::Stop { .. }
-        | BotCliAction::Status
-        | BotCliAction::Chat { .. }
-        | BotCliAction::Report { .. } => {
-            anyhow::bail!("该指令需通过异步守护进程客户端执行")
         }
         BotCliAction::Create { id, name, desc } => {
             let display_name = name.unwrap_or_else(|| id.clone());

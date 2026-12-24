@@ -59,7 +59,6 @@ impl App {
         if epoch != self.primary_host.epoch {
             return;
         }
-        self.mirror_primary_acp_event(&ev);
         self.handle_acp_event(ev);
     }
 

@@ -283,7 +283,6 @@ fn goal_tools_hidden_by_default_exposed_by_jev_or_goal_and_policy_overrides_hono
         DynamicToolGates {
             has_compacted: false,
             has_goal: false,
-            freehand_enabled: false,
         },
     );
     for name in GOAL_TOOLS {
@@ -321,7 +320,6 @@ fn goal_tools_hidden_by_default_exposed_by_jev_or_goal_and_policy_overrides_hono
         DynamicToolGates {
             has_compacted: false,
             has_goal: false,
-            freehand_enabled: false,
         },
     );
     for name in GOAL_TOOLS {
@@ -345,7 +343,6 @@ fn goal_tools_hidden_by_default_exposed_by_jev_or_goal_and_policy_overrides_hono
             DynamicToolGates {
                 has_compacted: false,
                 has_goal: true,
-                freehand_enabled: false,
             },
         );
         for name in GOAL_TOOLS {
@@ -385,7 +382,6 @@ fn goal_tools_hidden_by_default_exposed_by_jev_or_goal_and_policy_overrides_hono
             DynamicToolGates {
                 has_compacted: false,
                 has_goal: true,
-                freehand_enabled: false,
             },
         ),
         ToolExposure::Hidden,
@@ -402,7 +398,6 @@ fn goal_tools_hidden_by_default_exposed_by_jev_or_goal_and_policy_overrides_hono
             DynamicToolGates {
                 has_compacted: false,
                 has_goal: true,
-                freehand_enabled: false,
             },
         ),
         ToolExposure::Deferred,

@@ -1,8 +1,7 @@
 //! 【上下文压缩】【摘要规范】仅按本次被替换的历史量选择详略，规范只追加到摘要请求尾部。
 
-use super::freehand::projection::is_sent_message;
+use super::projection::is_sent_message;
 use super::{SessionEntry, SessionEntryKind};
-use crate::kernel::ai::LlmMessage;
 
 /// 常规检查点正文的软目标，不限制内核附加的原话、证据和约束。
 pub const SUMMARY_TARGET_CHARS: usize = 2_000;
@@ -15,26 +14,12 @@ pub(super) fn append_retained_scope(prompt: &mut String, kept: &[&SessionEntry],
         SessionEntryKind::Message { message } if is_sent_message(message) => Some((entry, message)),
         _ => None,
     });
-    let Some((first, message)) = sent.next() else {
+    let Some((first, _message)) = sent.next() else {
         return;
     };
     let count = 1 + sent.count();
-    // 1. 【上下文压缩】【范围定位】只引用既有标号，不向历史插入边界，也不把用户或工具正文复制到指令中
-    let label = match (&first.ctx, message) {
-        (Some(label), LlmMessage::User { .. }) if label.version == 1 => {
-            let owner = label
-                .assistant
-                .map(|id| format!(" assistant:{id}"))
-                .unwrap_or_default();
-            let marker = format!("[ctx:{}{owner}]", label.number);
-            if zh {
-                format!("，从 {marker} 开始，")
-            } else {
-                format!(" starting at {marker}")
-            }
-        }
-        _ => String::new(),
-    };
+    let _ = first;
+    let label = String::new();
     if zh {
         prompt.push_str(&format!(
             "本请求之前的最后 {count} 条消息（含工具结果）{label}会原样保留。仅总结该范围之前的历史，近期消息只用于核对更正和避免重复。\n\n"

@@ -82,7 +82,6 @@ fn compaction_hardening_post_compaction_tokens_single_turn_cut_and_gemini_merge(
         archived_from_id: None,
         archived_to_id: None,
         is_snip: false,
-        is_freehand_handoff: false,
     });
     let after_comp = tree.estimate_context_tokens();
     assert!(
@@ -696,7 +695,6 @@ fn v2_compaction_goal_aware_verbatim_anchors_a1_audit_incremental_and_snip() {
         archived_from_id: None,
         archived_to_id: None,
         is_snip: false,
-        is_freehand_handoff: false,
     });
     let m2 = incr_tree.append(SessionEntryKind::Message {
         message: LlmMessage::User {
@@ -714,7 +712,6 @@ fn v2_compaction_goal_aware_verbatim_anchors_a1_audit_incremental_and_snip() {
         archived_from_id: None,
         archived_to_id: None,
         is_snip: false,
-        is_freehand_handoff: false,
     });
     let built = incr_tree.build_context();
     assert_eq!(

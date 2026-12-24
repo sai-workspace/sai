@@ -190,6 +190,19 @@ impl App {
             .or_else(|| trimmed.strip_prefix("USE "))
             .unwrap_or(trimmed)
             .trim();
-        self.enter_daemon_bot_session(target);
+        self.enter_bot_session(target);
+    }
+
+    /// 在当前 TUI 会话中绑定并进入指定 Personal Bot（本地模式，无需守护进程）。
+    pub fn enter_bot_session(&mut self, bot_id: &str) {
+        let id = bot_id.trim();
+        if id.is_empty() {
+            return;
+        }
+        self.select_child_tab(None);
+        if let Err(err) = self.bind_active_bot(Some(id)) {
+            self.toast(err, true);
+        }
+        self.refresh_local_bots();
     }
 }

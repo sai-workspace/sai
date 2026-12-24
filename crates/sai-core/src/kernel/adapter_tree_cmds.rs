@@ -416,14 +416,11 @@ fn describe_entry(
             tokens_before,
             incremental,
             is_snip,
-            is_freehand_handoff,
             read_files,
             modified_files,
             ..
         } => {
-            let tag = if *is_freehand_handoff {
-                "FreeHand 上下文交接"
-            } else if *is_snip {
+            let tag = if *is_snip {
                 "L4 Snip 截断"
             } else if *incremental {
                 "L2 增量压缩"

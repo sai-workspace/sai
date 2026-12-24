@@ -4,7 +4,7 @@
 use crate::acp::SlashCommandInfo;
 
 use super::command_args_extra::{
-    FREEHAND_ARGS, OVERVIEW_ARGS, RENAME_ARGS, TITLE_ARGS, WIDTH_ARGS,
+    OVERVIEW_ARGS, RENAME_ARGS, TITLE_ARGS, WIDTH_ARGS,
 };
 use super::{UiLang, is_en, t};
 
@@ -585,7 +585,6 @@ pub fn command_subcommands(cmd: &str) -> &'static [SlashArgSpec] {
         "width" => WIDTH_ARGS,
         "copy" => COPY_ARGS,
         "codemode" => CODEMODE_ARGS,
-        "freehand" => FREEHAND_ARGS,
         "usage" => USAGE_ARGS,
         "title" => TITLE_ARGS,
         "rename" => RENAME_ARGS,
@@ -647,7 +646,7 @@ pub fn command_category_badge(cmd: &str, lang: UiLang) -> Option<&'static str> {
             t(lang, "会话", "session")
         }
         "connect" | "acp" | "model" | "effort" | "title" => t(lang, "模型", "model"),
-        "mode" | "yolo" | "plan" | "queue" | "codemode" | "freehand" | "tools" => {
+        "mode" | "yolo" | "plan" | "queue" | "codemode" | "tools" => {
             t(lang, "模式", "mode")
         }
         "worker" | "goal" | "skills" | "memory" | "bg-tools" => t(lang, "任务", "agent"),
@@ -695,7 +694,6 @@ pub const ALL_SUBCOMMAND_OWNERS: &[&str] = &[
     "wechat",
     "copy",
     "codemode",
-    "freehand",
     "usage",
     "title",
     "rename",

@@ -12,7 +12,6 @@ use super::config_catalog::{builtin_catalog, default_base_url_for};
 use super::config_store::{ModelsFile, ProviderFileEntry, read_models_file};
 use super::context_budget::{CONTEXT_PRESETS, effective_context_tokens, format_context_tokens};
 use super::jev::JevConfig;
-use super::session::freehand::ContextFreehandConfig;
 use super::session::memory_distill_config::MemoryDistillConfig;
 use super::session::title_config::SessionTitleConfig;
 use super::tools::exposure::ToolPolicyConfig;
@@ -33,7 +32,6 @@ pub struct ModelRegistry {
     session_title: SessionTitleConfig,
     memory_distill: MemoryDistillConfig,
     web_config: WebConfig,
-    freehand: ContextFreehandConfig,
 }
 
 impl ModelRegistry {
@@ -67,7 +65,6 @@ impl ModelRegistry {
         let mut file_session_title = SessionTitleConfig::default();
         let mut file_memory_distill = MemoryDistillConfig::default();
         let mut file_web_config = WebConfig::default();
-        let mut file_freehand = ContextFreehandConfig::default();
 
         // 1. 【内置内核】【应用配置】使用同一份快照加载供应商与行为设置
         if let Some(parsed) = config {
@@ -95,9 +92,6 @@ impl ModelRegistry {
             }
             if let Some(web_cfg) = parsed.web {
                 file_web_config = web_cfg;
-            }
-            if let Some(fh_cfg) = parsed.freehand {
-                file_freehand = fh_cfg.normalized();
             }
             if let Some(root_ret) = parsed.cache_retention {
                 for m in &mut models {
@@ -149,7 +143,6 @@ impl ModelRegistry {
             session_title: file_session_title,
             memory_distill: file_memory_distill,
             web_config: file_web_config,
-            freehand: file_freehand,
         }
     }
 
@@ -191,11 +184,6 @@ impl ModelRegistry {
     /// 返回从 `models.json` 读取的多供应商网络搜索与抓取配置。
     pub fn web_config(&self) -> &WebConfig {
         &self.web_config
-    }
-
-    /// 返回从 `agent.json` 读取的实验性 FreeHand 上下文自管理配置。
-    pub fn freehand_config(&self) -> ContextFreehandConfig {
-        self.freehand
     }
 
     /// 查找指定供应商在 `models.json` 或环境变量中已配置的 API Key（供 DeepSeek Search/Fetch 零重复配置复用）。

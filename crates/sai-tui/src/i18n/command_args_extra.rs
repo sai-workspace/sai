@@ -1,4 +1,4 @@
-//! 【TUI】【扩展斜杠子命令规格】存放标题、重命名、布局宽度、速览与实验性 FreeHand 等
+//! 【TUI】【扩展斜杠子命令规格】存放标题、重命名、布局宽度与速览等
 //! 子命令双语补全表，保持 `command_args.rs` 精简在单文件行数上限内。
 
 use super::command_args::SlashArgSpec;
@@ -52,33 +52,4 @@ pub(super) const WIDTH_ARGS: &[SlashArgSpec] = &[
 pub(super) const OVERVIEW_ARGS: &[SlashArgSpec] = &[
     SlashArgSpec::leaf("on", "开启右侧消息速览", "Show message overview"),
     SlashArgSpec::leaf("off", "关闭右侧消息速览", "Hide message overview"),
-];
-
-pub(super) const FREEHAND_ARGS: &[SlashArgSpec] = &[
-    SlashArgSpec::leaf(
-        "status",
-        "查看实验性 FreeHand 上下文自管理状态与遥测",
-        "Show FreeHand context status and telemetry",
-    ),
-    SlashArgSpec::leaf(
-        "on",
-        "开启 FreeHand（替换核心自动压缩，由模型自管理上下文）",
-        "Enable FreeHand (model self-manages context)",
-    ),
-    SlashArgSpec::leaf(
-        "off",
-        "关闭 FreeHand（恢复 sai 核心自动压缩）",
-        "Disable FreeHand (restore sai core compaction)",
-    ),
-    SlashArgSpec::leaf("toggle", "切换 FreeHand 开关状态", "Toggle FreeHand mode"),
-    SlashArgSpec::leaf(
-        "auto-compact on",
-        "开启 FreeHand 期间保留阈值自动压缩作为回退",
-        "Keep threshold auto-compact fallback alongside FreeHand",
-    ),
-    SlashArgSpec::leaf(
-        "auto-compact off",
-        "开启 FreeHand 期间关闭阈值自动压缩（仅保留超限急救）",
-        "Disable threshold auto-compact while FreeHand is enabled",
-    ),
 ];

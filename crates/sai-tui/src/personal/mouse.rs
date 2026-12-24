@@ -50,7 +50,7 @@ impl App {
         if let PersonalHubOutcome::StartChat(id) = outcome {
             self.select_child_tab(None);
             if self.current_bot_id().as_deref() != Some(&id) {
-                self.enter_daemon_bot_session(&id);
+                self.enter_bot_session(&id);
             }
         }
     }

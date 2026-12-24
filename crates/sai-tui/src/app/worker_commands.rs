@@ -8,7 +8,6 @@ use crate::worker::{
 };
 
 use super::App;
-use super::sidebar_scope::parent_matches_bot;
 use super::worker_convert::AttachSessionParams;
 
 impl App {
@@ -95,22 +94,14 @@ impl App {
             return;
         };
         let prompt = prompt.trim_start().to_owned();
-        // 2. 【常驻 Bot】【限定目标】优先精确编号，名称重复时要求指定编号
-        let bot = self.current_bot_id();
-        let local;
-        let workers = if let Some(id) = &bot {
-            self.personal_live
-                .cached_bot_workers
-                .get(id)
-                .map_or(&[][..], Vec::as_slice)
-        } else {
-            local = self.collect_worker_summaries(false);
-            &local
-        };
-        let mut owned = workers.iter().filter(|w| {
-            bot.as_deref()
-                .is_none_or(|id| parent_matches_bot(&w.parent_session_id, id))
-        });
+        // 2. 【本地 Worker】【限定目标】优先精确编号，名称重复时要求指定编号
+        if self.current_bot_id().is_some() {
+            self.toast("常驻 Bot 守护进程已移除，仅支持当前会话本地 Worker", true);
+            return;
+        }
+        let local = self.collect_worker_summaries(false);
+        let workers = &local;
+        let mut owned = workers.iter();
         let mut names = owned
             .clone()
             .filter(|w| w.name.eq_ignore_ascii_case(target));
@@ -127,10 +118,6 @@ impl App {
             self.toast("请指定当前会话下唯一且未关闭的 Worker 编号", true);
             return;
         };
-        if let Some(bot) = bot {
-            self.send_daemon_worker(bot, worker.worker_id.clone(), prompt, None);
-            return;
-        }
         let target = worker_slot_key(&worker.worker_id);
         // 3. 【Worker 编排】【本地发送】复用非阻塞控制请求，不修改主会话正文
         let (reply, mut rx) = tokio::sync::oneshot::channel();

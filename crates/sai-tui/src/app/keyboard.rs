@@ -25,7 +25,7 @@ impl App {
             return;
         }
 
-        if self.stopping_bot || self.should_quit {
+        if self.should_quit {
             return;
         }
         let ctrl_c = is_ctrl_char(key.code, key.modifiers, 'c');
@@ -640,7 +640,7 @@ impl App {
     }
 
     pub fn handle_paste(&mut self, text: String) {
-        if self.stopping_bot || self.should_quit {
+        if self.should_quit {
             return;
         }
         if self.paste_search(&text) {

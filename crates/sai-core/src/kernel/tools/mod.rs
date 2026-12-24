@@ -12,7 +12,6 @@ pub mod discovery;
 pub mod edit;
 pub mod exposure;
 pub mod file_lock;
-pub mod freehand;
 pub mod history;
 mod history_bm25;
 pub mod im;
@@ -235,12 +234,6 @@ pub trait KernelRuntimeBridge: Send + Sync {
     /// 校验并热重载磁盘配置（`models.json`、`prefs.json`、`worker-roles.json`、主题与会话路由）。
     fn reload_config<'a>(&'a self, args: Value) -> BoxFuture<'a, ToolOutput>;
 
-    /// 执行实验性 `context_freehand` 模型上下文自管理动作。
-    fn execute_context_freehand<'a>(&'a self, _args: Value) -> BoxFuture<'a, ToolOutput> {
-        Box::pin(async {
-            ToolOutput::err_text("context_freehand 仅在启用 FreeHand 模式的内置会话中可用")
-        })
-    }
 }
 
 /// 运行中用户实时插话（`Ctrl+S` / `steer`）监听句柄，用于让阻塞中的前台工具及时让出控制权。
@@ -467,8 +460,6 @@ impl ToolRegistry {
         reg.register(Arc::new(crate::kernel::goal::tool::ScheduleWakeTool));
         reg.register(Arc::new(history::HistorySearchTool));
         reg.register(Arc::new(history::HistoryReadTool));
-        // 2.5 实验性 FreeHand 模型上下文自管理工具（默认 Hidden，仅开启 FreeHand 时动态提升为 DirectModelOnly）
-        reg.register(Arc::new(freehand::ContextFreehandTool));
         // 3. 迁移自 Codex 的按需延迟扩展工具（默认 Deferred，不占初始前缀 Token）
         reg.register(Arc::new(memory::MemoryListTool));
         reg.register(Arc::new(memory::MemorySearchTool));

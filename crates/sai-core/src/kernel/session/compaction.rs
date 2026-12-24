@@ -297,12 +297,7 @@ pub async fn run_compaction_with_context(
 ) -> Result<CompactionOutput, String> {
     let effective = tree.effective_entries();
     let path: Vec<_> = effective.iter().collect();
-    let recall = super::effective::recall_hint(
-        run_ctx
-            .session_tools
-            .iter()
-            .any(|s| s.name == super::freehand::FREEHAND_TOOL_NAME),
-    );
+    let recall = super::effective::recall_hint();
     let fixed_prefix_tokens = run_ctx.session_system_prompt.map_or(0, |sp| {
         estimate_fixed_prefix_tokens(sp, run_ctx.session_tools)
     });

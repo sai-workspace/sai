@@ -219,10 +219,6 @@ impl App {
     /// 参数:
     /// - `session_id`: 目标 ACP 会话 ID
     pub(crate) fn switch_or_load_session(&mut self, session_id: String) {
-        // 1. 【侧边栏】【打开子会话】优先查看守护进程快照，避免把 Worker 键发给主后端
-        if self.try_handle_daemon_worker_click(&session_id) {
-            return;
-        }
         if self.open_bot_history_child(&session_id) {
             return;
         }

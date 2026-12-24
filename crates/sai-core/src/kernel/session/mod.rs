@@ -5,7 +5,7 @@ pub mod audit;
 pub mod compaction;
 pub mod compaction_prompt;
 mod effective;
-pub mod freehand;
+pub mod projection;
 pub mod jsonl_store;
 pub mod memory_distill;
 pub mod memory_distill_config;
@@ -55,10 +55,6 @@ pub struct SessionEntry {
     pub id: String,
     pub parent_id: Option<String>,
     pub timestamp: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ctx: Option<freehand::labels::Label>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub batch: Option<freehand::ContextEditBatch>,
     /// 仅用于请求回放，记录本轮内部提示应紧靠的图文消息
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) before_image: Option<String>,
@@ -79,7 +75,7 @@ impl SessionEntry {
             SessionEntryKind::Message {
                 message: LlmMessage::Assistant(reply),
             } => Some(&reply.usage),
-            _ => self.batch.as_ref()?.silent_usage.as_ref(),
+            _ => None,
         }
     }
 }
@@ -164,11 +160,8 @@ pub enum SessionEntryKind {
         /// 是否为 L4 零 LLM Snip 急救检查点
         #[serde(default, rename = "isSnip")]
         is_snip: bool,
-        /// 是否为 FreeHand 模型自管理生成的交接检查点
-        #[serde(default, rename = "isFreehandHandoff")]
-        is_freehand_handoff: bool,
     },
-    /// FreeHand 非破坏式上下文叠加编辑（支持 `shorten` 改写、`drop` 移除、`handoff_omit` 与尾条 `status` 状态尺）
+    /// 旧版 FreeHand 上下文叠加编辑（仅保留历史会话反序列化兼容，不再参与投影）
     ContextEdit {
         #[serde(rename = "targetId")]
         target_id: String,
@@ -233,7 +226,6 @@ pub struct SessionTree {
     pub entries: Vec<SessionEntry>,
     index_by_id: HashMap<String, usize>,
     pub leaf_id: Option<String>,
-    next_number: u64,
 }
 
 impl SessionTree {
@@ -259,7 +251,6 @@ impl SessionTree {
             entries: Vec::new(),
             index_by_id: HashMap::new(),
             leaf_id: None,
-            next_number: 1,
         }
     }
 
@@ -271,8 +262,7 @@ impl SessionTree {
     ///
     /// 返回:
     /// - 重建完成的 `SessionTree`
-    pub fn from_parts(header: SessionHeader, mut entries: Vec<SessionEntry>) -> Self {
-        let next_number = Self::restore_labels(&mut entries);
+    pub fn from_parts(header: SessionHeader, entries: Vec<SessionEntry>) -> Self {
         let mut index_by_id = HashMap::with_capacity(entries.len());
         let mut leaf_id: Option<String> = None;
         for (idx, entry) in entries.iter().enumerate() {
@@ -292,7 +282,6 @@ impl SessionTree {
             entries,
             index_by_id,
             leaf_id,
-            next_number,
         }
     }
 
@@ -306,11 +295,9 @@ impl SessionTree {
     pub fn append(&mut self, kind: SessionEntryKind) -> SessionEntry {
         let entry = SessionEntry {
             id: generate_entry_id(),
-            batch: None,
             before_image: None,
             summarized: false,
             source_ids: Vec::new(),
-            ctx: freehand::labels::Label::allocate(&kind, &mut self.next_number),
             parent_id: self.leaf_id.clone(),
             timestamp: chrono::Utc::now().to_rfc3339(),
             kind,
@@ -458,7 +445,7 @@ impl SessionTree {
         }
 
         // 2. 委托统一分支投影引擎生成最终上下文消息序列（含 Compaction、MicroCompact 与 ContextEdit 叠加层）
-        let messages = freehand::projection::project_branch_entries(self)
+        let messages = projection::project_branch_entries(self)
             .into_iter()
             .map(|item| item.message)
             .collect();
@@ -489,16 +476,10 @@ impl SessionTree {
     pub fn estimate_context_tokens_with_overhead(&self, fixed_prefix_tokens: u64) -> u64 {
         let path = self.path_to_leaf();
         let latest_barrier_idx = path.iter().rposition(|e| {
-            e.batch.is_some()
-                || matches!(
-                    e.kind,
-                    SessionEntryKind::Compaction { .. } | SessionEntryKind::MicroCompact { .. }
-                )
-                || matches!(
-                    &e.kind,
-                    SessionEntryKind::ContextEdit { kind, .. }
-                        if kind != freehand::CONTEXT_EDIT_KIND_STATUS
-                )
+            matches!(
+                e.kind,
+                SessionEntryKind::Compaction { .. } | SessionEntryKind::MicroCompact { .. }
+            )
         });
 
         // 1. 仅在最新压缩/微压缩屏障之后检索带真实 usage 的助手消息（已包含 system + tools）
@@ -525,7 +506,7 @@ impl SessionTree {
                     .iter()
                     .map(|e| e.id.as_str())
                     .collect();
-                freehand::projection::project_branch_entries(self)
+                projection::project_branch_entries(self)
                     .into_iter()
                     .filter(|item| trailing_ids.contains(item.entry_id.as_str()))
                     .map(|item| estimate_message_tokens(&item.into_model_message()))

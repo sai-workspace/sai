@@ -108,19 +108,18 @@ pub fn build_emergency_snip_compaction(
     active_goal: Option<&ThreadGoal>,
     keep_recent_tokens: u64,
 ) -> Result<CompactionOutput, String> {
-    build_snip(tree, active_goal, keep_recent_tokens, false)
+    build_snip(tree, active_goal, keep_recent_tokens)
 }
 
-/// 【上下文压缩】【紧急裁剪】按 tree 有效内容、active_goal 目标和 keep_recent_tokens 保留预算生成检查点，freehand 决定回查指引，失败返回原因。
+/// 【上下文压缩】【紧急裁剪】按 tree 有效内容、active_goal 目标和 keep_recent_tokens 保留预算生成检查点，失败返回原因。
 pub(crate) fn build_snip(
     tree: &SessionTree,
     active_goal: Option<&ThreadGoal>,
     keep_recent_tokens: u64,
-    freehand: bool,
 ) -> Result<CompactionOutput, String> {
     let effective = tree.effective_entries();
     let path: Vec<_> = effective.iter().collect();
-    let recall = super::effective::recall_hint(freehand);
+    let recall = super::effective::recall_hint();
     let tokens_before = tree.estimate_context_tokens();
     let cut_idx = find_safe_cut_index(&path, keep_recent_tokens.min(8_192))
         .ok_or_else(|| "历史过短，无法执行 Snip 急救裁剪".to_string())?;
@@ -352,7 +351,6 @@ pub fn archived_range_metadata(
     let mut count = 0usize;
     for e in entries {
         if !matches!(e.kind, SessionEntryKind::Message { .. })
-            || (e.ctx.is_none() && e.source_ids.is_empty())
         {
             continue;
         }
