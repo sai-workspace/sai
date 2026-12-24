@@ -148,6 +148,7 @@ impl WorkerManager {
     ///
     /// 返回:
     /// - 新分配的 `backend_id`（`>= 1`）
+    #[allow(dead_code)]
     pub fn alloc_backend_id_for_slot(
         &mut self,
         slot_key: String,
@@ -166,6 +167,7 @@ impl WorkerManager {
     /// 参数:
     /// - `backend_id`: 通过 [`Self::alloc_backend_id_for_slot`] 分配的后端编号
     /// - `handle`: 已启动的 [`BackendHandle`]
+    #[allow(dead_code)]
     pub fn register_custom_backend(&mut self, backend_id: u64, handle: BackendHandle) {
         self.clients.insert(backend_id, handle);
     }

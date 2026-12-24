@@ -667,7 +667,7 @@ pub async fn run_agent_turn_with_options(
         .unwrap_or(elapsed);
     let tokens_per_second = (generated_tokens > 0
         && decode_duration >= std::time::Duration::from_millis(50))
-    .then(|| generated_tokens as f64 / decode_duration.as_secs_f64());
+    .then_some(generated_tokens as f64 / decode_duration.as_secs_f64());
     let cache_denominator = total_usage.input.saturating_add(total_usage.cache_read);
     let cache_hit_percent = (cache_denominator > 0 && total_usage.cache_read > 0)
         .then(|| total_usage.cache_read.saturating_mul(100) / cache_denominator);

@@ -12,11 +12,13 @@ pub(crate) struct ChildControls {
     pub model: String,
     pub scroll: usize,
     pub options: Vec<ConfigOption>,
+    #[allow(dead_code)]
     pub(super) sending: Option<Value>,
 }
 
 impl ChildControls {
     /// 【子会话】【同步状态】用 permission 和 options 刷新控件，同一审批保留选择和滚动位置
+    #[allow(dead_code)]
     pub fn refresh(&mut self, permission: Option<PermissionRequest>, options: Vec<ConfigOption>) {
         self.options = options;
         let same = self

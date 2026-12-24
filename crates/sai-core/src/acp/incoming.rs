@@ -17,6 +17,7 @@ use super::tool_norm::{extract_locations, extract_raw_tool_name, normalize_tool_
 use super::types::*;
 
 /// 分发从 ACP 后端 stdout 读取的单条 JSON-RPC 2.0 报文。
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_incoming(
     msg: &Value,
     pending: &mut HashMap<u64, PendingKind>,

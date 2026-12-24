@@ -30,6 +30,7 @@ pub(crate) struct ChildTab {
     pub title: String,
     pub transcript: Arc<Transcript>,
     pub busy: bool,
+    #[allow(dead_code)]
     pub status: String,
     pub scroll: usize,
     pub follow: bool,

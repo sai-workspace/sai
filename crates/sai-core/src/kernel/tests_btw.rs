@@ -142,7 +142,7 @@ async fn btw_reuses_cache_prefix_without_mutating_main_session_history() {
         assert!(
             serde_json::to_string(&contexts[0].messages)
                 .unwrap()
-                .contains("[ctx:1]")
+                .contains("请先介绍核心入口")
         );
         assert!(contexts[1].messages.starts_with(&contexts[0].messages));
         assert!(
