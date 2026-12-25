@@ -98,9 +98,17 @@ impl App {
             return;
         }
         let items = self.build_resume_items();
+        let deletable = self.deletable_session_ids();
         if let Some(picker) = &mut self.picker {
             let prev_empty_cur = picker.current_dir_count() == 0;
             picker.items = items;
+            picker.deletable_session_ids = deletable.clone();
+            picker
+                .selected_session_ids
+                .retain(|id| deletable.contains(id));
+            picker
+                .pending_delete_many
+                .retain(|id| deletable.contains(id));
             if picker
                 .pending_delete
                 .as_deref()
@@ -148,6 +156,9 @@ impl App {
         };
         let mut picker = PickerState::new(kind, title, items, 0);
         picker.scope = scope;
+        if kind == PickerKind::Sessions {
+            picker.deletable_session_ids = self.deletable_session_ids();
+        }
         picker.current_cwd = self.cwd.clone();
         if let Some(pos) = picker.filtered().iter().position(|(_, item)| item.active) {
             picker.selected = pos;
@@ -155,12 +166,120 @@ impl App {
         self.picker = Some(picker);
     }
 
+    /// 返回当前可删除的历史会话 ID，排除活跃、当前和非历史会话。
+    ///
+    /// 参数:
+    /// - 无。
+    ///
+    /// 返回:
+    /// - 可删除历史会话 ID 集合。
+    fn deletable_session_ids(&self) -> std::collections::HashSet<String> {
+        self.recent_sessions
+            .iter()
+            .filter(|summary| {
+                self.transcript.session_id.as_deref() != Some(summary.session_id.as_str())
+                    && self.session_live_status_for(&summary.session_id)
+                        == SessionLiveStatus::Inactive
+            })
+            .map(|summary| summary.session_id.clone())
+            .collect()
+    }
+
+    /// 切换当前会话管理器中选中历史会话的勾选状态。
+    ///
+    /// 参数:
+    /// - 无。
+    ///
+    /// 返回:
+    /// - 无返回值。
+    pub(super) fn toggle_picker_session_selection(&mut self) {
+        let Some(picker) = &mut self.picker else {
+            return;
+        };
+        if picker.kind != PickerKind::Sessions {
+            return;
+        }
+        let Some(id) = picker
+            .filtered()
+            .get(picker.selected)
+            .map(|(_, item)| item.id.clone())
+        else {
+            return;
+        };
+        if !picker.deletable_session_ids.contains(&id) {
+            return;
+        }
+        if !picker.selected_session_ids.remove(&id) {
+            picker.selected_session_ids.insert(id);
+        }
+    }
+
+    /// 在当前筛选范围内全选可删除历史会话，再次执行时清除这些勾选。
+    ///
+    /// 参数:
+    /// - 无。
+    ///
+    /// 返回:
+    /// - 无返回值。
+    pub(super) fn toggle_all_picker_session_selection(&mut self) {
+        let Some(picker) = &mut self.picker else {
+            return;
+        };
+        if picker.kind != PickerKind::Sessions {
+            return;
+        }
+        let visible: Vec<String> = picker
+            .filtered()
+            .into_iter()
+            .filter(|(_, item)| picker.deletable_session_ids.contains(&item.id))
+            .map(|(_, item)| item.id.clone())
+            .collect();
+        let all_selected = !visible.is_empty()
+            && visible
+                .iter()
+                .all(|id| picker.selected_session_ids.contains(id));
+        for id in visible {
+            if all_selected {
+                picker.selected_session_ids.remove(&id);
+            } else {
+                picker.selected_session_ids.insert(id);
+            }
+        }
+    }
+
     /// 【会话管理】【发起删除】为当前选中的冷会话设置删除确认态；活跃会话直接拒绝并提示。
+    ///
+    /// 参数:
+    /// - 无。
+    ///
+    /// 返回:
+    /// - 无返回值。
     pub(super) fn request_picker_session_delete(&mut self) {
         let Some(picker) = &self.picker else {
             return;
         };
         if !picker.kind.is_session_picker() {
+            return;
+        }
+        if picker.kind == PickerKind::Sessions && !picker.selected_session_ids.is_empty() {
+            let ids: Vec<String> = picker
+                .selected_session_ids
+                .iter()
+                .filter(|id| picker.deletable_session_ids.contains(*id))
+                .cloned()
+                .collect();
+            if ids.is_empty() {
+                return;
+            }
+            if let Some(picker) = &mut self.picker {
+                if ids.len() == 1 {
+                    picker.pending_delete = ids.into_iter().next();
+                    picker.pending_delete_many.clear();
+                } else {
+                    picker.pending_delete = None;
+                    picker.pending_delete_many = ids;
+                }
+            }
             return;
         }
         let Some(item) = picker.selected_item() else {
@@ -183,95 +302,149 @@ impl App {
         }
         if let Some(picker) = &mut self.picker {
             picker.pending_delete = Some(sid);
+            picker.pending_delete_many.clear();
         }
     }
 
     /// 【会话管理】【取消删除】退出当前选择器的删除确认态，不关闭浮层。
+    ///
+    /// 参数:
+    /// - 无。
+    ///
+    /// 返回:
+    /// - 无返回值。
     pub(super) fn cancel_picker_pending_delete(&mut self) {
         if let Some(picker) = &mut self.picker {
             picker.pending_delete = None;
+            picker.pending_delete_many.clear();
         }
     }
 
     /// 【会话管理】【确认删除】删除已确认的历史会话文件并刷新历史列表与选择器。
+    ///
+    /// 参数:
+    /// - 无。
+    ///
+    /// 返回:
+    /// - 无返回值。
     pub(super) fn confirm_picker_session_delete(&mut self) {
-        let sid = self
+        let (single, many) = self
             .picker
             .as_mut()
-            .and_then(|picker| picker.pending_delete.take());
-        let Some(sid) = sid else {
-            return;
-        };
-        let Some(summary) = self
-            .recent_sessions
-            .iter()
-            .find(|s| s.session_id == sid)
-            .cloned()
-        else {
-            if let Some(picker) = &mut self.picker {
-                picker.pending_delete = None;
-            }
-            self.toast(
-                t(
-                    self.tool_labels,
-                    "会话不存在或已删除",
-                    "Session does not exist or was already deleted",
-                ),
-                true,
-            );
-            return;
-        };
-        // 1. 解析后端标识：外部后端省略 backend 字段时回退当前主后端
-        let backend = if summary.backend.trim().is_empty() {
-            if self.primary_host.is_builtin {
-                "builtin".to_owned()
-            } else {
-                crate::session_discovery::canonical_backend_id(&self.primary_host.current_spec)
-            }
+            .map(|picker| {
+                (
+                    picker.pending_delete.take(),
+                    std::mem::take(&mut picker.pending_delete_many),
+                )
+            })
+            .unwrap_or_default();
+        let ids = if many.is_empty() {
+            single.into_iter().collect()
         } else {
-            summary.backend.clone()
+            many
         };
-        let title = if summary.title.trim().is_empty() {
-            format!("#{}", short_id(&sid))
-        } else {
-            summary.title.clone()
-        };
-        // 2. 删除成功时同步移除历史列表并刷新选择器；失败时保留原列表并提示错误
-        let result = {
-            #[cfg(test)]
+        if ids.is_empty() {
+            return;
+        }
+        let mut deleted = 0usize;
+        let mut failures = 0usize;
+        let mut deleted_title = String::new();
+        for sid in ids {
+            let Some(summary) = self
+                .recent_sessions
+                .iter()
+                .find(|item| item.session_id == sid)
+                .cloned()
+            else {
+                failures += 1;
+                continue;
+            };
+            if self.transcript.session_id.as_deref() == Some(sid.as_str())
+                || self.session_live_status_for(&sid) != SessionLiveStatus::Inactive
             {
-                let roots = DELETE_ROOTS.with(|cell| cell.borrow().clone());
-                match roots {
-                    Some(roots) => crate::session_discovery::delete_session(&backend, &sid, &roots),
-                    None => {
-                        crate::session_discovery::delete_session_with_default_roots(&backend, &sid)
+                failures += 1;
+                continue;
+            }
+            // 1. 外部后端省略 backend 字段时回退当前主后端
+            let backend = if summary.backend.trim().is_empty() {
+                if self.primary_host.is_builtin {
+                    "builtin".to_owned()
+                } else {
+                    crate::session_discovery::canonical_backend_id(&self.primary_host.current_spec)
+                }
+            } else {
+                summary.backend.clone()
+            };
+            let title = if summary.title.trim().is_empty() {
+                format!("#{}", short_id(&sid))
+            } else {
+                summary.title.clone()
+            };
+            // 2. 删除本地会话记录，保留其他条目的处理结果
+            let result = {
+                #[cfg(test)]
+                {
+                    let roots = DELETE_ROOTS.with(|cell| cell.borrow().clone());
+                    match roots {
+                        Some(roots) => {
+                            crate::session_discovery::delete_session(&backend, &sid, &roots)
+                        }
+                        None => crate::session_discovery::delete_session_with_default_roots(
+                            &backend, &sid,
+                        ),
                     }
                 }
+                #[cfg(not(test))]
+                {
+                    crate::session_discovery::delete_session_with_default_roots(&backend, &sid)
+                }
+            };
+            match result {
+                Ok(_) => {
+                    deleted += 1;
+                    deleted_title = title;
+                    self.recent_sessions.retain(|item| item.session_id != sid);
+                }
+                Err(_) => failures += 1,
             }
-            #[cfg(not(test))]
-            {
-                crate::session_discovery::delete_session_with_default_roots(&backend, &sid)
-            }
-        };
-        match result {
-            Ok(_) => {
-                self.recent_sessions.retain(|s| s.session_id != sid);
-                self.refresh_resume_picker_items();
-                let msg = if is_en(self.tool_labels) {
-                    format!("Deleted session: {title}")
+        }
+        if deleted > 0 {
+            self.refresh_resume_picker_items();
+        }
+        let lang = self.tool_labels;
+        match (deleted, failures) {
+            (1, 0) => self.toast(
+                if is_en(lang) {
+                    format!("Deleted session: {deleted_title}")
                 } else {
-                    format!("已删除会话：{title}")
-                };
-                self.toast(msg, false);
-            }
-            Err(err) => {
-                let msg = if is_en(self.tool_labels) {
-                    format!("Failed to delete session: {err:#}")
+                    format!("已删除会话：{deleted_title}")
+                },
+                false,
+            ),
+            (count, 0) => self.toast(
+                if is_en(lang) {
+                    format!("Deleted {count} sessions")
                 } else {
-                    format!("删除会话失败：{err:#}")
-                };
-                self.toast(msg, true);
-            }
+                    format!("已删除 {count} 个会话")
+                },
+                false,
+            ),
+            (0, count) => self.toast(
+                if is_en(lang) {
+                    format!("Could not delete {count} session(s)")
+                } else {
+                    format!("有 {count} 个会话未能删除")
+                },
+                true,
+            ),
+            (count, failed) => self.toast(
+                if is_en(lang) {
+                    format!("Deleted {count}; could not delete {failed}")
+                } else {
+                    format!("已删除 {count} 个会话，另有 {failed} 个未能删除")
+                },
+                true,
+            ),
         }
     }
 }

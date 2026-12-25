@@ -2,7 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
 
 use crate::acp::SessionSummary;
 use crate::app::App;
@@ -132,6 +134,165 @@ fn sessions_picker_deletes_cold_session_after_confirmation() {
     assert!(!error && toast.contains("已删除会话"), "{toast}");
 }
 
+/// 【会话管理】【批量删除】验证 Space、筛选中的 Ctrl+Space、Ctrl+A 和批量确认完整流程。
+#[test]
+fn sessions_picker_multiselects_filtered_history_and_deletes_as_a_batch() {
+    theme::init(ThemePreset::MiyuLavender, true);
+    let root = std::env::temp_dir().join(format!("sai-tui-sessions-{:x}", rand::random::<u64>()));
+    let _guard = TestGuard { root: root.clone() };
+    set_test_delete_roots(Some(DiscoveryRoots {
+        builtin_sessions: Some(root.clone()),
+        ..Default::default()
+    }));
+    let cold_one = create_session(&root, "cold-session-1");
+    let cold_two = create_session(&root, "cold-session-2");
+
+    let mut app = App::new(None, "/workspace/project".into(), None, true, false);
+    app.connecting = false;
+    app.tool_labels = UiLang::Zh;
+    app.transcript.session_id = Some("running-session".into());
+    app.recent_sessions = vec![
+        summary("running-session", "活跃会话", "2026-01-04T00:00:00+00:00"),
+        summary("cold-session-1", "待删除一", "2026-01-02T00:00:00+00:00"),
+        summary("cold-session-2", "待删除二", "2026-01-03T00:00:00+00:00"),
+    ];
+    app.submit_text("/sessions".into());
+
+    // 1. 点击第一条冷历史会话的复选框后仍留在管理器中
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).expect("创建测试终端");
+    terminal
+        .draw(|frame| app.render(frame))
+        .expect("绘制管理器");
+    let cold_one_index = app
+        .picker
+        .as_ref()
+        .unwrap()
+        .filtered()
+        .iter()
+        .position(|(_, item)| item.id == "cold-session-1")
+        .expect("第一条冷会话应显示在列表中");
+    let checkbox = app
+        .last_hits
+        .overlay
+        .picker
+        .session_selections
+        .iter()
+        .find(|(_, index)| *index == cold_one_index)
+        .expect("冷历史会话应有复选框热区")
+        .0;
+    let checkbox_col = checkbox.x + checkbox.width / 2;
+    let checkbox_row = checkbox.y;
+    for (kind, column) in [
+        (MouseEventKind::Down(MouseButton::Left), checkbox_col),
+        (
+            MouseEventKind::Up(MouseButton::Left),
+            checkbox.x + checkbox.width + 2,
+        ),
+    ] {
+        app.handle_mouse(MouseEvent {
+            kind,
+            column,
+            row: checkbox_row,
+            modifiers: KeyModifiers::NONE,
+        });
+    }
+    assert_eq!(app.picker.as_ref().unwrap().kind, PickerKind::Sessions);
+    assert!(app.picker.as_ref().unwrap().selected_session_ids.is_empty());
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        app.handle_mouse(MouseEvent {
+            kind,
+            column: checkbox_col,
+            row: checkbox_row,
+            modifiers: KeyModifiers::NONE,
+        });
+    }
+    assert_eq!(app.picker.as_ref().unwrap().kind, PickerKind::Sessions);
+    assert!(
+        app.picker
+            .as_ref()
+            .unwrap()
+            .selected_session_ids
+            .contains("cold-session-1")
+    );
+
+    // 2. 空筛选下按 Space 取消后重新勾选第一条冷历史会话
+    select_session(&mut app, "cold-session-1");
+    app.handle_picker_key(key(KeyCode::Char(' ')));
+    assert!(
+        !app.picker
+            .as_ref()
+            .unwrap()
+            .selected_session_ids
+            .contains("cold-session-1")
+    );
+    app.handle_picker_key(key(KeyCode::Char(' ')));
+    assert!(
+        app.picker
+            .as_ref()
+            .unwrap()
+            .selected_session_ids
+            .contains("cold-session-1")
+    );
+
+    // 3. 搜索第二条会话后按 Ctrl+Space 勾选，Ctrl+A 只切换当前筛选结果
+    for ch in "cold-session-2".chars() {
+        app.handle_picker_key(key(KeyCode::Char(ch)));
+    }
+    assert_eq!(app.picker.as_ref().unwrap().query, "cold-session-2");
+    app.handle_picker_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::CONTROL));
+    assert_eq!(
+        app.picker.as_ref().unwrap().selected_session_ids.len(),
+        2,
+        "筛选勾选应保留此前已选会话"
+    );
+    app.handle_picker_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL));
+    assert!(
+        !app.picker
+            .as_ref()
+            .unwrap()
+            .selected_session_ids
+            .contains("cold-session-2")
+    );
+    app.handle_picker_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL));
+
+    // 4. 删除确认列出两个目标，取消不改文件，再次确认后只移除两条冷会话
+    app.handle_picker_key(key(KeyCode::Delete));
+    let picker = app.picker.as_ref().unwrap();
+    assert_eq!(picker.pending_delete_many.len(), 2);
+    assert!(
+        picker
+            .pending_delete_many
+            .iter()
+            .any(|id| id == "cold-session-1")
+    );
+    assert!(
+        picker
+            .pending_delete_many
+            .iter()
+            .any(|id| id == "cold-session-2")
+    );
+    app.handle_picker_key(key(KeyCode::Char('n')));
+    assert!(app.picker.as_ref().unwrap().pending_delete_many.is_empty());
+    assert!(cold_one.exists() && cold_two.exists());
+
+    app.handle_picker_key(key(KeyCode::Delete));
+    app.handle_picker_key(key(KeyCode::Enter));
+    assert!(!cold_one.exists() && !cold_two.exists());
+    assert!(
+        app.picker
+            .as_ref()
+            .unwrap()
+            .items
+            .iter()
+            .any(|item| { item.id == "running-session" })
+    );
+    let (toast, error, _) = app.toast.clone().expect("批量删除成功提示");
+    assert!(!error && toast.contains("已删除 2 个会话"), "{toast}");
+}
+
 /// 【会话管理】【活跃保护】无参数，验证当前活跃会话与并行活跃会话均无法进入删除确认态，无返回值。
 #[test]
 fn active_session_delete_is_rejected() {
@@ -210,5 +371,5 @@ fn deleting_missing_session_reports_error() {
     assert!(app.picker.as_ref().unwrap().pending_delete.is_none());
     assert_eq!(app.recent_sessions.len(), 1);
     let (toast, error, _) = app.toast.clone().expect("delete failure toast");
-    assert!(error && toast.contains("删除会话失败"), "{toast}");
+    assert!(error && toast.contains("未能删除"), "{toast}");
 }

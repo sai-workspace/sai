@@ -126,6 +126,14 @@ pub struct PickerState {
     pub refreshing_models: bool,
     /// 待二次确认删除的会话 ID（为空表示未进入删除确认态）
     pub pending_delete: Option<String>,
+    /// 【TUI 会话管理】【批量删除】等待确认删除的会话 ID。
+    pub pending_delete_many: Vec<String>,
+    /// 【TUI 会话管理】【多选】已勾选的冷历史会话 ID。
+    pub selected_session_ids: std::collections::HashSet<String>,
+    /// 【TUI 会话管理】【复选框】按下时记录目标行，松开后确认勾选。
+    pub session_selection_armed: Option<usize>,
+    /// 【TUI 会话管理】【删除校验】当前允许删除的冷历史会话 ID。
+    pub deletable_session_ids: std::collections::HashSet<String>,
 }
 
 impl PickerState {
@@ -145,7 +153,22 @@ impl PickerState {
             current_cwd: String::new(),
             refreshing_models: false,
             pending_delete: None,
+            pending_delete_many: Vec::new(),
+            selected_session_ids: std::collections::HashSet::new(),
+            session_selection_armed: None,
+            deletable_session_ids: std::collections::HashSet::new(),
         }
+    }
+
+    /// 判断选择器是否正在等待会话删除确认。
+    ///
+    /// 参数:
+    /// - 无。
+    ///
+    /// 返回:
+    /// - 存在单条或批量删除确认时返回 true。
+    pub fn delete_confirmation_open(&self) -> bool {
+        self.pending_delete.is_some() || !self.pending_delete_many.is_empty()
     }
 
     /// 【终端搜索】【选择器】无参数，返回范围内按匹配程度排列的原始下标和条目引用。

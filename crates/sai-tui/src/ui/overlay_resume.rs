@@ -74,20 +74,34 @@ pub(super) fn draw_resume_picker(
         format!(" {}/{} ", sel + 1, filtered.len())
     };
     let bottom_y = popup.bottom().saturating_sub(1);
-    let pending_title = picker.pending_delete.as_deref().and_then(|id| {
-        picker
-            .items
-            .iter()
-            .find(|item| item.id == id)
-            .map(|item| item.label.clone())
-    });
-    let (hint_line, footer_actions) = if let Some(title) = pending_title {
-        let short = linebreak::clip(&title, 18);
-        let prompt = if is_en(lang) {
-            format!("Delete \"{short}\"? ")
+    let pending_prompt = if !picker.pending_delete_many.is_empty() {
+        let count = picker.pending_delete_many.len();
+        Some(if is_en(lang) {
+            format!("Delete {count} sessions? ")
         } else {
-            format!("删除「{short}」？ ")
-        };
+            format!("删除 {count} 个会话？ ")
+        })
+    } else {
+        picker
+            .pending_delete
+            .as_deref()
+            .and_then(|id| {
+                picker
+                    .items
+                    .iter()
+                    .find(|item| item.id == id)
+                    .map(|item| item.label.clone())
+            })
+            .map(|title| {
+                let short = linebreak::clip(&title, 18);
+                if is_en(lang) {
+                    format!("Delete \"{short}\"? ")
+                } else {
+                    format!("删除「{short}」？ ")
+                }
+            })
+    };
+    let (hint_line, footer_actions) = if let Some(prompt) = pending_prompt {
         let prompt = prompt.as_str();
         build_right_hint_line(
             popup,
@@ -102,6 +116,35 @@ pub(super) fn draw_resume_picker(
                 (
                     t(lang, "n/Esc 取消", "n/Esc Cancel"),
                     Some(OverlayFooterAction::Close),
+                ),
+            ],
+            hover,
+        )
+    } else if picker.kind == PickerKind::Sessions {
+        build_right_hint_line(
+            popup,
+            bottom_y,
+            &[
+                (t(lang, "↑↓切换 · ", "↑↓ Switch · "), None),
+                (
+                    t(lang, "Tab范围 · ", "Tab Scope · "),
+                    Some(OverlayFooterAction::ToggleResumeScope),
+                ),
+                (
+                    t(
+                        lang,
+                        "Space多选 / Ctrl+Space筛选中 · Ctrl+A全选 · ",
+                        "Space Select / Ctrl+Space While Filtering · Ctrl+A All · ",
+                    ),
+                    None,
+                ),
+                (
+                    t(lang, "Del删除 · ", "Del Delete · "),
+                    Some(OverlayFooterAction::DeleteSession),
+                ),
+                (
+                    t(lang, "Enter进入 · Esc关闭", "Enter Open · Esc Close"),
+                    Some(OverlayFooterAction::Confirm),
                 ),
             ],
             hover,
@@ -352,6 +395,28 @@ pub(super) fn draw_resume_picker(
         } else {
             with_bg(theme::faint())
         };
+        let can_select =
+            picker.kind == PickerKind::Sessions && picker.deletable_session_ids.contains(&item.id);
+        let checked = can_select && picker.selected_session_ids.contains(&item.id);
+        let selection_mark = if can_select {
+            if checked { "[x] " } else { "[ ] " }
+        } else if picker.kind == PickerKind::Sessions {
+            "    "
+        } else {
+            ""
+        };
+        let selection_style = if checked {
+            with_bg(theme::accent_bold())
+        } else {
+            with_bg(theme::faint())
+        };
+        if can_select {
+            hits.session_selections.push((
+                Rect::new(list_area.x, list_area.y + (card_offset * 2) as u16, 8, 2),
+                i,
+            ));
+        }
+        let prefix_w = 4 + selection_mark.width();
 
         let time_str = if item.meta.is_empty() {
             String::new()
@@ -359,7 +424,7 @@ pub(super) fn draw_resume_picker(
             format!(" {} ", item.meta)
         };
         let time_w = time_str.width();
-        let title_room = max_w.saturating_sub(4 + time_w + 1).max(6);
+        let title_room = max_w.saturating_sub(prefix_w + time_w + 1).max(6);
         let title_clipped = linebreak::clip(&item.label, title_room as u16);
         let title_style = if is_sel || item.active {
             with_bg(Style::new().fg(p.text).add_modifier(Modifier::BOLD))
@@ -371,12 +436,13 @@ pub(super) fn draw_resume_picker(
         } else {
             with_bg(theme::dim())
         };
-        let line1_used = 4 + title_clipped.width() + time_w;
+        let line1_used = prefix_w + title_clipped.width() + time_w;
         let line1_gap = max_w.saturating_sub(line1_used);
 
         lines.push(Line::from(vec![
             Span::styled(bar, bar_style),
             Span::styled(dot, dot_style),
+            Span::styled(selection_mark, selection_style),
             Span::styled(title_clipped, title_style),
             Span::styled(" ".repeat(line1_gap), with_bg(Style::new())),
             Span::styled(time_str, time_style),
@@ -393,7 +459,7 @@ pub(super) fn draw_resume_picker(
         } else {
             ""
         };
-        let fixed_w = 4 + id_str.width() + cwd_tag.width() + active_tag.width() + 4;
+        let fixed_w = prefix_w + id_str.width() + cwd_tag.width() + active_tag.width() + 4;
         let path_room = max_w.saturating_sub(fixed_w);
         let path_str = if !item.detail.is_empty() && path_room >= 6 {
             format!(" · {}", shorten_path_left(&item.detail, path_room as u16))
@@ -402,12 +468,13 @@ pub(super) fn draw_resume_picker(
         };
 
         let line2_used =
-            4 + id_str.width() + cwd_tag.width() + path_str.width() + active_tag.width();
+            prefix_w + id_str.width() + cwd_tag.width() + path_str.width() + active_tag.width();
         let line2_gap = max_w.saturating_sub(line2_used);
 
         let mut row2 = vec![
             Span::styled(bar, bar_style),
             Span::styled("  ", with_bg(Style::new())),
+            Span::styled(selection_mark, selection_style),
             Span::styled(id_str, with_bg(theme::faint())),
         ];
         if !cwd_tag.is_empty() {

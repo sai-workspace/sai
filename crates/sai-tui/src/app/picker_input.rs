@@ -17,7 +17,7 @@ impl App {
         if self
             .picker
             .as_ref()
-            .is_some_and(|p| p.pending_delete.is_some())
+            .is_some_and(|p| p.delete_confirmation_open())
         {
             match key.code {
                 KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
@@ -36,6 +36,21 @@ impl App {
                 || (ctrl && matches!(key.code, KeyCode::Char('d' | 'D'))))
         {
             self.request_picker_session_delete();
+            return;
+        }
+        if kind == PickerKind::Sessions && ctrl && matches!(key.code, KeyCode::Char('a' | 'A')) {
+            self.toggle_all_picker_session_selection();
+            return;
+        }
+        if kind == PickerKind::Sessions
+            && key.code == KeyCode::Char(' ')
+            && (ctrl
+                || self
+                    .picker
+                    .as_ref()
+                    .is_some_and(|picker| picker.query.is_empty()))
+        {
+            self.toggle_picker_session_selection();
             return;
         }
         let Some(picker) = &mut self.picker else {

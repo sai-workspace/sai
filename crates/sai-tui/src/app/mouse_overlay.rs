@@ -1,5 +1,7 @@
 //! 模态选择器、权限审批抽屉、代理提问表单与输入补全浮层的鼠标交互分发。
 
+mod session_select;
+
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 
@@ -170,6 +172,9 @@ impl App {
                 let next_hover = footer_hit.map_or(HoverTarget::None, HoverTarget::OverlayAction);
                 let hover_changed = next_hover != self.hover;
                 self.hover = next_hover;
+                if self.session_selection_mouse_down(&hits, col, row) {
+                    return true;
+                }
                 if let Some((_, idx)) = hits
                     .items
                     .iter()
@@ -186,6 +191,9 @@ impl App {
             }
             MouseEventKind::Up(MouseButton::Left) => {
                 self.hover = HoverTarget::None;
+                if self.session_selection_mouse_up(&hits, col, row) {
+                    return true;
+                }
                 // 1. 底部边框动作按钮（Enter 确认 / Tab 切换范围 / Esc/点外部 关闭）
                 if let Some(action) = footer_hit {
                     match action {
@@ -193,7 +201,7 @@ impl App {
                             if self
                                 .picker
                                 .as_ref()
-                                .is_some_and(|p| p.pending_delete.is_some())
+                                .is_some_and(|p| p.delete_confirmation_open())
                             {
                                 self.confirm_picker_session_delete();
                             } else {
@@ -204,7 +212,7 @@ impl App {
                             if self
                                 .picker
                                 .as_ref()
-                                .is_some_and(|p| p.pending_delete.is_some())
+                                .is_some_and(|p| p.delete_confirmation_open())
                             {
                                 self.cancel_picker_pending_delete();
                             } else {
@@ -245,7 +253,7 @@ impl App {
                     if self
                         .picker
                         .as_ref()
-                        .is_some_and(|p| p.pending_delete.is_some())
+                        .is_some_and(|p| p.delete_confirmation_open())
                     {
                         return true;
                     }
