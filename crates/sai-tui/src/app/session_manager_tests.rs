@@ -158,7 +158,7 @@ fn sessions_picker_multiselects_filtered_history_and_deletes_as_a_batch() {
     ];
     app.submit_text("/sessions".into());
 
-    // 1. 点击第一条冷历史会话的复选框后仍留在管理器中
+    // 1. 点击第一条冷历史会话行切换多选背景，且仍留在管理器中
     let mut terminal = Terminal::new(TestBackend::new(100, 30)).expect("创建测试终端");
     terminal
         .draw(|frame| app.render(frame))
@@ -171,41 +171,25 @@ fn sessions_picker_multiselects_filtered_history_and_deletes_as_a_batch() {
         .iter()
         .position(|(_, item)| item.id == "cold-session-1")
         .expect("第一条冷会话应显示在列表中");
-    let checkbox = app
+    let row = app
         .last_hits
         .overlay
         .picker
-        .session_selections
+        .items
         .iter()
         .find(|(_, index)| *index == cold_one_index)
-        .expect("冷历史会话应有复选框热区")
+        .expect("冷历史会话应有整行热区")
         .0;
-    let checkbox_col = checkbox.x + checkbox.width / 2;
-    let checkbox_row = checkbox.y;
-    for (kind, column) in [
-        (MouseEventKind::Down(MouseButton::Left), checkbox_col),
-        (
-            MouseEventKind::Up(MouseButton::Left),
-            checkbox.x + checkbox.width + 2,
-        ),
-    ] {
-        app.handle_mouse(MouseEvent {
-            kind,
-            column,
-            row: checkbox_row,
-            modifiers: KeyModifiers::NONE,
-        });
-    }
-    assert_eq!(app.picker.as_ref().unwrap().kind, PickerKind::Sessions);
-    assert!(app.picker.as_ref().unwrap().selected_session_ids.is_empty());
+    let row_col = row.x + row.width / 2;
+    let row_row = row.y;
     for kind in [
         MouseEventKind::Down(MouseButton::Left),
         MouseEventKind::Up(MouseButton::Left),
     ] {
         app.handle_mouse(MouseEvent {
             kind,
-            column: checkbox_col,
-            row: checkbox_row,
+            column: row_col,
+            row: row_row,
             modifiers: KeyModifiers::NONE,
         });
     }

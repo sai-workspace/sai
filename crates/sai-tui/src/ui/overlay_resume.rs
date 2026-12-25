@@ -377,7 +377,15 @@ pub(super) fn draw_resume_picker(
             i,
         ));
         let is_sel = i == sel;
-        let row_bg = if is_sel { Some(p.row_focus_bg) } else { None };
+        let can_select =
+            picker.kind == PickerKind::Sessions && picker.deletable_session_ids.contains(&item.id);
+        let checked = can_select && picker.selected_session_ids.contains(&item.id);
+        // 多选只使用整行背景标记，不再额外渲染复选框列
+        let row_bg = if is_sel || checked {
+            Some(p.row_focus_bg)
+        } else {
+            None
+        };
         let with_bg = |st: Style| match row_bg {
             Some(bg) => st.bg(bg),
             None => st,
@@ -395,28 +403,7 @@ pub(super) fn draw_resume_picker(
         } else {
             with_bg(theme::faint())
         };
-        let can_select =
-            picker.kind == PickerKind::Sessions && picker.deletable_session_ids.contains(&item.id);
-        let checked = can_select && picker.selected_session_ids.contains(&item.id);
-        let selection_mark = if can_select {
-            if checked { "[x] " } else { "[ ] " }
-        } else if picker.kind == PickerKind::Sessions {
-            "    "
-        } else {
-            ""
-        };
-        let selection_style = if checked {
-            with_bg(theme::accent_bold())
-        } else {
-            with_bg(theme::faint())
-        };
-        if can_select {
-            hits.session_selections.push((
-                Rect::new(list_area.x, list_area.y + (card_offset * 2) as u16, 8, 2),
-                i,
-            ));
-        }
-        let prefix_w = 4 + selection_mark.width();
+        let prefix_w = 4;
 
         let time_str = if item.meta.is_empty() {
             String::new()
@@ -442,7 +429,6 @@ pub(super) fn draw_resume_picker(
         lines.push(Line::from(vec![
             Span::styled(bar, bar_style),
             Span::styled(dot, dot_style),
-            Span::styled(selection_mark, selection_style),
             Span::styled(title_clipped, title_style),
             Span::styled(" ".repeat(line1_gap), with_bg(Style::new())),
             Span::styled(time_str, time_style),
@@ -474,7 +460,6 @@ pub(super) fn draw_resume_picker(
         let mut row2 = vec![
             Span::styled(bar, bar_style),
             Span::styled("  ", with_bg(Style::new())),
-            Span::styled(selection_mark, selection_style),
             Span::styled(id_str, with_bg(theme::faint())),
         ];
         if !cwd_tag.is_empty() {

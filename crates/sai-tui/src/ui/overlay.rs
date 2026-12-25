@@ -128,10 +128,8 @@ pub struct PickerState {
     pub pending_delete: Option<String>,
     /// 【TUI 会话管理】【批量删除】等待确认删除的会话 ID。
     pub pending_delete_many: Vec<String>,
-    /// 【TUI 会话管理】【多选】已勾选的冷历史会话 ID。
+    /// 【TUI 会话管理】【多选】已选中的冷历史会话 ID。
     pub selected_session_ids: std::collections::HashSet<String>,
-    /// 【TUI 会话管理】【复选框】按下时记录目标行，松开后确认勾选。
-    pub session_selection_armed: Option<usize>,
     /// 【TUI 会话管理】【删除校验】当前允许删除的冷历史会话 ID。
     pub deletable_session_ids: std::collections::HashSet<String>,
 }
@@ -155,7 +153,6 @@ impl PickerState {
             pending_delete: None,
             pending_delete_many: Vec::new(),
             selected_session_ids: std::collections::HashSet::new(),
-            session_selection_armed: None,
             deletable_session_ids: std::collections::HashSet::new(),
         }
     }

@@ -44,8 +44,6 @@ pub struct PickerHits {
     pub popup: Rect,
     /// 可点击的列表项热区：`(行或卡片区域, filtered() 列表索引)`
     pub items: Vec<(Rect, usize)>,
-    /// 【TUI 会话管理】【复选框】热区为左侧勾选区域及筛选列表索引。
-    pub session_selections: Vec<(Rect, usize)>,
     /// `/resume` 顶部范围标签页热区：`(标签区域, 目标目录范围)`
     pub resume_tabs: Vec<(Rect, ResumeScope)>,
     /// 底部边框提示动作按钮热区（如 `Enter 确认`、`Esc/点外部 关闭`）
