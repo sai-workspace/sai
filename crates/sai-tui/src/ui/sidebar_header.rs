@@ -63,23 +63,61 @@ pub(super) fn append_header(lines: &mut Vec<Line<'static>>, data: &SidebarData<'
         lines.push(build_meta_line(meta, data.code_mode_badge, w));
     }
 
-    // 2. 【终端侧栏】【模型信息】仅保留单行模型名，不再展开供应商、分组与完整路由
+    // 2. 【终端侧栏】【模型信息】主行展示模型名，下方补齐当前供应商与分组
     if let Some(identity) = data.model_identity {
         let model = if !identity.model.trim().is_empty() {
             identity.model.trim()
         } else {
             identity.full.trim()
         };
+        let provider = identity
+            .provider
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let group = identity
+            .group
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let model_label = i18n::t(data.tool_labels, "模型", "Model");
+        let provider_label = i18n::t(data.tool_labels, "供应商", "Provider");
+        let group_label = i18n::t(data.tool_labels, "分组", "Group");
+        let mut label_width = model_label.width();
+        if provider.is_some() {
+            label_width = label_width.max(provider_label.width()).max(group_label.width());
+        }
+        let label_w = label_width as u16 + 2;
+        let room = w.saturating_sub(label_w).max(1);
         if !model.is_empty() {
-            let model_label = i18n::t(data.tool_labels, "模型", "Model");
-            let label_w = model_label.width() as u16 + 2;
-            let room = w.saturating_sub(label_w).max(1);
             lines.push(kv_row(
                 model_label,
                 model,
                 label_w,
                 room,
                 theme::model().add_modifier(Modifier::BOLD),
+            ));
+        }
+        // 1. 【终端侧栏】【模型信息】存在供应商前缀时展示供应商与分组（缺少分组时标注默认）
+        if let Some(provider) = provider {
+            lines.push(kv_row(
+                provider_label,
+                provider,
+                label_w,
+                room,
+                theme::text(),
+            ));
+            let default_group = i18n::t(data.tool_labels, "默认", "Default");
+            let (group_value, group_style) = match group {
+                Some(group) => (group, theme::text()),
+                None => (default_group, theme::faint()),
+            };
+            lines.push(kv_row(
+                group_label,
+                group_value,
+                label_w,
+                room,
+                group_style,
             ));
         }
     }
