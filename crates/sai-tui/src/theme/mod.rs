@@ -19,7 +19,7 @@ pub use custom::{CustomTheme, export_theme_template, load_custom_themes_from_dir
 pub use palette::Palette;
 pub use presets::ThemePreset;
 
-use palette::{apply_transparent_mode, swatch_colors};
+use palette::{apply_transparent_mode, blend_rgb, swatch_colors};
 
 /// 供 `/theme` 选择器与界面展示的统一主题描述项。
 #[derive(Debug, Clone)]
@@ -352,6 +352,37 @@ pub fn revision() -> u64 {
 /// 返回当前生效的完整调色板快照。
 pub fn palette() -> Palette {
     with_theme_read(|state| state.palette)
+}
+
+/// 返回多选选中行使用的整行背景色，确保与光标行底色及透明背景场景下均可辨识。
+///
+/// 返回:
+/// - 选中行背景色；强调色不是 RGB 时回退为常规光标行底色
+pub fn multi_select_bg() -> Color {
+    let p = palette();
+    let Color::Rgb(ar, ag, ab) = p.accent else {
+        return p.row_focus_bg;
+    };
+    // 1. 常规主题将强调色按固定比例混入当前底色，和光标行灰蓝底色形成区分
+    if let Color::Rgb(br, bg, bb) = p.background {
+        return blend_rgb(Color::Rgb(br, bg, bb), Color::Rgb(ar, ag, ab), 36);
+    }
+    // 2. 透明背景模式没有底色，按正文亮度衍生深/浅强调底色，避免回退为 Reset 不可见
+    if let Color::Rgb(tr, tg, tb) = p.text {
+        if u32::from(tr) + u32::from(tg) + u32::from(tb) > 384 {
+            return Color::Rgb(
+                (u32::from(ar) * 38 / 100 + 12) as u8,
+                (u32::from(ag) * 38 / 100 + 12) as u8,
+                (u32::from(ab) * 38 / 100 + 18) as u8,
+            );
+        }
+        return Color::Rgb(
+            ((u32::from(ar) * 30 + 255 * 70) / 100) as u8,
+            ((u32::from(ag) * 30 + 255 * 70) / 100) as u8,
+            ((u32::from(ab) * 30 + 255 * 70) / 100) as u8,
+        );
+    }
+    p.row_focus_bg
 }
 
 fn build_preset_palette(preset: ThemePreset, paint_bg: bool) -> Palette {

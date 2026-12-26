@@ -357,3 +357,81 @@ fn deleting_missing_session_reports_error() {
     let (toast, error, _) = app.toast.clone().expect("delete failure toast");
     assert!(error && toast.contains("未能删除"), "{toast}");
 }
+
+/// 【会话管理】【多选背景】验证常规与透明主题下选中行都有区别于光标行的可见背景。
+///
+/// 参数:
+/// - 无。
+///
+/// 返回:
+/// - 无返回值。
+#[test]
+fn sessions_picker_multiselect_background_is_visible_and_distinct() {
+    for paint_bg in [true, false] {
+        theme::init(ThemePreset::MiyuLavender, paint_bg);
+        let root = std::env::temp_dir().join(format!("sai-tui-sessions-{:x}", rand::random::<u64>()));
+        let _guard = TestGuard { root: root.clone() };
+        set_test_delete_roots(Some(DiscoveryRoots {
+            builtin_sessions: Some(root.clone()),
+            ..Default::default()
+        }));
+        let _cold = create_session(&root, "cold-session-1");
+        let mut app = App::new(None, "/workspace/project".into(), None, true, false);
+        app.connecting = false;
+        app.tool_labels = UiLang::Zh;
+        app.transcript.session_id = Some("running-session".into());
+        app.recent_sessions = vec![
+            summary("running-session", "活跃会话", "2026-01-04T00:00:00+00:00"),
+            summary("cold-session-1", "待删除一", "2026-01-02T00:00:00+00:00"),
+        ];
+        app.submit_text("/sessions".into());
+        select_session(&mut app, "cold-session-1");
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).expect("创建测试终端");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("绘制未选中列表");
+        let cold_pos = app
+            .picker
+            .as_ref()
+            .unwrap()
+            .filtered()
+            .iter()
+            .position(|(_, item)| item.id == "cold-session-1")
+            .expect("冷会话应位于筛选列表中");
+        let row_rect = app
+            .last_hits
+            .overlay
+            .picker
+            .items
+            .iter()
+            .find(|(_, index)| *index == cold_pos)
+            .expect("冷会话应有整行热区")
+            .0;
+        let before = terminal.backend().buffer()[(row_rect.x + 6, row_rect.y)].bg;
+
+        app.handle_picker_key(key(KeyCode::Char(' ')));
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("绘制选中列表");
+        let after = terminal.backend().buffer()[(row_rect.x + 6, row_rect.y)].bg;
+        let expected = theme::multi_select_bg();
+        assert_ne!(
+            expected,
+            ratatui::style::Color::Reset,
+            "透明模式也应提供可见多选背景"
+        );
+        assert_eq!(after, expected, "选中行应使用多选强调背景");
+        assert_ne!(before, after, "多选背景需要与普通光标行背景区分");
+
+        // 兼容旧终端 Ctrl+Space 产生的 NUL 键码，避免筛选状态下多选无响应
+        app.handle_picker_key(key(KeyCode::Null));
+        assert!(
+            !app.picker
+                .as_ref()
+                .unwrap()
+                .selected_session_ids
+                .contains("cold-session-1"),
+            "NUL 键码应能切换多选状态"
+        );
+    }
+}

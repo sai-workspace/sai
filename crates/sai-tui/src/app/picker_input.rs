@@ -42,13 +42,15 @@ impl App {
             self.toggle_all_picker_session_selection();
             return;
         }
+        // 兼容 Kitty 协议的 Ctrl+Space 与旧终端 NUL 键码，避免筛选状态下多选无响应
+        let ctrl_space = matches!(key.code, KeyCode::Char('\0') | KeyCode::Null)
+            || (ctrl && key.code == KeyCode::Char(' '));
+        let empty_query = self
+            .picker
+            .as_ref()
+            .is_some_and(|picker| picker.query.is_empty());
         if kind == PickerKind::Sessions
-            && key.code == KeyCode::Char(' ')
-            && (ctrl
-                || self
-                    .picker
-                    .as_ref()
-                    .is_some_and(|picker| picker.query.is_empty()))
+            && (ctrl_space || (key.code == KeyCode::Char(' ') && empty_query))
         {
             self.toggle_picker_session_selection();
             return;

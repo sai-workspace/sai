@@ -2,7 +2,7 @@
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 use unicode_width::UnicodeWidthStr;
@@ -68,8 +68,15 @@ pub(super) fn draw_resume_picker(
         t(lang, " 恢复历史会话 ", " Resume Session ")
     };
     let title_line = Line::from(vec![Span::styled(title_text, theme::accent_bold())]);
+    let selected_count = picker.selected_session_ids.len();
     let pos_label = if filtered.is_empty() {
         t(lang, " 0 条 ", " 0 ").to_string()
+    } else if picker.kind == PickerKind::Sessions && selected_count > 0 {
+        if is_en(lang) {
+            format!(" {}/{} · {selected_count} selected ", sel + 1, filtered.len())
+        } else {
+            format!(" {}/{} · 已选 {selected_count} ", sel + 1, filtered.len())
+        }
     } else {
         format!(" {}/{} ", sel + 1, filtered.len())
     };
@@ -380,8 +387,10 @@ pub(super) fn draw_resume_picker(
         let can_select =
             picker.kind == PickerKind::Sessions && picker.deletable_session_ids.contains(&item.id);
         let checked = can_select && picker.selected_session_ids.contains(&item.id);
-        // 多选只使用整行背景标记，不再额外渲染复选框列
-        let row_bg = if is_sel || checked {
+        // 多选只使用整行强调背景标记，与光标行底色区分；透明模式同样保持可见
+        let row_bg = if checked {
+            Some(theme::multi_select_bg())
+        } else if is_sel && p.row_focus_bg != Color::Reset {
             Some(p.row_focus_bg)
         } else {
             None
@@ -413,12 +422,12 @@ pub(super) fn draw_resume_picker(
         let time_w = time_str.width();
         let title_room = max_w.saturating_sub(prefix_w + time_w + 1).max(6);
         let title_clipped = linebreak::clip(&item.label, title_room as u16);
-        let title_style = if is_sel || item.active {
+        let title_style = if checked || is_sel || item.active {
             with_bg(Style::new().fg(p.text).add_modifier(Modifier::BOLD))
         } else {
             with_bg(theme::text())
         };
-        let time_style = if is_sel {
+        let time_style = if is_sel || checked {
             with_bg(theme::accent())
         } else {
             with_bg(theme::dim())
