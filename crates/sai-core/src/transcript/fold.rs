@@ -66,6 +66,13 @@ impl Transcript {
     /// 返回:
     /// - 找到并更新目标条目时返回 `true`
     pub fn set_entry_expanded(&mut self, id: u64, expand: bool) -> bool {
+        if let Some(state) = self.compaction_folds.get_mut(&id) {
+            *state = super::compaction_preview::CompactionFold::manual(expand);
+            if expand {
+                self.expand_turn_containing_entry(id);
+            }
+            return true;
+        }
         let mut matched = false;
         for e in &mut self.entries {
             if e.id == id {
@@ -112,8 +119,11 @@ impl Transcript {
         matched
     }
 
-    /// 按 id 切换思考、工具或计划条目的展开状态，返回是否命中。
+    /// 按 id 切换思考、工具、压缩摘要或计划条目的展开状态，返回是否命中。
     pub fn toggle_entry(&mut self, id: u64) -> bool {
+        if let Some(expanded) = self.compaction_expanded(id) {
+            return self.set_entry_expanded(id, !expanded);
+        }
         let mut collapsed = false;
         let mut matched = false;
         for e in &mut self.entries {

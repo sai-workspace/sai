@@ -406,7 +406,9 @@ pub enum CompactionProgress {
     Text(String),
     /// 自动压缩已提交，携带校验通过的摘要正文，不包含内核追加的原话和归档信息
     Committed(String),
-    /// 手动回执已就绪，或请求没有提交可供展示的摘要
+    /// 手动压缩已提交，保留预览直到下一条助手消息送达完整回执
+    ManualCommitted,
+    /// 请求取消、失败或未提交可供展示的摘要
     Finished,
 }
 

@@ -167,6 +167,15 @@ impl Session {
         );
     }
 
+    /// 【上下文压缩】【手动提交】检查编号 id 对应的回执通知与取消事件有明确区分，无返回值。
+    async fn manual_committed(&mut self, id: u64) {
+        assert!(
+            matches!(self.update().await, SessionUpdate::CompactionProgress {
+            id: active, progress: CompactionProgress::ManualCommitted,
+        } if active == id)
+        );
+    }
+
     /// 【上下文压缩】【预览结束】核对编号 id 对应的结束通知，无返回值。
     async fn closed(&mut self, id: u64) {
         assert!(
@@ -241,7 +250,7 @@ async fn streams_before_completion_and_restarts_after_truncation() {
         session.update().await,
         SessionUpdate::Usage { .. }
     ));
-    session.closed(second).await;
+    session.manual_committed(second).await;
     assert!(
         matches!(session.update().await, SessionUpdate::AgentMessageChunk(text)
         if text.contains("上下文压缩完成") && text.contains("Build result recorded"))
@@ -335,7 +344,7 @@ async fn concurrent_input_preserves_the_pending_checkpoint() {
         session.update().await,
         SessionUpdate::Usage { .. }
     ));
-    session.closed(id).await;
+    session.manual_committed(id).await;
     assert!(matches!(
         session.update().await,
         SessionUpdate::AgentMessageChunk(_)

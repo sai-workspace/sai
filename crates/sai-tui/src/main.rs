@@ -332,14 +332,15 @@ async fn main() -> Result<()> {
 /// 参数:
 /// - `terminal`: 带缓冲的终端实例
 /// - `app`: 应用状态机
+/// - `image_presenter`: 当前终端的原生图片提交器
 ///
 /// 返回:
-/// - 绘制或终端写入失败时返回错误
-fn draw_frame(
-    terminal: &mut Terminal<CrosstermBackend<BufWriter<io::Stdout>>>,
+/// - 成功时返回是否需要下一帧显示折叠结果，绘制或终端写入失败时返回错误
+fn draw_frame<W: Write>(
+    terminal: &mut Terminal<CrosstermBackend<W>>,
     app: &mut App,
     image_presenter: &mut term_image::TerminalImagePresenter,
-) -> Result<()> {
+) -> Result<bool> {
     // 1. 挂起终端同步刷新并先隐藏硬件光标，防止写入正文差异时暴露光标移动轨迹
     queue!(
         terminal.backend_mut(),
@@ -379,7 +380,8 @@ fn draw_frame(
     scrub_res?;
     img_res?;
     end_res?;
-    Ok(())
+    // 5. 【上下文压缩】【提交帧】终端同步输出成功后再切换折叠状态
+    Ok(app.frame_presented())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -484,6 +486,7 @@ async fn run_loop(
 
         // 仅在有状态变化、动画帧间隔到达（>= 32ms）或后台任务节拍到期时重绘，消除生成期高频鼠标移动引发的无节流重绘风暴
         let animating = app.is_generating()
+            || app.compaction_animating()
             || app.connecting
             || app.is_connect_fetching()
             || app.is_usage_loading()
@@ -497,10 +500,9 @@ async fn run_loop(
                 && last_bg_draw.elapsed() >= Duration::from_secs(1)
         });
         if dirty || anim_due || bg_tick_due || goal_tick_due {
-            draw_frame(terminal, app, &mut image_presenter)?;
-            dirty = false;
+            dirty = draw_frame(terminal, app, &mut image_presenter)?;
             let now = std::time::Instant::now();
-            if anim_due || animating {
+            if dirty || animating {
                 last_anim_draw = now;
             }
             if bg_tick_due || goal_tick_due {
@@ -516,7 +518,7 @@ async fn run_loop(
 
         // 事件驱动等待：同时监听终端输入、ACP 异步流与精确计算的定时唤醒（彻底空闲时 0 唤醒）
         let mut wait_delay = app.next_timer_delay();
-        if animating {
+        if animating || dirty {
             let rem = Duration::from_millis(32).saturating_sub(last_anim_draw.elapsed());
             wait_delay = Some(wait_delay.map_or(rem, |cur| cur.min(rem)));
         } else if app.has_background_tasks() {

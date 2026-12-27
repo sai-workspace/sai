@@ -362,6 +362,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     };
 
     let mask = zorder::OverlayMask::from_view(view);
+    built.pin_compaction_preview(scroll, visible_rows);
     rows::preview::place_headers(
         &mut built,
         scroll,
@@ -669,7 +670,15 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
         mask,
     );
 
+    // 【上下文压缩】【显示范围】模态层遮挡时暂缓确认，等待正文再次可见
+    let rendered_compactions = if mask.has_blocking_modal {
+        Vec::new()
+    } else {
+        rows::compaction::visible_ends(built.compaction_ends, body_view, comp_rect, overview.popup)
+    };
+
     FrameHits {
+        rendered_compactions,
         overview,
         previews: built
             .previews

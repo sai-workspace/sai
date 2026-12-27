@@ -6,6 +6,35 @@ use crate::ui::ViewState;
 use std::time::Duration;
 
 impl App {
+    /// 【上下文压缩】【动画调度】无参数，返回当前对话是否有正在生成的摘要，不改变对话的生成状态。
+    pub(crate) fn compaction_animating(&self) -> bool {
+        self.usage_page.is_none()
+            && self.context_inspector.is_none()
+            && self
+                .child_tabs
+                .current()
+                .map_or(&self.transcript, |tab| tab.transcript.as_ref())
+                .compaction_preview()
+                .is_some()
+    }
+
+    /// 【上下文压缩】【完成显示】无参数，终端成功输出整帧后收起该帧已显示完的摘要，返回是否需要下一帧。
+    pub(crate) fn frame_presented(&mut self) -> bool {
+        if self.last_hits.rendered_compactions.is_empty() {
+            return false;
+        }
+        let transcript = if let Some(tab) = self.child_tabs.current_mut() {
+            std::sync::Arc::make_mut(&mut tab.transcript)
+        } else {
+            &mut self.transcript
+        };
+        let mut changed = false;
+        for id in self.last_hits.rendered_compactions.drain(..) {
+            changed |= transcript.finish_compaction_display(id);
+        }
+        changed
+    }
+
     /// 【终端界面】【渲染】把当前会话绘制到 frame，更新下一次交互所需的区域
     pub fn render(&mut self, frame: &mut ratatui::Frame) {
         // 【用量统计】【独立页面】不构建对话视图，保留原滚动位置并清空对话和图片热区

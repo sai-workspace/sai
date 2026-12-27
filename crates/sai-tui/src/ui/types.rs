@@ -138,6 +138,8 @@ pub struct FrameHits {
     pub composer_images: Vec<ComposerImageHit>,
     pub sidebar: SidebarHits,
     pub body_rows: Vec<BodyRowHit>,
+    /// 【上下文压缩】【完成显示】本帧可见的最终摘要末行所属条目，成功输出后消费
+    pub(crate) rendered_compactions: Vec<u64>,
     pub fold_rows: HashMap<u16, (u64, FoldSection)>,
     pub read_group_rows: HashMap<u16, u64>,
     pub turn_fold_rows: HashMap<u16, u64>,

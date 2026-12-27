@@ -116,6 +116,7 @@ pub struct Transcript {
     pub title: Option<String>,
     pub entries: Vec<Entry>,
     compaction_preview: compaction_preview::CompactionPreview,
+    compaction_folds: HashMap<u64, compaction_preview::CompactionFold>,
     user_times: HashMap<u64, i64>,
     pub latest_plan: Vec<PlanItem>,
     pub latest_plan_entry_id: Option<u64>,
@@ -171,6 +172,7 @@ impl Transcript {
             title: None,
             entries: Vec::new(),
             compaction_preview: Default::default(),
+            compaction_folds: HashMap::new(),
             user_times: HashMap::new(),
             latest_plan: Vec::new(),
             latest_plan_entry_id: None,
@@ -207,6 +209,7 @@ impl Transcript {
     pub fn clear(&mut self) {
         self.entries.clear();
         self.clear_compaction_preview();
+        self.compaction_folds.clear();
         self.user_times.clear();
         self.latest_plan.clear();
         self.latest_plan_entry_id = None;
@@ -368,6 +371,7 @@ impl Transcript {
             return;
         }
         let id = self.alloc_id();
+        self.register_compaction_reply(id, chunk);
         self.entries.push(Entry {
             id,
             text: chunk.to_string(),
@@ -665,6 +669,9 @@ impl Transcript {
         self.fold_reveals.clear();
         self.full_file_reads.clear();
         self.expanded_read_groups.clear();
+        for state in self.compaction_folds.values_mut() {
+            *state = compaction_preview::CompactionFold::manual(expand);
+        }
         for collapsed in self.turn_process_folds.values_mut() {
             *collapsed = !expand;
         }

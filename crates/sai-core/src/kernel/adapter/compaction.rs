@@ -69,6 +69,9 @@ async fn run(
     let mut progress = CompactionProgressSink::new(&session_id, &runtime.event_tx);
     let result = compact(&runtime, &session, &instructions, &cancel, &mut progress).await;
     let mut guard = session.lock().await;
+    if result.is_ok() {
+        progress.manual_committed();
+    }
     drop(progress);
     guard.manual_compaction_cancel = None;
     match result {

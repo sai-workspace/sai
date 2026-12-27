@@ -4,16 +4,16 @@ use std::collections::HashMap;
 
 use ratatui::text::Span;
 use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthStr;
 
 use crate::linebreak;
 use crate::theme;
 use crate::transcript::{Entry, EntryKind, FoldSection, ThoughtDisplay, Transcript};
 use crate::ui::sticky_fold::{MIN_STICKY_BLOCK_ROWS, StickyFoldAction, StickyFoldSpan};
 
+mod assistant;
 mod cache;
 mod code_mode;
-mod compaction;
+pub(super) mod compaction;
 mod copy_meta;
 mod fold;
 mod goal_turn;
@@ -87,6 +87,9 @@ pub struct BodyImageBlock {
 
 pub struct BuiltBody {
     pub previews: Vec<preview::Target>,
+    /// 等待首次呈现的摘要编号和最终正文末行，排除回合结束信息
+    pub compaction_ends: Vec<(u64, usize)>,
+    preview_header: Option<usize>,
     pub rows: Vec<RenderRow>,
     pub entry_starts: HashMap<u64, usize>,
     pub inline_images: Vec<BodyImageBlock>,
@@ -106,6 +109,7 @@ pub fn build_body(
     let width = visible_width.max(16);
     let mut rows = Vec::new();
     let mut previews = Vec::new();
+    let mut compaction_ends = Vec::new();
     let mut entry_starts = HashMap::new();
     let mut inline_images = Vec::new();
     let mut sticky_folds = Vec::new();
@@ -163,7 +167,7 @@ pub fn build_body(
             }
         }
 
-        // 【上下文压缩】【过程显示】实时摘要保留到本轮折叠，历史空标记只在展开过程时占行
+        // 【上下文压缩】【过程显示】历史空标记只在展开过程时占行
         if matches!(entries[idx].kind, EntryKind::ContextCompacted)
             && entries[idx].text.is_empty()
             && active_turn_fold.is_none()
@@ -171,7 +175,9 @@ pub fn build_body(
             idx += 1;
             continue;
         }
-        let previous = previous_kind.replace(&entries[idx].kind);
+        let entry = &entries[idx];
+        let compaction_expanded = transcript.compaction_expanded(entry.id);
+        let previous = previous_kind.replace(&entry.kind);
         if let Some(previous) = previous.filter(|_| !skip_gap) {
             let need_gap = match (previous, &entries[idx].kind) {
                 (
@@ -183,6 +189,7 @@ pub fn build_body(
                     },
                     EntryKind::Tool { .. },
                 ) => *prev_exp || (!prev_imgs.is_empty() && !*prev_img_col),
+                (_, EntryKind::Assistant { .. }) if compaction_expanded.is_some() => true,
                 // 【终端】【正文分隔】带文档顶栏分割线的助手消息自身已占 1 行分隔，避免与段前空行叠加成两行
                 (_, EntryKind::Assistant { .. }) => !cache
                     .render(entries[idx].id, &entries[idx].text, width)
@@ -322,7 +329,6 @@ pub fn build_body(
             }
         }
 
-        let entry = &entries[idx];
         let entry_start = rows.len();
         entry_starts.insert(entry.id, entry_start);
         match &entry.kind {
@@ -401,10 +407,10 @@ pub fn build_body(
                 &mut rows,
                 &mut inline_images,
             ),
-            EntryKind::Assistant { done_line } => build_assistant(
+            EntryKind::Assistant { .. } => assistant::build(
                 entry,
-                done_line.as_deref(),
-                width,
+                compaction_expanded,
+                visible_width,
                 tool_labels,
                 cache,
                 &mut rows,
@@ -422,8 +428,26 @@ pub fn build_body(
                 &mut rows,
             ),
             EntryKind::ContextCompacted => {
-                rows.push(compaction::divider(entry.id, visible_width, tool_labels));
-                compaction::build_summary(entry.id, &entry.text, visible_width, cache, &mut rows);
+                if let Some(expanded) = compaction_expanded {
+                    let title = crate::i18n::t(tool_labels, "上下文已压缩", "Context compacted");
+                    rows.push(compaction::completed(
+                        entry.id,
+                        title,
+                        visible_width,
+                        expanded,
+                    ));
+                    if expanded {
+                        compaction::build_summary(
+                            entry.id,
+                            &entry.text,
+                            visible_width,
+                            cache,
+                            &mut rows,
+                        );
+                    }
+                } else {
+                    rows.push(compaction::divider(entry.id, visible_width, tool_labels));
+                }
             }
             EntryKind::Notice { is_error } => build_notice(entry, *is_error, width, &mut rows),
             EntryKind::GoalTurn {
@@ -442,6 +466,19 @@ pub fn build_body(
                 tool_labels,
                 &mut rows,
             ),
+        }
+        // 【上下文压缩】【末行定位】仅正文参与首次展示判定，统计行仍计入完整条目高度
+        if compaction_expanded == Some(true)
+            && transcript.compaction_pending(entry.id)
+            && rows.len() > entry_start
+        {
+            compaction_ends.push((entry.id, rows.len() - 1));
+        }
+        if let EntryKind::Assistant {
+            done_line: Some(meta),
+        } = &entry.kind
+        {
+            assistant::build_done_line(entry, meta, width, tool_labels, &mut rows);
         }
         let entry_end = rows.len();
         if entry_end.saturating_sub(entry_start) >= MIN_STICKY_BLOCK_ROWS {
@@ -495,7 +532,9 @@ pub fn build_body(
                         label_override: None,
                     });
                 }
-                EntryKind::Plan { expanded: true, .. } => {
+                _ if matches!(entry.kind, EntryKind::Plan { expanded: true, .. })
+                    || compaction_expanded == Some(true) =>
+                {
                     sticky_folds.push(StickyFoldSpan {
                         action: StickyFoldAction::Entry(entry.id),
                         header_row: entry_start,
@@ -512,113 +551,25 @@ pub fn build_body(
         idx += 1;
     }
 
-    if let Some(text) = transcript.compaction_preview() {
+    let preview_header = transcript.compaction_preview().and_then(|text| {
         compaction::build_preview(
             text,
             transcript.compaction_retrying(),
+            elapsed_ms,
             visible_width,
             tool_labels,
             cache,
             &mut rows,
-        );
-    }
+        )
+    });
     BuiltBody {
+        preview_header,
+        compaction_ends,
         previews,
         rows,
         entry_starts,
         inline_images,
         sticky_folds,
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn build_assistant(
-    entry: &Entry,
-    done_line: Option<&str>,
-    width: u16,
-    tool_labels: ToolLabelStyle,
-    cache: &mut MdCache,
-    out: &mut Vec<RenderRow>,
-    inline_images: &mut Vec<BodyImageBlock>,
-    previews: &mut Vec<preview::Target>,
-) {
-    let base_row = out.len();
-    let focus = cache.preview_focus();
-    let md = cache.render(entry.id, &entry.text, width);
-    let mut cards = md.cards.iter().peekable();
-    for (index, line) in md.lines.iter().enumerate() {
-        if let Some(card) = cards.next_if(|card| card.row == index) {
-            let focused = focus == Some((entry.id, card.id));
-            let target = preview::Target::new(entry.id, base_row, card, line.lead.len(), focused);
-            out.push(preview::header(
-                &target,
-                &line.lead,
-                width,
-                tool_labels,
-                false,
-            ));
-            previews.push(target);
-            continue;
-        }
-        let lead_w: u16 = line
-            .lead
-            .iter()
-            .map(|s| u16::try_from(s.content.width()).unwrap_or(0))
-            .sum();
-        let links = line
-            .folded
-            .links
-            .iter()
-            .map(|(a, b, url)| {
-                (
-                    a.saturating_add(lead_w),
-                    b.saturating_add(lead_w),
-                    url.clone(),
-                )
-            })
-            .collect();
-        out.push(RenderRow {
-            entry_id: entry.id,
-            spans: line.to_spans(),
-            links,
-            buttons: Vec::new(),
-            action: RowAction::None,
-            copy_meta: RowCopyMeta::from_folded(line.content_offset, line.decorative, &line.folded),
-        });
-    }
-    for (idx, img) in md.images.iter().enumerate() {
-        inline_images.push(BodyImageBlock {
-            slot_key: format!("md:{}:{}:{idx}", entry.id, img.kind_label),
-            row_index: base_row.saturating_add(img.row_index),
-            col_offset: img.col_offset,
-            cols: img.cols,
-            rows: img.rows,
-            content_hash: img.content_hash,
-            source: img.source.clone(),
-            clear_halfblocks: img.clear_halfblocks,
-            placement_kind: img.placement_kind,
-        });
-    }
-
-    if let Some(meta) = done_line {
-        if !entry.text.trim().is_empty() {
-            out.push(blank_row(entry.id));
-        }
-        let localized = crate::i18n::localize_done_line(meta, tool_labels);
-        out.push(RenderRow {
-            entry_id: entry.id,
-            spans: vec![Span::styled(
-                linebreak::clip(&localized, width),
-                theme::faint(),
-            )],
-            links: Vec::new(),
-            buttons: Vec::new(),
-            action: RowAction::None,
-            copy_meta: RowCopyMeta {
-                decorative: true,
-                ..Default::default()
-            },
-        });
     }
 }
 

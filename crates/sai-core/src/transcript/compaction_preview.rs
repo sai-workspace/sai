@@ -10,9 +10,65 @@ pub(super) struct CompactionPreview {
     text: Option<String>,
     retrying: bool,
     boundary: Option<usize>,
+    awaiting_reply: bool,
+}
+
+/// 【上下文压缩】【展示状态】等待最终正文首次显示，或保持用户指定的展开、折叠状态。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CompactionFold {
+    Pending,
+    Expanded,
+    Collapsed,
+}
+
+impl CompactionFold {
+    /// 【上下文压缩】【手动切换】根据 expand 返回固定显示状态，不再触发自动折叠。
+    pub(super) fn manual(expand: bool) -> Self {
+        if expand {
+            Self::Expanded
+        } else {
+            Self::Collapsed
+        }
+    }
 }
 
 impl Transcript {
+    /// 【上下文压缩】【手动回执】检查新助手条目 id 和正文 text，仅关联紧随成功标记的完整命令回执，无返回值。
+    pub(super) fn register_compaction_reply(&mut self, id: u64, text: &str) {
+        if !self.compaction_preview.awaiting_reply {
+            return;
+        }
+        if self.compaction_preview.boundary == self.entries.len().checked_sub(1)
+            && text
+                .split_once("\n\n")
+                .is_some_and(|(_, body)| !body.trim().is_empty())
+        {
+            self.compaction_folds.insert(id, CompactionFold::Pending);
+        }
+        self.clear_compaction_preview();
+    }
+
+    /// 【上下文压缩】【展示状态】按条目 id 返回是否展开，非压缩摘要或历史空标记返回空。
+    pub fn compaction_expanded(&self, id: u64) -> Option<bool> {
+        self.compaction_folds
+            .get(&id)
+            .map(|state| *state != CompactionFold::Collapsed)
+    }
+
+    /// 【上下文压缩】【首次展示】返回条目 id 是否还需要提交一次最终正文。
+    pub fn compaction_pending(&self, id: u64) -> bool {
+        self.compaction_folds.get(&id) == Some(&CompactionFold::Pending)
+    }
+
+    /// 【上下文压缩】【正文已显示】仅首次显示条目 id 后自动折叠，返回是否需要重绘。手动切换优先。
+    pub fn finish_compaction_display(&mut self, id: u64) -> bool {
+        if let Some(state @ CompactionFold::Pending) = self.compaction_folds.get_mut(&id) {
+            *state = CompactionFold::Collapsed;
+            return true;
+        }
+        false
+    }
+
     /// 【上下文压缩】【应用进度】按 id 处理 progress，只接受当前候选的正文与结果，无返回值。
     pub fn apply_compaction_progress(&mut self, id: u64, progress: CompactionProgress) {
         let preview = &mut self.compaction_preview;
@@ -21,9 +77,10 @@ impl Transcript {
                 // 1. 【上下文压缩】【重新生成】保留上次草稿直到新候选的首段到达
                 preview.attempt_id = id;
                 preview.boundary = None;
+                preview.awaiting_reply = false;
                 preview.retrying = !preview.text.get_or_insert_with(String::new).is_empty();
             }
-            _ if id != preview.attempt_id || preview.text.is_none() => {}
+            _ if id != preview.attempt_id || preview.text.is_none() || preview.awaiting_reply => {}
             CompactionProgress::Text(delta) if !delta.is_empty() => {
                 if let Some(text) = &mut preview.text {
                     if preview.retrying {
@@ -38,12 +95,21 @@ impl Transcript {
                 if let Some(index) = preview.boundary
                     && let Some(entry) = self.entries.get_mut(index)
                     && matches!(entry.kind, EntryKind::ContextCompacted)
+                    && !body.trim().is_empty()
                 {
+                    self.compaction_folds
+                        .insert(entry.id, CompactionFold::Pending);
                     entry.text = body;
                 }
                 self.clear_compaction_preview();
             }
-            CompactionProgress::Finished => self.clear_compaction_preview(),
+            CompactionProgress::ManualCommitted if preview.boundary.is_some() => {
+                // 3. 【上下文压缩】【手动回执】保留候选直至完整回执替换预览，忽略迟到的增量
+                preview.awaiting_reply = true;
+            }
+            CompactionProgress::ManualCommitted | CompactionProgress::Finished => {
+                self.clear_compaction_preview();
+            }
             _ => {}
         }
     }

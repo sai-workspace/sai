@@ -76,6 +76,13 @@ impl<'a> CompactionProgressSink<'a> {
         }
     }
 
+    /// 【上下文压缩】【手动提交】无参数，通知终端等待命令回执，避免重复发送整份摘要，无返回值。
+    pub(crate) fn manual_committed(&mut self) {
+        if let Some(id) = self.active.take() {
+            self.publish(id, CompactionProgress::ManualCommitted);
+        }
+    }
+
     /// 【上下文压缩】【发送预览】将编号 id 的进度 progress 发往当前会话，无返回值。
     fn publish(&self, id: u64, progress: CompactionProgress) {
         let _ = self.event_tx.send(AcpEvent::Update {
@@ -95,7 +102,7 @@ impl<'a> CompactionProgressSink<'a> {
 }
 
 impl Drop for CompactionProgressSink<'_> {
-    /// 【上下文压缩】【结束预览】手动回执、失败、取消或请求被丢弃时关闭最后一个候选，无参数和返回值。
+    /// 【上下文压缩】【结束预览】失败、取消或请求被丢弃时关闭最后一个候选，无参数和返回值。
     fn drop(&mut self) {
         if let Some(id) = self.active.take() {
             self.publish(id, CompactionProgress::Finished);
