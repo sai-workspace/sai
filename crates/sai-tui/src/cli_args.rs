@@ -118,7 +118,9 @@ pub struct Cli {
     #[arg(short = 'C', long, value_name = "DIR", help_heading = "会话")]
     pub cwd: Option<PathBuf>,
 
-    /// 恢复会话，内置会话支持完整 ID 或唯一前缀，可用 sai sessions 查看
+    /// 恢复会话；未指定后端时优先查找内置历史，支持完整 ID 或唯一前缀
+    ///
+    /// 用 sai sessions 查看内置会话；用 --acp <BACKEND> 指定外部会话来源。
     #[arg(short, long, value_name = "ID", value_parser = nonempty, help_heading = "会话")]
     pub resume: Option<String>,
 

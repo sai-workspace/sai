@@ -36,12 +36,36 @@ pub fn prepare(cli: &mut Cli, prefs: &UserPrefs) -> Result<Startup> {
         .as_deref()
         .or_else(|| (cli.builtin || builtin_only).then_some("builtin"));
     let default = config.effective_default_backend();
-    let resolved = resolve_acp_spec_with_config(requested, default, &config);
+    let mut resolved = resolve_acp_spec_with_config(requested, default, &config);
+    let mut backend_id = backend_key(requested.unwrap_or(default), &resolved);
     ensure!(
         resolved.is_builtin || !builtin_only,
         "--acp 外部后端不能与内置的 --model、--provider、--thinking、--continue、--bot 或 --instruction-file 同用"
     );
-    let backend_id = backend_key(requested.unwrap_or(default), &resolved);
+
+    // 2. 【命令行】【定位历史】自动路由只在本地确认未命中时沿用默认外部后端
+    let mut cwd = cli_resume::directory(cli.cwd.as_deref().unwrap_or(Path::new(".")))?;
+    let mut launch = BuiltinLaunchConfig {
+        fallback_instruction_file: prefs
+            .instruction_file
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from),
+        default_bot_id: cli.bot.clone(),
+        ..Default::default()
+    };
+    let history = if !cli.demo && (resolved.is_builtin || requested.is_none()) {
+        cli_resume::resolve(cli, &launch, &mut cwd, resolved.is_builtin)?
+    } else {
+        None
+    };
+    if history.is_some() && !resolved.is_builtin {
+        resolved = resolve_acp_spec_with_config(Some("builtin"), default, &config);
+        backend_id = "builtin".into();
+    }
+
+    // 3. 【命令行】【应用后端偏好】使用最终后端选择，显式参数只覆盖当前进程
     let mut selected = BackendPrefs::load(&backend_id, prefs);
     let mode = if cli.yolo {
         Some(ExecutionMode::Yolo)
@@ -58,22 +82,10 @@ pub fn prepare(cli: &mut Cli, prefs: &UserPrefs) -> Result<Startup> {
     } else {
         BackendPrefs::load("builtin", prefs).execution_mode
     };
-    let mut launch = BuiltinLaunchConfig {
-        default_mode: builtin_mode.as_deref().and_then(ExecutionMode::parse),
-        fallback_instruction_file: prefs
-            .instruction_file
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from),
-        default_bot_id: cli.bot.clone(),
-        ..Default::default()
-    };
+    launch.default_mode = builtin_mode.as_deref().and_then(ExecutionMode::parse);
 
-    // 2. 【命令行】【确定工作区】先恢复原始目录和模型，再校验仅指定等级或相对指令文件的情况
-    let mut cwd = cli_resume::directory(cli.cwd.as_deref().unwrap_or(Path::new(".")))?;
+    // 4. 【命令行】【校验模型与指令】按历史模型检查单独指定的等级，在会话目录解析相对指令路径
     if resolved.is_builtin && !cli.demo {
-        let history = cli_resume::resolve(cli, &launch, &mut cwd)?;
         if model || cli.thinking.is_some() {
             let registry = ModelRegistry::load_checked(&launch)?;
             let prior = history
@@ -105,7 +117,7 @@ pub fn prepare(cli: &mut Cli, prefs: &UserPrefs) -> Result<Startup> {
         }
     }
 
-    // 3. 【命令行】【主题选择】对失效的旧偏好保留默认主题，仅显式参数出错时中止启动
+    // 5. 【命令行】【主题选择】对失效的旧偏好保留默认主题，仅显式参数出错时中止启动
     let theme_id = cli.theme.as_deref().unwrap_or(&prefs.theme);
     let found = theme::init_by_id(theme_id, !cli.transparent && prefs.paint_bg);
     ensure!(

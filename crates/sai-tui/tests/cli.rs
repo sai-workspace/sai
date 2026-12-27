@@ -95,6 +95,15 @@ impl Fixture {
         assert!(error.contains(expected), "{args:?}: {error}");
     }
 
+    /// 【命令行】【验证预检】执行 args，要求所有参数有效且仅因无交互终端退出。
+    fn reaches_terminal_check(&self, args: &[&str]) {
+        let output = self.run(args);
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {error}");
+        assert!(output.stdout.is_empty());
+        assert!(error.contains("交互会话需要终端"), "{args:?}: {error}");
+    }
+
     /// 【命令行】【准备历史】在 cwd 保存指定 id 的主会话，返回持久化路径。
     fn save(&self, id: &str, cwd: &str) -> PathBuf {
         let mut tree = SessionTree::new(cwd.into(), None);
@@ -237,6 +246,50 @@ fn resume_and_continue_validate_the_actual_historical_model() {
     assert!(text.contains("session-two") && text.contains("session-one"));
     assert!(!text.contains("example\nnext"));
     assert_eq!(fs::read(path).unwrap(), old);
+}
+
+/// 【命令行】【默认后端恢复】本地命中和本地错误优先，只有未命中才交给默认外部后端。
+#[test]
+fn resume_checks_local_history_before_using_the_default_acp() {
+    let f = Fixture::new();
+    let config = json!({"defaultBackend":"fixture", "backends":[{
+        "id":"fixture", "entryCommand":"sai-test-backend-not-installed"
+    }]});
+    fs::write(f.config.join("acp.json"), config.to_string()).unwrap();
+    let cwd = sai_core::paths::canonicalize_clean(&f.root).unwrap();
+    let recorded = cwd.join("recorded project");
+
+    // 1. 【命令行】【确认来源】不存在的历史目录能区分本地命中和没有处理本地历史的外部启动
+    f.save("history-one", recorded.to_str().unwrap());
+    f.rejects(&["--resume", "history-one"], "recorded project");
+    f.rejects(&["--resume", "history-o"], "recorded project");
+    fs::create_dir(&recorded).unwrap();
+    f.reaches_terminal_check(&["--resume", "history-one"]);
+    f.reaches_terminal_check(&["--resume", "history-o"]);
+    f.save("history-two", cwd.to_str().unwrap());
+    f.rejects(&["--resume", "history-"], "匹配多个");
+
+    // 2. 【命令行】【保持错误】即使文件头已损坏，也不能把可能的本地 ID 当作外部会话
+    let damaged = f.save("broken-one", recorded.to_str().unwrap());
+    fs::write(&damaged, b"invalid session header\n").unwrap();
+    f.rejects(&["--resume", "broken-one"], "会话头");
+    f.rejects(&["--resume", "broken-o"], "会话头");
+    let malformed = f.save("malformed-entry", recorded.to_str().unwrap());
+    let mut bytes = fs::read(&malformed).unwrap();
+    let header = bytes.iter().position(|&b| b == b'\n').unwrap();
+    bytes.truncate(header + 1);
+    let mut value: Value = serde_json::from_slice(&bytes).unwrap();
+    value["version"] = json!(4);
+    fs::write(&malformed, format!("{value}\ninvalid entry\n")).unwrap();
+    f.rejects(&["--resume", "malformed-entry"], "不可识别的完整记录");
+
+    // 3. 【命令行】【显式选择】显式外部后端不读取本地历史，内置或内置专属选项不回退到外部
+    f.reaches_terminal_check(&["--resume", "external-only"]);
+    f.reaches_terminal_check(&["--acp", "fixture", "--resume", "history-"]);
+    f.reaches_terminal_check(&["--acp", "fixture", "--resume", "broken-one"]);
+    f.rejects(&["--builtin", "--resume", "external-only"], "未找到");
+    f.rejects(&["--resume", "external-only", "-t", "off"], "未找到");
+    f.reaches_terminal_check(&["--acp", "builtin", "--resume", "history-one"]);
 }
 
 /// 【命令行】【帮助与互斥】验证旧子命令仍能解析，互斥的顶层参数不会被静默忽略。

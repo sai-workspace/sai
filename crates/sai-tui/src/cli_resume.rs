@@ -74,24 +74,33 @@ pub fn list(cwd: Option<PathBuf>, json: bool) -> Result<()> {
     Ok(())
 }
 
-/// 【命令行】【解析会话】按 cli 与 launch 定位指定或最近的主会话，回填完整 ID 和 cwd，返回历史树。
+/// 【命令行】【解析会话】按 cli 和 launch 查询本地历史，命中时用历史树更新完整 ID 与 cwd。
+///
+/// require_local 为假时，指定 ID 未命中返回空；歧义、读取错误及无可继续的主会话始终报错。
 pub fn resolve(
     cli: &mut Cli,
     launch: &BuiltinLaunchConfig,
     cwd: &mut String,
+    require_local: bool,
 ) -> Result<Option<SessionTree>> {
     let store = store(launch);
-    // 1. 【命令行】【最近会话】只在当前项目中选择，排除独立 Worker 产生的子会话
+    // 1. 【命令行】【定位历史】最近会话只在当前目录查找，显式恢复可跨目录定位
     let tree = if cli.continue_last {
         store.latest_main(cwd).with_context(|| {
             format!("目录 {cwd} 没有可继续的主会话，请用 `sai sessions` 查看其他目录")
         })?
     } else if let Some(id) = &cli.resume {
-        store.load(id, Some(cwd))?.1
+        if require_local {
+            store.load(id, Some(cwd))?.1
+        } else if let Some((_, tree)) = store.load_if_found(id, Some(cwd))? {
+            tree
+        } else {
+            return Ok(None);
+        }
     } else {
         return Ok(None);
     };
-    // 2. 【命令行】【对齐工作区】内核按历史中的目录恢复，终端补全、指令文件和 Git 查询应使用相同目录
+    // 2. 【命令行】【对齐工作区】终端与后端使用历史目录和完整会话 ID
     if !tree.header.cwd.is_empty() {
         *cwd = directory(Path::new(&tree.header.cwd))?;
     }
@@ -128,11 +137,63 @@ pub fn hint(app: &App) -> Option<String> {
         }
         "--builtin".to_owned()
     } else {
-        if !app.recent_sessions.iter().any(|s| s.session_id == id) {
-            return None;
-        }
-        format!("--acp {}", app.resume_backend_alias()?)
+        external_resume_args(app, id)?
     };
-    let label = t(app.tool_labels, "恢复会话", "Resume session");
+    let label = if cfg!(windows) && !app.primary_host.is_builtin {
+        t(
+            app.tool_labels,
+            "恢复会话（PowerShell）",
+            "Resume session (PowerShell)",
+        )
+    } else {
+        t(app.tool_labels, "恢复会话", "Resume session")
+    };
     Some(format!("{label}  sai --resume {id} {backend}"))
+}
+
+/// 【终端退出】【外部恢复参数】根据 app 列出的 id 查找历史目录，返回可复制的别名和目录参数。
+fn external_resume_args(app: &App, id: &str) -> Option<String> {
+    // 1. 【终端退出】【确认来源】只采信已列出的会话和已登记的后端别名
+    let alias = app.resume_backend_alias()?;
+    let session = app
+        .recent_sessions
+        .iter()
+        .find(|row| row.session_id == id)?;
+    let cwd = if session.cwd.is_empty() {
+        &app.cwd
+    } else {
+        &session.cwd
+    };
+
+    // 2. 【终端退出】【校验目录】明确提供的路径无效时不打印会指向其他目录的命令
+    let path = Path::new(cwd);
+    if !path.is_absolute() || sanitize_inline(cwd) != *cwd {
+        return None;
+    }
+    let cwd = directory(path).ok()?;
+    if sanitize_inline(&cwd) != cwd {
+        return None;
+    }
+    Some(format!("--acp {alias} --cwd {}", quote_cwd(&cwd)))
+}
+
+/// 【终端退出】【目录引用】将 cwd 作为单个字面参数返回，Windows 使用 PowerShell 语法。
+fn quote_cwd(cwd: &str) -> String {
+    let mut quoted = String::from("'");
+    for ch in cwd.chars() {
+        if cfg!(windows) {
+            if matches!(ch, '\'' | '\u{2018}'..='\u{201b}') {
+                quoted.push(ch);
+            }
+            quoted.push(ch);
+        } else {
+            match ch {
+                '\'' => quoted.push_str("'\\''"),
+                '\\' => quoted.push_str("'\\\\'"),
+                _ => quoted.push(ch),
+            }
+        }
+    }
+    quoted.push('\'');
+    quoted
 }

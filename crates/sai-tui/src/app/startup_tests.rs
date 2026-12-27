@@ -26,22 +26,101 @@ fn external_resume_hints_require_a_listed_id_and_a_named_backend() {
     assert!(crate::cli_resume::hint(&app).is_none());
     app.recent_sessions.push(crate::acp::SessionSummary {
         session_id: "known-1".into(),
-        cwd: ".".into(),
+        cwd: crate::cli_resume::directory(&std::env::temp_dir()).unwrap(),
         title: String::new(),
         updated_at: String::new(),
         backend: String::new(),
         parent_session_id: None,
     });
-    assert_eq!(
-        crate::cli_resume::hint(&app).as_deref(),
-        Some("Resume session  sai --resume known-1 --acp codex")
-    );
+    let hint = crate::cli_resume::hint(&app).unwrap();
+    assert!(hint.contains("  sai --resume known-1 --acp codex --cwd "));
+    assert!(!hint.contains("--key hidden"));
     app.backend_key = "command-deadbeef".into();
     assert!(crate::cli_resume::hint(&app).is_none());
     app.backend_key = "codex".into();
     app.transcript.session_id = Some("bad;id".into());
     app.recent_sessions[0].session_id = "bad;id".into();
     assert!(crate::cli_resume::hint(&app).is_none());
+}
+
+/// 【终端退出】【外部工作区】恢复命令优先使用明确记录的绝对目录，路径必须可安全复制。
+#[test]
+fn external_resume_hints_keep_the_historical_directory() {
+    // 1. 【终端退出】【构造历史】当前目录与会话目录不同，路径含空格、单引号和美元符号
+    let root = std::env::temp_dir().join(format!("sai-resume-hint-{:x}", rand::random::<u64>()));
+    #[cfg(unix)]
+    let project = root.join("project's $work \\space");
+    #[cfg(windows)]
+    let project = root.join("project's $work space");
+    std::fs::create_dir_all(&project).unwrap();
+    let root_cwd = crate::cli_resume::directory(&root).unwrap();
+    let project_cwd = crate::cli_resume::directory(&project).unwrap();
+    let mut app = App::new(None, root_cwd.clone(), None, false, false);
+    app.connecting = false;
+    app.primary_host.is_builtin = false;
+    app.primary_host.current_spec = "codex-acp".into();
+    app.backend_key = "codex".into();
+    app.tool_labels = UiLang::Semantic;
+    app.transcript.session_id = Some("known-2".into());
+    app.transcript.push_user("hello".into(), vec![]);
+    app.recent_sessions.push(crate::acp::SessionSummary {
+        session_id: "known-2".into(),
+        cwd: project_cwd.clone(),
+        title: String::new(),
+        updated_at: String::new(),
+        backend: String::new(),
+        parent_session_id: None,
+    });
+
+    // 2. 【终端退出】【验证复制】用 Shell 解析提示并检查实际参数，而不是只检查引号外观
+    let hint = crate::cli_resume::hint(&app).unwrap();
+    #[cfg(unix)]
+    {
+        let command = hint.strip_prefix("Resume session  ").unwrap();
+        let output = std::process::Command::new("sh")
+            .args([
+                "-c",
+                &format!("sai() {{ printf '%s\\n' \"$@\"; }}; {command}"),
+            ])
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{hint}");
+        assert_eq!(
+            String::from_utf8(output.stdout)
+                .unwrap()
+                .lines()
+                .collect::<Vec<_>>(),
+            [
+                "--resume",
+                "known-2",
+                "--acp",
+                "codex",
+                "--cwd",
+                &project_cwd
+            ]
+        );
+    }
+    #[cfg(windows)]
+    assert!(hint.ends_with(&format!("--cwd '{}'", project_cwd.replace('\'', "''"))));
+
+    // 3. 【终端退出】【拒绝无效目录】失效或含控制字符的目录不生成提示，缺省时使用已知的当前目录
+    app.recent_sessions[0].cwd = root.join("missing").to_string_lossy().into_owned();
+    assert!(crate::cli_resume::hint(&app).is_none());
+    app.recent_sessions[0].cwd = ".".into();
+    assert!(crate::cli_resume::hint(&app).is_none());
+    #[cfg(unix)]
+    {
+        let multiline = root.join("one\ntwo");
+        std::fs::create_dir(&multiline).unwrap();
+        app.recent_sessions[0].cwd = multiline.to_string_lossy().into_owned();
+        assert!(crate::cli_resume::hint(&app).is_none());
+    }
+    app.recent_sessions[0].cwd = root_cwd;
+    let explicit = crate::cli_resume::hint(&app).unwrap();
+    app.recent_sessions[0].cwd.clear();
+    assert_eq!(crate::cli_resume::hint(&app), Some(explicit));
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 /// 【终端启动】【等待输入】验证初次启动期间的提交提示和模型、模式入口不误报外部服务。

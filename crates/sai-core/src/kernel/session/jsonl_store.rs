@@ -2,6 +2,8 @@
 //! 支持追加落盘、按 ID 恢复与按最近修改时间排序列出历史会话。
 
 pub(crate) mod journal;
+mod lookup;
+
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -132,80 +134,6 @@ impl JsonlSessionStore {
             }
         }
         false
-    }
-
-    /// 按会话 ID（完整 ID 或前缀）查找并加载对应的树状会话。
-    ///
-    /// 参数:
-    /// - `session_id`: 目标会话 ID 或唯一前缀
-    /// - `cwd_hint`: 可选优先检索的工作目录提示
-    ///
-    /// 返回:
-    /// - `(文件路径, SessionTree)`
-    pub fn load(&self, session_id: &str, cwd_hint: Option<&str>) -> Result<(PathBuf, SessionTree)> {
-        let target = session_id.trim();
-        if target.is_empty() {
-            return Err(anyhow!("会话 ID 不能为空"));
-        }
-
-        // 1. 【会话管理】【精确恢复】常规完整 ID 优先检查本目录，避免逐个打开其他历史文件
-        let hinted = cwd_hint
-            .map(str::trim)
-            .filter(|cwd| !cwd.is_empty())
-            .map(|cwd| self.root.join(encode_cwd_bucket(cwd)));
-        let suffix = format!("_{}.jsonl", sanitize_filename(target));
-        if let Some(dir) = &hinted
-            && let Ok(entries) = std::fs::read_dir(dir)
-        {
-            for file in entries.flatten() {
-                if file.file_name().to_string_lossy().ends_with(&suffix)
-                    && session_header(&file.path()).is_some_and(|header| header.id == target)
-                {
-                    return load_candidate(file.path(), target);
-                }
-            }
-        }
-
-        // 2. 【会话管理】【前缀匹配】跨目录核对文件头，遇到重复前缀后仍继续寻找完整 ID
-        let mut matched: Option<(PathBuf, String)> = None;
-        let mut ambiguous = false;
-        let dirs = std::fs::read_dir(&self.root)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| Some(path) != hinted.as_ref());
-        for dir in hinted.iter().cloned().chain(dirs) {
-            let Ok(entries) = std::fs::read_dir(dir) else {
-                continue;
-            };
-            for file in entries.flatten() {
-                let path = file.path();
-                if path.extension().and_then(|s| s.to_str()) != Some("jsonl") {
-                    continue;
-                }
-                let Some(SessionHeader { id, .. }) = session_header(&path) else {
-                    continue;
-                };
-                if id == target {
-                    return load_candidate(path, target);
-                }
-                if id.starts_with(target) {
-                    if let Some((_, previous)) = &matched {
-                        ambiguous |= previous != &id;
-                    } else {
-                        matched = Some((path, id));
-                    }
-                }
-            }
-        }
-        if ambiguous {
-            return Err(anyhow!(
-                "会话前缀 `{target}` 匹配多个会话，请提供更长的前缀或完整 ID"
-            ));
-        }
-        let (path, id) = matched.ok_or_else(|| anyhow!("未找到内置会话: {target}"))?;
-        load_candidate(path, &id)
     }
 
     /// 列出已落盘的全部或指定目录的历史会话摘要（按最近更新时间倒序）。
@@ -347,17 +275,31 @@ fn load_candidate(path: PathBuf, id: &str) -> Result<(PathBuf, SessionTree)> {
     Ok((path, tree))
 }
 
-/// 【内置内核】【读取会话头】从 path 的首个非空行返回会话头，跳过损坏或不可读的文件。
-fn session_header(path: &Path) -> Option<SessionHeader> {
-    let reader = BufReader::new(std::fs::File::open(path).ok()?);
-    for line in reader.lines() {
-        let line = line.ok()?;
-        if !line.trim().is_empty() {
-            let header: SessionHeader = serde_json::from_str(&line).ok()?;
-            return (header.record_type == "session").then_some(header);
+/// 【内置内核】【读取会话头】从 path 的首个非空行解析会话头，返回内容或带路径的读取错误。
+fn read_session_header(path: &Path) -> Result<SessionHeader> {
+    let reader = BufReader::new(
+        std::fs::File::open(path)
+            .with_context(|| format!("无法打开会话文件 {}", path.display()))?,
+    );
+    for line in reader.split(b'\n') {
+        let line = line.with_context(|| format!("无法读取 {} 的会话头", path.display()))?;
+        if !line.iter().all(u8::is_ascii_whitespace) {
+            let header: SessionHeader = serde_json::from_slice(&line)
+                .with_context(|| format!("解析 {} 的会话头失败", path.display()))?;
+            anyhow::ensure!(
+                header.record_type == "session",
+                "{} 的会话头类型无效",
+                path.display()
+            );
+            return Ok(header);
         }
     }
-    None
+    Err(anyhow!("{} 缺少会话头", path.display()))
+}
+
+/// 【内置内核】【浏览历史】返回 path 的有效会话头，忽略不能读取的文件。
+fn session_header(path: &Path) -> Option<SessionHeader> {
+    read_session_header(path).ok()
 }
 
 /// 从磁盘完整解析单个 JSONL v3 会话文件。
@@ -444,6 +386,58 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// 【会话管理】【探测缺失】验证缺失返回空，损坏候选保留错误，健康的完整 ID 仍优先。
+    #[test]
+    fn lookup_distinguishes_missing_and_corrupt_history() {
+        let dir = std::env::temp_dir().join(format!("sai-probe-{:x}", rand::random::<u64>()));
+        let store = JsonlSessionStore::new(dir.clone());
+        assert!(
+            store
+                .load_if_found("missing", Some("/project"))
+                .unwrap()
+                .is_none()
+        );
+
+        let mut tree = SessionTree::new("/project".into(), None);
+        tree.header.id = "fixture-broken".into();
+        let damaged = store.create(&tree).unwrap();
+        std::fs::write(&damaged, b"\xff invalid session header\n").unwrap();
+        assert!(store.load_if_found("missing", None).unwrap().is_none());
+        for id in ["fixture-broken", "fixture-b"] {
+            let error = store.load_if_found(id, None).unwrap_err().to_string();
+            assert!(error.contains("会话头"));
+            assert!(error.contains(damaged.to_string_lossy().as_ref()));
+        }
+
+        tree.header.id = "fixture".into();
+        let path = store.create(&tree).unwrap();
+        let renamed = path.with_file_name("renamed.jsonl");
+        std::fs::rename(path, &renamed).unwrap();
+        assert_eq!(
+            store.load_if_found("fixture", None).unwrap().unwrap().0,
+            renamed
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// 【会话管理】【保留读取错误】历史根路径存在却不能遍历时，不返回未命中。
+    #[test]
+    fn lookup_does_not_hide_an_unreadable_history_root() {
+        let path = std::env::temp_dir().join(format!("sai-probe-root-{:x}", rand::random::<u64>()));
+        std::fs::write(&path, b"not a directory").unwrap();
+        let store = JsonlSessionStore::new(path.clone());
+        let error = store.load_if_found("missing", None).unwrap_err();
+        assert!(error.to_string().contains("无法读取会话目录"));
+        std::fs::remove_file(&path).unwrap();
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(path.with_extension("missing"), &path).unwrap();
+            let error = store.load_if_found("missing", None).unwrap_err();
+            assert!(error.to_string().contains("无法读取会话目录"));
+            std::fs::remove_file(path).unwrap();
+        }
+    }
     /// 【会话管理】【匹配前缀】验证同目录和不同目录的冲突都要求使用更长的 ID。
     #[test]
     fn ambiguous_prefix_does_not_select_an_arbitrary_session() {
