@@ -155,6 +155,16 @@ pub fn find_safe_cut_index(path: &[&SessionEntry], keep_recent_tokens: u64) -> O
         .map_or(0, |i| i + 1);
 
     let mut kept_tokens = 0u64;
+    // 【上下文压缩】【切分边界】通知占用上下文预算，但不会开始新的用户回合
+    let user_turn = |index: usize| {
+        let entry = path[index];
+        matches!(
+            entry.kind,
+            SessionEntryKind::Message {
+                message: LlmMessage::User { .. }
+            }
+        ) && !entry.is_background_notification()
+    };
     let mut user_candidate: Option<usize> = None;
     let mut assistant_candidate: Option<usize> = None;
 
@@ -164,7 +174,7 @@ pub fn find_safe_cut_index(path: &[&SessionEntry], keep_recent_tokens: u64) -> O
         };
         kept_tokens = kept_tokens.saturating_add(estimate_message_tokens(message));
         if kept_tokens >= keep_recent_tokens {
-            if matches!(message, LlmMessage::User { .. }) {
+            if user_turn(idx) {
                 user_candidate = Some(idx);
                 break;
             }
@@ -188,14 +198,8 @@ pub fn find_safe_cut_index(path: &[&SessionEntry], keep_recent_tokens: u64) -> O
         return Some(cut_idx);
     }
     // 2. 若尾部总 Token 未超过保留预算，手动压缩时退化为保留最后一条 User 回合
-    if let Some(last_user) = (start_after..path.len()).rev().find(|&i| {
-        matches!(
-            path[i].kind,
-            SessionEntryKind::Message {
-                message: LlmMessage::User { .. }
-            }
-        )
-    }) && has_earlier(last_user)
+    if let Some(last_user) = (start_after..path.len()).rev().find(|&i| user_turn(i))
+        && has_earlier(last_user)
     {
         return Some(last_user);
     }
@@ -351,7 +355,11 @@ pub(crate) async fn run_compaction_with_progress(
     {
         return Err("未找到可供摘要的历史对话内容".into());
     }
-    let prefer_zh = detect_prefer_zh(span, run_ctx.active_goal);
+    // 【上下文压缩】【语言回溯】通知连续到达时，沿切分点之前的原始分支查找最近的用户语言
+    let prefer_zh = detect_prefer_zh(
+        &tree.path_to(path[cut_idx].parent_id.as_deref()),
+        run_ctx.active_goal,
+    );
     // 优先从会话树回溯最近成功更新的任务清单，确保外部调用方遗漏缓存时也能保留 Todo 状态
     let resolved_plan = super::active_state::resolve_active_plan(tree, run_ctx.active_plan);
     let active_plan = resolved_plan.as_slice();

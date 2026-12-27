@@ -11,9 +11,8 @@ mod active;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use crate::kernel::ai::{ContentBlock, LlmMessage};
-
-use super::{SessionEntry, SessionEntryKind};
+use super::SessionEntry;
+use super::compaction_prompt::user_instruction;
 
 /// 瞬时 `<pinned-source-rules>` 兜底最大字节预算（对齐 Weave v0.8.0 `2048 B`）。
 pub const MAX_PINNED_RULES_BYTES: usize = 2_048;
@@ -127,30 +126,10 @@ pub fn extract_constraint_ledger(entries: &[&SessionEntry]) -> DeterministicCons
     let mut ledger = DeterministicConstraintLedger::default();
 
     for entry in entries {
-        if entry.summarized {
-            continue;
-        }
-        let SessionEntryKind::Message {
-            message: LlmMessage::User { content, .. },
-        } = &entry.kind
-        else {
+        let Some(raw) = user_instruction(entry) else {
             continue;
         };
-        let raw = content
-            .iter()
-            .filter_map(|b| match b {
-                ContentBlock::Text { text } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        let trimmed = raw.trim();
-        if trimmed.is_empty()
-            || crate::kernel::agent::runtime_context::is_internal_context_message(trimmed)
-        {
-            continue;
-        }
-        let trusted = extract_trusted_user_prose(trimmed);
+        let trusted = extract_trusted_user_prose(raw.trim());
         for line in trusted.lines() {
             let clean = line.trim();
             if clean.is_empty() || clean.starts_with('>') {

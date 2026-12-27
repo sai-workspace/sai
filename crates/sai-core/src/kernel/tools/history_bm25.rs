@@ -58,7 +58,12 @@ pub(super) fn build_indexed_docs<'a>(path: &[&'a SessionEntry]) -> Vec<IndexedDo
                 if is_internal_context_message(&text) {
                     continue;
                 }
-                ("user".to_string(), text, false)
+                let origin = if entry.is_background_notification() {
+                    "background"
+                } else {
+                    "user"
+                };
+                (origin.to_string(), text, false)
             }
             LlmMessage::Assistant(asst) => {
                 let mut text = asst.joined_text();
@@ -298,4 +303,35 @@ fn join_text_blocks(blocks: &[ContentBlock]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// 【无损历史】【后台来源】无参数，验证检索和回查保留同一份正文，按节点来源显示不同角色，无返回值。
+#[test]
+fn background_history_retains_the_full_text_and_origin() {
+    use crate::kernel::session::{PromptSource, SessionTree};
+    let mut tree = SessionTree::new("/tmp".into(), None);
+    let raw = "[后台任务完成通知]\n- task_id: bg-7\n- 状态: failed (exit 2)\n- 耗时: 0.1s\n- 命令: build\n\n最近输出：\nlog\n\n请基于上述后台任务结果继续推进或简洁向用户汇报。";
+    for source in [
+        None,
+        Some(PromptSource::Background {
+            call_id: "c".into(),
+            name: "bash".into(),
+        }),
+        Some(PromptSource::User),
+    ] {
+        tree.append_with_source(
+            SessionEntryKind::Message {
+                message: crate::kernel::build_user_llm_message(raw.into(), vec![]),
+            },
+            source,
+        );
+    }
+    let docs = build_indexed_docs(&tree.path_to_leaf());
+    assert_eq!(
+        docs.iter()
+            .map(|doc| doc.role_label.as_str())
+            .collect::<Vec<_>>(),
+        ["background", "background", "user"]
+    );
+    assert!(docs.iter().all(|doc| doc.full_text == raw));
 }

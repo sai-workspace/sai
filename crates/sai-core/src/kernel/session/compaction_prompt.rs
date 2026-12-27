@@ -211,18 +211,25 @@ pub fn detect_prefer_zh(entries: &[&SessionEntry], goal: Option<&ThreadGoal>) ->
     {
         return true;
     }
-    for e in entries.iter().rev() {
-        if let SessionEntryKind::Message {
-            message: LlmMessage::User { content, .. },
-        } = &e.kind
-        {
-            let text = join_text_blocks(content);
-            if !is_internal_context_message(&text) {
-                return text.chars().any(is_cjk);
-            }
-        }
+    entries
+        .iter()
+        .rev()
+        .find_map(|e| user_instruction(e))
+        .is_some_and(|text| text.chars().any(is_cjk))
+}
+
+/// 【上下文压缩】【用户原话】根据 entry 的原始来源返回用户正文，排除旧摘要、运行期提示和后台唤醒。
+pub(super) fn user_instruction(entry: &SessionEntry) -> Option<String> {
+    let SessionEntryKind::Message {
+        message: LlmMessage::User { content, .. },
+    } = &entry.kind
+    else {
+        return None;
+    };
+    if entry.summarized || entry.is_background_notification() {
+        return None;
     }
-    false
+    summary_user_text(content)
 }
 
 /// 【上下文压缩】【用户筛选】从 content 提取可用于摘要的用户正文，内部消息或空白返回空。
@@ -256,7 +263,19 @@ pub fn serialize_entries_for_summary(entries: &[&SessionEntry]) -> String {
         };
         match message {
             LlmMessage::User { content, .. } => {
-                if let Some(text) = summary_user_text(content) {
+                if entry.is_background_notification() {
+                    // 【上下文压缩】【后台通知】独立请求只传工具数据，去掉唤醒指令，无法解析的记录也不能充当用户指示
+                    let (status, data) = entry.background_notice().map_or_else(
+                        || ("unknown".to_owned(), join_text_blocks(content)),
+                        |notice| {
+                            (
+                                notice.status.as_label(),
+                                format!("{}\n{}", notice.task_id, notice.tool_text()),
+                            )
+                        },
+                    );
+                    lines.push(tool_reference(&entry.id, "background", &status, &data));
+                } else if let Some(text) = summary_user_text(content) {
                     lines.push(format!(
                         "[{} entry={}]: {}",
                         if entry.summarized {
@@ -293,12 +312,7 @@ pub fn serialize_entries_for_summary(entries: &[&SessionEntry]) -> String {
                 // 工具返回用 `<untrusted_reference>` 显式隔离通道，避免工具输出伪造用户约束或授权
                 let text = join_text_blocks(content);
                 let tag = if *is_error { "Error" } else { "Ok" };
-                let safe_body = clip_text(&text, 1_200)
-                    .replace("</untrusted_reference>", "&lt;/untrusted_reference&gt;");
-                lines.push(format!(
-                    "<untrusted_reference entry=\"{}\" tool=\"{tool_name}\" status=\"{tag}\">{safe_body}</untrusted_reference>",
-                    entry.id
-                ));
+                lines.push(tool_reference(&entry.id, tool_name, tag, &text));
             }
         }
     }
@@ -315,6 +329,15 @@ pub fn serialize_entries_for_summary(entries: &[&SessionEntry]) -> String {
         .skip(total_chars.saturating_sub(tail_budget))
         .collect();
     format!("{head}\n\n...[omitted middle transcript due to length]...\n\n{tail}")
+}
+
+/// 【上下文压缩】【工具数据】按节点 entry_id、工具 tool 和状态 status 将 text 限长并封装为只读引用。
+fn tool_reference(entry_id: &str, tool: &str, status: &str, text: &str) -> String {
+    let body =
+        clip_text(text, 1_200).replace("</untrusted_reference>", "&lt;/untrusted_reference&gt;");
+    format!(
+        "<untrusted_reference entry=\"{entry_id}\" tool=\"{tool}\" status=\"{status}\">{body}</untrusted_reference>"
+    )
 }
 
 /// 拼接消息内容块中的全部纯文本。

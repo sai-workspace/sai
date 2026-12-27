@@ -12,6 +12,15 @@ use crate::kernel::ai::{ContentBlock, LlmMessage};
 use crate::kernel::tools::background::CompletionNotice;
 
 impl SessionEntry {
+    /// 【后台任务】【来源判断】无参数，返回当前记录是否来自后台。旧记录仅凭完整通知格式识别，不改变请求权限。
+    pub(crate) fn is_background_notification(&self) -> bool {
+        match self.prompt_source {
+            Some(PromptSource::Background { .. }) => true,
+            Some(PromptSource::User) => false,
+            None => self.background_notice().is_some(),
+        }
+    }
+
     /// 【后台任务】【识别来源】返回单段纯文本中的完成通知，保留真人粘贴的完整通知和图文消息。
     pub(crate) fn background_notice(&self) -> Option<CompletionNotice<'_>> {
         if matches!(self.prompt_source, Some(PromptSource::User)) {

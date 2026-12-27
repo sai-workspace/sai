@@ -139,10 +139,19 @@ impl Ledger {
         path: &[&SessionEntry],
         span: &[&SessionEntry],
     ) -> (Self, Self) {
-        // 1. 【上下文压缩】【查找来源】检查点和局部摘要展开到原始用户编号，单条缩短沿用自身编号，已删除节点不参与
+        // 1. 【上下文压缩】【查找来源】直接输入使用自身编号，旧检查点沿原始编号复核用户要求
         let sources = |entries: &[&SessionEntry]| {
             let mut ids = std::collections::HashSet::new();
             for entry in entries {
+                if matches!(
+                    entry.kind,
+                    SessionEntryKind::Message {
+                        message: LlmMessage::User { .. }
+                    }
+                ) && !entry.summarized
+                {
+                    ids.insert(entry.id.clone());
+                }
                 ids.extend(entry.source_ids.iter().cloned());
             }
             ids

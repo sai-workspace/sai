@@ -4,8 +4,8 @@
 use std::collections::{HashMap, HashSet};
 
 use super::active_state::{format_active_state_block, latest_plan_from_tree};
+use super::compaction_prompt::user_instruction;
 use crate::acp::{PlanItem, ThreadGoal};
-use crate::kernel::agent::runtime_context::is_internal_context_message;
 use crate::kernel::ai::{ContentBlock, LlmMessage};
 
 use super::compaction::{CompactionOutput, extract_file_operations, find_safe_cut_index};
@@ -91,7 +91,17 @@ pub fn extract_deterministic_tool_evidence(entries: &[&SessionEntry]) -> Vec<Str
                     evidence.push(line);
                 }
             }
-            LlmMessage::User { .. } => {}
+            LlmMessage::User { .. } => {
+                // 【上下文压缩】【后台结果】只保留编号和终态，日志可按原节点回查
+                if let Some(notice) = entry.background_notice() {
+                    evidence.push(format!(
+                        "- {} -> {} (entry `{}`)",
+                        notice.task_id,
+                        notice.status.as_label(),
+                        entry.id
+                    ));
+                }
+            }
         }
     }
 
@@ -257,24 +267,14 @@ pub fn collect_verbatim_user_anchors(
     let mut used_bytes = 0usize;
 
     for entry in entries.iter().rev() {
-        if entry.summarized {
-            continue;
-        }
         if selected_rev.len() >= max_messages {
             break;
         }
-        let SessionEntryKind::Message {
-            message: LlmMessage::User { content, .. },
-        } = &entry.kind
-        else {
+        let Some(raw) = user_instruction(entry) else {
             continue;
         };
-        let raw = join_text_blocks(content);
         let trimmed = raw.trim();
-        if trimmed.is_empty()
-            || is_internal_context_message(trimmed)
-            || is_trivial_nudge_message(trimmed)
-        {
+        if is_trivial_nudge_message(trimmed) {
             continue;
         }
         // 单条超长粘贴裁剪保留有界原话，避免挤爆第 4 节净空
