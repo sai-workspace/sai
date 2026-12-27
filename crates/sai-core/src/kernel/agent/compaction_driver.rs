@@ -199,10 +199,7 @@ pub async fn maybe_auto_compact(
         allow_cache_sharing: true,
     };
 
-    let progress = CompactionProgressSink {
-        session_id,
-        event_tx: &runtime.event_tx,
-    };
+    let mut progress = CompactionProgressSink::new(session_id, &runtime.event_tx);
     match run_compaction_with_progress(
         runtime.llm.as_ref(),
         &model,
@@ -210,19 +207,19 @@ pub async fn maybe_auto_compact(
         runtime.compaction,
         &run_ctx,
         cancel.clone(),
-        Some(&progress),
+        Some(&mut progress),
     )
     .await
     {
         Ok(output) => {
-            commit_compaction_output(
+            commit_automatic_summary(
                 runtime,
                 session,
-                session_id,
                 &snapshot,
                 output,
                 fixed_prefix_tokens,
                 &cancel,
+                progress,
             )
             .await;
         }
@@ -329,10 +326,7 @@ pub async fn force_compact_now(
         allow_cache_sharing: false,
     };
 
-    let progress = CompactionProgressSink {
-        session_id,
-        event_tx: &runtime.event_tx,
-    };
+    let mut progress = CompactionProgressSink::new(session_id, &runtime.event_tx);
     if let Ok(output) = run_compaction_with_progress(
         runtime.llm.as_ref(),
         &model,
@@ -340,21 +334,20 @@ pub async fn force_compact_now(
         aggressive,
         &run_ctx,
         cancel.clone(),
-        Some(&progress),
+        Some(&mut progress),
     )
     .await
     {
-        return commit_compaction_output(
+        return commit_automatic_summary(
             runtime,
             session,
-            session_id,
             &snapshot,
             output,
             fixed_prefix_tokens,
             &cancel,
+            progress,
         )
-        .await
-        .is_some();
+        .await;
     }
 
     // 3. 若独立 L2 紧急摘要亦失败/超限，无条件回落 L4 零 LLM Snip 急救裁剪
@@ -463,6 +456,38 @@ fn apply_microcompact(
         guard.model.effective_context_window(),
     );
     true
+}
+
+/// 【上下文压缩】【自动提交】用 runtime 和 session 复核 snapshot 与 cancel，按 fixed_prefix_tokens 计入用量。
+/// 提交 output 后通过 progress 发送模型撰写的正文，返回是否成功，手动请求由命令回执接管。
+async fn commit_automatic_summary(
+    runtime: &LoopRuntime,
+    session: &Arc<AsyncMutex<BuiltinSession>>,
+    snapshot: &crate::kernel::session::SessionTree,
+    output: CompactionOutput,
+    fixed_prefix_tokens: u64,
+    cancel: &watch::Receiver<bool>,
+    mut progress: CompactionProgressSink<'_>,
+) -> bool {
+    // 1. 【上下文压缩】【预览范围】跳过内核重建的用户原话、任务状态与归档指针
+    let body =
+        crate::kernel::session::compaction_prompt::checkpoint_body(&output.summary).to_owned();
+    let committed = commit_compaction_output(
+        runtime,
+        session,
+        progress.session_id,
+        snapshot,
+        output,
+        fixed_prefix_tokens,
+        cancel,
+    )
+    .await
+    .is_some();
+    // 2. 【上下文压缩】【确认提交】取消或分支变化时只撤销草稿，不把失败候选附到压缩标记上
+    if committed {
+        progress.committed(body);
+    }
+    committed
 }
 
 /// 【上下文压缩】【提交摘要】按 runtime、session 和 session_id 复核 snapshot 与 cancel，写入 output 并计入 fixed_prefix_tokens，返回最终用量，过期或取消返回空。

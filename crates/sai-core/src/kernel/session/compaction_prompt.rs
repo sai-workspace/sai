@@ -385,7 +385,7 @@ fn append_shared_focus_blocks(
 }
 
 /// 【上下文压缩】【正文提取】剔除 text 中由内核重建的第四节与两端空白，返回模型实际撰写的正文。
-pub(super) fn checkpoint_body(text: &str) -> &str {
+pub(crate) fn checkpoint_body(text: &str) -> &str {
     find_section4_heading(text)
         .map_or(text, |pos| &text[..pos])
         .trim()

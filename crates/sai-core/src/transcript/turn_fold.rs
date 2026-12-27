@@ -80,16 +80,16 @@ pub(crate) fn resolve_turn_process_start(
     while index < anchor_idx {
         match entries[index].kind {
             EntryKind::Notice { .. } => start = index + 1,
-            EntryKind::ContextCompacted => {}
+            EntryKind::ContextCompacted if entries[index].text.is_empty() => {}
             _ => break,
         }
         index += 1;
     }
 
-    // 3. 只有压缩标记时不创建空折叠条
+    // 3. 【上下文压缩】【回合折叠】已提交的实时摘要可独立展开，空标记不创建折叠条
     entries[start..anchor_idx]
         .iter()
-        .any(|entry| !matches!(entry.kind, EntryKind::ContextCompacted))
+        .any(|entry| !matches!(entry.kind, EntryKind::ContextCompacted) || !entry.text.is_empty())
         .then_some(start)
 }
 

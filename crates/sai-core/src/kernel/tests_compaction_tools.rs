@@ -466,7 +466,7 @@ fn compaction_fixture(
     (runtime, session, ev_rx)
 }
 
-/// 【上下文压缩】【自动触发】验证常规和超限压缩均在预览结束后报告一次提交，无参数和返回值。
+/// 【上下文压缩】【自动触发】验证常规和超限压缩提交后才替换预览，无参数和返回值。
 #[tokio::test]
 async fn automatic_context_compaction_emits_one_boundary() {
     let mut tree = SessionTree::new("/repo".into(), None);
@@ -508,7 +508,7 @@ async fn automatic_context_compaction_emits_one_boundary() {
             maybe_auto_compact(&runtime, &session, &sid, flag).await;
         }
 
-        // 2. 完整正文与预览结束必须先于提交事件，不能插入普通助手消息
+        // 2. 完整正文在提交后接替预览，不能插入普通助手消息或额外发送结束事件
         let mut updates = std::iter::from_fn(|| events.try_recv().ok()).filter_map(|event| {
             if let AcpEvent::Update { session_id, update } = event {
                 assert_eq!(session_id, sid);
@@ -529,16 +529,16 @@ async fn automatic_context_compaction_emits_one_boundary() {
             id: active, progress: CompactionProgress::Text(text),
         }) if active == id && text == summary)
         );
-        assert!(
-            matches!(updates.next(), Some(SessionUpdate::CompactionProgress {
-            id: active, progress: CompactionProgress::Finished,
-        }) if active == id)
-        );
         assert!(matches!(
             updates.next(),
             Some(SessionUpdate::ContextCompacted)
         ));
         assert!(matches!(updates.next(), Some(SessionUpdate::Usage { .. })));
+        assert!(
+            matches!(updates.next(), Some(SessionUpdate::CompactionProgress {
+            id: active, progress: CompactionProgress::Committed(body),
+        }) if active == id && body == summary.split("\n## 4.").next().unwrap())
+        );
         assert!(updates.next().is_none());
         let guard = session.lock().await;
         assert!(guard.tree.entries.iter().any(|entry| matches!(

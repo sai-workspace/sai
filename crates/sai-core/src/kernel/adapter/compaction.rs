@@ -65,8 +65,11 @@ async fn run(
     instructions: String,
     cancel: watch::Receiver<bool>,
 ) {
-    let result = compact(&runtime, &session, &session_id, &instructions, &cancel).await;
+    // 【上下文压缩】【手动回执】保留预览直到正式回复就绪，避免校验或等待会话锁时界面清空
+    let mut progress = CompactionProgressSink::new(&session_id, &runtime.event_tx);
+    let result = compact(&runtime, &session, &instructions, &cancel, &mut progress).await;
     let mut guard = session.lock().await;
+    drop(progress);
     guard.manual_compaction_cancel = None;
     match result {
         Ok(reply) => finish_kernel_slash(&runtime, prompt_id, session_id, reply),
@@ -86,15 +89,16 @@ async fn run(
     }
 }
 
-/// 【上下文压缩】【执行手动请求】按 session 快照和 instructions 请求模型，受 cancel 控制。
-/// 保持原有检查点写入条件；成功返回展示用回执，失败返回未提交原因。
+/// 【上下文压缩】【执行手动请求】按 session 快照和 instructions 通过 runtime 请求模型，受 cancel 控制。
+/// 通过 progress 转发当前会话摘要，成功返回展示用回执，失败返回未提交原因。
 async fn compact(
     runtime: &LoopRuntime,
     session: &Arc<Mutex<BuiltinSession>>,
-    session_id: &str,
     instructions: &str,
     cancel: &watch::Receiver<bool>,
+    progress: &mut CompactionProgressSink<'_>,
 ) -> Result<String, String> {
+    let session_id = progress.session_id;
     // 1. 冻结摘要所用的分支和前缀，网络请求期间不持会话锁
     let (model, thinking, frozen_sp, tools, fixed_prefix_tokens, snapshot, goal, plan) = {
         let mut guard = session.lock().await;
@@ -122,10 +126,6 @@ async fn compact(
     };
 
     // 2. 只在生成摘要期间转发预览，后续以通过审计的检查点为准
-    let progress = CompactionProgressSink {
-        session_id,
-        event_tx: &runtime.event_tx,
-    };
     let run_ctx = CompactionRunContext {
         active_goal: goal.as_ref(),
         active_plan: &plan,
@@ -146,7 +146,7 @@ async fn compact(
         runtime.compaction,
         &run_ctx,
         cancel.clone(),
-        Some(&progress),
+        Some(progress),
     )
     .await?;
     let before = output.tokens_before;

@@ -92,7 +92,7 @@ pub enum EntryKind {
     Notice {
         is_error: bool,
     },
-    /// 【上下文压缩】【分割线】保留时间顺序，不携带用户消息或模型输出。
+    /// 【上下文压缩】【分割线】实时自动压缩可在 text 中附带摘要正文，历史回放只保留标记。
     ContextCompacted,
     /// 长程目标（Goal）自动续跑回合起点标记（作为独立回合边界，不被折叠吞并）。
     GoalTurn {
@@ -443,24 +443,6 @@ impl Transcript {
                 items,
                 expanded: self.default_plan_expanded,
             },
-        });
-    }
-
-    /// 【上下文压缩】【记录分割线】在当前时间线追加独立条目，相邻压缩共用一行，不改变回合状态。
-    pub fn push_context_compaction(&mut self) {
-        if self
-            .entries
-            .last()
-            .is_some_and(|entry| matches!(entry.kind, EntryKind::ContextCompacted))
-        {
-            return;
-        }
-        self.finish_open_thoughts();
-        let id = self.alloc_id();
-        self.entries.push(Entry {
-            id,
-            text: String::new(),
-            kind: EntryKind::ContextCompacted,
         });
     }
 

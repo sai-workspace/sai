@@ -311,7 +311,7 @@ pub(crate) async fn run_compaction_with_progress(
     settings: CompactionSettings,
     run_ctx: &CompactionRunContext<'_>,
     cancel: watch::Receiver<bool>,
-    progress: Option<&CompactionProgressSink<'_>>,
+    mut progress: Option<&mut CompactionProgressSink<'_>>,
 ) -> Result<CompactionOutput, String> {
     let effective = tree.effective_entries();
     let path: Vec<_> = effective.iter().collect();
@@ -445,7 +445,7 @@ pub(crate) async fn run_compaction_with_progress(
             )
         };
 
-        let resp = match progress {
+        let resp = match progress.as_deref_mut() {
             Some(sink) => sink.stream(llm, model, &ctx, &opts, cancel.clone()).await,
             None => llm.stream(model, &ctx, &opts, None, cancel.clone()).await,
         };

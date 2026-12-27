@@ -163,8 +163,11 @@ pub fn build_body(
             }
         }
 
-        // 【上下文压缩】【过程显示】没有展开过程时，标记不占行，也不影响相邻条目留白
-        if matches!(entries[idx].kind, EntryKind::ContextCompacted) && active_turn_fold.is_none() {
+        // 【上下文压缩】【过程显示】实时摘要保留到本轮折叠，历史空标记只在展开过程时占行
+        if matches!(entries[idx].kind, EntryKind::ContextCompacted)
+            && entries[idx].text.is_empty()
+            && active_turn_fold.is_none()
+        {
             idx += 1;
             continue;
         }
@@ -420,6 +423,7 @@ pub fn build_body(
             ),
             EntryKind::ContextCompacted => {
                 rows.push(compaction::divider(entry.id, visible_width, tool_labels));
+                compaction::build_summary(entry.id, &entry.text, visible_width, cache, &mut rows);
             }
             EntryKind::Notice { is_error } => build_notice(entry, *is_error, width, &mut rows),
             EntryKind::GoalTurn {
@@ -509,7 +513,14 @@ pub fn build_body(
     }
 
     if let Some(text) = transcript.compaction_preview() {
-        compaction::build_preview(text, visible_width, tool_labels, &mut rows);
+        compaction::build_preview(
+            text,
+            transcript.compaction_retrying(),
+            visible_width,
+            tool_labels,
+            cache,
+            &mut rows,
+        );
     }
     BuiltBody {
         previews,

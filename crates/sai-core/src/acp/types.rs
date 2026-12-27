@@ -398,11 +398,15 @@ pub enum GoalCommandOp {
     Clear,
 }
 
-/// 【上下文压缩】【实时预览】同一次摘要候选的开始、正文增量和结束，不进入历史或跨进程协议。
+/// 【上下文压缩】【实时预览】按候选编号报告正文与提交结果，不进入历史或跨进程协议。
 #[derive(Debug, Clone)]
 pub enum CompactionProgress {
+    /// 同一请求重试时直接启用新编号，保留原预览直到新正文到达
     Started,
     Text(String),
+    /// 自动压缩已提交，携带校验通过的摘要正文，不包含内核追加的原话和归档信息
+    Committed(String),
+    /// 手动回执已就绪，或请求没有提交可供展示的摘要
     Finished,
 }
 

@@ -158,15 +158,17 @@ impl Session {
         (id, self.releases.try_recv().unwrap())
     }
 
-    /// 核对编号 id 的收尾，正常返回时应先收到末段正文。
-    async fn closed(&mut self, id: u64, includes_tail: bool) {
-        if includes_tail {
-            assert!(
-                matches!(self.update().await, SessionUpdate::CompactionProgress {
-                id: active, progress: CompactionProgress::Text(text),
-            } if active == id && text == " recorded")
-            );
-        }
+    /// 【上下文压缩】【末段正文】核对编号 id 对应的最后一段增量，无返回值。
+    async fn tail(&mut self, id: u64) {
+        assert!(
+            matches!(self.update().await, SessionUpdate::CompactionProgress {
+            id: active, progress: CompactionProgress::Text(text),
+        } if active == id && text == " recorded")
+        );
+    }
+
+    /// 【上下文压缩】【预览结束】核对编号 id 对应的结束通知，无返回值。
+    async fn closed(&mut self, id: u64) {
         assert!(
             matches!(self.update().await, SessionUpdate::CompactionProgress {
             id: active, progress: CompactionProgress::Finished,
@@ -223,11 +225,11 @@ async fn streams_before_completion_and_restarts_after_truncation() {
 
     // 2. 截断的候选不提交，下一次请求使用独立编号
     release.send(StopReason::Length).unwrap();
-    session.closed(first, true).await;
+    session.tail(first).await;
     let (second, release) = session.preview().await;
     assert!(second > first);
     release.send(StopReason::Stop).unwrap();
-    session.closed(second, true).await;
+    session.tail(second).await;
     assert!(matches!(
         session.update().await,
         SessionUpdate::ContextCompacted
@@ -239,6 +241,7 @@ async fn streams_before_completion_and_restarts_after_truncation() {
         session.update().await,
         SessionUpdate::Usage { .. }
     ));
+    session.closed(second).await;
     assert!(
         matches!(session.update().await, SessionUpdate::AgentMessageChunk(text)
         if text.contains("上下文压缩完成") && text.contains("Build result recorded"))
@@ -270,7 +273,7 @@ async fn cancel_closes_preview_without_committing() {
         AcpEvent::Error(text) if text.contains("当前会话正在压缩")));
 
     session.cancel();
-    session.closed(id, false).await;
+    session.closed(id).await;
     session.finished(2, "cancelled").await;
     assert!(release.is_closed());
     assert_eq!(session.boundaries(), 0);
@@ -281,10 +284,13 @@ async fn cancel_closes_preview_without_committing() {
 async fn failed_candidates_leave_no_boundary() {
     let mut session = Session::load().await;
     session.compact(1);
-    for _ in 0..3 {
+    for attempt in 1..=3 {
         let (id, release) = session.preview().await;
         release.send(StopReason::Length).unwrap();
-        session.closed(id, true).await;
+        session.tail(id).await;
+        if attempt == 3 {
+            session.closed(id).await;
+        }
     }
     assert!(
         matches!(session.update().await, SessionUpdate::AgentMessageChunk(text)
@@ -320,7 +326,7 @@ async fn concurrent_input_preserves_the_pending_checkpoint() {
         event => panic!("提前收到了下一轮事件 {event:?}"),
     }
     release.send(StopReason::Stop).unwrap();
-    session.closed(id, true).await;
+    session.tail(id).await;
     assert!(matches!(
         session.update().await,
         SessionUpdate::ContextCompacted
@@ -329,6 +335,7 @@ async fn concurrent_input_preserves_the_pending_checkpoint() {
         session.update().await,
         SessionUpdate::Usage { .. }
     ));
+    session.closed(id).await;
     assert!(matches!(
         session.update().await,
         SessionUpdate::AgentMessageChunk(_)
@@ -373,7 +380,7 @@ async fn shutdown_drops_pending_preview() {
     session.compact(1);
     let (id, release) = session.preview().await;
     session.backend.send(AcpCommand::Shutdown);
-    session.closed(id, false).await;
+    session.closed(id).await;
     assert!(release.is_closed());
     assert_eq!(session.boundaries(), 0);
 }
