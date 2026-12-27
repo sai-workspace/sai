@@ -82,8 +82,6 @@ impl UsageCacheState {
 /// `/usage` 居中模态弹窗的视图滚动状态。
 #[derive(Debug, Default)]
 pub struct UsageModalState {
-    /// 本地统计与账号额度共用浮层、滚动和焦点管理
-    pub stats: Option<Box<super::usage_stats::StatsState>>,
     /// 当前内容区垂直滚动行偏移
     pub scroll: usize,
     /// 最近一帧渲染计算出的最大可滚动行数
@@ -171,6 +169,7 @@ impl App {
     /// - `force_refresh`: 为 `true` 时忽略 60 秒缓存强制触发一次新查询
     pub fn open_usage_modal(&mut self, force_refresh: bool) {
         self.sync_usage_scope();
+        self.usage_page = None;
         self.usage_modal = Some(UsageModalState::default());
         if force_refresh || !self.usage_cache.is_fresh() {
             self.trigger_usage_fetch(force_refresh);
@@ -219,7 +218,7 @@ impl App {
 
     /// 判断是否正处于额度查询加载中（供主循环驱动 32ms spinner 动效并及时合入结果）。
     pub fn is_usage_loading(&self) -> bool {
-        self.stats_loading() || (self.usage_cache.loading && self.showing_quota())
+        self.stats_loading() || (self.usage_cache.loading && self.usage_modal.is_some())
     }
 
     /// 当后台仍有额度查询在途但弹窗已被关闭时，提供温和的轮询唤醒间隔以便悄然落入缓存。
@@ -238,9 +237,6 @@ impl App {
 
     /// 非阻塞排空后台额度查询结果通道并合入缓存，返回状态是否发生变化。
     pub(super) fn poll_usage_events(&mut self) -> bool {
-        if let Some(stats) = self.usage_modal.as_mut().and_then(|m| m.stats.as_mut()) {
-            return stats.loader.poll();
-        }
         if (self.primary_host.epoch, self.active_backend_id) != self.usage_cache.scope {
             self.sync_usage_scope();
             return self.usage_modal.take().is_some();
@@ -352,10 +348,8 @@ impl App {
 
     /// 处理 `/usage` 额度弹窗的键盘交互（`R` 刷新、`C` 复制、`↑↓/PgUp/PgDn` 滚动、`Esc/q` 关闭）。
     pub(super) fn handle_usage_modal_key(&mut self, key: KeyEvent) {
-        if self.handle_stats_key(key.code) {
-            return;
-        }
         match key.code {
+            KeyCode::Char('s' | 'S') => self.open_usage_stats(),
             KeyCode::Esc | KeyCode::Char('q' | 'Q') => {
                 self.usage_modal = None;
             }
@@ -446,10 +440,8 @@ impl App {
             MouseEventKind::Down(MouseButton::Left) => {
                 self.hover = HoverTarget::None;
                 if let Some(act) = footer_hit {
-                    if self.handle_stats_action(act) {
-                        return true;
-                    }
                     match act {
+                        OverlayFooterAction::UsageSwitch => self.open_usage_stats(),
                         OverlayFooterAction::Refresh => self.trigger_usage_fetch(true),
                         OverlayFooterAction::Copy => self.copy_usage_summary(),
                         OverlayFooterAction::Close => self.usage_modal = None,

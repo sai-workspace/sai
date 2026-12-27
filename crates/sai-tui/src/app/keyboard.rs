@@ -41,6 +41,12 @@ impl App {
             return;
         }
 
+        if self.usage_page.is_some() {
+            self.windows_paste.reset();
+            self.handle_stats_key(key);
+            return;
+        }
+
         if self.inspecting_context() {
             self.windows_paste.reset();
             self.context_key(key);

@@ -50,9 +50,6 @@ pub fn draw(
     hover: &HoverTarget,
     lang: UiLang,
 ) -> UsageModalHits {
-    if let Some(stats) = modal.stats.as_deref() {
-        return super::usage_stats::draw(frame, area, modal, stats, hover, lang);
-    }
     let max_w = area.width.max(1);
     let max_h = area.height.max(1);
     let w = area

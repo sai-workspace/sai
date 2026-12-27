@@ -1,23 +1,25 @@
-//! 【用量统计】【终端正文】按可用列数排版指标、供应商卡片和模型明细。
+//! 【用量统计】【终端正文】按可用列数排版指标、趋势和模型明细。
 
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use sai_core::usage_stats::{Group, Totals, compact, grouped};
+use sai_core::usage_stats::{Report, Totals, compact, grouped};
 use unicode_width::UnicodeWidthStr;
 
-use super::{Action, HoverTarget, StatsState, chart};
-use crate::i18n::{UiLang, t};
+use super::{Action, StatsState, chart};
+use crate::i18n::{UiLang, is_en, t};
 use crate::{linebreak, theme};
 
 #[derive(Default)]
 pub(super) struct Content {
     pub lines: Vec<Line<'static>>,
+    pub reading: Option<usize>,
+    pub table_start: usize,
     pub bars: Vec<(u16, usize, u16, usize, usize)>,
 }
 
-/// 【用量统计】【组织正文】按 stats、可用区域 area、悬停 hover 和界面语言 lang 返回统计行及未滚动的柱图热区。
-pub(super) fn build(stats: &StatsState, area: Rect, hover: &HoverTarget, lang: UiLang) -> Content {
+/// 【用量统计】【组织正文】按 stats、可用区域 area 和界面语言 lang 返回统计行及未滚动的柱图热区。
+pub(super) fn build(stats: &StatsState, area: Rect, lang: UiLang) -> Content {
     let mut out = Content::default();
     let w = area.width;
     let lines = &mut out.lines;
@@ -76,47 +78,38 @@ pub(super) fn build(stats: &StatsState, area: Rect, hover: &HoverTarget, lang: U
         );
         return out;
     }
-    // 1. 标记估算金额覆盖范围，不将缺少价格的请求显示为免费
-    let unknown = totals.calls - totals.priced;
-    let price = if unknown == totals.calls {
-        t(lang, "暂无计价记录", "No recorded price").into()
-    } else {
-        format!("{} {}", t(lang, "估算费用", "Est. cost"), totals.cost())
-    };
-    let note = if unknown > 0 && totals.priced > 0 {
-        format!("{} {}", unknown, t(lang, "次未计价", "unpriced"))
-    } else {
-        format!(
-            "{} {}",
-            report.providers.len(),
-            t(lang, "家供应商", "providers")
-        )
-    };
-    lines.push(pair(&note, &price, w, theme::dim(), theme::md_bold()));
-    let wide = w >= 72;
-    let cards = wide && report.providers.len() <= 3 && area.height >= 18;
-    if cards {
-        provider_cards(lines, &report.providers, w);
-    }
-    lines.push(rule(w));
+    // 1. 【用量统计】【指标总览】独立显示缓存和计价覆盖，推理已计入输出
     metrics(lines, totals, w, lang);
     lines.push(rule(w));
-    // 2. 按终端高度压缩图表，详情行保留完整计数
-    let selected = if let HoverTarget::OverlayAction(Action::UsageBucket(index)) = hover {
-        Some(*index)
+    // 2. 【用量统计】【时段读数】悬停优先于固定选择，不改变整个周期的明细
+    let selected = if let Some(Action::Bucket(index)) = stats.hover {
+        Some(index)
     } else {
         stats.selected
     };
-    let height = usize::from(
-        area.height
-            .saturating_sub(if cards { 16 } else { 14 })
-            .clamp(3, 7),
-    );
+    let height = usize::from(area.height.saturating_sub(16).clamp(3, 8));
     chart::append(&mut out, report, w, height, selected, lang);
-    if !cards {
-        table(&mut out.lines, &report.providers, false, w, lang);
+    out.table_start = out.lines.len();
+    for models in [true, false] {
+        table(&mut out.lines, report, models, w, lang, stats.details);
     }
-    table(&mut out.lines, &report.models, true, w, lang);
+    out.lines.push(rule(w));
+    out.lines.push(Line::styled(
+        t(
+            lang,
+            "总量仅含新输入和输出，缓存读写另计。",
+            "Tokens include new input and output only.",
+        ),
+        theme::dim(),
+    ));
+    out.lines.push(Line::styled(
+        t(
+            lang,
+            "推理计入输出，费用仅含已计价的调用。",
+            "Reasoning is part of output. Cost covers priced calls only.",
+        ),
+        theme::dim(),
+    ));
     out
 }
 
@@ -137,89 +130,94 @@ fn pair(left: &str, right: &str, w: u16, a: Style, b: Style) -> Line<'static> {
     ])
 }
 
-/// 【用量统计】【供应商卡片】将 providers 的名称、用量和估算金额按 w 等分写入 lines，无返回值。
-fn provider_cards(lines: &mut Vec<Line<'static>>, providers: &[Group], w: u16) {
-    let width = (w + 3) / providers.len() as u16 - 3;
-    let mut names = Line::default();
-    let mut values = Line::default();
-    for (i, g) in providers.iter().enumerate() {
-        if i > 0 {
-            names.spans.push(Span::styled(" │ ", theme::faint()));
-            values.spans.push(Span::styled(" │ ", theme::faint()));
-        }
-        names
-            .spans
-            .extend(pair(&g.provider, "", width, theme::md_bold(), theme::dim()).spans);
-        values.spans.extend(
-            pair(
-                &format!("{} Token", compact(g.totals.tokens())),
-                &g.totals.cost(),
-                width,
-                theme::dim(),
-                theme::text(),
-            )
-            .spans,
-        );
+/// 【用量统计】【中文计数】将 n 按 lang 格式化为紧凑的 Token 读数，小于一万时保留完整中文计数。
+pub(super) fn tokens(n: u64, lang: UiLang) -> String {
+    if is_en(lang) {
+        return compact(n);
     }
-    lines.extend([names, values]);
+    if n < 10_000 {
+        return grouped(n);
+    }
+    let value = u128::from(n);
+    let mut base = 10_000;
+    for unit in ["万", "亿", "万亿", "京"] {
+        let scale = match value / base {
+            0..=99 => 100,
+            100..=999 => 10,
+            _ => 1,
+        };
+        let rounded = (value * scale + base / 2) / base;
+        if rounded < 10_000 * scale {
+            let number = rounded as f64 / scale as f64;
+            return format!("{number}{unit}");
+        }
+        base *= 10_000;
+    }
+    grouped(n)
 }
 
-/// 【用量统计】【关键指标】将 totals 的四项计数按 w 和 lang 排入 lines，窄屏改为双列，无返回值。
-fn metrics(lines: &mut Vec<Line<'static>>, v: Totals, w: u16, lang: UiLang) {
-    let columns = if w >= 84 {
-        4
-    } else if w >= 32 {
-        2
-    } else {
-        1
-    };
-    let cell = (w + 3) / columns - 3;
-    let values = [
+/// 【用量统计】【关键指标】将 totals 的四组指标按 w 和 lang 排入 lines，窄屏自动减少列数，无返回值。
+fn metrics(lines: &mut Vec<Line<'static>>, totals: Totals, w: u16, lang: UiLang) {
+    let count = |v| tokens(v, lang);
+    let items = [
         (
-            compact(v.tokens()),
-            "TOKEN",
+            t(lang, "Token 总量", "Total tokens"),
+            count(totals.tokens()),
+            format!("{} {}", t(lang, "输入", "Input"), count(totals.input)),
+            format!("{} {}", t(lang, "输出", "Output"), count(totals.output)),
+        ),
+        (
+            t(lang, "调用次数", "Calls"),
+            grouped(totals.calls),
             format!(
-                "{} {} · {} {}",
-                t(lang, "入", "In"),
-                compact(v.input),
-                t(lang, "出", "Out"),
-                compact(v.output)
+                "{} {}",
+                t(lang, "每次", "Avg"),
+                count(totals.tokens() / totals.calls)
+            ),
+            format!(
+                "{} {}",
+                t(lang, "推理", "Reasoning"),
+                count(totals.reasoning)
             ),
         ),
         (
-            compact(v.read),
             t(lang, "缓存读取", "Cache read"),
-            format!("{} {}", t(lang, "命中率", "Hit"), v.hit_rate()),
+            count(totals.read),
+            format!("{} {}", t(lang, "命中率", "Hit"), totals.hit_rate()),
+            format!("{} {}", t(lang, "写入", "Write"), count(totals.write)),
         ),
         (
-            compact(v.reasoning),
-            t(lang, "推理", "Reasoning"),
-            t(lang, "计入输出", "In output").into(),
-        ),
-        (
-            grouped(v.calls),
-            t(lang, "次调用", "Calls"),
+            t(lang, "估算费用", "Est. cost"),
+            totals.cost(),
+            format!("{} {}", t(lang, "已计价", "Priced"), grouped(totals.priced)),
             format!(
                 "{} {}",
-                t(lang, "缓存写入", "Cache write"),
-                compact(v.write)
+                t(lang, "未计价", "Unpriced"),
+                grouped(totals.calls - totals.priced)
             ),
         ),
     ];
-    for chunk in values.chunks(columns as usize) {
-        for row in 0..3 {
+    let columns = match w {
+        75.. => 4,
+        37.. => 2,
+        _ => 1,
+    };
+    let cell = (usize::from(w) + 3) / columns - 3;
+    for chunk in items.chunks(columns) {
+        for row in 0..4 {
             let mut line = Line::default();
-            for (index, (value, label, detail)) in chunk.iter().enumerate() {
+            for (index, (label, value, a, b)) in chunk.iter().enumerate() {
                 if index > 0 {
                     line.spans.push(Span::styled(" │ ", theme::faint()));
                 }
                 let (s, style) = match row {
-                    0 => (value.as_str(), theme::accent_bold()),
-                    1 => (*label, theme::text()),
-                    _ => (detail.as_str(), theme::dim()),
+                    0 => (*label, theme::text()),
+                    1 => (value.as_str(), theme::accent_bold()),
+                    2 => (a.as_str(), theme::dim()),
+                    _ => (b.as_str(), theme::dim()),
                 };
-                let clipped = linebreak::clip(s, cell);
-                let pad = (cell as usize).saturating_sub(clipped.width());
+                let clipped = linebreak::clip(s, cell as u16);
+                let pad = cell.saturating_sub(clipped.width());
                 line.spans.push(Span::styled(clipped, style));
                 line.spans.push(Span::raw(" ".repeat(pad)));
             }
@@ -228,30 +226,53 @@ fn metrics(lines: &mut Vec<Line<'static>>, v: Totals, w: u16, lang: UiLang) {
     }
 }
 
-/// 【用量统计】【分组详情】按 models 选择模型或供应商，在 w 内将 groups 的本地化表格追加到 lines，无返回值。
-fn table(lines: &mut Vec<Line<'static>>, groups: &[Group], models: bool, w: u16, lang: UiLang) {
-    let title = if models {
-        t(lang, "模型 / 供应商", "Model / Provider")
+/// 【用量统计】【数字对齐】将 text 按终端显示列数在 width 内右对齐，返回补齐后的文本。
+fn right(text: &str, width: usize) -> String {
+    format!("{}{}", " ".repeat(width.saturating_sub(text.width())), text)
+}
+
+/// 【用量统计】【分组明细】按 models 选择报表 report 的分组，按 w 和 lang 将数据写入 lines，details 控制完整计数，无返回值。
+fn table(
+    lines: &mut Vec<Line<'static>>,
+    report: &Report,
+    models: bool,
+    w: u16,
+    lang: UiLang,
+    details: bool,
+) {
+    let (groups, title) = if models {
+        (&report.models, t(lang, "模型 / 供应商", "Model / Provider"))
     } else {
-        t(lang, "供应商", "Provider")
+        (&report.providers, t(lang, "供应商", "Provider"))
     };
-    let calls = t(lang, "调用", "Calls");
-    let cost = t(lang, "估算", "Est.");
-    let tokens = "Token";
     let wide = w >= 64;
-    let headings = if wide {
-        format!(
-            "{:>width$}  {tokens:>15}  {:>cost_width$}",
-            calls,
-            cost,
-            width = 7 + calls.chars().count() - calls.width(),
-            cost_width = 10 + cost.chars().count() - cost.width()
-        )
-    } else {
-        format!("{calls}  Token")
+    let calls = t(lang, "调用", "Calls");
+    let columns = |calls: &str, tokens: &str, share: &str, cost: &str| {
+        if wide {
+            format!(
+                "{}  {}  {}  {}",
+                right(calls, 8),
+                right(tokens, 11),
+                right(share, 6),
+                right(cost, 10)
+            )
+        } else {
+            format!("{}  {}", right(calls, 5), right(tokens, 9))
+        }
     };
     lines.push(rule(w));
-    lines.push(pair(title, &headings, w, theme::dim(), theme::dim()));
+    let headings = columns(
+        calls,
+        "Token",
+        t(lang, "占比", "Share"),
+        t(lang, "估算", "Est."),
+    );
+    if w < 34 {
+        lines.push(Line::styled(title, theme::md_bold()));
+    } else {
+        lines.push(pair(title, &headings, w, theme::md_bold(), theme::dim()));
+    }
+    let total = report.totals.tokens();
     for group in groups {
         let v = group.totals;
         let name = if models {
@@ -259,25 +280,65 @@ fn table(lines: &mut Vec<Line<'static>>, groups: &[Group], models: bool, w: u16,
         } else {
             group.provider.clone()
         };
-        let data = if wide {
-            format!(
-                "{:>7}  {:>15}  {:>10}",
-                grouped(v.calls),
-                grouped(v.tokens()),
-                v.cost()
-            )
+        let share = if total == 0 {
+            "—".to_owned()
         } else {
-            format!("{}  {:>5}", compact(v.calls), compact(v.tokens()))
+            format!("{:.1}%", 100.0 * v.tokens() as f64 / total as f64)
         };
-        lines.push(pair(&name, &data, w, theme::text(), theme::text()));
+        let data = columns(
+            &if v.calls < 100_000 {
+                grouped(v.calls)
+            } else {
+                compact(v.calls)
+            },
+            &tokens(v.tokens(), lang),
+            &share,
+            &v.cost(),
+        );
+        if w < 34 {
+            lines.push(Line::styled(linebreak::clip(&name, w), theme::text()));
+            lines.push(pair(
+                &format!("{} {calls}", compact(v.calls)),
+                &format!("{} Token", tokens(v.tokens(), lang)),
+                w,
+                theme::text(),
+                theme::text(),
+            ));
+        } else {
+            lines.push(pair(&name, &data, w, theme::text(), theme::text()));
+        }
         if !wide {
             lines.push(pair(
-                &format!("{} + {}", grouped(v.input), grouped(v.output)),
+                &format!("{} {share}", t(lang, "占比", "Share")),
                 &v.cost(),
                 w,
                 theme::dim(),
                 theme::dim(),
             ));
+        }
+        if details {
+            let values = [
+                ("Token", v.tokens()),
+                (t(lang, "输入", "In"), v.input),
+                (t(lang, "输出", "Out"), v.output),
+                (t(lang, "推理", "Reasoning"), v.reasoning),
+                (t(lang, "缓存读取", "Read"), v.read),
+                (t(lang, "缓存写入", "Write"), v.write),
+                (calls, v.calls),
+                (t(lang, "已计价", "Priced"), v.priced),
+            ];
+            let mut row = String::new();
+            for (label, value) in values {
+                let field = format!("{label} {}", grouped(value));
+                if !row.is_empty() && row.width() + field.width() + 3 > usize::from(w) {
+                    lines.push(Line::styled(std::mem::take(&mut row), theme::dim()));
+                }
+                if !row.is_empty() {
+                    row.push_str("   ");
+                }
+                row.push_str(&field);
+            }
+            lines.push(Line::styled(row, theme::dim()));
         }
     }
 }

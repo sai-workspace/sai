@@ -10,7 +10,7 @@ use ratatui::widgets::Widget;
 use super::ClearOverlay;
 use crate::app::UsageModalState;
 use crate::i18n::UiLang;
-use crate::ui::{HoverTarget, usage_stats};
+use crate::ui::{HoverTarget, usage_modal};
 
 /// 【终端】【跨列清理】无参数，检查双侧截断和宽字符占位列下的旧文字，保留底色，无返回值。
 #[test]
@@ -55,9 +55,9 @@ fn preserves_adjacent_graphemes_and_clips_to_the_buffer() {
     assert_eq!(buf, Buffer::empty(buf.area));
 }
 
-/// 【终端】【统计边框】无参数，覆盖中英文浮层两侧分别与宽字相交的情况，检查真实终端差分，无返回值。
+/// 【终端】【额度边框】无参数，覆盖中英文浮层两侧分别与宽字相交的情况，检查真实终端差分，无返回值。
 #[test]
-fn stats_border_survives_alternating_wide_backgrounds() {
+fn quota_border_survives_alternating_wide_backgrounds() {
     crate::theme::init(crate::theme::ThemePreset::MiyuLavender, true);
     let mut term = Terminal::new(TestBackend::new(112, 24)).unwrap();
     let mut popup = Rect::default();
@@ -68,11 +68,12 @@ fn stats_border_survives_alternating_wide_backgrounds() {
             for y in area.top()..area.bottom() {
                 frame.buffer_mut().set_string(0, y, &text, Style::default());
             }
-            popup = usage_stats::draw(
+            popup = usage_modal::draw(
                 frame,
                 area,
                 &UsageModalState::default(),
                 &Default::default(),
+                std::time::Instant::now(),
                 &HoverTarget::None,
                 lang,
             )

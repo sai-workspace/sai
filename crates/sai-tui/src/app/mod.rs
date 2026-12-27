@@ -292,6 +292,7 @@ pub struct App {
     context_requests: HashMap<(u64, u64, String), context_inspector::Pending>,
     pub usage_cache: UsageCacheState,
     pub usage_modal: Option<UsageModalState>,
+    pub(crate) usage_page: Option<Box<usage_stats::StatsState>>,
     /// `/btw` 旁路追问独立浮窗状态（不写入主对话流，支持运行中并发提问）
     pub btw_modal: Option<BtwModalState>,
     /// 旁路追问自增唯一编号
@@ -436,6 +437,7 @@ impl App {
             context_inspector: None,
             context_requests: Default::default(),
             usage_modal: None,
+            usage_page: None,
             btw_modal: None,
             next_btw_id: 1,
             pending_model_config_followup: None,
@@ -571,6 +573,7 @@ impl App {
         changed |= self.tick_parallel_session_timers();
         changed |= self.tick_worker_timers();
         changed |= self.poll_usage_events();
+        changed |= self.usage_page.as_mut().is_some_and(|page| page.poll());
         self.tick_git_changes_timer();
         // 1. 清理超时 3 秒的 Toast，确保清除后空闲循环零空转
         if self

@@ -21,6 +21,9 @@ impl App {
     /// - `Some(redraw)` 表示事件已被浮层消费（`redraw` 指示是否需要重绘）
     /// - `None` 表示当前无活跃浮层拦截，交由主界面鼠标逻辑继续处理
     pub(super) fn handle_overlay_mouse(&mut self, mouse: MouseEvent) -> Option<bool> {
+        if self.usage_page.is_some() {
+            return Some(self.handle_stats_mouse(mouse));
+        }
         if self.inspecting_context() {
             self.context_mouse(mouse);
             return Some(true);

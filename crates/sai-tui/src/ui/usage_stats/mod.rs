@@ -1,4 +1,4 @@
-//! 【用量统计】【终端面板】固定时间选择器，正文与模型明细随终端高度滚动。
+//! 【用量统计】【独立页面】页头保留时间范围和返回操作，图表和明细共享正文滚动区域。
 
 mod chart;
 mod rows;
@@ -9,130 +9,185 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
+use ratatui::widgets::{Block, Paragraph};
 use sai_core::usage_stats::Period;
+use unicode_width::UnicodeWidthStr;
 
-use super::HoverTarget;
-use super::overlay_hits::{OverlayFooterAction as Action, UsageModalHits, build_right_hint_line};
-use super::pulse_line::draw_scrollbar_styled;
-use crate::app::{UsageModalState, usage_stats::StatsState};
+use super::pulse_line::draw_scrollbar;
+use crate::app::usage_stats::{Action, StatsState};
 use crate::i18n::{UiLang, t};
 use crate::{linebreak, theme};
 
-/// 【用量统计】【绘制弹窗】按 area、modal 滚动状态、stats 和 hover 绘制 lang 对应的面板到 frame，返回热区与滚动范围。
-pub(super) fn draw(
-    frame: &mut Frame,
-    area: Rect,
-    modal: &UsageModalState,
-    stats: &StatsState,
-    hover: &HoverTarget,
-    lang: UiLang,
-) -> UsageModalHits {
-    let w = area
-        .width
-        .saturating_sub(if area.width >= 62 { 4 } else { 0 })
-        .min(104);
-    let h = area
-        .height
-        .saturating_sub(if area.height >= 23 { 2 } else { 0 })
-        .min(match stats.report() {
-            Some(r) if r.totals.calls == 0 => 10,
-            Some(r) if w >= 88 && r.providers.len() <= 3 => (23 + r.models.len().min(10)) as u16,
-            _ => 33,
-        });
-    let popup = Rect::new(
-        area.x + (area.width - w) / 2,
-        area.y + (area.height - h) / 2,
-        w,
-        h,
-    );
-    let mut hits = UsageModalHits {
-        popup,
-        ..Default::default()
-    };
-    if w < 5 || h < 4 {
-        return hits;
-    }
-    // 1. 固定标题、时间选择器和底部操作，避免翻页时丢失范围
-    let footer = [
-        (t(lang, "[ ] 时段", "[ ] Bar"), None),
-        (" · ", None),
-        (t(lang, "↑↓ 滚动", "↑↓ Scroll"), None),
-        (" · ", None),
-        (t(lang, "S 额度", "S Quota"), Some(Action::UsageSwitch)),
-        (" · ", None),
-        (t(lang, "R 刷新", "R Refresh"), Some(Action::Refresh)),
-        (" · ", None),
-        (t(lang, "Esc 关闭", "Esc Close"), Some(Action::Close)),
-    ];
-    let (bottom, actions) = build_right_hint_line(popup, popup.bottom() - 1, &footer, hover);
-    hits.footer_actions = actions;
+/// 【用量统计】【绘制页面】按 lang 将 stats 绘制到整个 frame，并更新滚动范围和可见控件，无返回值。
+pub(crate) fn draw(frame: &mut Frame, stats: &mut StatsState, lang: UiLang) {
+    let area = frame.area();
     let p = theme::palette();
-    let title = if w >= 50 {
-        t(
-            lang,
-            " 用量统计 · 本机内置会话 ",
-            " Usage statistics · Local built-in sessions ",
-        )
+    frame.render_widget(
+        Block::default().style(Style::new().bg(p.background).fg(p.text)),
+        area,
+    );
+    stats.hits.clear();
+    if area.is_empty() {
+        return;
+    }
+    // 1. 【用量统计】【页面布局】优先保留返回入口，极矮窗口为正文保留至少一行
+    let margin = if area.width >= 66 {
+        2
     } else {
-        t(lang, " 用量统计 ", " Usage statistics ")
+        1.min(area.width / 3)
     };
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .style(Style::new().fg(p.text).bg(p.panel_bg))
-        .border_style(theme::accent())
-        .title_top(Span::styled(title, theme::accent_bold()))
-        .title_bottom(bottom);
-    frame.render_widget(super::ClearOverlay, popup);
-    frame.render_widget(block, popup);
-    let top = Rect::new(popup.x + 2, popup.y + 1, w - 4, 1);
-    selector(frame, top, stats.period, lang, hover, &mut hits);
-    let body = Rect::new(top.x, top.bottom(), top.width, h - 3);
-    // 2. 仅注册滚动之后可见的柱图，避免热区穿透到表格
-    let content = rows::build(stats, body, hover, lang);
-    let visible = usize::from(body.height);
+    let width = area.width - 2 * margin;
+    let top = Rect::new(area.x + margin, area.y, width, 1);
+    header(frame, top, lang, stats);
+    if area.height == 1 {
+        return;
+    }
+    let mut y = top.bottom();
+    if area.height >= 3 {
+        selector(frame, Rect { y, ..top }, lang, stats);
+        y += 1;
+    }
+    let mut bottom = area.bottom();
+    if area.height >= 12 {
+        bottom -= 1;
+        let keys = if width >= 62 {
+            t(
+                lang,
+                "1–4 范围    [ ] 选择时段    ↑↓ 滚动    PgUp/PgDn 翻页",
+                "1–4 Range    [ ] Select bar    ↑↓ Scroll    PgUp/PgDn Page",
+            )
+        } else {
+            t(
+                lang,
+                "[ ] 时段   ↑↓ 滚动   D 明细",
+                "[ ] Bar   ↑↓ Scroll   D Details",
+            )
+        };
+        frame.render_widget(
+            Line::styled(linebreak::clip(keys, width), theme::dim()),
+            Rect { y: bottom, ..top },
+        );
+    }
+    let body = Rect::new(top.x, y, width, bottom - y);
+    let content = rows::build(stats, body, lang);
     let count = content.lines.len();
-    hits.visible_rows = visible;
-    hits.max_scroll = count.saturating_sub(visible);
-    let offset = modal.scroll.min(hits.max_scroll);
+    stats.visible = usize::from(body.height);
+    stats.max_scroll = count.saturating_sub(stats.visible);
+    // 2. 【用量统计】【定位读数】按需露出明细或已选时段，悬停不移动正文
+    if std::mem::take(&mut stats.reveal_details) && stats.scroll < content.table_start {
+        stats.scroll = content.table_start;
+    }
+    if std::mem::take(&mut stats.reveal_chart)
+        && let Some(row) = content.reading
+    {
+        let min = (row + 1).saturating_sub(stats.visible);
+        let top = content.bars.first().map_or(row, |bar| bar.1);
+        stats.scroll = stats.scroll.clamp(min, top.max(min));
+    }
+    stats.scroll = stats.scroll.min(stats.max_scroll);
     for (x, y, width, height, index) in content.bars {
-        let first = y.max(offset);
-        let end = (y + height).min(offset + visible);
+        let first = y.max(stats.scroll);
+        let end = (y + height).min(stats.scroll + stats.visible);
         if first < end {
             let rect = Rect::new(
                 body.x + x,
-                body.y + (first - offset) as u16,
+                body.y + (first - stats.scroll) as u16,
                 width,
                 (end - first) as u16,
             );
-            hits.footer_actions.push((rect, Action::UsageBucket(index)));
+            stats.hits.push((rect, Action::Bucket(index)));
         }
     }
     let slice: Vec<_> = content
         .lines
         .into_iter()
-        .skip(offset)
-        .take(visible)
+        .skip(stats.scroll)
+        .take(stats.visible)
         .collect();
     frame.render_widget(Paragraph::new(slice), body);
-    if hits.max_scroll > 0 {
-        let rail = Rect::new(popup.right() - 2, body.y, 1, body.height);
-        draw_scrollbar_styled(frame, rail, count, visible, offset, false);
+    if stats.max_scroll > 0 && margin > 0 {
+        let rail = Rect::new(area.right() - 1, body.y, 1, body.height);
+        draw_scrollbar(frame, rail, count, stats.visible, stats.scroll);
     }
-    hits
 }
 
-/// 【用量统计】【时间选择】按选中范围 period、语言 lang 与 hover 在 frame 的 rect 绘制按钮，登记 hits，无返回值。
-fn selector(
+/// 【用量统计】【操作按钮】在 frame 的 rect 左侧绘制 label，向 stats 注册 action，active 指示选中态，返回实际宽度。
+fn button(
     frame: &mut Frame,
-    rect: Rect,
-    period: Period,
-    lang: UiLang,
-    hover: &HoverTarget,
-    hits: &mut UsageModalHits,
-) {
-    let labels = if rect.width < 28 {
+    mut rect: Rect,
+    label: &str,
+    action: Action,
+    active: bool,
+    stats: &mut StatsState,
+) -> u16 {
+    let style = if active {
+        theme::picked_bar()
+    } else if stats.hover == Some(action) {
+        theme::accent_bold()
+    } else {
+        theme::dim()
+    };
+    rect.width = rect.width.min(label.width() as u16);
+    if rect.width > 0 {
+        frame.render_widget(Span::styled(label, style), rect);
+        stats.hits.push((rect, action));
+    }
+    rect.width
+}
+
+/// 【用量统计】【固定页头】按 lang 在 frame 的 rect 内从右到左排列常用操作，命中区域写入 stats，无返回值。
+fn header(frame: &mut Frame, mut rect: Rect, lang: UiLang, stats: &mut StatsState) {
+    let short = t(lang, "用量统计", "Usage statistics");
+    let long = t(
+        lang,
+        "用量统计  ·  本机内置会话",
+        "Usage statistics  ·  Local built-in sessions",
+    );
+    let full = rect.width >= 58;
+    let detail = if stats.details {
+        t(lang, "D 收起", "D Hide")
+    } else {
+        t(lang, "D 明细", "D Details")
+    };
+    for (action, label, key) in [
+        (Action::Back, t(lang, "Esc 返回", "Esc Back"), "Esc"),
+        (Action::Refresh, t(lang, "R 刷新", "R Refresh"), "R"),
+        (Action::Quota, t(lang, "S 额度", "S Quota"), "S"),
+        (Action::Details, detail, "D"),
+    ] {
+        let name = if full || (action == Action::Back && rect.width >= 30) {
+            label
+        } else {
+            key
+        };
+        let w = name.width() as u16;
+        if rect.width < w + short.width() as u16 + 2 {
+            break;
+        }
+        button(
+            frame,
+            Rect::new(rect.right() - w, rect.y, w, 1),
+            name,
+            action,
+            action == Action::Details && stats.details,
+            stats,
+        );
+        rect.width = rect.width.saturating_sub(w + 2);
+    }
+    let title = if long.width() <= usize::from(rect.width) {
+        long
+    } else {
+        short
+    };
+    frame.render_widget(
+        Span::styled(linebreak::clip(title, rect.width), theme::accent_bold()),
+        rect,
+    );
+}
+
+/// 【用量统计】【时间选择】按页面状态 stats 和语言 lang 在 frame 的 rect 绘制范围按钮，无返回值。
+fn selector(frame: &mut Frame, mut rect: Rect, lang: UiLang, stats: &mut StatsState) {
+    let labels = if rect.width < 25 {
         [t(lang, "今", "1d"), "7d", "30d", t(lang, "全部", "All")]
     } else {
         [
@@ -142,33 +197,20 @@ fn selector(
             t(lang, "全部", "All"),
         ]
     };
-    let mut line = Line::default();
     for (option, label) in Period::OPTIONS.into_iter().zip(labels) {
-        let act = Action::UsagePeriod(option);
-        let style = if option == period {
-            theme::picked_bar()
-        } else if *hover == HoverTarget::OverlayAction(act) {
-            theme::accent_bold()
-        } else {
-            theme::dim()
-        };
-        let x = rect.x + line.width() as u16;
-        let span = Span::styled(format!(" {label} "), style);
-        if x < rect.right() {
-            hits.footer_actions.push((
-                Rect::new(x, rect.y, (span.width() as u16).min(rect.right() - x), 1),
-                act,
-            ));
-        }
-        line.spans.push(span);
-    }
-    let hint = t(lang, "← → 切换范围", "← → Range");
-    let available = rect.width.saturating_sub(line.width() as u16);
-    frame.render_widget(line, rect);
-    if available >= 16 {
-        frame.render_widget(
-            Line::styled(linebreak::clip(hint, available), theme::dim()).right_aligned(),
-            Rect::new(rect.right() - available, rect.y, available, 1),
+        let w = button(
+            frame,
+            rect,
+            &format!(" {label} "),
+            Action::Period(option),
+            option == stats.period,
+            stats,
         );
+        rect.x += w;
+        rect.width -= w;
+    }
+    if rect.width >= 16 {
+        let hint = t(lang, "← → 切换范围", "← → Range");
+        frame.render_widget(Line::styled(hint, theme::dim()).right_aligned(), rect);
     }
 }

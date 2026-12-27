@@ -2,10 +2,10 @@
 
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
-use sai_core::usage_stats::{Report, compact, grouped};
+use sai_core::usage_stats::{Report, grouped};
 use unicode_width::UnicodeWidthStr;
 
-use super::rows::Content;
+use super::rows::{Content, tokens};
 use crate::i18n::{UiLang, t};
 use crate::{linebreak, theme};
 
@@ -21,7 +21,7 @@ pub(super) fn append(
     let series = &report.series;
     let peak = series.iter().map(|b| b.totals.tokens()).max().unwrap_or(0);
     let p = theme::palette();
-    let input_color = match (p.panel_bg, p.accent) {
+    let input_color = match (p.background, p.accent) {
         (Color::Rgb(r, g, b), Color::Rgb(x, y, z)) => {
             Color::Rgb(r.midpoint(x), g.midpoint(y), b.midpoint(z))
         }
@@ -33,7 +33,7 @@ pub(super) fn append(
         Span::styled("■ ", theme::accent()),
         Span::styled(t(lang, "输出", "Output"), theme::dim()),
     ]);
-    let top = format!("{} {}", t(lang, "峰值", "Peak"), compact(peak));
+    let top = format!("{} {}", t(lang, "峰值", "Peak"), tokens(peak, lang));
     if width as usize > title.width() + top.width() {
         title.spans.push(Span::raw(
             " ".repeat(width as usize - title.width() - top.width()),
@@ -42,6 +42,17 @@ pub(super) fn append(
     }
     out.lines.push(title);
     if (width as usize) < series.len() || peak == 0 {
+        if let Some(bucket) = selected.and_then(|i| series.get(i)) {
+            out.reading = Some(out.lines.len());
+            out.lines.push(Line::styled(
+                format!(
+                    "{}  {} Token",
+                    bucket.range,
+                    tokens(bucket.totals.tokens(), lang)
+                ),
+                theme::accent_bold(),
+            ));
+        }
         return;
     }
     // 1. 在相邻的整数列边界之间布置柱体，窄屏不留间隔
@@ -51,7 +62,8 @@ pub(super) fn append(
     let mut lines = vec![Line::default(); height];
     for (i, b) in series.iter().enumerate() {
         let w = slot(i + 1) - slot(i) - gap;
-        out.bars.push((slot(i) as u16, first, w as u16, height, i));
+        out.bars
+            .push((slot(i) as u16, first, (w + gap) as u16, height, i));
         let scale = height as f64 * 8.0 / peak as f64;
         let all = ((b.totals.tokens() as f64 * scale).round() as usize)
             .max(usize::from(b.totals.tokens() > 0));
@@ -74,7 +86,7 @@ pub(super) fn append(
                     if selected == Some(i) {
                         p.row_focus_bg
                     } else {
-                        p.panel_bg
+                        p.background
                     },
                 )
             };
@@ -87,18 +99,31 @@ pub(super) fn append(
         }
     }
     out.lines.extend(lines);
-    // 2. 没有选择时显示稀疏横轴，选择后提供精确数值
+    // 2. 【用量统计】【时段详情】窄屏按当前单位显示，宽屏保留完整数值
     if let Some(bucket) = selected.and_then(|i| series.get(i)) {
+        let count = |n| {
+            if width >= 68 {
+                grouped(n)
+            } else {
+                tokens(n, lang)
+            }
+        };
         let detail = format!(
-            "{}  {} {}  {} {}",
-            bucket.range,
+            "{} {}  {} {}",
             t(lang, "输入", "In"),
-            grouped(bucket.totals.input),
+            count(bucket.totals.input),
             t(lang, "输出", "Out"),
-            grouped(bucket.totals.output)
+            count(bucket.totals.output)
         );
+        let mut reading = format!("{}  {detail}", bucket.range);
+        if reading.width() > usize::from(width) {
+            out.lines
+                .push(Line::styled(bucket.range.clone(), theme::accent_bold()));
+            reading = detail;
+        }
+        out.reading = Some(out.lines.len());
         out.lines.push(Line::styled(
-            linebreak::clip(&detail, width),
+            linebreak::clip(&reading, width),
             theme::accent_bold(),
         ));
         return;

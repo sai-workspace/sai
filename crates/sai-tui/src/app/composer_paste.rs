@@ -6,7 +6,7 @@ use crate::clipboard::{self, ClipboardContent};
 impl App {
     /// 【输入框】【粘贴内容】将 text 交给当前可见控件，禁止向被遮挡的输入框写入，无返回值。
     pub fn handle_paste(&mut self, text: String) {
-        if self.should_quit {
+        if self.should_quit || self.usage_page.is_some() {
             return;
         }
         if self.paste_search(&text) {

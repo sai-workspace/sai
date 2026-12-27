@@ -29,10 +29,10 @@ fn press(app: &mut App, code: KeyCode) {
 /// 【用量统计】【点击控件】在 app 最近一帧中找到 action 并发送真实鼠标事件，无返回值。
 fn click(app: &mut App, action: Action) {
     let r = app
-        .last_hits
-        .overlay
-        .usage_modal
-        .footer_actions
+        .usage_page
+        .as_ref()
+        .unwrap()
+        .hits
         .iter()
         .find(|(_, a)| *a == action)
         .unwrap()
@@ -54,22 +54,20 @@ fn usage_stats_range_hint_preserves_selected_colors() {
     let palette = crate::theme::palette();
     let mut term = Terminal::new(TestBackend::new(96, 1)).unwrap();
     for width in [36, 96] {
-        let mut hits = super::UsageModalHits::default();
+        let mut stats = super::StatsState::default();
         term.draw(|frame| {
             super::selector(
                 frame,
                 ratatui::layout::Rect::new(0, 0, width, 1),
-                Period::Month,
                 UiLang::Semantic,
-                &super::HoverTarget::None,
-                &mut hits,
+                &mut stats,
             );
         })
         .unwrap();
-        let (range, _) = hits
-            .footer_actions
+        let (range, _) = stats
+            .hits
             .iter()
-            .find(|(_, action)| *action == Action::UsagePeriod(Period::Month))
+            .find(|(_, action)| *action == Action::Period(Period::Month))
             .unwrap();
         let cell = &term.backend().buffer()[(range.x + 1, range.y)];
         assert_eq!(cell.symbol(), "3");
@@ -79,7 +77,7 @@ fn usage_stats_range_hint_preserves_selected_colors() {
 }
 /// 【用量统计】【操作回归】无参数，验证本地会话启动路径、数据刷新、鼠标、窄屏和英文界面。
 #[test]
-fn usage_stats_modal_tracks_periods_refresh_and_quota() {
+fn usage_stats_page_tracks_periods_refresh_and_quota() {
     crate::theme::init(crate::theme::ThemePreset::MiyuLavender, true);
     let dir = std::env::temp_dir().join(generate_session_id());
     let mut app = App::new(None, "/tmp/stats".into(), None, true, false);
@@ -96,9 +94,10 @@ fn usage_stats_modal_tracks_periods_refresh_and_quota() {
     app.editor.clear();
     app.submit_text("/stats".into());
     assert!(!app.usage_cache.loading);
+    assert!(app.usage_modal.is_none(), "用量统计应直接打开独立页面");
     settle(&mut app);
     assert!(render_screen(&mut app, 90, 24).contains("所选时段暂无用量"));
-    // 1. 首次打开后写入数据，刷新应复用原来的弹窗
+    // 1. 首次打开后写入数据，刷新应复用当前页面
     let mut tree = SessionTree::new("/tmp/stats".into(), None);
     tree.append(SessionEntryKind::Message {
         message: LlmMessage::Assistant(AssistantMessage {
@@ -128,38 +127,67 @@ fn usage_stats_modal_tracks_periods_refresh_and_quota() {
         "30 天",
         "≈$0.12",
         "命中率 80%",
-        "2.5K",
+        "缓存读取",
         "Demo / Local",
         "2,500",
     ] {
         assert!(wide.contains(label), "{label}\n{wide}");
     }
-    click(&mut app, Action::UsagePeriod(Period::Today));
+    click(&mut app, Action::Period(Period::Today));
     let today = render_screen(&mut app, 90, 24);
     assert!(today.contains("00h") && today.contains("23h"), "{today}");
-    click(&mut app, Action::UsageBucket(10));
+    click(&mut app, Action::Bucket(10));
     assert!(render_screen(&mut app, 90, 24).contains("10:00–10:59"));
     press(&mut app, KeyCode::Right);
     let narrow = render_screen(&mut app, 44, 14);
     assert!(narrow.contains("缓存读取"), "{narrow}");
+    let mut mouse = MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: 4,
+        row: 4,
+        modifiers: KeyModifiers::NONE,
+    };
+    assert!(app.handle_mouse(mouse));
+    assert_eq!(app.usage_page.as_ref().unwrap().scroll, 3);
+    press(&mut app, KeyCode::Home);
+    click(&mut app, Action::Details);
+    let details = render_screen(&mut app, 44, 14);
+    assert!(
+        details.contains("Demo / Local") && details.contains("缓存写入 0"),
+        "{details}"
+    );
+    press(&mut app, KeyCode::Char('d'));
+    press(&mut app, KeyCode::Char(']'));
+    let chart = render_screen(&mut app, 44, 14);
+    assert!(chart.contains("输入 0  输出 0"), "{chart}");
+    let page = app.usage_page.as_ref().unwrap();
+    let r = page
+        .hits
+        .iter()
+        .find(|(_, a)| *a == Action::Bucket(2))
+        .unwrap()
+        .0;
+    mouse.column = r.x;
+    mouse.row = r.y;
+    mouse.kind = MouseEventKind::Moved;
+    assert!(app.handle_mouse(mouse));
+    let page = app.usage_page.as_ref().unwrap();
+    assert_eq!(page.selected, Some(0));
+    let range = page.report().unwrap().series[2].range.clone();
+    assert!(render_screen(&mut app, 44, 14).contains(&range));
+    mouse.column = 0;
+    assert!(app.handle_mouse(mouse));
+    assert_eq!(app.usage_page.as_ref().unwrap().hover, None);
     press(&mut app, KeyCode::End);
     assert!(render_screen(&mut app, 44, 14).contains("Demo / Local"));
-    assert_eq!(
-        app.usage_modal
-            .as_ref()
-            .unwrap()
-            .stats
-            .as_ref()
-            .unwrap()
-            .period,
-        Period::Week
-    );
+    assert_eq!(app.usage_page.as_ref().unwrap().period, Period::Week);
     // 2. 缩放、关闭和重新进入统计不能触发外部额度请求
     for (w, h) in [(12, 6), (26, 9), (53, 14), (1, 1)] {
         let _ = render_screen(&mut app, w, h);
     }
     press(&mut app, KeyCode::Esc);
     assert!(app.usage_modal.is_none());
+    assert!(app.usage_page.is_none());
     app.tool_labels = UiLang::Semantic;
     app.submit_text("/usage stats".into());
     settle(&mut app);
@@ -169,10 +197,77 @@ fn usage_stats_modal_tracks_periods_refresh_and_quota() {
         "{en}"
     );
     assert!(!app.usage_cache.loading);
-    click(&mut app, Action::UsageSwitch);
+    click(&mut app, Action::Quota);
     assert!(render_screen(&mut app, 100, 28).contains("AGY Account Quota"));
     press(&mut app, KeyCode::Char('s'));
     settle(&mut app);
     assert!(render_screen(&mut app, 100, 28).contains("Usage statistics"));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// 【用量统计】【页面隔离】无参数，从状态菜单进入后验证输入、滚动和返回均不改变原有对话，无返回值。
+#[test]
+fn usage_stats_status_route_isolates_chat_and_retries_read_errors() {
+    let dir = std::env::temp_dir().join(generate_session_id());
+    std::fs::write(&dir, "not a directory").unwrap();
+    let mut app = App::new(None, "/tmp/stats".into(), None, true, false);
+    app.connecting = false;
+    app.primary_host.builtin_launch.sessions_dir = Some(dir.clone());
+    app.submit_text("/status".into());
+    let picker = app.picker.as_mut().unwrap();
+    picker.selected = picker
+        .items
+        .iter()
+        .position(|row| row.id == "stats")
+        .unwrap();
+    app.editor.insert_str("draft to keep");
+    app.scroll = 17;
+    app.sidebar_scroll = 8;
+    press(&mut app, KeyCode::Enter);
+    settle(&mut app);
+    let screen = render_screen(&mut app, 80, 24);
+    assert!(screen.contains("读取历史失败"), "{screen}");
+    assert!(app.picker.is_none() && app.usage_modal.is_none());
+    assert!(!screen.contains("draft to keep"));
+    assert!(app.last_hits.input_area.is_empty() && app.last_hits.cursor_pos.is_none());
+    assert!(app.last_hits.overlay.usage_modal.popup.is_empty());
+    app.handle_paste("hidden input".into());
+    press(&mut app, KeyCode::Char('x'));
+    let mut mouse = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 0,
+        row: 23,
+        modifiers: KeyModifiers::NONE,
+    };
+    app.handle_mouse(mouse);
+    mouse.kind = MouseEventKind::ScrollUp;
+    app.handle_mouse(mouse);
+    assert!(app.usage_page.is_some());
+    std::fs::remove_file(&dir).unwrap();
+    press(&mut app, KeyCode::Char('r'));
+    settle(&mut app);
+    assert!(render_screen(&mut app, 80, 24).contains("所选时段暂无用量"));
+    press(&mut app, KeyCode::Char('1'));
+    press(&mut app, KeyCode::BackTab);
+    assert_eq!(app.usage_page.as_ref().unwrap().period, Period::All);
+    click(&mut app, Action::Back);
+    assert!(app.usage_page.is_none() && !app.usage_cache.loading);
+    assert_eq!(app.editor.text(), "draft to keep");
+    assert_eq!((app.scroll, app.sidebar_scroll), (17, 8));
+}
+
+/// 【用量统计】【单位边界】无参数，验证中文进位、英文缩写和极大整数显示，无返回值。
+#[test]
+fn usage_stats_localizes_token_units() {
+    use super::rows::tokens;
+    for (value, label) in [
+        (9_999, "9,999"),
+        (10_000, "1万"),
+        (19_732, "1.97万"),
+        (99_995_000, "1亿"),
+        (u64::MAX, "1845京"),
+    ] {
+        assert_eq!(tokens(value, UiLang::Zh), label);
+    }
+    assert_eq!(tokens(2_500, UiLang::Semantic), "2.5K");
 }

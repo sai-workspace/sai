@@ -8,6 +8,12 @@ use std::time::Duration;
 impl App {
     /// 【终端界面】【渲染】把当前会话绘制到 frame，更新下一次交互所需的区域
     pub fn render(&mut self, frame: &mut ratatui::Frame) {
+        // 【用量统计】【独立页面】不构建对话视图，保留原滚动位置并清空对话和图片热区
+        if let Some(page) = &mut self.usage_page {
+            crate::ui::usage_stats::draw(frame, page, self.tool_labels);
+            self.last_hits = Default::default();
+            return;
+        }
         if self.inspecting_context()
             && let Some(view) = &mut self.context_inspector
         {
