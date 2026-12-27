@@ -288,12 +288,8 @@ pub fn build_request_body(
     options: &StreamOptions,
 ) -> Value {
     let mut messages: Vec<Value> = Vec::with_capacity(context.messages.len() + 1);
+    let sys_role = super::background::chat_role(model);
     if !context.system_prompt.trim().is_empty() {
-        let sys_role = if model.reasoning && model.provider == "openai" {
-            "developer"
-        } else {
-            "system"
-        };
         messages.push(json!({
             "role": sys_role,
             "content": context.system_prompt,
@@ -307,10 +303,14 @@ pub fn build_request_body(
     while idx < context.messages.len() {
         match &context.messages[idx] {
             LlmMessage::User { content, .. } => {
-                messages.push(json!({
-                    "role": "user",
-                    "content": serialize_user_content(content, model.supports_images, enable_openrouter_cache),
-                }));
+                if let Some(wakeup) = super::background::Wakeup::parse(content) {
+                    messages.extend(wakeup.chat_messages(sys_role));
+                } else {
+                    messages.push(json!({
+                        "role": "user",
+                        "content": serialize_user_content(content, model.supports_images, enable_openrouter_cache),
+                    }));
+                }
                 idx += 1;
             }
             LlmMessage::Assistant(asst) => {
@@ -346,6 +346,7 @@ pub fn build_request_body(
                             }));
                         }
                         ContentBlock::OpaqueReasoning { .. }
+                        | ContentBlock::BackgroundNotice { .. }
                         | ContentBlock::Image { .. }
                         | ContentBlock::ToolImage { .. } => {}
                     }

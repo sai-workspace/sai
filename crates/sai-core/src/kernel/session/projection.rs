@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use crate::kernel::agent::runtime_context::is_internal_context_message;
 use crate::kernel::ai::{ContentBlock, LlmMessage, StopReason};
 use crate::kernel::session::{
-    SessionEntry, SessionEntryKind as Kind, SessionTree, render, tool_preview,
+    PromptSource, SessionEntry, SessionEntryKind as Kind, SessionTree, render, tool_preview,
 };
 
 /// 投影到 LLM 上下文中的单条分支记录。
@@ -20,6 +20,8 @@ pub struct ProjectedBranchEntry {
     pub is_compaction: bool,
     /// 是否为内核运行期内部上下文注入消息
     pub is_internal: bool,
+    /// 明确记录了后台来源的节点，旧版无来源正文不得提升权限
+    is_background: bool,
     /// 兼容摘要状态标记（普通压缩路径恒为 `false`）
     pub shortened: bool,
     /// 归档来源消息 ID 列表
@@ -27,8 +29,16 @@ pub struct ProjectedBranchEntry {
 }
 
 impl ProjectedBranchEntry {
-    /// 转换为发给模型的消息。
-    pub fn into_model_message(self) -> LlmMessage {
+    /// 【后台任务】【模型请求】将当前节点转换为模型消息，来源标记只存在于请求副本中。
+    pub fn into_model_message(mut self) -> LlmMessage {
+        if self.is_background
+            && let LlmMessage::User { content, .. } = &mut self.message
+            && matches!(content.as_slice(), [ContentBlock::Text { .. }])
+        {
+            content.push(ContentBlock::BackgroundNotice {
+                entry_id: self.entry_id,
+            });
+        }
         self.message
     }
 }
@@ -44,6 +54,10 @@ pub fn project_branch_entries(tree: &SessionTree) -> Vec<ProjectedBranchEntry> {
                     entry_id: entry.id.clone(),
                     message: message.clone(),
                     is_internal: internal,
+                    is_background: matches!(
+                        entry.prompt_source,
+                        Some(PromptSource::Background { .. })
+                    ),
                     is_compaction: false,
                     sources: vec![],
                     shortened: false,
@@ -142,6 +156,7 @@ fn checkpoint(
             },
             is_compaction: true,
             is_internal: false,
+            is_background: false,
             sources,
             shortened: false,
         },

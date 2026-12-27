@@ -394,6 +394,11 @@ pub fn build_request_body(
     while idx < context.messages.len() {
         match &context.messages[idx] {
             LlmMessage::User { content, .. } => {
+                if let Some(wakeup) = super::background::Wakeup::parse(content) {
+                    input_items.extend(wakeup.response_items());
+                    idx += 1;
+                    continue;
+                }
                 let mut parts = Vec::new();
                 for block in content {
                     match block {

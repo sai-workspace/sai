@@ -146,21 +146,8 @@ async fn auto_background_long_bash_notifies_ui_and_wakes_idle_session_on_complet
             "应包含初始、转后台后回复、完成后唤醒共 3 次 LLM 调用"
         );
         let last_ctx = contexts.last().unwrap();
-        let has_notice = last_ctx.messages.iter().any(|m| match m {
-            crate::kernel::ai::LlmMessage::User { content, .. } => {
-                content.iter().any(|b| match b {
-                    ContentBlock::Text { text } => {
-                        text.contains("[后台任务完成通知]") && text.contains("BG_AUTO_DONE_42")
-                    }
-                    _ => false,
-                })
-            }
-            _ => false,
-        });
-        assert!(
-            has_notice,
-            "唤醒回合上下文必须包含 [后台任务完成通知] 与输出内容"
-        );
+        // 3. 【后台任务】【模型请求】真实唤醒沿用任务来源，通知进入系统角色，输出仅作为工具结果
+        assert_wakeup_body(last_ctx);
     }
 
     backend.shutdown().await;
@@ -176,6 +163,11 @@ async fn auto_background_long_bash_notifies_ui_and_wakes_idle_session_on_complet
     assert!(
         matches!(sources.as_slice(), [PromptSource::User, PromptSource::Background { call_id, name }] if call_id == "call_auto_bg" && name == "bash")
     );
+    assert_wakeup_body(&crate::kernel::ai::LlmContext {
+        system_prompt: String::new(),
+        messages: tree.model_messages(),
+        tools: vec![],
+    });
     let replay = tree.replay_updates();
     let users: Vec<_> = replay
         .iter()
@@ -208,4 +200,36 @@ async fn auto_background_long_bash_notifies_ui_and_wakes_idle_session_on_complet
     );
     let _ = std::fs::remove_dir_all(&ws);
     let _ = std::fs::remove_dir_all(&sessions_dir);
+}
+
+/// 【后台任务】【请求断言】验证上下文 context 中的真实完成通知与输出分开传送，无返回值。
+fn assert_wakeup_body(context: &crate::kernel::ai::LlmContext) {
+    use crate::kernel::ai::{WireApi, openai_chat};
+    use crate::kernel::tests_unit_helpers::sample_model;
+
+    let model = sample_model("relay", "test", WireApi::OpenAiCompletions);
+    let body = openai_chat::build_request_body(&model, context, &Default::default());
+    let messages = body["messages"].as_array().unwrap();
+    let notices: Vec<_> = messages
+        .iter()
+        .filter(|item| {
+            item["content"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("[后台任务完成通知]"))
+        })
+        .collect();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0]["role"], "system");
+    assert!(
+        !notices[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("BG_AUTO_DONE_42")
+    );
+    assert!(messages.iter().any(|item| {
+        item["role"] == "tool"
+            && item["content"]
+                .as_str()
+                .is_some_and(|s| s.contains("BG_AUTO_DONE_42"))
+    }));
 }

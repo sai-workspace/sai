@@ -50,7 +50,7 @@ pub struct SessionHeader {
     pub parent_session: Option<String>,
 }
 
-/// 【会话管理】【输入来源】仅用于区分真人输入与后台唤醒，不改变发送给模型的消息。
+/// 【会话管理】【输入来源】区分真人输入与后台唤醒，供会话回放与模型请求选择消息角色。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PromptSource {

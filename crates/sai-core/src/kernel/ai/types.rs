@@ -389,6 +389,11 @@ pub const OPAQUE_REASONING_OPENAI_RESPONSES: &str = "openai_responses";
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum ContentBlock {
+    /// 【后台任务】【请求来源】只在模型请求中跟随原始通知正文，禁止从会话文件或用户输入构造
+    #[serde(skip_deserializing)]
+    BackgroundNotice {
+        entry_id: String,
+    },
     Text {
         text: String,
     },

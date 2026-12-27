@@ -644,6 +644,7 @@ fn estimate_message_bytes(msg: &LlmMessage) -> usize {
         .iter()
         .map(|b| match b {
             ContentBlock::Text { text } => text.len(),
+            ContentBlock::BackgroundNotice { .. } => 0,
             ContentBlock::Thinking { thinking, .. } => thinking.len(),
             ContentBlock::OpaqueReasoning { data, summary, .. } => {
                 summary.as_ref().map_or(0, String::len).max(data.len() / 2)

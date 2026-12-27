@@ -1,6 +1,7 @@
 //! 【内置内核】【AI 模型层客户端入口】提供多协议流式客户端抽象、公共端点判定与请求头装配。
 
 pub mod anthropic;
+mod background;
 pub mod gemini;
 pub mod openai_chat;
 pub mod openai_resp;
@@ -39,6 +40,7 @@ pub trait LlmClient: Send + Sync {
 pub struct HttpLlmClient {
     http: reqwest::Client,
     retry: retry::RetryPolicy,
+    background: background::compat::Compatibility,
 }
 
 impl Default for HttpLlmClient {
@@ -57,6 +59,45 @@ impl HttpLlmClient {
         Self {
             http,
             retry: retry::RetryPolicy::default(),
+            background: Default::default(),
+        }
+    }
+
+    /// 【模型协议】【请求分发】按 model 使用 context、options 和 api_key 发起请求，向 delta_tx 转发增量，响应 cancel 并返回助手消息。
+    async fn stream_once(
+        &self,
+        model: &ModelSpec,
+        context: &LlmContext,
+        options: &StreamOptions,
+        api_key: &str,
+        delta_tx: Option<mpsc::UnboundedSender<StreamDelta>>,
+        cancel: watch::Receiver<bool>,
+    ) -> AssistantMessage {
+        match model.api {
+            WireApi::OpenAiCompletions => {
+                openai_chat::stream_openai_chat(
+                    &self.http, self.retry, model, context, options, api_key, delta_tx, cancel,
+                )
+                .await
+            }
+            WireApi::OpenAiResponses => {
+                openai_resp::stream_openai_responses(
+                    &self.http, self.retry, model, context, options, api_key, delta_tx, cancel,
+                )
+                .await
+            }
+            WireApi::AnthropicMessages => {
+                anthropic::stream_anthropic_messages(
+                    &self.http, self.retry, model, context, options, api_key, delta_tx, cancel,
+                )
+                .await
+            }
+            WireApi::GoogleGenerativeAi => {
+                gemini::stream_gemini(
+                    &self.http, self.retry, model, context, options, api_key, delta_tx, cancel,
+                )
+                .await
+            }
         }
     }
 }
@@ -93,67 +134,36 @@ impl LlmClient for HttpLlmClient {
             // 2. 在进入具体线协议前统一做跨供应商消息清洗与孤立工具结果修复
             let sanitized_messages =
                 transform::transform_messages(&context.messages, &model.provider, model.api);
-            let sanitized_ctx = LlmContext {
+            let mut sanitized_ctx = LlmContext {
                 system_prompt: context.system_prompt.clone(),
                 messages: sanitized_messages,
                 tools: context.tools.clone(),
             };
 
-            // 3. 按模型声明的线协议分发至具体 SSE 实现
-            match model.api {
-                WireApi::OpenAiCompletions => {
-                    openai_chat::stream_openai_chat(
-                        &self.http,
-                        self.retry,
-                        model,
-                        &sanitized_ctx,
-                        options,
-                        &api_key,
-                        delta_tx,
-                        cancel,
-                    )
-                    .await
-                }
-                WireApi::OpenAiResponses => {
-                    openai_resp::stream_openai_responses(
-                        &self.http,
-                        self.retry,
-                        model,
-                        &sanitized_ctx,
-                        options,
-                        &api_key,
-                        delta_tx,
-                        cancel,
-                    )
-                    .await
-                }
-                WireApi::AnthropicMessages => {
-                    anthropic::stream_anthropic_messages(
-                        &self.http,
-                        self.retry,
-                        model,
-                        &sanitized_ctx,
-                        options,
-                        &api_key,
-                        delta_tx,
-                        cancel,
-                    )
-                    .await
-                }
-                WireApi::GoogleGenerativeAi => {
-                    gemini::stream_gemini(
-                        &self.http,
-                        self.retry,
-                        model,
-                        &sanitized_ctx,
-                        options,
-                        &api_key,
-                        delta_tx,
-                        cancel,
-                    )
-                    .await
-                }
-            }
+            // 3. 【后台任务】【兼容探测】按路由选择历史通知角色，普通输入沿用原有协议
+            let route = self.background.prepare(model, &mut sanitized_ctx);
+            let reply = self
+                .stream_once(
+                    model,
+                    &sanitized_ctx,
+                    options,
+                    &api_key,
+                    delta_tx.clone(),
+                    cancel.clone(),
+                )
+                .await;
+            let Some(route) = route.filter(|route| route.rejected(&reply) && !*cancel.borrow())
+            else {
+                return reply;
+            };
+
+            // 4. 【后台任务】【单次回退】只重建当前请求，不重新执行命令或向会话追加消息
+            background::compat::use_user_role(&mut sanitized_ctx);
+            let fallback = self
+                .stream_once(model, &sanitized_ctx, options, &api_key, delta_tx, cancel)
+                .await;
+            self.background.remember(route, &fallback);
+            fallback
         })
     }
 }

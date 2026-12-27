@@ -679,6 +679,7 @@ pub fn estimate_fixed_prefix_tokens(
 fn estimate_block_chars(block: &ContentBlock) -> usize {
     match block {
         ContentBlock::Text { text } => text.len(),
+        ContentBlock::BackgroundNotice { .. } => 0,
         ContentBlock::Thinking { thinking, .. } => thinking.len(),
         ContentBlock::OpaqueReasoning { data, summary, .. } => {
             summary.as_deref().map_or(0, str::len) + (data.len() / 2)
