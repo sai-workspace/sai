@@ -19,6 +19,7 @@ pub mod session_discovery;
 pub mod subagent;
 pub mod todo;
 pub mod transcript;
+pub mod usage_stats;
 pub mod worker;
 
 pub use kernel::tools::image_norm::{
