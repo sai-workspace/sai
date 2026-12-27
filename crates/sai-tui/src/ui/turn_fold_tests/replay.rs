@@ -256,3 +256,150 @@ fn background_replay_keeps_results_in_tool_cards_and_only_real_user_turns() {
     }
     assert!(!expanded.contains("后台任务完成通知") && !expanded.contains("请基于上述"));
 }
+
+/// 【上下文压缩】【历史与分支】验证两个折叠区之间只绘制一条分割线，无参数和返回值。
+#[test]
+fn context_compaction_replays_in_place_and_survives_process_folding() {
+    use crate::kernel::ai::{AssistantMessage, ContentBlock, LlmMessage, WireApi};
+    use crate::kernel::session::{SessionEntryKind, SessionTree};
+    use crate::transcript::EntryKind;
+
+    // 1. 【上下文压缩】【构造分支】压缩前后都保留可展开的工具和助手正文
+    let mut tree = SessionTree::new("/tmp/sai-divider".into(), None);
+    let part = |id: &str, text: &str| SessionEntryKind::Message {
+        message: LlmMessage::Assistant(AssistantMessage {
+            content: vec![
+                ContentBlock::ToolCall {
+                    id: id.into(),
+                    name: "bash".into(),
+                    arguments: serde_json::json!({"command": format!("echo {id}")}),
+                    raw_arguments: None,
+                },
+                ContentBlock::Text { text: text.into() },
+            ],
+            api: WireApi::OpenAiCompletions,
+            provider: "test".into(),
+            model: "test".into(),
+            usage: Default::default(),
+            stop_reason: Default::default(),
+            error_message: None,
+            timestamp: 1,
+        }),
+    };
+    tree.append(SessionEntryKind::Message {
+        message: LlmMessage::User {
+            content: vec![ContentBlock::Text {
+                text: "Check builds".into(),
+            }],
+            timestamp: 1,
+        },
+    });
+    let first = tree.append(part("alpha", "Before checkpoint"));
+    tree.append(SessionEntryKind::MicroCompact {
+        folded_tool_results: [("alpha".into(), "folded".into())].into(),
+        offloaded_image_entries: vec![],
+        tokens_saved: 1024,
+        reason: "idle".into(),
+    });
+    tree.append(SessionEntryKind::Compaction {
+        summary: "private summary".into(),
+        first_kept_entry_id: Some(first.id.clone()),
+        tokens_before: 4096,
+        read_files: vec![],
+        modified_files: vec![],
+        incremental: true,
+        archived_from_id: None,
+        archived_to_id: None,
+        is_snip: false,
+    });
+    tree.append(part("beta", "After checkpoint"));
+    tree.append(SessionEntryKind::TurnMetrics {
+        metrics: Default::default(),
+    });
+
+    // 2. 【上下文压缩】【回放绘制】已折叠和展开时，文字、顺序和用户历史均保持正确
+    theme::init(ThemePreset::MiyuLavender, true);
+    let mut app = App::new(None, tree.header.cwd.clone(), None, true, false);
+    app.tool_labels = ToolLabelStyle::Semantic;
+    app.connecting = true;
+    app.pending_resume = Some(tree.header.id.clone());
+    for update in tree.replay_updates() {
+        app.handle_acp_event(AcpEvent::Update {
+            session_id: tree.header.id.clone(),
+            update,
+        });
+    }
+    app.handle_acp_event(AcpEvent::SessionReady {
+        session_id: tree.header.id.clone(),
+        config_options: vec![],
+        modes: vec![],
+        current_mode: None,
+        current_model_name: None,
+        tier: None,
+        is_load: true,
+    });
+    let view = render_text(&mut app, 110, 38);
+    assert_eq!(view.matches("Context compacted").count(), 1, "{view}");
+    let (before, after) = view.split_once("─ Context compacted ─").unwrap();
+    assert!(before.contains("Before checkpoint") && after.contains("After checkpoint"));
+    assert!(before.contains("Collapsed process") && after.contains("Collapsed process"));
+    assert!(!view.contains("private summary"));
+    assert_eq!(app.transcript.user_prompts(10).len(), 1);
+    assert_eq!(
+        app.transcript
+            .entries
+            .iter()
+            .filter(|e| matches!(e.kind, EntryKind::Assistant { .. }))
+            .count(),
+        2
+    );
+    app.transcript.expand_all_turn_folds();
+    app.tool_labels = ToolLabelStyle::Zh;
+    let expanded = render_text(&mut app, 64, 42);
+    let (before, after) = expanded.split_once("─ 上下文已压缩 ─").unwrap();
+    assert!(
+        before.contains("alpha") && after.contains("beta"),
+        "{expanded}"
+    );
+
+    // 3. 【上下文压缩】【分支导航】切回旧节点时不会显示另一分支的分割线
+    tree.navigate_to(&first.id).unwrap();
+    assert!(
+        !tree
+            .replay_updates()
+            .iter()
+            .any(|u| matches!(u, SessionUpdate::ContextCompacted))
+    );
+}
+
+/// 【上下文压缩】【并行会话】验证用量变化不触发分割线，后台压缩不会串入前台，无参数和返回值。
+#[test]
+fn context_compaction_respects_parallel_session_routing() {
+    use crate::transcript::EntryKind;
+    let mut app = App::new(None, "/tmp/sai-divider".into(), None, true, false);
+    app.connecting = false;
+    app.transcript.session_id = Some("build".into());
+    app.transcript.push_user("build".into(), vec![]);
+    app.park_foreground_session(true);
+    app.transcript.session_id = Some("test".into());
+    for used in [8000, 2000] {
+        app.handle_acp_event(AcpEvent::Update {
+            session_id: "test".into(),
+            update: SessionUpdate::Usage { used, size: 9000 },
+        });
+    }
+    app.handle_acp_event(AcpEvent::Update {
+        session_id: "build".into(),
+        update: SessionUpdate::ContextCompacted,
+    });
+    assert!(app.transcript.entries.is_empty());
+    assert!(matches!(
+        app.parallel_sessions["build"]
+            .transcript
+            .entries
+            .last()
+            .unwrap()
+            .kind,
+        EntryKind::ContextCompacted
+    ));
+}

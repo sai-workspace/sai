@@ -13,7 +13,9 @@ use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
 use crate::acp::{AcpCommand, AcpEvent, SessionUpdate};
 use crate::kernel::adapter_host::AdapterHost;
 use crate::kernel::agent::BuiltinSession;
-use crate::kernel::agent::compaction_driver::commit_microcompact;
+use crate::kernel::agent::compaction_driver::{
+    commit_compaction_output, commit_microcompact, maybe_auto_compact,
+};
 use crate::kernel::agent::hooks::ExecutionMode;
 use crate::kernel::agent::loop_runner::LoopRuntime;
 use crate::kernel::agent::runtime_config::SharedRuntimeConfig;
@@ -21,7 +23,8 @@ use crate::kernel::ai::{
     AssistantMessage, ContentBlock, LlmClient, LlmContext, LlmMessage, LlmUsage, ModelSpec,
     StopReason, StreamDelta, StreamOptions, ThinkingLevel,
 };
-use crate::kernel::session::compaction::CompactionSettings;
+use crate::kernel::session::compaction::{CompactionOutput, CompactionSettings};
+use crate::kernel::session::jsonl_store::JsonlSessionStore;
 use crate::kernel::session::microcompact::MicroCompactPlan;
 use crate::kernel::session::{SessionEntryKind, SessionTree};
 use crate::kernel::tools::background::BackgroundTaskManager;
@@ -144,13 +147,14 @@ async fn wait_session_ready(ev_rx: &mut mpsc::UnboundedReceiver<AcpEvent>) -> St
     panic!("event channel closed before SessionReady");
 }
 
+/// 【上下文压缩】【收集事件】通过 backend 给 sid 发送编号 prompt_id 的 text，从 ev_rx 返回回复和分割线数量。
 async fn run_prompt(
     backend: &BuiltinBackend,
     ev_rx: &mut mpsc::UnboundedReceiver<AcpEvent>,
     sid: &str,
     prompt_id: u64,
     text: &str,
-) -> String {
+) -> (String, usize) {
     backend.send(AcpCommand::Prompt {
         prompt_id,
         session_id: sid.to_string(),
@@ -158,8 +162,17 @@ async fn run_prompt(
         images: Vec::new(),
     });
     let mut out = String::new();
+    let mut boundaries = 0;
     while let Some(ev) = ev_rx.recv().await {
         match ev {
+            AcpEvent::Update {
+                session_id,
+                update: SessionUpdate::ContextCompacted,
+            } => {
+                assert_eq!(session_id, sid);
+                assert!(out.is_empty());
+                boundaries += 1;
+            }
             AcpEvent::Update {
                 update: SessionUpdate::AgentMessageChunk(chunk),
                 ..
@@ -168,7 +181,7 @@ async fn run_prompt(
             _ => {}
         }
     }
-    out
+    (out, boundaries)
 }
 
 #[test]
@@ -302,19 +315,23 @@ async fn e2e_hides_history_tools_before_compact_and_auto_injects_after_first_com
     });
     let sid = wait_session_ready(&mut ev_rx).await;
 
-    // 1. 压缩前 Turn 1 与 Turn 2
+    // 1. 历史为空时不生成分割线，压缩前两轮对话正常显示
+    let (_, skipped) = run_prompt(&backend, &mut ev_rx, &sid, 100, "/compact").await;
+    assert_eq!(skipped, 0);
     let _ = run_prompt(&backend, &mut ev_rx, &sid, 1, "请记住 ALPHA_ANCHOR_7788").await;
     let _ = run_prompt(&backend, &mut ev_rx, &sid, 2, "继续第二轮").await;
 
     // 2. 执行首轮 /compact
-    let compact_out = run_prompt(&backend, &mut ev_rx, &sid, 3, "/compact").await;
+    let (compact_out, boundaries) = run_prompt(&backend, &mut ev_rx, &sid, 3, "/compact").await;
+    assert_eq!(boundaries, 1);
     assert!(
         compact_out.contains("上下文压缩完成"),
         "首轮 /compact 应成功: {compact_out}"
     );
 
     // 3. 压缩后 Turn 3 通过延迟目录加载后调用 history_search
-    let recall_reply = run_prompt(&backend, &mut ev_rx, &sid, 4, "回查 ALPHA_ANCHOR_7788").await;
+    let (recall_reply, _) =
+        run_prompt(&backend, &mut ev_rx, &sid, 4, "回查 ALPHA_ANCHOR_7788").await;
     assert!(recall_reply.contains("recalled ALPHA_ANCHOR_7788"));
 
     let seen = llm.seen_contexts();
@@ -373,21 +390,35 @@ async fn e2e_hides_history_tools_before_compact_and_auto_injects_after_first_com
     );
 
     backend.shutdown().await;
+    // 4. 【上下文压缩】【历史回放】同一检查点只出现一次，并保留两侧的原始消息
+    let (_, tree) = JsonlSessionStore::new(sessions_dir.clone())
+        .load(&sid, None)
+        .unwrap();
+    let replay = tree.replay_updates();
+    let mut boundaries = replay.iter().enumerate().filter_map(|(index, update)| {
+        matches!(update, SessionUpdate::ContextCompacted).then_some(index)
+    });
+    let at = boundaries.next().expect("压缩后重载应恢复分割线");
+    assert!(boundaries.next().is_none());
+    assert!(
+        replay[..at].iter().any(
+            |item| matches!(item, SessionUpdate::AgentMessageChunk(text) if text == "turn 2 ok")
+        )
+    );
+    assert!(replay[at + 1..].iter().any(|item| matches!(item, SessionUpdate::UserMessageChunk { text, .. } if text == "回查 ALPHA_ANCHOR_7788")));
     let _ = std::fs::remove_dir_all(&ws);
     let _ = std::fs::remove_dir_all(&sessions_dir);
 }
 
-#[tokio::test]
-async fn microcompact_commit_also_auto_injects_history_recall_tools() {
-    let mut tree = SessionTree::new("/repo".into(), None);
-    let msg_entry = tree.append(SessionEntryKind::Message {
-        message: LlmMessage::User {
-            content: vec![ContentBlock::Text {
-                text: "hello".into(),
-            }],
-            timestamp: 1,
-        },
-    });
+/// 【上下文压缩】【测试环境】用会话树 tree 与预设响应 steps 构建独立会话，返回运行时、会话和事件接收端。
+fn compaction_fixture(
+    tree: SessionTree,
+    steps: Vec<StepFn>,
+) -> (
+    LoopRuntime,
+    Arc<AsyncMutex<BuiltinSession>>,
+    mpsc::UnboundedReceiver<AcpEvent>,
+) {
     let tools = Arc::new(ToolRegistry::default_coding_tools());
     let default_model = SharedRuntimeConfig::new(BuiltinLaunchConfig {
         ephemeral: true,
@@ -407,22 +438,10 @@ async fn microcompact_commit_also_auto_injects_history_recall_tools() {
         false,
         false,
     )));
-    {
-        let guard = session.lock().await;
-        assert!(!guard.has_compacted);
-        assert_eq!(
-            guard
-                .tool_router
-                .get("history_search")
-                .map(|e| e.exposure),
-            Some(ToolExposure::Deferred)
-        );
-    }
-
-    let (ev_tx, _ev_rx) = mpsc::unbounded_channel();
+    let (ev_tx, ev_rx) = mpsc::unbounded_channel();
     let (bg_tx, _bg_rx) = mpsc::unbounded_channel();
     let runtime = LoopRuntime {
-        llm: Arc::new(ScriptedLlm::new(Vec::new())),
+        llm: Arc::new(ScriptedLlm::new(steps)),
         tools,
         host: Arc::new(AdapterHost::new(ev_tx.clone())),
         file_locks: Arc::new(FileLockTable::default()),
@@ -444,6 +463,85 @@ async fn microcompact_commit_also_auto_injects_history_recall_tools() {
         im_runtime: None,
         worker_depth: 0,
     };
+    (runtime, session, ev_rx)
+}
+
+/// 【上下文压缩】【自动触发】模拟长会话越过阈值，验证仅在实际提交后报告一次，无参数和返回值。
+#[tokio::test]
+async fn automatic_context_compaction_emits_one_boundary() {
+    let mut tree = SessionTree::new("/repo".into(), None);
+    for text in ["保留构建结果".to_owned(), "继续".to_owned()] {
+        tree.append(SessionEntryKind::Message {
+            message: LlmMessage::User {
+                content: vec![ContentBlock::Text { text }],
+                timestamp: 1,
+            },
+        });
+        if tree.entries.len() == 1 {
+            tree.append(SessionEntryKind::Message {
+                message: LlmMessage::Assistant(AssistantMessage {
+                    content: vec![ContentBlock::Text {
+                        text: "previous build result ".repeat(10_000),
+                    }],
+                    api: crate::kernel::ai::WireApi::OpenAiCompletions,
+                    provider: "test".into(),
+                    model: "test".into(),
+                    usage: Default::default(),
+                    stop_reason: Default::default(),
+                    error_message: None,
+                    timestamp: 1,
+                }),
+            });
+        }
+    }
+    let summary = "## 1. 目标与核心约束\n保留构建结果。\n## 2. 已完成进展与关键决策\n已核对构建。\n## 3. 涉及文件与精确变更\n无。\n## 4. 近期关键原话锚点\n（由引擎补全）";
+    let sid = tree.header.id.clone();
+    let (runtime, session, mut events) = compaction_fixture(tree, vec![ScriptedLlm::text(summary)]);
+    session.lock().await.model.context_window = 32_000;
+    let (_cancel, flag) = watch::channel(false);
+    maybe_auto_compact(&runtime, &session, &sid, flag).await;
+    let mut count = 0;
+    while let Ok(event) = events.try_recv() {
+        if let AcpEvent::Update {
+            session_id,
+            update: SessionUpdate::ContextCompacted,
+        } = event
+        {
+            assert_eq!(session_id, sid);
+            count += 1;
+        }
+    }
+    assert_eq!(count, 1);
+    let guard = session.lock().await;
+    assert!(guard.tree.entries.iter().any(|entry| matches!(
+        entry.kind,
+        SessionEntryKind::Compaction { is_snip: false, .. }
+    )));
+}
+
+#[tokio::test]
+async fn microcompact_commit_also_auto_injects_history_recall_tools() {
+    let mut tree = SessionTree::new("/repo".into(), None);
+    let msg_entry = tree.append(SessionEntryKind::Message {
+        message: LlmMessage::User {
+            content: vec![ContentBlock::Text {
+                text: "hello".into(),
+            }],
+            timestamp: 1,
+        },
+    });
+    let (runtime, session, mut ev_rx) = compaction_fixture(tree, vec![]);
+    {
+        let guard = session.lock().await;
+        assert!(!guard.has_compacted);
+        assert_eq!(
+            guard
+                .tool_router
+                .get("history_search")
+                .map(|e| e.exposure),
+            Some(ToolExposure::Deferred)
+        );
+    }
 
     let mut folded = HashMap::new();
     folded.insert(msg_entry.id, "[folded card]".to_string());
@@ -456,9 +554,64 @@ async fn microcompact_commit_also_auto_injects_history_recall_tools() {
         working_set_pinned: Vec::new(),
         reason: "idle",
     };
-    commit_microcompact(&runtime, &session, "sess-mc", plan).await;
+    // 1. 【上下文压缩】【取消压缩】取消的压缩任务不得产生分割线
+    let snapshot = session.lock().await.tree.clone();
+    let sid = &snapshot.header.id;
+    let output = CompactionOutput {
+        summary: "checkpoint".into(),
+        first_kept_entry_id: None,
+        tokens_before: 500,
+        read_files: Vec::new(),
+        modified_files: Vec::new(),
+        incremental: false,
+        archived_from_id: None,
+        archived_to_id: None,
+        is_snip: true,
+        audit_pinned_count: 0,
+    };
+    let (cancel, flag) = watch::channel(true);
+    assert!(
+        commit_compaction_output(&runtime, &session, sid, &snapshot, output.clone(), 0, &flag)
+            .await
+            .is_none()
+    );
+    assert!(ev_rx.try_recv().is_err());
 
+    // 2. 【上下文压缩】【微压缩】空计划跳过，实际提交时先发布分割线再刷新用量
+    let mut empty = plan.clone();
+    empty.folded_tool_results.clear();
+    commit_microcompact(&runtime, &session, sid, empty).await;
+    assert!(ev_rx.try_recv().is_err());
+    commit_microcompact(&runtime, &session, sid, plan).await;
+    assert!(
+        matches!(ev_rx.try_recv(), Ok(AcpEvent::Update { session_id, update: SessionUpdate::ContextCompacted }) if session_id == *sid)
+    );
+    assert!(matches!(
+        ev_rx.try_recv(),
+        Ok(AcpEvent::Update {
+            update: SessionUpdate::Usage { .. },
+            ..
+        })
+    ));
+
+    // 3. 【上下文压缩】【过期快照】原分支已变化，拒绝提交后不得额外插入分割线
+    cancel.send(false).unwrap();
+    assert!(
+        commit_compaction_output(&runtime, &session, sid, &snapshot, output, 0, &flag)
+            .await
+            .is_none()
+    );
+    assert!(ev_rx.try_recv().is_err());
     let guard = session.lock().await;
+    assert_eq!(
+        guard
+            .tree
+            .replay_updates()
+            .iter()
+            .filter(|u| matches!(u, SessionUpdate::ContextCompacted))
+            .count(),
+        1
+    );
     assert!(guard.has_compacted);
     assert_eq!(
         guard

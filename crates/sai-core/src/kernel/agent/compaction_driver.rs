@@ -402,6 +402,19 @@ pub async fn commit_microcompact(
     apply_microcompact(runtime, &mut guard, session_id, plan);
 }
 
+/// 【上下文压缩】【通知客户端】通过 runtime 按提交顺序发送 session_id 的分割线和最新用量，无返回值。
+fn publish_compaction(runtime: &LoopRuntime, session_id: &str, used: u64, size: u64) {
+    for update in [
+        SessionUpdate::ContextCompacted,
+        SessionUpdate::Usage { used, size },
+    ] {
+        let _ = runtime.event_tx.send(AcpEvent::Update {
+            session_id: session_id.to_owned(),
+            update,
+        });
+    }
+}
+
 /// 【上下文压缩】【微压缩提交】在 guard 持锁期间按 session_id 写入 plan，使用 runtime 通知客户端，返回是否生效。
 fn apply_microcompact(
     runtime: &LoopRuntime,
@@ -432,13 +445,12 @@ fn apply_microcompact(
     let new_est = guard
         .tree
         .estimate_context_tokens_with_overhead(fixed_prefix_tokens);
-    let _ = runtime.event_tx.send(AcpEvent::Update {
-        session_id: session_id.to_string(),
-        update: SessionUpdate::Usage {
-            used: new_est,
-            size: guard.model.effective_context_window(),
-        },
-    });
+    publish_compaction(
+        runtime,
+        session_id,
+        new_est,
+        guard.model.effective_context_window(),
+    );
     true
 }
 
@@ -502,13 +514,12 @@ pub async fn commit_compaction_output(
         let new_est = guard
             .tree
             .estimate_context_tokens_with_overhead(effective_prefix);
-        let _ = runtime.event_tx.send(AcpEvent::Update {
-            session_id: session_id.to_string(),
-            update: SessionUpdate::Usage {
-                used: new_est,
-                size: guard.model.effective_context_window(),
-            },
-        });
+        publish_compaction(
+            runtime,
+            session_id,
+            new_est,
+            guard.model.effective_context_window(),
+        );
         (
             guard.cwd.clone(),
             guard.model.clone(),

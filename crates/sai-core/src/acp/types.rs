@@ -450,6 +450,8 @@ pub enum SessionUpdate {
     ConfigOptions(Vec<ConfigOption>),
     CurrentMode(String),
     SessionTitle(String),
+    /// 当前分支已提交上下文压缩，实时通知与历史回放共用同一标记。
+    ContextCompacted,
     Usage {
         used: u64,
         size: u64,

@@ -1,6 +1,6 @@
 //! 正文折叠分区、自适应步长与局部读取展开全文状态。
 
-use super::Transcript;
+use super::{EntryKind, Transcript};
 
 /// 思考块的展示形态：常态展示末尾 3 行，支持完全收起为单行或展开全文。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -57,6 +57,102 @@ impl FoldReveal {
 }
 
 impl Transcript {
+    /// 显式设置思考或工具条目的展开状态（侧栏点击子代理自动展开时使用）。
+    ///
+    /// 参数:
+    /// - `id`: 时间线条目 ID
+    /// - `expand`: 目标展开状态
+    ///
+    /// 返回:
+    /// - 找到并更新目标条目时返回 `true`
+    pub fn set_entry_expanded(&mut self, id: u64, expand: bool) -> bool {
+        let mut matched = false;
+        for e in &mut self.entries {
+            if e.id == id {
+                match &mut e.kind {
+                    EntryKind::Thought { display, .. } => {
+                        *display = if expand {
+                            ThoughtDisplay::Expanded
+                        } else {
+                            ThoughtDisplay::Collapsed
+                        };
+                        matched = true;
+                    }
+                    EntryKind::Plan { expanded, .. } => {
+                        *expanded = expand;
+                        matched = true;
+                    }
+                    EntryKind::Tool {
+                        expanded,
+                        image_collapsed,
+                        ..
+                    } => {
+                        *expanded = expand;
+                        *image_collapsed = !expand;
+                        matched = true;
+                    }
+                    EntryKind::User { .. } => {
+                        matched = true;
+                        if expand {
+                            self.reveal_fold(id, FoldSection::UserText, true);
+                        }
+                    }
+                    _ => {}
+                }
+                break;
+            }
+        }
+        if matched {
+            if expand {
+                self.expand_turn_containing_entry(id);
+            } else {
+                self.reset_entry_reveals(id);
+            }
+        }
+        matched
+    }
+
+    /// 按 id 切换思考、工具或计划条目的展开状态，返回是否命中。
+    pub fn toggle_entry(&mut self, id: u64) -> bool {
+        let mut collapsed = false;
+        let mut matched = false;
+        for e in &mut self.entries {
+            if e.id == id {
+                match &mut e.kind {
+                    EntryKind::Thought { display, .. } => {
+                        // 常态 3 行预览或展开态点击即完全收起为单行；单行收起态点击恢复常态 3 行预览
+                        *display = match *display {
+                            ThoughtDisplay::Collapsed => ThoughtDisplay::Preview,
+                            ThoughtDisplay::Preview | ThoughtDisplay::Expanded => {
+                                ThoughtDisplay::Collapsed
+                            }
+                        };
+                        collapsed = *display == ThoughtDisplay::Collapsed;
+                        matched = true;
+                        break;
+                    }
+                    EntryKind::Tool { expanded, .. } => {
+                        *expanded = !*expanded;
+                        collapsed = !*expanded;
+                        matched = true;
+                        break;
+                    }
+                    EntryKind::Plan { expanded, .. } => {
+                        *expanded = !*expanded;
+                        collapsed = !*expanded;
+                        matched = true;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if collapsed {
+            self.reset_entry_reveals(id);
+        }
+        matched
+    }
+
     /// 按 `entry_id` 与 `section` 返回分区展开状态，首次查询返回默认值。
     pub fn fold_reveal(&self, entry_id: u64, section: FoldSection) -> FoldReveal {
         self.fold_reveals
@@ -174,8 +270,6 @@ impl Transcript {
 impl Transcript {
     /// 【对话记录】【同步子会话】从旧快照 previous 恢复同一 Worker 的界面状态，不覆盖新输出
     pub fn restore_worker_folds(&mut self, previous: &Self) {
-        use super::EntryKind;
-
         // 1. 新回合展示工具，已有回合沿用用户选择
         self.expand_all_turn_folds();
         if self.session_id != previous.session_id {

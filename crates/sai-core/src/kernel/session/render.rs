@@ -108,6 +108,13 @@ impl SessionTree {
                 active_goal = goal.as_ref();
                 continue;
             }
+            if matches!(
+                entry.kind,
+                SessionEntryKind::Compaction { .. } | SessionEntryKind::MicroCompact { .. }
+            ) {
+                updates.push(SessionUpdate::ContextCompacted);
+                continue;
+            }
             if let SessionEntryKind::TurnMetrics { metrics } = &entry.kind {
                 updates.push(SessionUpdate::TurnMetrics(metrics.clone()));
                 continue;

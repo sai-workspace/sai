@@ -75,6 +75,7 @@ pub mod prompt_viewer;
 mod prompt_viewer_tests;
 mod queue;
 mod quit;
+mod reload;
 mod render;
 mod search_input;
 #[cfg(test)]

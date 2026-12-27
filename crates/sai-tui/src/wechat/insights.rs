@@ -503,7 +503,7 @@ fn collect_tail_digest_lines(entries: &[Entry], limit: usize, is_generating: boo
     let mut picked = Vec::new();
     for (rev_idx, entry) in entries.iter().rev().enumerate() {
         let line = match &entry.kind {
-            EntryKind::Plan { .. } => continue,
+            EntryKind::Plan { .. } | EntryKind::ContextCompacted => continue,
             EntryKind::Thought { .. } => {
                 if rev_idx == 0 && is_generating {
                     let preview = clip_inline(&entry.text, 60);

@@ -144,7 +144,9 @@ impl TurnProcessStats {
                         stats.error_notices += 1;
                     }
                 }
-                EntryKind::User { .. } | EntryKind::GoalTurn { .. } => {}
+                EntryKind::User { .. }
+                | EntryKind::GoalTurn { .. }
+                | EntryKind::ContextCompacted => {}
             }
         }
         stats

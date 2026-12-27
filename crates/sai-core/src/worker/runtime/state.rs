@@ -299,9 +299,10 @@ impl ManagedWorker {
 /// - 按时间正序排列的 [`WorkerTranscriptLine`] 列表
 pub fn build_worker_recent_lines(transcript: &Transcript) -> Vec<WorkerTranscriptLine> {
     let mut recent_lines = Vec::new();
-    let total = transcript.entries.len();
-    let start = total.saturating_sub(40);
-    for entry in &transcript.entries[start..] {
+    for entry in transcript.entries.iter().rev() {
+        if recent_lines.len() == 40 {
+            break;
+        }
         match &entry.kind {
             EntryKind::User { .. } => {
                 recent_lines.push(WorkerTranscriptLine {
@@ -359,6 +360,7 @@ pub fn build_worker_recent_lines(transcript: &Transcript) -> Vec<WorkerTranscrip
                     status: None,
                 });
             }
+            EntryKind::ContextCompacted => continue,
             EntryKind::Notice { is_error } => {
                 recent_lines.push(WorkerTranscriptLine {
                     kind: if *is_error { "error" } else { "notice" }.into(),
@@ -377,6 +379,7 @@ pub fn build_worker_recent_lines(transcript: &Transcript) -> Vec<WorkerTranscrip
             }
         }
     }
+    recent_lines.reverse();
     recent_lines
 }
 

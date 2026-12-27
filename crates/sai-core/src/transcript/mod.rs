@@ -91,6 +91,8 @@ pub enum EntryKind {
     Notice {
         is_error: bool,
     },
+    /// 【上下文压缩】【分割线】保留时间顺序，不携带用户消息或模型输出。
+    ContextCompacted,
     /// 长程目标（Goal）自动续跑回合起点标记（作为独立回合边界，不被折叠吞并）。
     GoalTurn {
         round: u32,
@@ -440,6 +442,24 @@ impl Transcript {
         });
     }
 
+    /// 【上下文压缩】【记录分割线】在当前时间线追加独立条目，相邻压缩共用一行，不改变回合状态。
+    pub fn push_context_compaction(&mut self) {
+        if self
+            .entries
+            .last()
+            .is_some_and(|entry| matches!(entry.kind, EntryKind::ContextCompacted))
+        {
+            return;
+        }
+        self.finish_open_thoughts();
+        let id = self.alloc_id();
+        self.entries.push(Entry {
+            id,
+            text: String::new(),
+            kind: EntryKind::ContextCompacted,
+        });
+    }
+
     pub fn push_notice(&mut self, text: impl Into<String>, is_error: bool) {
         let id = self.alloc_id();
         self.entries.push(Entry {
@@ -530,6 +550,7 @@ impl Transcript {
             .iter()
             .rev()
             .take_while(|e| !e.kind.is_turn_start())
+            .filter(|e| !matches!(e.kind, EntryKind::ContextCompacted))
             .any(|e| {
                 !matches!(
                     &e.kind,
@@ -555,107 +576,12 @@ impl Transcript {
         }
     }
 
-    /// 显式设置思考或工具条目的展开状态（侧栏点击子代理自动展开时使用）。
-    ///
-    /// 参数:
-    /// - `id`: 时间线条目 ID
-    /// - `expand`: 目标展开状态
-    ///
-    /// 返回:
-    /// - 找到并更新目标条目时返回 `true`
-    pub fn set_entry_expanded(&mut self, id: u64, expand: bool) -> bool {
-        let mut matched = false;
-        for e in &mut self.entries {
-            if e.id == id {
-                match &mut e.kind {
-                    EntryKind::Thought { display, .. } => {
-                        *display = if expand {
-                            ThoughtDisplay::Expanded
-                        } else {
-                            ThoughtDisplay::Collapsed
-                        };
-                        matched = true;
-                    }
-                    EntryKind::Plan { expanded, .. } => {
-                        *expanded = expand;
-                        matched = true;
-                    }
-                    EntryKind::Tool {
-                        expanded,
-                        image_collapsed,
-                        ..
-                    } => {
-                        *expanded = expand;
-                        *image_collapsed = !expand;
-                        matched = true;
-                    }
-                    EntryKind::User { .. } => {
-                        matched = true;
-                        if expand {
-                            self.reveal_fold(id, FoldSection::UserText, true);
-                        }
-                    }
-                    _ => {}
-                }
-                break;
-            }
-        }
-        if matched {
-            if expand {
-                self.expand_turn_containing_entry(id);
-            } else {
-                self.reset_entry_reveals(id);
-            }
-        }
-        matched
-    }
-
     /// 提取当前回合的最后一条非空助手正文（用于回合结束后向微信推送最终答复）。
     ///
     /// 返回:
     /// - 命中时返回 `Some((entry_id, text))`，无正文时返回 `None`
     pub fn last_turn_final_assistant_text(&self) -> Option<(u64, String)> {
         format::last_turn_final_assistant_text(&self.entries)
-    }
-
-    pub fn toggle_entry(&mut self, id: u64) -> bool {
-        let mut collapsed = false;
-        let mut matched = false;
-        for e in &mut self.entries {
-            if e.id == id {
-                match &mut e.kind {
-                    EntryKind::Thought { display, .. } => {
-                        // 常态 3 行预览或展开态点击即完全收起为单行；单行收起态点击恢复常态 3 行预览
-                        *display = match *display {
-                            ThoughtDisplay::Collapsed => ThoughtDisplay::Preview,
-                            ThoughtDisplay::Preview | ThoughtDisplay::Expanded => {
-                                ThoughtDisplay::Collapsed
-                            }
-                        };
-                        collapsed = *display == ThoughtDisplay::Collapsed;
-                        matched = true;
-                        break;
-                    }
-                    EntryKind::Tool { expanded, .. } => {
-                        *expanded = !*expanded;
-                        collapsed = !*expanded;
-                        matched = true;
-                        break;
-                    }
-                    EntryKind::Plan { expanded, .. } => {
-                        *expanded = !*expanded;
-                        collapsed = !*expanded;
-                        matched = true;
-                        break;
-                    }
-                    _ => {}
-                }
-            }
-        }
-        if collapsed {
-            self.reset_entry_reveals(id);
-        }
-        matched
     }
 
     /// 整条切换指定用户消息下全部附加小图的展开/收起状态（任意一张展开则全部收起，否则全部展开）。

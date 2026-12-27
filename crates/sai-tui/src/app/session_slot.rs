@@ -553,6 +553,7 @@ impl SessionSlot {
             SessionUpdate::RequestUsage(usage) => {
                 self.transcript.apply_request_usage(&usage);
             }
+            SessionUpdate::ContextCompacted => self.transcript.push_context_compaction(),
             SessionUpdate::TurnMetrics(metrics) => {
                 self.transcript.apply_turn_metrics(metrics);
             }
