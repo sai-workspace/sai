@@ -1,10 +1,38 @@
 //! 【内置内核】【回合辅助】提供回合主循环使用的消息提取、Token 统计与会话落盘辅助。
 
 use crate::kernel::ai::{AssistantMessage, ContentBlock, LlmMessage, LlmUsage};
-use crate::kernel::session::SessionEntry;
 use crate::kernel::session::jsonl_store::JsonlSessionStore;
+use crate::kernel::session::{SessionEntry, SessionEntryKind};
 
 use super::super::BuiltinSession;
+
+/// 【会话管理】【保存启动选择】首次提交消息时，把 session 实际使用的模型和等级写入 store。
+/// 只查看历史或进入后立即退出时保留磁盘原文，返回后无需再次记录启动参数。
+pub(super) fn record_launch_selection(
+    session: &mut BuiltinSession,
+    store: &Option<JsonlSessionStore>,
+) {
+    if !std::mem::take(&mut session.pending_launch_selection) {
+        return;
+    }
+    // 1. 【会话管理】【核对分支】启动后可能又通过选择器切换过模型，优先记录当下的选择
+    let context = session.tree.model_selection();
+    let current = (session.model.provider.clone(), session.model.id.clone());
+    if context.model.as_ref() != Some(&current) {
+        let entry = session.tree.append(SessionEntryKind::ModelChange {
+            provider: current.0,
+            model_id: current.1,
+        });
+        persist_entry_best_effort(store, session.file_path.as_deref(), &entry);
+    }
+    // 2. 【会话管理】【保留等级】模型选择和等级在历史中分别记录
+    if context.thinking != Some(session.thinking) {
+        let entry = session.tree.append(SessionEntryKind::ThinkingLevelChange {
+            level: session.thinking,
+        });
+        persist_entry_best_effort(store, session.file_path.as_deref(), &entry);
+    }
+}
 
 #[derive(Default)]
 pub(super) struct StreamTiming {

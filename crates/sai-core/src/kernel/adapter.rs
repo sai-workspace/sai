@@ -187,6 +187,9 @@ pub async fn run_builtin_kernel_with_clients(
                     super::tools::history::SessionHistoryHandle::new(Arc::clone(&sess));
                 {
                     let mut g = sess.lock().await;
+                    let launch = runtime.config.launch();
+                    g.pending_launch_selection =
+                        launch.thinking.is_some() || launch.model.is_some();
                     g.always_allowed_kinds.clone_from(&allowed_kinds);
                     g.goal_runtime = Some(goal_rt);
                     g.history_handle = Some(hist_handle);
@@ -268,17 +271,12 @@ pub async fn run_builtin_kernel_with_clients(
                         } else {
                             tree.header.cwd.clone()
                         };
-                        let ctx = tree.build_context();
+                        // 【会话管理】【启动覆盖】仅为命令行选中的会话应用显式选择
+                        let launch = runtime.config.launch();
+                        let override_start = launch.resume_override.as_deref() == Some(&real_sid);
+                        let prior = tree.model_selection();
                         let (model, thinking) = runtime.config.with_registry(|reg| {
-                            let m = ctx
-                                .model
-                                .as_ref()
-                                .and_then(|(p, m)| reg.find_or_derive(&format!("{p}/{m}")))
-                                .unwrap_or_else(|| reg.default_model());
-                            let t = m.clamp_thinking(
-                                ctx.thinking.unwrap_or_else(|| reg.default_thinking()),
-                            );
-                            (m, t)
+                            reg.restore_selection(&prior, launch, override_start)
                         });
                         let updates = tree.replay_updates();
                         let est_used = tree.estimate_context_tokens();
@@ -308,10 +306,11 @@ pub async fn run_builtin_kernel_with_clients(
                             super::tools::history::SessionHistoryHandle::new(Arc::clone(&sess));
                         {
                             let mut g = sess.lock().await;
+                            g.pending_launch_selection = override_start;
                             g.goal_runtime = Some(goal_rt.clone());
                             g.history_handle = Some(hist_handle);
                             g.bot_guard = worker_guard.clone();
-                                }
+                        }
                         goal_rt.restore_after_resume().await;
                         if let Some(bridge) = &runtime.worker_bridge {
                             bridge.bind_parent(&real_sid, reply_tx.clone());

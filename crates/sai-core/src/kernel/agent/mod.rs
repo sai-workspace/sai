@@ -166,6 +166,8 @@ pub struct ActiveTurnHandle {
 pub struct BuiltinSession {
     pub tree: SessionTree,
     pub file_path: Option<PathBuf>,
+    /// 首个实际回合需要把显式启动选择记入当前分支
+    pub(super) pending_launch_selection: bool,
     pub cwd: String,
     pub model: ModelSpec,
     pub thinking: ThinkingLevel,
@@ -283,6 +285,7 @@ impl BuiltinSession {
         Self {
             tree,
             file_path,
+            pending_launch_selection: false,
             cwd,
             model,
             thinking,

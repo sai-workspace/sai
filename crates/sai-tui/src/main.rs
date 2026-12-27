@@ -9,6 +9,9 @@ pub use sai_core::{
 
 mod app;
 mod cli_args;
+mod cli_models;
+mod cli_resume;
+mod cli_startup;
 mod clipboard;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod clipboard_unix;
@@ -34,12 +37,11 @@ mod ui;
 mod usage;
 mod wechat;
 
-use std::io::{self, BufWriter, Write};
-use std::path::PathBuf;
+use std::io::{self, BufWriter, IsTerminal, Write};
 use std::time::Duration;
 
 use anyhow::Result;
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 use crossterm::cursor;
 use crossterm::event::{
     DisableMouseCapture, EnableBracketedPaste, EnableFocusChange, EnableMouseCapture, Event,
@@ -54,49 +56,74 @@ use ratatui::backend::CrosstermBackend;
 use tokio::sync::mpsc;
 
 use crate::acp::AcpEvent;
-use crate::app::backend_prefs::{BackendPrefs, backend_key};
 use crate::app::completion_async::CompletionIndexEvent;
 use crate::app::git_changes::GitChangesEvent;
 use crate::app::{App, ConnectEvent, UserPrefs};
 use crate::backend::BackendHandle;
 use crate::cli_args::{Cli, RootCommand};
-use crate::kernel::BuiltinLaunchConfig;
 use crate::personal::{run_bot_cli, run_inbox_cli, run_schedule_cli};
 use crate::term_input::{NONBLOCK_POLL_TIMEOUT, TerminalInputReader};
-use crate::ui::rows::ToolLabelStyle;
 use crate::wechat::WechatEvent;
 use crate::worker::{WorkerControlCall, server::WorkerControlServer};
 
+/// 【终端入口】【参数错误】在进入备用屏前向标准错误输出失败原因，以命令行用法错误码退出。
+fn cli_error(error: anyhow::Error) -> ! {
+    Cli::command()
+        .error(
+            clap::error::ErrorKind::ValueValidation,
+            sanitize::sanitize_inline(&format!("{error:#}")),
+        )
+        .exit()
+}
+
+/// 【终端入口】【结束查询】处理 result，允许管道读取端提前结束，其他错误统一报告给调用者。
+fn query_result(result: Result<()>) -> Result<()> {
+    match result {
+        Ok(()) => Ok(()),
+        Err(error)
+            if error
+                .downcast_ref::<io::Error>()
+                .is_some_and(|e| e.kind() == io::ErrorKind::BrokenPipe) =>
+        {
+            Ok(())
+        }
+        Err(error) => cli_error(error),
+    }
+}
+
+/// 【终端入口】【启动程序】按参数执行命令或运行交互会话，返回执行或终端恢复结果。
 #[tokio::main]
 async fn main() -> Result<()> {
-    let cli = Cli::parse();
-    // 1. 若指定了子命令（config / wechat / worker / bot / inbox / schedule），执行对应模式后直接退出，不进入 TUI 备用屏
-    if let Some(cmd) = cli.command {
+    let mut cli = Cli::parse();
+    // 1. 【终端入口】【分发命令】只读查询和管理命令不启动交互服务，也不需要终端
+    if let Some(cmd) = cli.command.take() {
         return match cmd {
+            RootCommand::Models(query) => query_result(cli_models::run(query, false)),
+            RootCommand::Thinking(query) => query_result(cli_models::run(query, true)),
+            RootCommand::Sessions { cwd, json } => query_result(cli_resume::list(cwd, json)),
             RootCommand::Config(command) => config_cli::run(command),
             RootCommand::Wechat(wx_args) => wechat::cli::run_cli(wx_args).await,
-            RootCommand::Worker(worker_args) => worker::cli::run_cli(worker_args).await,
+            RootCommand::Worker(worker_args) => worker::cli::run_cli(*worker_args).await,
             RootCommand::Bot(bot_args) => run_bot_cli(bot_args).await,
             RootCommand::Inbox(inbox_args) => run_inbox_cli(inbox_args).await,
             RootCommand::Schedule(sched_args) => run_schedule_cli(sched_args).await,
         };
     }
+    if cli.list_models || cli.list_thinking.is_some() {
+        return query_result(cli_models::run_flags(&mut cli));
+    }
     let prefs = UserPrefs::load();
-
-    let requested_theme = cli.theme.as_deref().unwrap_or(&prefs.theme);
-    let paint_bg = if cli.transparent {
-        false
-    } else {
-        prefs.paint_bg
-    };
-    theme::init_by_id(requested_theme, paint_bg);
-
-    let cwd = cli
-        .cwd
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
-        .to_string_lossy()
-        .into_owned();
-
+    let cli_startup::Startup {
+        cwd,
+        resolved,
+        backend_id,
+        selected,
+        mut builtin_launch,
+    } = cli_startup::prepare(&mut cli, &prefs).unwrap_or_else(|error| cli_error(error));
+    anyhow::ensure!(
+        io::stdout().is_terminal(),
+        "交互会话需要终端。查询请使用 `sai models`、`sai thinking` 或 `sai sessions`。"
+    );
     // 2. 启动本实例 Worker 本地控制端口，并将其环境变量注入宿主 ACP 后端子进程
     let (worker_call_tx, mut worker_call_rx) = mpsc::unbounded_channel::<WorkerControlCall>();
     let (worker_event_tx, mut worker_event_rx) = mpsc::unbounded_channel::<(u64, AcpEvent)>();
@@ -114,75 +141,13 @@ async fn main() -> Result<()> {
 
     let (primary_ev_tx, mut event_rx) = mpsc::unbounded_channel::<(u64, AcpEvent)>();
     let (connect_tx, mut connect_rx) = mpsc::unbounded_channel::<ConnectEvent>();
-    let acp_config = kernel::config_store::load_acp_config(None);
-    let requested_spec = if cli.builtin {
-        Some("builtin")
-    } else {
-        cli.acp.as_deref().or(cli.cmd.as_deref())
-    };
-    let resolved = worker::resolve_acp_spec_with_config(
-        requested_spec,
-        acp_config.effective_default_backend(),
-        &acp_config,
-    );
-    let backend_id = backend_key(
-        requested_spec
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(acp_config.effective_default_backend()),
-        &resolved,
-    );
-    let mut selected = BackendPrefs::load(&backend_id, &prefs);
-    let cli_mode = if cli.yolo {
-        Some(kernel::agent::hooks::ExecutionMode::Yolo)
-    } else if cli.plan {
-        Some(kernel::agent::hooks::ExecutionMode::Plan)
-    } else if let Some(raw_mode) = cli.mode.as_deref() {
-        let parsed = kernel::agent::hooks::ExecutionMode::parse(raw_mode).ok_or_else(|| {
-            anyhow::anyhow!(
-                "无效的 --mode 参数「{raw_mode}」（可选: default / accept-edits / yolo / plan）"
-            )
-        })?;
-        Some(parsed)
-    } else {
-        None
-    };
-    if let Some(mode) = cli_mode {
-        selected.execution_mode = Some(mode.as_str().to_string());
-    }
-    // 【后端偏好】【隔离启动参数】外部 ACP 的模式不得传入内置内核或 Worker
-    let builtin_mode = if resolved.is_builtin {
-        selected
-            .execution_mode
-            .as_deref()
-            .and_then(kernel::agent::hooks::ExecutionMode::parse)
-    } else {
-        BackendPrefs::load("builtin", &prefs)
-            .execution_mode
-            .as_deref()
-            .and_then(kernel::agent::hooks::ExecutionMode::parse)
-    };
-    let fallback_instruction_file = prefs
-        .instruction_file
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from);
     let tui_worker_bridge: Option<std::sync::Arc<dyn sai_core::WorkerHostBridge>> = (!cli.demo)
         .then(|| {
             std::sync::Arc::new(crate::app::worker_bridge::TuiWorkerBridge {
                 tx: worker_call_tx.clone(),
             }) as std::sync::Arc<dyn sai_core::WorkerHostBridge>
         });
-    let builtin_launch = BuiltinLaunchConfig {
-        provider: cli.provider.clone(),
-        model: cli.model.clone(),
-        default_mode: builtin_mode,
-        instruction_file: cli.instruction_file.clone(),
-        fallback_instruction_file,
-        worker_bridge: tui_worker_bridge,
-        default_bot_id: cli.bot.clone(),
-        ..BuiltinLaunchConfig::default()
-    };
+    builtin_launch.worker_bridge = tui_worker_bridge;
     let local_agy = !cli.demo
         && !resolved.is_builtin
         && resolved.args.first().is_some_and(|arg| arg == "acp")
@@ -229,6 +194,9 @@ async fn main() -> Result<()> {
         prefs.show_sidebar
     };
     let mut app = App::new(client, cwd, cli.resume, show_sidebar, cli.demo);
+    // 【终端入口】【隔离启动选项】仅主后端的首个实例需要知道指定的恢复目标
+    builtin_launch.resume_override = None;
+    builtin_launch.thinking = None;
     app.editor.set_history(prefs.input_history.clone());
     app.sidebar_ratio = prefs.sidebar_ratio.filter(|r| r.is_finite());
     app.show_message_overview = prefs.show_message_overview;
@@ -256,17 +224,9 @@ async fn main() -> Result<()> {
         app.workers.event_tx = Some(worker_event_tx);
     }
     app.queued_mode = prefs.queued_mode;
-    app.lang_override = cli
-        .lang
-        .as_deref()
-        .and_then(ToolLabelStyle::parse)
-        .is_some();
+    app.lang_override = cli.lang.is_some();
     app.bg_override = cli.transparent;
-    app.tool_labels = cli
-        .lang
-        .as_deref()
-        .and_then(ToolLabelStyle::parse)
-        .unwrap_or(prefs.tool_labels);
+    app.tool_labels = cli.lang.unwrap_or(prefs.tool_labels);
     app.apply_display_prefs(prefs.thought_compact, prefs.todos_compact);
     app.bind_backend_prefs(backend_id, selected);
     app.instruction_file = prefs.instruction_file.clone();
@@ -310,7 +270,7 @@ async fn main() -> Result<()> {
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen)?;
     // 独占备用屏期间隔离进程级 stderr，防止底层依赖 eprintln! 直接污染输入框与画面
-    let _stderr_guard = term_guard::silence_stderr_guard();
+    let stderr_guard = term_guard::silence_stderr_guard();
     // 在开启鼠标/键盘增强协议与后台输入线程前完成一次有界终端图形能力探测（兼容 Herdr 等封装终端的 Kitty Graphics），
     // 并保留探测窗口内用户提前输入的普通事件交给主循环回放。
     let initial_events = term_image::probe::initialize_terminal_graphics();
@@ -353,8 +313,18 @@ async fn main() -> Result<()> {
     if let Some(client) = &app.client {
         client.shutdown().await;
     }
-    let _ = term_guard::restore_terminal();
-    result
+    // 【终端入口】【退出提示】先离开备用屏并恢复标准错误，再打印当前会话的完整恢复命令
+    drop(terminal);
+    let restored = term_guard::restore_terminal();
+    drop(stderr_guard);
+    result?;
+    restored?;
+    if !cli.demo
+        && let Some(hint) = cli_resume::hint(&app)
+    {
+        writeln!(io::stdout().lock(), "{hint}")?;
+    }
+    Ok(())
 }
 
 /// 使用 DEC Mode 2026 同步输出 + 帧内隐藏光标完成原子重绘，避免终端硬件光标在正文与输入框之间跳动。

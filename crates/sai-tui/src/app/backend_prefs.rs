@@ -116,6 +116,22 @@ fn update_profile(path: &Path, key: &str, edit: impl FnOnce(&mut BackendPrefs)) 
 }
 
 impl App {
+    /// 【终端退出】【外部恢复】仅为已登记的后端返回安全别名，避免把自定义命令或参数写入终端历史。
+    pub(crate) fn resume_backend_alias(&self) -> Option<&str> {
+        let key = self.backend_key.as_str();
+        if !crate::paths::is_safe_session_id(key)
+            || key.starts_with('-')
+            || key.starts_with("command-")
+        {
+            return None;
+        }
+        (crate::acp::is_builtin_preset_id(key)
+            || crate::kernel::config_store::load_acp_config(None)
+                .find_entry(key)
+                .is_some())
+        .then_some(key)
+    }
+
     /// 【后端偏好】【绑定主后端】切换到 key，使用 prefs 替换全部偏好并重置自动恢复记录。
     pub(crate) fn bind_backend_prefs(&mut self, key: String, prefs: BackendPrefs) {
         self.backend_key = key;

@@ -12,6 +12,38 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use unicode_width::UnicodeWidthStr;
 
+/// 【终端退出】【外部恢复】仅列出后端能定位的历史会话，避免回显完整外部命令。
+#[test]
+fn external_resume_hints_require_a_listed_id_and_a_named_backend() {
+    let mut app = App::new(None, ".".into(), None, false, false);
+    app.connecting = false;
+    app.primary_host.is_builtin = false;
+    app.primary_host.current_spec = "custom --key hidden".into();
+    app.backend_key = "codex".into();
+    app.tool_labels = UiLang::Semantic;
+    app.transcript.session_id = Some("known-1".into());
+    app.transcript.push_user("hello".into(), vec![]);
+    assert!(crate::cli_resume::hint(&app).is_none());
+    app.recent_sessions.push(crate::acp::SessionSummary {
+        session_id: "known-1".into(),
+        cwd: ".".into(),
+        title: String::new(),
+        updated_at: String::new(),
+        backend: String::new(),
+        parent_session_id: None,
+    });
+    assert_eq!(
+        crate::cli_resume::hint(&app).as_deref(),
+        Some("Resume session  sai --resume known-1 --acp codex")
+    );
+    app.backend_key = "command-deadbeef".into();
+    assert!(crate::cli_resume::hint(&app).is_none());
+    app.backend_key = "codex".into();
+    app.transcript.session_id = Some("bad;id".into());
+    app.recent_sessions[0].session_id = "bad;id".into();
+    assert!(crate::cli_resume::hint(&app).is_none());
+}
+
 /// 【终端启动】【等待输入】验证初次启动期间的提交提示和模型、模式入口不误报外部服务。
 #[test]
 fn builtin_pending_actions_do_not_report_acp() {
@@ -232,6 +264,24 @@ async fn builtin_history_arrives_after_ready() {
             assert_eq!(app.transcript.session_id.as_deref(), Some("previous"));
             assert_eq!(app.transcript.title.as_deref(), Some("old"), "{resume:?}");
             assert!(screen(&mut app).contains("saved message"), "{resume:?}");
+            // 2. 【终端启动】【核对命令】短前缀恢复也必须打印完整 ID，后台和临时会话无恢复提示
+            app.tool_labels = UiLang::Zh;
+            assert_eq!(
+                crate::cli_resume::hint(&app).as_deref(),
+                Some("恢复会话  sai --resume previous --builtin")
+            );
+            app.tool_labels = UiLang::Semantic;
+            assert_eq!(
+                crate::cli_resume::hint(&app).as_deref(),
+                Some("Resume session  sai --resume previous --builtin")
+            );
+            app.active_backend_id = 1;
+            assert!(crate::cli_resume::hint(&app).is_none());
+            app.active_backend_id = 0;
+            app.primary_host.builtin_launch.ephemeral = true;
+            assert!(crate::cli_resume::hint(&app).is_none());
+        } else {
+            assert!(crate::cli_resume::hint(&app).is_none());
         }
     }
     std::fs::remove_dir_all(dir).unwrap();

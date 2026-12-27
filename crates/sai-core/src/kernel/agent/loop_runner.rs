@@ -101,6 +101,7 @@ pub async fn run_agent_turn_with_options(
         let idle_expired = guard.idle_elapsed() >= idle_threshold;
         guard.touch_activity();
 
+        support::record_launch_selection(&mut guard, &runtime.store);
         let just_captured = ensure_frozen_system_prompt(&mut guard, &runtime);
         guard.prepare_context(&runtime, !just_captured, false);
         let sid = guard.tree.header.id.clone();

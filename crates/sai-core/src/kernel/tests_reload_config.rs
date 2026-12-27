@@ -16,7 +16,7 @@ use crate::acp::{AcpCommand, AcpEvent, SessionUpdate};
 use crate::kernel::agent::hooks::ExecutionMode;
 use crate::kernel::ai::{
     AssistantMessage, ContentBlock, LlmClient, LlmContext, LlmMessage, LlmUsage, ModelSpec,
-    StopReason, StreamDelta, StreamOptions,
+    StopReason, StreamDelta, StreamOptions, ThinkingLevel,
 };
 use crate::kernel::tools::BoxFuture;
 use crate::kernel::{BuiltinBackend, BuiltinLaunchConfig};
@@ -35,7 +35,7 @@ type StepFn = Box<dyn Fn(&ModelSpec, &LlmContext) -> AssistantMessage + Send + S
 
 struct RecordingMockLlm {
     steps: Mutex<VecDeque<StepFn>>,
-    seen: Mutex<Vec<(ModelSpec, LlmContext)>>,
+    seen: Mutex<Vec<(ModelSpec, LlmContext, ThinkingLevel)>>,
 }
 
 impl RecordingMockLlm {
@@ -91,7 +91,7 @@ impl RecordingMockLlm {
         })
     }
 
-    fn seen_calls(&self) -> Vec<(ModelSpec, LlmContext)> {
+    fn seen_calls(&self) -> Vec<(ModelSpec, LlmContext, ThinkingLevel)> {
         self.seen.lock().unwrap().clone()
     }
 }
@@ -101,14 +101,14 @@ impl LlmClient for RecordingMockLlm {
         &'a self,
         model: &'a ModelSpec,
         context: &'a LlmContext,
-        _options: &'a StreamOptions,
+        options: &'a StreamOptions,
         delta_tx: Option<mpsc::UnboundedSender<StreamDelta>>,
         _cancel: watch::Receiver<bool>,
     ) -> BoxFuture<'a, AssistantMessage> {
         self.seen
             .lock()
             .unwrap()
-            .push((model.clone(), context.clone()));
+            .push((model.clone(), context.clone(), options.thinking_level));
         let step = self
             .steps
             .lock()
@@ -305,7 +305,7 @@ async fn model_edits_models_json_and_hot_reloads_all_runtime_settings_e2e() {
     assert_eq!(seen[0].0.base_url, "https://old.example.com/v1");
     assert!(!seen[0].1.tools.iter().any(|t| t.name == "exec"));
 
-    let (after_model, after_ctx) = &seen[2];
+    let (after_model, after_ctx, _) = &seen[2];
     assert_eq!(after_model.full_key(), "custom/beta");
     assert_eq!(after_model.base_url, "https://new.example.com/v1");
     assert_eq!(after_model.effective_context_window(), 256_000);
@@ -420,7 +420,7 @@ async fn reload_config_rejects_invalid_json_without_corrupting_live_state() {
 
     // 2. 工具结果必须报错且指明解析失败，同时当前在线模型保持稳定未被覆盖
     let seen = llm.seen_calls();
-    let (after_model, after_ctx) = seen.last().unwrap();
+    let (after_model, after_ctx, _) = seen.last().unwrap();
     assert_eq!(after_model.full_key(), "custom/alpha");
     assert_eq!(after_model.base_url, "https://stable.example.com/v1");
     let saw_parse_error = after_ctx.messages.iter().any(|m| match m {
@@ -517,4 +517,101 @@ async fn request_reload_preserves_current_model_and_disk_default() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), file.to_string());
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(ws);
+}
+
+/// 【命令行】【恢复覆盖】用实际推理参数核对启动选择、历史隔离与首次发送时的持久化。
+#[tokio::test]
+async fn launch_selection_applies_only_to_the_requested_history_and_persists_on_send() {
+    use crate::kernel::session::{SessionEntryKind, SessionTree, jsonl_store::JsonlSessionStore};
+
+    let ws = temp_ws("launch-selection");
+    let cwd = ws.to_string_lossy().into_owned();
+    let sessions = ws.join("sessions");
+    let store = JsonlSessionStore::new(sessions.clone());
+    let models = ws.join("models.json");
+    let data = json!({"defaultProvider":"relay", "defaultModel":"old", "providers":{
+        "relay": {"baseUrl":"http://localhost/v1", "models":[
+            {"id":"old", "thinkingLevels":["off","low"]},
+            {"id":"org/new:low", "thinkingLevels":["off","high"]}
+        ]}
+    }})
+    .to_string();
+    std::fs::write(&models, &data).unwrap();
+    // 1. 【命令行】【准备历史】两个会话原本使用同一模型和等级
+    for id in ["chosen", "other"] {
+        let mut history = SessionTree::new(cwd.clone(), None);
+        history.header.id = id.into();
+        history.append(SessionEntryKind::ModelChange {
+            provider: "relay".into(),
+            model_id: "old".into(),
+        });
+        history.append(SessionEntryKind::ThinkingLevelChange {
+            level: ThinkingLevel::Low,
+        });
+        history.append(SessionEntryKind::Message {
+            message: super::build_user_llm_message("previous".into(), vec![]),
+        });
+        store.create(&history).unwrap();
+    }
+    let llm = Arc::new(RecordingMockLlm::new(vec![
+        RecordingMockLlm::text("first"),
+        RecordingMockLlm::text("second"),
+        RecordingMockLlm::text("third"),
+    ]));
+    let launch = BuiltinLaunchConfig {
+        models_path: Some(models.clone()),
+        sessions_dir: Some(sessions),
+        personal_root: Some(ws.clone()),
+        model: Some("relay/org/new:low".into()),
+        thinking: Some(ThinkingLevel::High),
+        resume_override: Some("chosen".into()),
+        ..Default::default()
+    };
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let backend = BuiltinBackend::spawn_with_client(cwd.clone(), vec![], launch, llm.clone(), tx);
+    // 2. 【命令行】【发送请求】首次恢复时不改动文件，真实发送后才更新当前分支
+    for (i, id) in ["chosen", "other", ""].into_iter().enumerate() {
+        let prompt_id = i as u64 + 1;
+        let expected = if id == "other" {
+            ("old", ThinkingLevel::Low)
+        } else {
+            ("org/new:low", ThinkingLevel::High)
+        };
+        if id.is_empty() {
+            backend.send(AcpCommand::NewSession { cwd: cwd.clone() });
+        } else {
+            backend.send(AcpCommand::LoadSession {
+                session_id: id.into(),
+                cwd: cwd.clone(),
+            });
+        }
+        let timeout = std::time::Duration::from_secs(5);
+        let sid = tokio::time::timeout(timeout, wait_session_ready(&mut rx))
+            .await
+            .unwrap();
+        if !id.is_empty() {
+            assert_eq!(
+                store.load(&sid, None).unwrap().1.build_context().thinking,
+                Some(ThinkingLevel::Low)
+            );
+        }
+        backend.send(AcpCommand::Prompt {
+            prompt_id,
+            session_id: sid.clone(),
+            text: "next".into(),
+            images: vec![],
+        });
+        tokio::time::timeout(timeout, collect_prompt_events(&mut rx, prompt_id))
+            .await
+            .unwrap();
+        let calls = llm.seen_calls();
+        assert_eq!(calls[i].0.id, expected.0);
+        assert_eq!(calls[i].2, expected.1);
+        let saved = store.load(&sid, Some(&cwd)).unwrap().1.build_context();
+        assert_eq!(saved.model.unwrap().1, expected.0);
+        assert_eq!(saved.thinking, Some(expected.1));
+    }
+    assert_eq!(std::fs::read_to_string(models).unwrap(), data);
+    backend.shutdown().await;
+    std::fs::remove_dir_all(ws).unwrap();
 }

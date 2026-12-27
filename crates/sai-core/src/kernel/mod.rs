@@ -133,6 +133,10 @@ pub struct BuiltinLaunchConfig {
     pub provider: Option<String>,
     /// 可选默认模型覆盖（支持 `provider/model` 或 `provider/model:thinking` 简写）
     pub model: Option<String>,
+    /// 显式指定的启动思考等级，独立于模型 ID 和已保存偏好
+    pub thinking: Option<ai::ThinkingLevel>,
+    /// 仅对这次启动恢复的会话应用显式模型或等级，其他历史会话保留自己的选择
+    pub resume_override: Option<String>,
     /// 可选初始执行模式覆盖（如通过 `--yolo` / `--plan` / `--mode` 指定）
     pub default_mode: Option<agent::hooks::ExecutionMode>,
     /// 可选显式指定的单个指令文件路径（来自 `--instruction-file`，优先级高于配置文件）
@@ -186,6 +190,8 @@ impl std::fmt::Debug for BuiltinLaunchConfig {
         f.debug_struct("BuiltinLaunchConfig")
             .field("provider", &self.provider)
             .field("model", &self.model)
+            .field("thinking", &self.thinking)
+            .field("resume_override", &self.resume_override)
             .field("default_mode", &self.default_mode)
             .field("instruction_file", &self.instruction_file)
             .field("fallback_instruction_file", &self.fallback_instruction_file)

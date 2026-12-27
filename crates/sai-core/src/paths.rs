@@ -486,7 +486,7 @@ fn percent_decode(input: &str) -> Option<String> {
 }
 
 /// 去除 Windows canonicalize 可能引入的 `\\?\` 前缀并执行跨平台路径规范化。
-pub(crate) fn canonicalize_clean(path: &Path) -> std::io::Result<PathBuf> {
+pub fn canonicalize_clean(path: &Path) -> std::io::Result<PathBuf> {
     std::fs::canonicalize(path).map(strip_windows_verbatim_prefix)
 }
 

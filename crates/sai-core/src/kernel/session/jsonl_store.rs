@@ -148,53 +148,64 @@ impl JsonlSessionStore {
             return Err(anyhow!("会话 ID 不能为空"));
         }
 
-        // 1. 优先在提示工作目录桶下检索，未命中再扫描全部目录桶
-        let mut dirs = Vec::new();
-        if let Some(cwd) = cwd_hint.map(str::trim).filter(|s| !s.is_empty()) {
-            let hinted = self.root.join(encode_cwd_bucket(cwd));
-            if hinted.is_dir() {
-                dirs.push(hinted);
-            }
-        }
-        if let Ok(rd) = std::fs::read_dir(&self.root) {
-            for entry in rd.filter_map(Result::ok) {
-                let p = entry.path();
-                if p.is_dir() && !dirs.contains(&p) {
-                    dirs.push(p);
+        // 1. 【会话管理】【精确恢复】常规完整 ID 优先检查本目录，避免逐个打开其他历史文件
+        let hinted = cwd_hint
+            .map(str::trim)
+            .filter(|cwd| !cwd.is_empty())
+            .map(|cwd| self.root.join(encode_cwd_bucket(cwd)));
+        let suffix = format!("_{}.jsonl", sanitize_filename(target));
+        if let Some(dir) = &hinted
+            && let Ok(entries) = std::fs::read_dir(dir)
+        {
+            for file in entries.flatten() {
+                if file.file_name().to_string_lossy().ends_with(&suffix)
+                    && session_header(&file.path()).is_some_and(|header| header.id == target)
+                {
+                    return load_candidate(file.path(), target);
                 }
             }
         }
 
-        // 2. 【内置内核】【恢复历史】只读取候选文件的会话头，兼容重命名文件与 ID 前缀
-        let mut matched: Option<(PathBuf, SessionTree)> = None;
-        for dir in dirs {
-            let Ok(rd) = std::fs::read_dir(&dir) else {
+        // 2. 【会话管理】【前缀匹配】跨目录核对文件头，遇到重复前缀后仍继续寻找完整 ID
+        let mut matched: Option<(PathBuf, String)> = None;
+        let mut ambiguous = false;
+        let dirs = std::fs::read_dir(&self.root)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| Some(path) != hinted.as_ref());
+        for dir in hinted.iter().cloned().chain(dirs) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
                 continue;
             };
-            for file_entry in rd.filter_map(Result::ok) {
-                let path = file_entry.path();
+            for file in entries.flatten() {
+                let path = file.path();
                 if path.extension().and_then(|s| s.to_str()) != Some("jsonl") {
                     continue;
                 }
-                let Some(id) = session_id_from_header(&path) else {
+                let Some(SessionHeader { id, .. }) = session_header(&path) else {
                     continue;
                 };
-                if id != target && (matched.is_some() || !id.starts_with(target)) {
-                    continue;
+                if id == target {
+                    return load_candidate(path, target);
                 }
-                let Ok(tree) = read_jsonl_tree(&path) else {
-                    continue;
-                };
-                if tree.header.id == target {
-                    return Ok((path, tree));
-                }
-                if tree.header.id.starts_with(target) && matched.is_none() {
-                    matched = Some((path, tree));
+                if id.starts_with(target) {
+                    if let Some((_, previous)) = &matched {
+                        ambiguous |= previous != &id;
+                    } else {
+                        matched = Some((path, id));
+                    }
                 }
             }
         }
-
-        matched.ok_or_else(|| anyhow!("未找到内置会话: {target}"))
+        if ambiguous {
+            return Err(anyhow!(
+                "会话前缀 `{target}` 匹配多个会话，请提供更长的前缀或完整 ID"
+            ));
+        }
+        let (path, id) = matched.ok_or_else(|| anyhow!("未找到内置会话: {target}"))?;
+        load_candidate(path, &id)
     }
 
     /// 列出已落盘的全部或指定目录的历史会话摘要（按最近更新时间倒序）。
@@ -205,6 +216,48 @@ impl JsonlSessionStore {
     /// 返回:
     /// - 会话摘要列表
     pub fn list(&self, cwd_filter: Option<&str>) -> Vec<SessionSummary> {
+        self.history_files(cwd_filter)
+            .into_iter()
+            .filter_map(|(modified, path)| {
+                let tree = read_jsonl_tree(&path).ok()?;
+                if cwd_filter.is_some_and(|cwd| !cwd.trim().is_empty() && cwd != tree.header.cwd)
+                    || !tree.has_substantive_content()
+                {
+                    return None;
+                }
+                Some(SessionSummary {
+                    title: tree.derived_title(),
+                    session_id: tree.header.id,
+                    cwd: tree.header.cwd,
+                    updated_at: modified.to_rfc3339(),
+                    backend: "builtin".to_owned(),
+                    parent_session_id: tree.header.parent_session,
+                })
+            })
+            .collect()
+    }
+
+    /// 【会话管理】【继续主会话】返回 cwd 下最近的有效主会话，忽略子会话、草稿和不可读记录。
+    pub fn latest_main(&self, cwd: &str) -> Option<SessionTree> {
+        // 1. 【会话管理】【筛选文件头】不同路径可能编码到同一目录，先核对原始目录和父会话
+        self.history_files(Some(cwd))
+            .into_iter()
+            .find_map(|(_, path)| {
+                let header = session_header(&path)?;
+                if header.cwd != cwd || header.parent_session.is_some() {
+                    return None;
+                }
+                // 2. 【会话管理】【按需读取】确认首个可恢复的会话后停止读取更早的历史
+                let (_, tree) = load_candidate(path, &header.id).ok()?;
+                tree.has_substantive_content().then_some(tree)
+            })
+    }
+
+    /// 【会话管理】【排序历史】按 cwd_filter 限定目录，返回按修改时间倒序排列的时间与路径。
+    fn history_files(
+        &self,
+        cwd_filter: Option<&str>,
+    ) -> Vec<(chrono::DateTime<chrono::Utc>, PathBuf)> {
         if !self.root.is_dir() {
             return Vec::new();
         }
@@ -221,44 +274,25 @@ impl JsonlSessionStore {
                 .unwrap_or_default(),
         };
 
-        let mut rows: Vec<(i64, SessionSummary)> = Vec::new();
+        let mut files = Vec::new();
         for dir in dirs {
-            let Ok(rd) = std::fs::read_dir(&dir) else {
+            let Ok(entries) = std::fs::read_dir(dir) else {
                 continue;
             };
-            for entry in rd.filter_map(Result::ok) {
+            for entry in entries.flatten() {
                 let path = entry.path();
                 if path.extension().and_then(|s| s.to_str()) != Some("jsonl") {
                     continue;
                 }
-                let Ok(tree) = read_jsonl_tree(&path) else {
-                    continue;
-                };
-                if !tree.has_substantive_content() {
-                    continue;
-                }
-                let mtime_dt = entry
+                let modified = entry
                     .metadata()
-                    .ok()
-                    .and_then(|m| m.modified().ok())
-                    .map(chrono::DateTime::<chrono::Utc>::from)
-                    .unwrap_or_else(chrono::Utc::now);
-                let updated_at = mtime_dt.to_rfc3339();
-                rows.push((
-                    mtime_dt.timestamp(),
-                    SessionSummary {
-                        session_id: tree.header.id.clone(),
-                        cwd: tree.header.cwd.clone(),
-                        title: tree.derived_title(),
-                        updated_at,
-                        backend: "builtin".to_owned(),
-                        parent_session_id: tree.header.parent_session.clone(),
-                    },
-                ));
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                files.push((chrono::DateTime::<chrono::Utc>::from(modified), path));
             }
         }
-        rows.sort_by_key(|row| std::cmp::Reverse(row.0));
-        rows.into_iter().map(|(_, s)| s).collect()
+        files.sort_unstable_by(|a, b| b.cmp(a));
+        files
     }
 
     /// 【内置内核】【删除会话】按完整会话 ID 查找并删除对应 JSONL 会话文件及其写锁边车文件。
@@ -290,7 +324,7 @@ impl JsonlSessionStore {
                 if path.extension().and_then(|s| s.to_str()) != Some("jsonl") {
                     continue;
                 }
-                if session_id_from_header(&path).as_deref() != Some(target) {
+                if session_header(&path).is_none_or(|header| header.id != target) {
                     continue;
                 }
                 // 2. 命中精确 ID 后删除会话文件，并尽力清理同名写锁文件
@@ -306,14 +340,21 @@ impl JsonlSessionStore {
     }
 }
 
-/// 【内置内核】【读取标识】从 path 的首个非空行读取会话 ID，跳过损坏或不可读的文件。
-fn session_id_from_header(path: &Path) -> Option<String> {
+/// 【会话管理】【复核文件】读取 path 对应的会话树，确认其完整 ID 仍为 id 后返回路径和会话树。
+fn load_candidate(path: PathBuf, id: &str) -> Result<(PathBuf, SessionTree)> {
+    let tree = read_jsonl_tree(&path)?;
+    anyhow::ensure!(tree.header.id == id, "会话文件已变化，请重新选择会话");
+    Ok((path, tree))
+}
+
+/// 【内置内核】【读取会话头】从 path 的首个非空行返回会话头，跳过损坏或不可读的文件。
+fn session_header(path: &Path) -> Option<SessionHeader> {
     let reader = BufReader::new(std::fs::File::open(path).ok()?);
     for line in reader.lines() {
         let line = line.ok()?;
         if !line.trim().is_empty() {
             let header: SessionHeader = serde_json::from_str(&line).ok()?;
-            return (header.record_type == "session").then_some(header.id);
+            return (header.record_type == "session").then_some(header);
         }
     }
     None
@@ -358,6 +399,69 @@ fn sanitize_filename(raw: &str) -> String {
 mod tests {
     use super::*;
     use crate::kernel::session::{SessionEntryKind, SessionTitleSource};
+
+    /// 【会话管理】【继续主会话】按同一秒内的修改时间排序，跳过空白、子会话和目录编码冲突。
+    #[test]
+    fn latest_main_skips_drafts_workers_and_other_workspaces() {
+        let dir = std::env::temp_dir().join(format!("sai-latest-{:x}", rand::random::<u64>()));
+        let store = JsonlSessionStore::new(dir.clone());
+        let cwd = "/one/two";
+        let other = "/one-two";
+        assert_eq!(encode_cwd_bucket(cwd), encode_cwd_bucket(other));
+        for (id, workspace, parent, millis) in [
+            ("old", cwd, None, 100),
+            ("latest", cwd, None, 200),
+            ("worker", cwd, Some("latest"), 300),
+            ("other", other, None, 400),
+            ("draft", cwd, None, 500),
+        ] {
+            let mut tree = SessionTree::new(workspace.into(), parent.map(str::to_owned));
+            tree.header.id = id.into();
+            if id != "draft" {
+                tree.append(SessionEntryKind::SessionInfo {
+                    title: id.into(),
+                    source: None,
+                });
+            }
+            let path = store.create(&tree).unwrap();
+            let time = std::time::UNIX_EPOCH
+                + std::time::Duration::from_millis(1_700_000_000_000 + millis);
+            OpenOptions::new()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(time)
+                .unwrap();
+        }
+        assert_eq!(store.latest_main(cwd).unwrap().header.id, "latest");
+        assert_eq!(store.latest_main(other).unwrap().header.id, "other");
+        let ids: Vec<_> = store
+            .list(Some(cwd))
+            .into_iter()
+            .map(|s| s.session_id)
+            .collect();
+        assert_eq!(ids, ["worker", "latest", "old"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// 【会话管理】【匹配前缀】验证同目录和不同目录的冲突都要求使用更长的 ID。
+    #[test]
+    fn ambiguous_prefix_does_not_select_an_arbitrary_session() {
+        let dir = std::env::temp_dir().join(format!("sai-prefix-{:x}", rand::random::<u64>()));
+        let store = JsonlSessionStore::new(dir.clone());
+        for (cwd, id) in [("/a", "abc-1"), ("/a", "abc-2"), ("/b", "abc-3")] {
+            let mut tree = SessionTree::new(cwd.into(), None);
+            tree.header.id = id.into();
+            store.create(&tree).unwrap();
+        }
+        let error = store.load("abc", Some("/b")).unwrap_err().to_string();
+        assert!(error.contains("匹配多个"));
+        let mut exact = SessionTree::new("/c".into(), None);
+        exact.header.id = "abc".into();
+        store.create(&exact).unwrap();
+        assert_eq!(store.load("abc", Some("/b")).unwrap().1.header.id, "abc");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     /// 【内置内核】【恢复历史】验证文件改名后仍按头部标识查找，完整匹配优先于前缀。
     #[test]

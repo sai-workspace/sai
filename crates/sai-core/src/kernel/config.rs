@@ -1,6 +1,10 @@
 //! 【内置内核】【供应商与模型注册表】融合内置默认模型目录、环境变量自动探测与用户自定义
 //! `models.json`，为内核提供模型检索、思考等级简写解析与 TUI `/model` 选择器选项生成。
 
+mod selection;
+
+pub use selection::parse_model_shorthand;
+
 use std::collections::HashMap;
 
 use crate::acp::{ConfigChoice, ConfigOption};
@@ -126,23 +130,15 @@ impl ModelRegistry {
             }
         }
 
-        // 2. 按优先级选定默认模型（CLI 覆盖 > models.json 默认 > 当前有 API Key 的首个模型 > 目录首项）
-        let (cli_provider, cli_model, cli_thinking) =
-            parse_model_shorthand(launch.provider.as_deref(), launch.model.as_deref());
-        let preferred_provider = cli_provider.or(file_default_provider);
-        let preferred_model = cli_model.or(file_default_model);
-
-        let default_key = resolve_initial_model(
-            &models,
-            preferred_provider.as_deref(),
-            preferred_model.as_deref(),
-        );
+        // 2. 【模型目录】【选择默认项】优先应用宿主参数，再使用配置文件的默认值
+        let (default_model_key, default_thinking) =
+            selection::initial_model(&models, launch, file_default_provider, file_default_model);
 
         Self {
             models,
             provider_requests,
-            default_model_key: default_key,
-            default_thinking: cli_thinking.unwrap_or(ThinkingLevel::Off),
+            default_model_key,
+            default_thinking,
             instruction_file: file_instruction_file,
             base_prompt: file_base_prompt,
             jev: file_jev,
@@ -472,47 +468,6 @@ impl ModelRegistry {
     }
 }
 
-/// 解析 `provider/model:thinking` 形式简写参数。
-///
-/// 参数:
-/// - `provider_arg`: 显式 `--provider` 参数
-/// - `model_arg`: 显式 `--model` 参数
-///
-/// 返回:
-/// - `(供应商, 模型名, 思考等级)` 三元组
-pub fn parse_model_shorthand(
-    provider_arg: Option<&str>,
-    model_arg: Option<&str>,
-) -> (Option<String>, Option<String>, Option<ThinkingLevel>) {
-    let mut provider = provider_arg
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from);
-    let Some(raw_model) = model_arg.map(str::trim).filter(|s| !s.is_empty()) else {
-        return (provider, None, None);
-    };
-
-    // 1. 若末尾携带 `:thinking` 后缀且为合法思考等级，拆离出来
-    let (without_think, thinking) = match raw_model.rsplit_once(':') {
-        Some((left, right)) if ThinkingLevel::parse(right).is_some() => {
-            (left, ThinkingLevel::parse(right))
-        }
-        _ => (raw_model, None),
-    };
-
-    // 2. 若包含 `provider/model` 前缀，拆离供应商名
-    let model_id = match without_think.split_once('/') {
-        Some((p, m)) if !p.is_empty() && !m.is_empty() => {
-            if provider.is_none() {
-                provider = Some(p.to_string());
-            }
-            m.to_string()
-        }
-        _ => without_think.to_string(),
-    };
-    (provider, Some(model_id), thinking)
-}
-
 fn merge_custom_providers(
     catalog: &mut Vec<ModelSpec>,
     providers: HashMap<String, ProviderFileEntry>,
@@ -606,40 +561,6 @@ fn apply_root_context_limits(catalog: &mut [ModelSpec], limits: &HashMap<String,
             model.context_limit = Some(limit);
         }
     }
-}
-
-fn resolve_initial_model(
-    models: &[ModelSpec],
-    provider: Option<&str>,
-    model: Option<&str>,
-) -> String {
-    if let (Some(p), Some(m)) = (provider, model)
-        && let Some(found) = models
-            .iter()
-            .find(|x| x.provider.eq_ignore_ascii_case(p) && x.id.eq_ignore_ascii_case(m))
-    {
-        return found.full_key();
-    }
-    if let Some(m) = model
-        && let Some(found) = models
-            .iter()
-            .find(|x| x.full_key().eq_ignore_ascii_case(m) || x.id.eq_ignore_ascii_case(m))
-    {
-        return found.full_key();
-    }
-    if let Some(p) = provider
-        && let Some(found) = models.iter().find(|x| x.provider.eq_ignore_ascii_case(p))
-    {
-        return found.full_key();
-    }
-    // 优先选中本机已配置 API Key 的首个模型，实现开箱即用
-    if let Some(authed) = models.iter().find(|x| x.resolve_api_key().is_some()) {
-        return authed.full_key();
-    }
-    models
-        .first()
-        .map(ModelSpec::full_key)
-        .unwrap_or_else(|| "anthropic/claude-sonnet-4-6".into())
 }
 
 fn merge_winc_bridge(catalog: &mut Vec<ModelSpec>, bridge: &super::WincAiBridge) -> Option<String> {

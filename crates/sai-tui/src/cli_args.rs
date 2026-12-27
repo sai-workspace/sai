@@ -1,11 +1,13 @@
-//! 【终端入口】【CLI 参数与子命令定义】集中定义 `sai` 顶层参数与子命令枚举，
-//! 保持 `main.rs` 精简专注于主循环驱动。
+//! 【终端入口】【命令行参数】定义交互启动参数、只读查询和管理子命令。
 
 use std::path::PathBuf;
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 
+use crate::kernel::agent::hooks::ExecutionMode;
+use crate::kernel::ai::ThinkingLevel;
 use crate::personal::{BotCliArgs, InboxCliArgs, ScheduleCliArgs};
+use crate::ui::rows::ToolLabelStyle;
 use crate::wechat::cli::WechatCliArgs;
 use crate::worker::cli::WorkerCliArgs;
 
@@ -19,116 +21,216 @@ pub enum ConfigCommand {
 
 #[derive(Subcommand, Debug)]
 pub enum RootCommand {
+    /// 列出本地模型目录、配置状态和各模型支持的思考等级
+    Models(ModelQuery),
+    /// 查看指定模型支持的思考等级，省略模型时查看默认模型
+    #[command(visible_alias = "effort")]
+    Thinking(ModelQuery),
+    /// 查看内置会话的完整 ID、更新时间、目录和标题
+    Sessions {
+        /// 只列出指定工作目录的会话
+        #[arg(short = 'C', long, value_name = "DIR")]
+        cwd: Option<PathBuf>,
+        /// 以 JSON 数组输出
+        #[arg(long)]
+        json: bool,
+    },
     /// 校验或迁移共享配置
     #[command(subcommand)]
     Config(ConfigCommand),
-    /// 微信接入管理与发文件子命令（login / send-file / send-text / status）
+    /// 管理微信接入、发送消息或文件
     Wechat(WechatCliArgs),
-    /// 供运行中的 Agent 调用的 Worker 并行会话编排子命令（spawn / send / wait / backends / merge / list / status / cancel / close）
-    Worker(WorkerCliArgs),
-    /// Personal Agent Bot 管理子命令（list / start / stop / status / chat / create / show / enable / disable / mode / import / undo-memory / secret-set / secret-list / delete）
+    /// 创建、控制和查询并行 Worker 会话
+    Worker(Box<WorkerCliArgs>),
+    /// 管理 Personal Bot、记忆和密钥
     Bot(BotCliArgs),
-    /// 全局 Needs You 收件箱子命令（list / approve / deny / answer / accept / dismiss）
+    /// 管理待处理的审批、提问与交付
     Inbox(InboxCliArgs),
-    /// 查看全机 Up Next 自动化与巡检计划队列
+    /// 查看全机自动化与巡检计划队列
     Schedule(ScheduleCliArgs),
+}
+
+#[derive(Args, Debug, Default)]
+pub struct ModelTarget {
+    /// 限定内置模型的供应商，同名模型可用此项区分
+    #[arg(short = 'p', long, value_name = "ID", value_parser = nonempty)]
+    pub provider: Option<String>,
+
+    /// 选择模型 ID 或 供应商/模型ID，兼容 供应商/模型ID:等级
+    #[arg(short = 'm', long, value_name = "ID", value_parser = nonempty)]
+    pub model: Option<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct ModelQuery {
+    /// 模型 ID 或 供应商/模型ID
+    #[arg(value_name = "MODEL", conflicts_with = "model", value_parser = nonempty)]
+    pub id: Option<String>,
+    #[command(flatten)]
+    pub target: ModelTarget,
+    /// 只查询已配置的模型
+    #[arg(long)]
+    pub configured: bool,
+    /// 以 JSON 输出，便于脚本处理
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "sai",
-    version,
-    about = "内置多协议 Agent 内核与 ACP v1 异构编排的高颜值轻量终端前端"
+    name = "sai", version, args_conflicts_with_subcommands = true,
+    group(clap::ArgGroup::new("query").args(["list_models", "list_thinking"]).conflicts_with("interactive")),
+    group(clap::ArgGroup::new("interactive").multiple(true).args([
+        "thinking", "cwd", "resume", "continue_last", "acp", "bot", "instruction_file", "mode", "plan", "yolo",
+        "theme", "transparent", "no_sidebar", "lang", "wechat", "no_wechat", "demo"
+    ])),
+    about = "启动 sai 交互会话，或查询本地模型与会话目录",
+    after_help = "示例\n  sai models --configured\n  sai thinking openai/gpt-5 --json\n  sai -m gpt-5 -t high\n  sai --provider openai --model gpt-5:high\n  sai -C ./project --continue\n  sai sessions -C ./project\n  sai --resume <ID> --thinking low\n\n指定模型、思考等级或指令文件会使用内置内核。模型和等级随消息记入会话，不修改全局偏好。查询不会调用模型。"
 )]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Option<RootCommand>,
 
-    /// 启动时接入外部 ACP v1 后端别名或命令（如 agy / codex / claude / gemini / opencode / "agy acp --sandbox"）
-    #[arg(long, alias = "ACP")]
-    pub acp: Option<String>,
+    #[command(flatten, next_help_heading = "模型与思考")]
+    pub target: ModelTarget,
 
-    /// 自定义 ACP 后端命令（兼容旧版参数，等价于 --acp）
-    #[arg(long)]
-    pub cmd: Option<String>,
+    /// 思考等级（off / minimal / low / medium / high / xhigh / max），可用值取决于模型
+    #[arg(short = 't', long, visible_aliases = ["effort", "thinking-level"], alias = "reasoning-effort", value_name = "LEVEL", value_parser = parse_thinking)]
+    pub thinking: Option<ThinkingLevel>,
 
-    /// 显式强制使用进程内内置 Agent 内核（默认即为内置内核）
-    #[arg(long)]
-    pub builtin: bool,
+    /// 列出模型与思考等级，可加 --provider 或 --model
+    #[arg(long, conflicts_with = "list_thinking")]
+    pub list_models: bool,
 
-    /// 内置内核默认供应商覆盖（如 anthropic / openai / google / deepseek）
-    #[arg(long)]
-    pub provider: Option<String>,
+    /// 查询指定模型或默认模型的思考等级
+    #[arg(long, visible_alias = "list-thinking-levels", alias = "list-efforts", value_name = "MODEL", num_args = 0..=1, value_parser = nonempty)]
+    pub list_thinking: Option<Option<String>>,
 
-    /// 内置内核默认模型覆盖（支持 provider/model 或 provider/model:thinking 简写）
-    #[arg(long)]
-    pub model: Option<String>,
+    /// 仅列出已配置的模型（用于查询）
+    #[arg(long, requires = "query")]
+    pub configured: bool,
 
-    /// 显式启用 YOLO 全自动执行模式（内置内核免确认放行所有文件修改与命令）
-    #[arg(long, conflicts_with_all = ["plan", "mode"])]
-    pub yolo: bool,
+    /// 用 JSON 输出模型查询结果
+    #[arg(long, requires = "query")]
+    pub json: bool,
 
-    /// 启动时绑定指定 Personal Bot（本地会话模式）
-    #[arg(long)]
-    pub bot: Option<String>,
-
-    /// 启动时进入 Plan 只读规划模式（禁止写入文件与执行变更命令）
-    #[arg(long, conflicts_with_all = ["yolo", "mode"])]
-    pub plan: bool,
-
-    /// 显式指定初始执行模式（default / accept-edits / yolo / plan）
-    #[arg(long, conflicts_with_all = ["yolo", "plan"])]
-    pub mode: Option<String>,
-
-    /// 显式指定单个系统指令文件路径并注入内置内核（默认不自动读取任何 AGENT.md / CLAUDE.md）
-    #[arg(long = "instruction-file")]
-    pub instruction_file: Option<PathBuf>,
-
-    /// 会话工作目录（默认当前目录）
-    #[arg(long)]
+    /// 会话工作目录，默认使用当前目录
+    #[arg(short = 'C', long, value_name = "DIR", help_heading = "会话")]
     pub cwd: Option<PathBuf>,
 
-    /// 启动时直接恢复指定会话 ID
-    #[arg(short, long)]
+    /// 恢复会话，内置会话支持完整 ID 或唯一前缀，可用 sai sessions 查看
+    #[arg(short, long, value_name = "ID", value_parser = nonempty, help_heading = "会话")]
     pub resume: Option<String>,
 
-    /// 指定内置或自定义主题 ID（如 catppuccin-mocha / rose-pine / kanagawa-wave / nord / miyu-paper / terminal）
-    #[arg(long)]
+    /// 继续工作目录下最近的内置主会话
+    #[arg(
+        short = 'c',
+        long = "continue",
+        alias = "resume-last",
+        conflicts_with = "resume",
+        help_heading = "会话"
+    )]
+    pub continue_last: bool,
+
+    /// 强制使用进程内置内核，覆盖配置中的默认后端
+    #[arg(
+        long,
+        visible_alias = "local",
+        conflicts_with = "acp",
+        help_heading = "会话"
+    )]
+    pub builtin: bool,
+
+    /// 指定外部 ACP 后端别名或命令，如 codex 或 "agy acp --sandbox"
+    #[arg(long, alias = "ACP", visible_alias = "cmd", value_name = "BACKEND", value_parser = nonempty, help_heading = "会话")]
+    pub acp: Option<String>,
+
+    /// 启动时绑定本地 Personal Bot
+    #[arg(long, value_name = "ID", value_parser = nonempty, help_heading = "会话")]
+    pub bot: Option<String>,
+
+    /// 指定系统指令文件，相对路径从会话工作目录解析
+    #[arg(long, value_name = "FILE", help_heading = "会话")]
+    pub instruction_file: Option<PathBuf>,
+
+    /// 选择初始执行模式（default / accept-edits / yolo / plan）
+    #[arg(long, value_name = "MODE", value_parser = parse_mode, conflicts_with_all = ["yolo", "plan"], help_heading = "执行模式")]
+    pub mode: Option<ExecutionMode>,
+
+    /// 进入只读规划模式
+    #[arg(long, conflicts_with = "yolo", help_heading = "执行模式")]
+    pub plan: bool,
+
+    /// 自动执行，内置内核不再逐次确认文件修改和命令
+    #[arg(long, help_heading = "执行模式")]
+    pub yolo: bool,
+
+    /// 指定主题 ID，如 catppuccin-mocha、nord、miyu-paper 或 terminal
+    #[arg(long, value_name = "ID", value_parser = nonempty, help_heading = "界面与接入")]
     pub theme: Option<String>,
 
-    /// 透明背景（继承宿主终端底色，不铺主题底色）
-    #[arg(long)]
+    /// 透明背景，继承宿主终端底色
+    #[arg(long, help_heading = "界面与接入")]
     pub transparent: bool,
 
     /// 启动时隐藏右侧边栏
-    #[arg(long)]
+    #[arg(long, help_heading = "界面与接入")]
     pub no_sidebar: bool,
 
-    /// 界面语言与工具标签统一开关（zh 中文 / en English）
-    #[arg(long = "lang", alias = "language")]
-    pub lang: Option<String>,
+    /// 界面和工具标签语言（zh / en）
+    #[arg(long, alias = "language", value_name = "LANG", value_parser = parse_language, help_heading = "界面与接入")]
+    pub lang: Option<ToolLabelStyle>,
 
-    /// 启动时强制启用微信接入异步守护（覆盖配置）
-    #[arg(long, conflicts_with = "no_wechat")]
+    /// 启用微信接入
+    #[arg(long, conflicts_with = "no_wechat", help_heading = "界面与接入")]
     pub wechat: bool,
 
-    /// 启动时禁用微信接入异步守护（覆盖配置）
-    #[arg(long = "no-wechat", conflicts_with = "wechat")]
+    /// 禁用微信接入
+    #[arg(long, help_heading = "界面与接入")]
     pub no_wechat: bool,
 
-    /// 显式使用本地独立内嵌模式启动（与 `--bot` 配合时跳过守护进程同屏附着）
-    #[arg(long)]
-    pub local: bool,
-
-    /// 离线预览渲染效果（不启动后端，直接展示复杂表格/代码块/思考折叠样例）
-    #[arg(long)]
+    /// 离线预览界面，不启动后端
+    #[arg(long, conflicts_with_all = ["acp", "provider", "model", "thinking", "mode", "plan", "yolo", "bot", "instruction_file", "resume", "continue_last", "wechat"], help_heading = "界面与接入")]
     pub demo: bool,
 }
 
-/// 【终端入口】【后端参数】验证两种大小写均将同一后端传给 ACP 启动流程。
+/// 【终端入口】【校验文本】清理输入 raw 两端空白，返回单行非空参数或错误提示。
+fn nonempty(raw: &str) -> Result<String, String> {
+    let value = raw.trim();
+    if value.is_empty() || value.contains(char::is_control) {
+        return Err("参数不能为空或包含控制字符".into());
+    }
+    Ok(value.to_owned())
+}
+
+/// 【终端入口】【解析等级】按内核别名表解析 raw，返回标准思考等级或查询提示。
+fn parse_thinking(raw: &str) -> Result<ThinkingLevel, String> {
+    ThinkingLevel::parse(raw).ok_or_else(|| {
+        let levels = ThinkingLevel::all()
+            .iter()
+            .map(|v| v.as_str())
+            .collect::<Vec<_>>();
+        format!(
+            "思考等级应为 {}，可用 `sai thinking <模型ID>` 查询",
+            levels.join(", ")
+        )
+    })
+}
+
+/// 【终端入口】【解析模式】将 raw 转为内核模式，无法识别时返回可选值。
+fn parse_mode(raw: &str) -> Result<ExecutionMode, String> {
+    ExecutionMode::parse(raw).ok_or_else(|| "可选模式为 default、accept-edits、yolo、plan".into())
+}
+
+/// 【终端入口】【解析语言】将 raw 转为界面语言，无法识别时返回可选值。
+fn parse_language(raw: &str) -> Result<ToolLabelStyle, String> {
+    ToolLabelStyle::parse(raw).ok_or_else(|| "界面语言应为 zh 或 en".into())
+}
+
+/// 【终端入口】【后端参数】验证外部后端历史拼写仍可用。
 #[test]
 fn accepts_both_acp_spellings() {
-    for flag in ["--acp", "--ACP"] {
+    for flag in ["--acp", "--ACP", "--cmd"] {
         let cli = Cli::try_parse_from(["sai", flag, "codex"]).unwrap();
         assert_eq!(cli.acp.as_deref(), Some("codex"));
     }

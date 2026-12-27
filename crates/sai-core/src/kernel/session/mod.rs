@@ -7,12 +7,12 @@ mod background;
 pub mod compaction;
 pub mod compaction_prompt;
 mod effective;
-pub mod projection;
 pub mod jsonl_store;
 pub mod memory_distill;
 pub mod memory_distill_config;
 pub mod microcompact;
 mod model_context;
+pub mod projection;
 pub mod render;
 pub mod snip;
 mod summary_guidance;
@@ -220,6 +220,42 @@ pub enum SessionEntryKind {
     },
 }
 
+/// 【会话管理】【模型与等级】当前分支中最后一次记录的供应商、模型 ID 和思考等级。
+#[derive(Default)]
+pub struct SessionModelSelection {
+    pub model: Option<(String, String)>,
+    pub thinking: Option<ThinkingLevel>,
+}
+
+impl SessionModelSelection {
+    /// 【会话管理】【读取选择】沿 path 逆序查找模型和思考等级，返回分支选择，跳过无关正文。
+    fn from_path(path: &[&SessionEntry]) -> Self {
+        let mut selection = Self::default();
+        for entry in path.iter().rev() {
+            match &entry.kind {
+                SessionEntryKind::ModelChange { provider, model_id }
+                    if selection.model.is_none() =>
+                {
+                    selection.model = Some((provider.clone(), model_id.clone()));
+                }
+                SessionEntryKind::Message {
+                    message: LlmMessage::Assistant(asst),
+                } if selection.model.is_none() => {
+                    selection.model = Some((asst.provider.clone(), asst.model.clone()));
+                }
+                SessionEntryKind::ThinkingLevelChange { level } if selection.thinking.is_none() => {
+                    selection.thinking = Some(*level);
+                }
+                _ => continue,
+            }
+            if selection.model.is_some() && selection.thinking.is_some() {
+                break;
+            }
+        }
+        selection
+    }
+}
+
 /// 从根到当前激活叶节点投影出的 LLM 上下文快照。
 #[derive(Debug, Clone)]
 pub struct BuiltSessionContext {
@@ -415,12 +451,16 @@ impl SessionTree {
         chain
     }
 
+    /// 【会话管理】【读取选择】返回当前分支的模型和思考等级，无需重建模型消息或解码图片。
+    pub fn model_selection(&self) -> SessionModelSelection {
+        SessionModelSelection::from_path(&self.path_to_leaf())
+    }
+
     /// 按当前路径投影出可供 LLM 直接消费的上下文（自动尊重最新一次 `Compaction` 检查点，
     /// 并对齐 `first_kept_entry_id` 起点收集 `MicroCompact` 叠加层，杜绝已折叠输出与大图复活）。
     pub fn build_context(&self) -> BuiltSessionContext {
         let path = self.path_to_leaf();
-        let mut model: Option<(String, String)> = None;
-        let mut thinking: Option<ThinkingLevel> = None;
+        let SessionModelSelection { model, thinking } = SessionModelSelection::from_path(&path);
         let mut title: Option<String> = None;
         let mut goal: Option<ThreadGoal> = None;
         let mut total_cost_usd = 0.0;
@@ -432,19 +472,10 @@ impl SessionTree {
                 total_cost_usd += usage.cost_usd;
             }
             match &entry.kind {
-                SessionEntryKind::ModelChange { provider, model_id } => {
-                    model = Some((provider.clone(), model_id.clone()));
-                }
-                SessionEntryKind::ThinkingLevelChange { level } => {
-                    thinking = Some(*level);
-                }
-                SessionEntryKind::Message { message } => {
-                    message_count += 1;
-                    if let LlmMessage::Assistant(asst) = message {
-                        model = Some((asst.provider.clone(), asst.model.clone()));
-                    }
-                }
-                SessionEntryKind::Compaction { .. }
+                SessionEntryKind::Message { .. } => message_count += 1,
+                SessionEntryKind::ModelChange { .. }
+                | SessionEntryKind::ThinkingLevelChange { .. }
+                | SessionEntryKind::Compaction { .. }
                 | SessionEntryKind::MicroCompact { .. }
                 | SessionEntryKind::ContextEdit { .. }
                 | SessionEntryKind::SystemPromptSnapshot { .. }
