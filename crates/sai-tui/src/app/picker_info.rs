@@ -216,6 +216,16 @@ impl App {
             false,
         ));
         items.push(PickerItem::simple(
+            "stats",
+            t(lang, "用量统计 (/stats)", "Usage statistics (/stats)"),
+            t(
+                lang,
+                "本机内置会话的 Token、缓存、调用与估算费用",
+                "Local built-in sessions · tokens, cache, calls and estimated cost",
+            ),
+            false,
+        ));
+        items.push(PickerItem::simple(
             "usage",
             format!(
                 "{} {} (/usage)",

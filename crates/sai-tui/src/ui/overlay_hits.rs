@@ -39,6 +39,12 @@ pub enum OverlayFooterAction {
     Refresh,
     /// 复制当前弹窗整理后的纯文本摘要（等效 `C`）
     Copy,
+    /// 在账号额度和本地统计之间切换
+    UsageSwitch,
+    /// 切换本地统计的时间范围
+    UsagePeriod(sai_core::usage_stats::Period),
+    /// 选择统计图中的时间段
+    UsageBucket(usize),
 }
 
 /// 模态选择器（模型/思考等级/模式/状态/恢复会话/主题/队列/帮助）鼠标热区。

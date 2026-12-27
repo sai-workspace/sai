@@ -399,6 +399,10 @@ impl App {
                 );
                 true
             }
+            "stats" => {
+                self.open_usage_stats();
+                true
+            }
             "usage" | "quota" => {
                 self.handle_usage_command(arg);
                 true

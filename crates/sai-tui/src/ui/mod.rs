@@ -92,6 +92,7 @@ mod tree_viewer_rows;
 mod turn_fold_tests;
 pub mod types;
 mod usage_modal;
+mod usage_stats;
 mod wechat_qr;
 mod zorder;
 

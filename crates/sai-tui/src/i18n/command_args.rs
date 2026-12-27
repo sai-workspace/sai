@@ -514,6 +514,7 @@ const CODEMODE_ARGS: &[SlashArgSpec] = &[
 ];
 
 const USAGE_ARGS: &[SlashArgSpec] = &[
+    SlashArgSpec::leaf("stats", "查看本机用量统计", "View local usage statistics"),
     SlashArgSpec::leaf(
         "refresh",
         "忽略缓存重新查询当前账号额度",
@@ -652,8 +653,8 @@ pub fn command_category_badge(cmd: &str, lang: UiLang) -> Option<&'static str> {
         "worker" | "goal" | "skills" | "memory" | "bg-tools" => t(lang, "任务", "agent"),
         "context" | "system-prompt" | "image" | "theme" | "lang" | "thought" | "todos" | "bg"
         | "sidebar" | "width" | "overview" | "copy" => t(lang, "视图", "view"),
-        "acp-config" | "prompt-config" | "jev" | "wechat" | "mouse" | "usage" | "status"
-        | "help" | "quit" => t(lang, "系统", "system"),
+        "acp-config" | "prompt-config" | "jev" | "wechat" | "mouse" | "usage" | "stats"
+        | "status" | "help" | "quit" => t(lang, "系统", "system"),
         _ => return None,
     };
     Some(label)

@@ -7,7 +7,7 @@ mod codex_tests;
 pub mod format;
 pub mod parse;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::process::Stdio;
 use std::time::{Duration, Instant};

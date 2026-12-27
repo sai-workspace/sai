@@ -50,6 +50,9 @@ pub fn draw(
     hover: &HoverTarget,
     lang: UiLang,
 ) -> UsageModalHits {
+    if let Some(stats) = modal.stats.as_deref() {
+        return super::usage_stats::draw(frame, area, modal, stats, hover, lang);
+    }
     let max_w = area.width.max(1);
     let max_h = area.height.max(1);
     let w = area
@@ -88,6 +91,11 @@ pub fn draw(
     let bottom_y = popup.bottom().saturating_sub(1);
     let has_snap = cache.snapshot.is_some();
     let mut segs: Vec<(&str, Option<OverlayFooterAction>)> = Vec::with_capacity(6);
+    segs.push((
+        t(lang, "S 统计", "S Stats"),
+        Some(OverlayFooterAction::UsageSwitch),
+    ));
+    segs.push((" · ", None));
     segs.push((
         t(lang, "R 刷新", "R Refresh"),
         Some(OverlayFooterAction::Refresh),

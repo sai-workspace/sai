@@ -277,6 +277,7 @@ impl App {
                 "context_info" => self.open_context_inspector(),
                 "context" => self.open_context_modal(),
                 "title" => self.open_title_config_picker(),
+                "stats" => self.open_usage_stats(),
                 "usage" => self.open_usage_modal(false),
                 _ => {}
             },

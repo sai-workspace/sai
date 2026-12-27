@@ -128,9 +128,10 @@ pub const LOCAL_COMMANDS_ZH: &[(&str, &str)] = &[
         "复制回答原文（/copy [n|all]）；或鼠标直接拖拽划词自动复制",
     ),
     ("mouse", "开关鼠标捕获（关闭后可直接终端划词）"),
+    ("stats", "查看本机用量统计、模型明细与估算费用"),
     (
         "usage",
-        "查看 Codex 或 AGY 账号额度与重置倒计时（支持 /usage refresh | copy，别名 /quota）",
+        "查看 Codex 或 AGY 账号额度与重置倒计时（支持 /usage refresh | copy | stats，别名 /quota）",
     ),
     ("status", "查看当前会话、模型、上下文与配置状态"),
     ("help", "查看快捷键与命令帮助"),
@@ -285,8 +286,12 @@ pub const LOCAL_COMMANDS_EN: &[(&str, &str)] = &[
         "Toggle mouse capture (disable for native terminal selection)",
     ),
     (
+        "stats",
+        "View local usage statistics, models and estimated cost",
+    ),
+    (
         "usage",
-        "Inspect Codex or AGY account quota and reset countdown (/usage [refresh|copy], alias /quota)",
+        "Inspect Codex or AGY account quota and reset countdown (/usage [refresh|copy|stats], alias /quota)",
     ),
     (
         "status",
