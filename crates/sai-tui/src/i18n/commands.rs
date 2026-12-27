@@ -337,6 +337,7 @@ const HELP_ROWS_ZH: &[(&str, &str)] = &[
         "Enter / Shift+Enter",
         "发送消息 / 输入换行（亦支持 Ctrl+J、Alt+Enter）",
     ),
+    ("Ctrl+/", "切换对话与本地 Shell，保留草稿和终端会话"),
     (
         "Ctrl+S / ↑(空输入框)",
         "运行中立即并发插话发送（或发出队首） / 撤回排队消息到输入框",
@@ -454,6 +455,10 @@ const HELP_ROWS_EN: &[(&str, &str)] = &[
     (
         "Enter / Shift+Enter",
         "Send message / insert newline (also Ctrl+J, Alt+Enter)",
+    ),
+    (
+        "Ctrl+/",
+        "Switch between chat and the local shell, keeping both open",
     ),
     (
         "Ctrl+S / ↑(empty input)",

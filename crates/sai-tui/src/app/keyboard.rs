@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
-use crate::clipboard::{self, ClipboardContent};
+use crate::clipboard;
 use crate::completion::CompletionKind;
 use crate::input::AtomKind;
 use crate::paste::WindowsPasteOutcome;
@@ -152,6 +152,12 @@ impl App {
                     return;
                 }
             }
+        }
+        // 【本地终端】【输入优先级】复制选区后再分发到 Shell，避免中断键误取消 Agent 任务
+        if self.handle_shell_key(key) {
+            return;
+        }
+        if ctrl_c {
             // 【终端】【Bot 退出】在子标签和审批抽屉接管按键前确认退出，保留未发送的草稿
             if self.child_tabs.active.is_some() || self.current_bot_id().is_some() {
                 self.request_quit();
@@ -635,81 +641,6 @@ impl App {
             }
             Err(err) => {
                 self.toast(err, true);
-            }
-        }
-    }
-
-    pub fn handle_paste(&mut self, text: String) {
-        if self.should_quit {
-            return;
-        }
-        if self.paste_search(&text) {
-            return;
-        }
-        if let Some(hub) = self.personal_hub.as_mut() {
-            use crate::personal::state::PersonalPromptMode::*;
-            if let CreateBotId { buffer } | AnswerInbox { buffer, .. } = &mut hub.prompt {
-                buffer.push_str(&text.replace(['\r', '\n', '\t'], " "));
-            }
-            return;
-        }
-        if let Some(tab) = self.child_tabs.current_mut() {
-            if tab.kind == super::child_tabs::ChildKind::Interactive {
-                tab.editor.insert_pasted_text(&text);
-            }
-            return;
-        }
-        self.windows_paste.reset();
-        if self.handle_connect_paste(&text) {
-            return;
-        }
-        if self.handle_model_config_paste(&text) {
-            return;
-        }
-        if self.handle_acp_config_paste(&text) {
-            return;
-        }
-        if self.handle_prompt_config_paste(&text) {
-            return;
-        }
-        if self.handle_goal_modal_paste(&text) {
-            return;
-        }
-        if self.permission.is_some() {
-            return;
-        }
-        // 部分终端在剪贴板为图片时会发出空 Bracketed Paste 事件，趁机主动探测系统剪贴板图片
-        if text.is_empty() {
-            self.paste_from_clipboard(true);
-            return;
-        }
-        // 拖拽图片进终端或粘贴图片文件路径时自动加载为图片芯片
-        if let Some(imgs) = clipboard::try_load_pasted_image_paths(&text) {
-            self.attach_images(imgs);
-            return;
-        }
-        self.insert_pasted_text(text);
-    }
-
-    fn insert_pasted_text(&mut self, text: String) {
-        if let Some(imgs) = clipboard::try_load_pasted_image_paths(&text) {
-            self.attach_images(imgs);
-            return;
-        }
-        if let Some((_marker, lines, chars)) = self.editor.insert_pasted_text(&text) {
-            self.toast(
-                format!("已粘贴为原子文本块 ({lines} 行 / {chars} 字，退格一键删除)"),
-                false,
-            );
-        }
-    }
-
-    pub(super) fn paste_from_clipboard(&mut self, image_only: bool) {
-        match clipboard::read_clipboard(image_only) {
-            ClipboardContent::Images(imgs) => self.attach_images(imgs),
-            ClipboardContent::Text(s) => self.insert_pasted_text(s),
-            ClipboardContent::Empty => {
-                self.toast("剪贴板中没有图片或文字", true);
             }
         }
     }

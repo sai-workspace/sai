@@ -9,6 +9,7 @@ license = "AGPL-3.0-or-later"
 [dependencies]
 sai-core = { path = "../sai-core", features = ["cli", "image-decode"] }
 aes = "0.8"
+alacritty_terminal = { version = "0.26", default-features = false }
 anyhow = "1"
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

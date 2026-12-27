@@ -431,6 +431,7 @@ async fn run_loop(
     rich_media::svg::prewarm_fontdb_background();
     let mut last_anim_draw = std::time::Instant::now();
     let mut last_bg_draw = std::time::Instant::now();
+    let mut last_shell_draw = std::time::Instant::now();
     let mut dirty = true;
 
     // 回放启动图形探测期间用户提前输入的普通事件（含窗口焦点切换事件）
@@ -554,6 +555,10 @@ async fn run_loop(
         }
 
         tokio::select! {
+            () = app.wait_for_shell(last_shell_draw) => {
+                last_shell_draw = std::time::Instant::now();
+                dirty = true;
+            }
             maybe_term = term_input.rx.recv() => {
                 let Some(first_ev) = maybe_term else {
                     break;

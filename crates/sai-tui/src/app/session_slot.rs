@@ -1,13 +1,16 @@
 //! 【并行会话】【单会话槽位状态】封装停泊在后台的单个并行会话状态（时间线、输入框草稿、
 //! 挂起权限/提问、在途 Prompt 与待发队列），支持后台独立推进流式更新与计时收尾。
 
+mod turn;
+pub(super) use turn::{async_turn_idle_limit, has_active_command_tool, last_turn_assistant_text};
+
 use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use crate::acp::{ConfigOption, ModeInfo, PermissionRequest, SessionUpdate, TurnUsage};
 use crate::background::BackgroundTracker;
 use crate::input::InputEditor;
-use crate::transcript::{EntryKind, Transcript, short_id};
+use crate::transcript::{Transcript, short_id};
 use crate::worker::WorkerPermissionPolicy;
 use crate::worker::worktree::WorktreeHandle;
 
@@ -189,6 +192,7 @@ pub struct SessionSlot {
     pub cwd: String,
     pub transcript: Transcript,
     pub editor: InputEditor,
+    pub(super) shell: Option<super::shell::Shell>,
     pub pending_images: Vec<PendingImage>,
     pub image_seq: usize,
     pub config_options: Vec<ConfigOption>,
@@ -681,92 +685,4 @@ impl SessionSlot {
         }
         None
     }
-}
-
-/// 根据是否已收到本步 `Usage` 及时间线尾部条目类型计算异步续答静默收尾阈值。
-///
-/// 参数:
-/// - `saw_usage`: 当前异步续答回合是否已收到最新一次模型 `Usage`
-/// - `entries`: 当前会话时间线条目切片
-///
-/// 返回:
-/// - 距离最后一次流式活动后判定回合已自然结束的等待时长
-pub(super) fn async_turn_idle_limit(
-    saw_usage: bool,
-    entries: &[crate::transcript::Entry],
-) -> Duration {
-    if saw_usage {
-        return Duration::from_millis(500);
-    }
-    // 1. 工具刚结束、尚在思考或刚启动新一轮 Goal 续跑且未收到新一轮 Usage，拉长兜底窗口防中途误切
-    let waiting_llm_after_tool = entries.last().is_some_and(|e| {
-        matches!(
-            e.kind,
-            crate::transcript::EntryKind::Tool { .. }
-                | crate::transcript::EntryKind::Thought { .. }
-                | crate::transcript::EntryKind::GoalTurn { .. }
-        )
-    });
-    if waiting_llm_after_tool {
-        Duration::from_secs(15)
-    } else {
-        Duration::from_millis(1500)
-    }
-}
-
-/// 提取最新一轮对话中产生的最后一条非空助手正文（遇到用户消息即终止回溯，避免串到上一轮正文）。
-///
-/// 参数:
-/// - `transcript`: 目标会话的对话记录
-///
-/// 返回:
-/// - 本轮最后一条助手正文；若本轮无正文输出则返回 `None`
-pub(super) fn last_turn_assistant_text(transcript: &Transcript) -> Option<String> {
-    for entry in transcript.entries.iter().rev() {
-        match &entry.kind {
-            EntryKind::Assistant { .. } => {
-                let text = entry.text.trim();
-                if !text.is_empty() {
-                    return Some(text.to_string());
-                }
-            }
-            EntryKind::User { .. } | EntryKind::GoalTurn { .. } => break,
-            _ => {}
-        }
-    }
-    None
-}
-
-/// 判断目标会话当前是否存在正在执行的命令行/Shell 类工具调用（用于反推 `agy-tui worker` 创建者）。
-///
-/// 参数:
-/// - `transcript`: 目标会话的对话记录
-///
-/// 返回:
-/// - 存在运行中的命令类工具时返回 `true`
-pub(super) fn has_active_command_tool(transcript: &Transcript) -> bool {
-    transcript.entries.iter().rev().any(|entry| {
-        let EntryKind::Tool {
-            name, kind, status, ..
-        } = &entry.kind
-        else {
-            return false;
-        };
-        let st = status.trim().to_ascii_lowercase();
-        let active = !matches!(
-            st.as_str(),
-            "completed" | "failed" | "error" | "cancelled" | "canceled" | "done" | "succeeded"
-        );
-        if !active {
-            return false;
-        }
-        let k = kind.trim().to_ascii_lowercase();
-        let n = name.trim().to_ascii_lowercase();
-        k == "execute"
-            || n.contains("command")
-            || n.contains("bash")
-            || n.contains("shell")
-            || n.contains("exec")
-            || n.contains("terminal")
-    })
 }

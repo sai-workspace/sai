@@ -93,6 +93,7 @@ impl App {
             || self.current_goal.is_some()
             || self.background.has_running()
             || !self.queued_messages.is_empty()
+            || self.shell.is_some()
             || !self.editor.text().trim().is_empty();
         if !has_state {
             return;
@@ -119,6 +120,7 @@ impl App {
             cwd: self.cwd.clone(),
             transcript: std::mem::replace(&mut self.transcript, fresh_transcript),
             editor: std::mem::replace(&mut self.editor, InputEditor::new()),
+            shell: self.shell.take(),
             pending_images: std::mem::take(&mut self.pending_images),
             image_seq: std::mem::take(&mut self.image_seq),
             config_options: self.config_options.clone(),
@@ -159,6 +161,7 @@ impl App {
         self.cwd = slot.cwd;
         self.transcript = slot.transcript;
         self.editor = slot.editor;
+        self.shell = slot.shell;
         self.pending_images = slot.pending_images;
         self.image_seq = slot.image_seq;
         self.config_options = slot.config_options;
@@ -292,6 +295,7 @@ impl App {
         };
         self.transcript.default_plan_expanded = !self.todos_compact;
         self.editor = InputEditor::new();
+        self.shell = None;
         self.subagents = fresh_subagents;
         self.background = BackgroundTracker::default();
         self.todo_call_ids.clear();

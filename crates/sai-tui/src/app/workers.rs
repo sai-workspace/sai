@@ -537,6 +537,7 @@ impl App {
             cwd: effective_cwd,
             transcript,
             editor: InputEditor::new(),
+            shell: None,
             pending_images: Vec::new(),
             image_seq: 0,
             config_options: Vec::new(),

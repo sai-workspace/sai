@@ -12,8 +12,7 @@ use crate::linebreak;
 use crate::theme;
 use crate::todo::{self, TodoStatus};
 
-use super::HoverTarget;
-use super::rows::ToolLabelStyle;
+use super::{HoverTarget, ViewState};
 
 /// 展开态停靠清单最多展示的步骤行数。
 const MAX_EXPANDED_ITEMS: usize = 6;
@@ -115,26 +114,16 @@ pub(super) fn measure_height(items: &[PlanItem], expanded: bool, main_height: u1
 /// 参数:
 /// - `frame`: 当前渲染帧
 /// - `area`: 停靠任务栏矩形区域
-/// - `items`: 当前会话最新任务清单
-/// - `expanded`: 是否处于展开态
-/// - `busy`: 当前会话是否处于生成活跃态
+/// - `view`: 当前会话的待办、交互和语言状态
 /// - `elapsed_ms`: 应用运行时长（毫秒）
-/// - `tool_labels`: 工具与状态描述语言风格
-/// - `hover`: 当前鼠标悬停目标
 ///
-/// 返回:
-/// - 用于点击切换展开/收起的热区 `Rect`
-#[allow(clippy::too_many_arguments)]
-pub(super) fn draw(
-    frame: &mut Frame,
-    area: Rect,
-    items: &[PlanItem],
-    expanded: bool,
-    busy: bool,
-    elapsed_ms: u64,
-    tool_labels: ToolLabelStyle,
-    hover: &HoverTarget,
-) -> Rect {
+/// 返回用于点击切换展开或收起的热区。
+pub(super) fn draw(frame: &mut Frame, area: Rect, view: &ViewState<'_>, elapsed_ms: u64) -> Rect {
+    let items = &view.transcript.latest_plan;
+    let expanded = view.todo_bar_expanded;
+    let busy = view.busy;
+    let tool_labels = view.tool_labels;
+    let hover = view.hover;
     if area.width < 12 || area.height == 0 || items.is_empty() {
         return Rect::default();
     }
@@ -152,7 +141,13 @@ pub(super) fn draw(
     };
 
     // 1. 构造首行标题栏（折叠态或矮屏降级为 1 行时展示进行中步骤摘要，真展开态带进度条与收起提示）
-    let right_hint = tool_labels.todo_bar_toggle_hint(effectively_expanded);
+    let right_hint = if view.shell.is_none() {
+        tool_labels.todo_bar_toggle_hint(effectively_expanded)
+    } else if effectively_expanded {
+        crate::i18n::t(tool_labels, "收起", "Collapse")
+    } else {
+        crate::i18n::t(tool_labels, "展开", "Expand")
+    };
     let right_w = right_hint.width();
     let lead_icon = if all_done { "✓ " } else { "□ " };
     let mut lead_style = if all_done {

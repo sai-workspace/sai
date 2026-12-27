@@ -8,14 +8,22 @@ impl App {
     /// 【终端】【退出范围】无参数，返回是否存在占用界面或运行中的本地会话。
     fn exit_work(&self) -> (bool, usize) {
         let mut local = 0;
-        for (backend, bot, status) in self
+        for (backend, bot, status, shell) in self
             .parallel_sessions
             .values()
-            .map(|slot| (slot.backend_id, &slot.active_bot, slot.live_status()))
+            .map(|slot| {
+                (
+                    slot.backend_id,
+                    &slot.active_bot,
+                    slot.live_status(),
+                    &slot.shell,
+                )
+            })
             .chain(std::iter::once((
                 self.active_backend_id,
                 &self.active_bot,
                 self.current_session_live_status(),
+                &self.shell,
             )))
         {
             if backend == 0
@@ -25,8 +33,8 @@ impl App {
                 )
             {
                 local += 1;
-            } else if bot.is_some() {
-                // 本地绑定的 Bot 会话仍属于当前进程
+            } else if bot.is_some() || shell.as_ref().is_some_and(|sh| !sh.exited()) {
+                // 【终端】【退出范围】隐藏的 Shell 与本地绑定的 Bot 也会随终端退出
                 local += 1;
             }
         }
@@ -85,5 +93,4 @@ impl App {
             self.should_quit = true;
         }
     }
-
 }

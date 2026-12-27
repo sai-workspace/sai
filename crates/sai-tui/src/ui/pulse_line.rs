@@ -31,7 +31,9 @@ fn stop_line(
         && rate.width() + reserved + 16 <= usize::from(width)
     {
         spans.push(rate);
-        spans.push(Span::styled(" · ", theme::faint()));
+        if !esc.is_empty() || bottom.is_some() {
+            spans.push(Span::styled(" · ", theme::faint()));
+        }
     }
     spans.push(Span::styled(esc, theme::faint()));
     spans.extend(bottom);
@@ -224,7 +226,11 @@ pub(super) fn draw_pulse_line(
                     (Line::styled(btn, btn_style).right_aligned(), btn_w, hit)
                 }
             } else {
-                let esc = crate::i18n::t(lang, "Esc 中断 · ", "Esc Stop · ");
+                let esc = if view.shell.is_some() {
+                    ""
+                } else {
+                    crate::i18n::t(lang, "Esc 中断 · ", "Esc Stop · ")
+                };
                 let combined_w = u16::try_from(esc.width() + btn.width()).unwrap_or(u16::MAX);
                 if combined_w <= area.width {
                     let (line, rw) = stop_line(
@@ -250,7 +256,11 @@ pub(super) fn draw_pulse_line(
             } else {
                 ""
             };
-            let esc = crate::i18n::t(lang, "Esc 中断", "Esc Stop");
+            let esc = if view.shell.is_some() {
+                ""
+            } else {
+                crate::i18n::t(lang, "Esc 中断", "Esc Stop")
+            };
             let (line, rw) = stop_line(
                 area.width,
                 speed_span(view.transcript),
@@ -285,7 +295,7 @@ pub(super) fn draw_pulse_line(
         let (label, style) = build_bottom_button_span(
             lang,
             matches!(view.hover, HoverTarget::BottomButton),
-            area.width >= 44,
+            view.shell.is_none() && area.width >= 44,
         );
         let btn_w = u16::try_from(label.width()).unwrap_or(0).min(area.width);
         let hint = Line::styled(label, style).right_aligned();

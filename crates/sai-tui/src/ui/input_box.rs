@@ -40,6 +40,7 @@ pub(super) struct InputBoxLayout {
 pub(super) struct InputBoxStatus<'a> {
     pub pending_images: &'a [&'a PendingImage],
     pub allow_native_graphics: bool,
+    pub show_shell_hint: bool,
     pub queued_mode: QueuedMode,
     pub queued_count: usize,
     pub queued_head_preview: Option<&'a str>,
@@ -171,6 +172,63 @@ fn pending_image_to_source(img: &PendingImage) -> ImageSource {
     }
 }
 
+/// 【输入框】【计算尺寸】根据 view、外框宽度 width 和可用高度 height 返回文字列宽与外框行数，home 表示首页布局。
+pub(super) fn composer_size(
+    view: &ViewState<'_>,
+    width: u16,
+    height: u16,
+    home: bool,
+) -> (u16, u16) {
+    if view.shell.is_some() {
+        let rows = (height / 3).clamp(3, 12);
+        return (
+            width.saturating_sub(4).max(2),
+            (rows + 2).min(height.saturating_sub(3).max(3)),
+        );
+    }
+    let text_w = input_text_width(width);
+    let (reserved, max_rows) = if home {
+        (11, super::HOME_INPUT_MAX_ROWS)
+    } else {
+        (9, CHAT_INPUT_MAX_ROWS)
+    };
+    let inner = height.saturating_sub(reserved).clamp(1, max_rows + 4);
+    let images = image_strip_height(view.pending_images, width, inner);
+    let rows = inner.saturating_sub(images).clamp(1, max_rows);
+    let text = (view.editor.visual_lines(text_w).len() as u16).clamp(1, rows);
+    (text_w, images + text + 2)
+}
+
+/// 【输入框】【选择输入模式】在 frame 的 area 内按 view 绘制终端或对话草稿，mask 控制遮挡，home 表示首页，返回布局信息。
+pub(super) fn draw_composer(
+    frame: &mut Frame,
+    area: Rect,
+    view: &ViewState<'_>,
+    mask: super::zorder::OverlayMask,
+    home: bool,
+) -> InputBoxLayout {
+    if let Some(shell) = view.shell {
+        return super::shell::draw(frame, area, shell, mask.allow_cursor, view.tool_labels);
+    }
+    draw_input_box(
+        frame,
+        area,
+        view.editor,
+        mask.allow_cursor,
+        home,
+        InputBoxStatus {
+            pending_images: view.pending_images,
+            allow_native_graphics: mask.allow_composer_native,
+            show_shell_hint: !home && view.child_tabs.active.is_none() && mask.allow_cursor,
+            queued_mode: view.queued_mode,
+            queued_count: view.queued_count,
+            queued_head_preview: view.queued_head_preview,
+            busy: view.busy,
+            lang: view.tool_labels,
+        },
+    )
+}
+
 /// 【终端界面】【测量输入区】按 view 草稿、主区域 main_area、横坐标 content_x、宽度 content_w 与底栏位置 footer_y 返回输入区、状态行与文字宽度
 pub(super) fn chat_input_area(
     view: &ViewState<'_>,
@@ -179,19 +237,8 @@ pub(super) fn chat_input_area(
     content_w: u16,
     footer_y: u16,
 ) -> (Rect, u16, u16) {
-    let text_w = input_text_width(content_w);
-    let vlines = view.editor.visual_lines(text_w);
-    let max_total_inner = main_area
-        .height
-        .saturating_sub(9)
-        .clamp(1, CHAT_INPUT_MAX_ROWS + 4);
-    let strip_h = image_strip_height(view.pending_images, content_w, max_total_inner);
-    let max_text_rows = max_total_inner
-        .saturating_sub(strip_h)
-        .clamp(1, CHAT_INPUT_MAX_ROWS);
-    let text_rows = (vlines.len() as u16).clamp(1, max_text_rows);
-    let box_h =
-        (strip_h.saturating_add(text_rows) + 2).min(footer_y.saturating_sub(main_area.y).max(1));
+    let (text_w, measured) = composer_size(view, content_w, main_area.height, false);
+    let box_h = measured.min(footer_y.saturating_sub(main_area.y).max(1));
     let y = footer_y.saturating_sub(box_h);
     (
         Rect::new(content_x, y, content_w, box_h),
@@ -251,6 +298,12 @@ pub(super) fn draw_input_box(
             .to_string(),
             styles.title_dim,
         ))
+    } else if status.show_shell_hint
+        && editor.is_empty()
+        && status.queued_count == 0
+        && !is_steer_busy
+    {
+        Some((" Ctrl+/ Shell ".into(), styles.title_dim))
     } else {
         None
     };

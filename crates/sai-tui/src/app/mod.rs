@@ -20,6 +20,7 @@ pub mod codemode_config_ui;
 mod commands;
 pub mod completion_async;
 mod composer_images;
+mod composer_paste;
 mod connect;
 #[cfg(test)]
 mod connect_tests;
@@ -84,6 +85,7 @@ mod session_slot;
 mod sessions;
 #[cfg(test)]
 mod sessions_tests;
+pub(crate) mod shell;
 mod sidebar_scope;
 mod sidebar_sessions;
 mod slash_completion;
@@ -205,6 +207,7 @@ pub struct App {
     pub workers: WorkerManager,
     pub transcript: Transcript,
     pub editor: InputEditor,
+    shell: Option<shell::Shell>,
     pub cwd: String,
     pub(super) git_branch_cache: Option<(String, Instant, Option<String>)>,
     pub git_changes: GitChangesAsyncState,
@@ -351,6 +354,7 @@ impl App {
             workers: WorkerManager::default(),
             transcript: Transcript::new(),
             editor: InputEditor::new(),
+            shell: None,
             cwd,
             git_branch_cache: None,
             git_changes: GitChangesAsyncState::default(),
@@ -561,6 +565,7 @@ impl App {
     pub fn tick_timers(&mut self) -> bool {
         let mut changed =
             !self.connecting && self.subagents.poll(self.transcript.session_id.as_deref());
+        changed |= self.reap_shell();
         changed |= self.tick_parallel_session_timers();
         changed |= self.tick_worker_timers();
         changed |= self.poll_usage_events();

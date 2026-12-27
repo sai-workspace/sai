@@ -16,6 +16,31 @@ impl super::ElicitationFieldState {
 }
 
 impl ElicitationState {
+    /// 【代理提问】【输入回答】向正在编辑的字段追加 text，同步自填单选和滚动位置，无返回值。
+    pub(in crate::app) fn append_answer(&mut self, text: &str) {
+        if text.is_empty() || self.review_scroll.is_some() || self.req.mode == "url" {
+            return;
+        }
+        let Some(answer) = self.answers.get_mut(self.active_field) else {
+            return;
+        };
+        if !answer.editing_text {
+            return;
+        }
+        // 1. 提问框只支持单行编辑，粘贴的控制字符不参与表单导航
+        answer.text.extend(
+            text.chars()
+                .map(|ch| if ch.is_control() { ' ' } else { ch }),
+        );
+        // 2. 选择自填项时撤销先前的预设答案
+        if let ElicitationFieldKind::SingleSelect(opts) = &self.req.fields[self.active_field].kind {
+            answer.selected_idx = opts
+                .iter()
+                .position(|o| o.value.eq_ignore_ascii_case("other"));
+        }
+        answer.scroll_pinned_to_cursor = true;
+    }
+
     /// 【代理提问】【切题】按 step 打开题目，总题数代表核对页，返回时恢复文本编辑状态
     pub(in crate::app) fn show_step(&mut self, step: usize) {
         let count = self.req.fields.len();
@@ -205,14 +230,7 @@ impl App {
                     if !key.modifiers.contains(KeyModifiers::CONTROL)
                         && !key.modifiers.contains(KeyModifiers::ALT) =>
                 {
-                    state.answers[active].text.push(c);
-                    if let ElicitationFieldKind::SingleSelect(opts) = &state.req.fields[active].kind
-                    {
-                        state.answers[active].selected_idx = opts
-                            .iter()
-                            .position(|o| o.value.eq_ignore_ascii_case("other"));
-                    }
-                    state.answers[active].scroll_pinned_to_cursor = true;
+                    state.append_answer(c.encode_utf8(&mut [0; 4]));
                 }
                 _ => {}
             }

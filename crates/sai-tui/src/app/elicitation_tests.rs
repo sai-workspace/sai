@@ -120,6 +120,28 @@ fn two_single_selects_with_first_custom_answer_submits_without_false_unanswered_
     }
 }
 
+/// 【代理提问】【粘贴回答】验证自填项覆盖预设答案，选择状态和核对页忽略粘贴，无参数和返回值。
+#[test]
+fn paste_only_updates_the_active_write_in_answer() {
+    let mut app = App::new(None, "/tmp".into(), None, false, false);
+    app.elicitation = Some(ElicitationState::new(make_two_single_select_request()));
+    app.handle_key(KeyCode::Char(' ').into());
+    app.handle_paste("选择时忽略".into());
+    assert_eq!(
+        app.elicitation.as_ref().unwrap().answers[0].selected_idx,
+        Some(0)
+    );
+    app.handle_key(KeyCode::Char('i').into());
+    app.handle_paste("自填\n答案".into());
+    app.handle_key(KeyCode::BackTab.into());
+    assert!(app.elicitation.as_ref().unwrap().review_scroll.is_some());
+    app.handle_paste("核对时忽略".into());
+    let answer = &app.elicitation.as_ref().unwrap().answers[0];
+    assert_eq!(answer.text, "自填 答案");
+    assert_eq!(answer.selected_idx, None);
+    assert!(app.editor.is_empty());
+}
+
 #[test]
 fn required_single_select_still_rejects_when_both_option_and_custom_are_empty() {
     let mut state = ElicitationState::new(make_two_single_select_request());

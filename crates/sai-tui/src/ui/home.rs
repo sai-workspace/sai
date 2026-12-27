@@ -7,19 +7,16 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr;
 
+use super::home_logo;
 use crate::acp::SessionSummary;
 use crate::app::QueuedMode;
 use crate::linebreak;
-use super::home_logo;
 use crate::theme;
 use crate::transcript::short_id;
 
 use super::format::{format_compact_time_styled, same_directory, shorten_path_left};
-use super::input_box::{InputBoxLayout, InputBoxStatus, draw_input_box, image_strip_height};
-use super::{
-    FrameHits, HOME_INPUT_MAX_ROWS, HoverTarget, OverlayHits, ViewState, activity, elicitation,
-    input_text_width, overlay,
-};
+use super::input_box::{InputBoxLayout, composer_size, draw_composer};
+use super::{FrameHits, HoverTarget, OverlayHits, ViewState, activity, elicitation, overlay};
 
 /// 启动首页可点击快捷操作标识。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,23 +59,16 @@ pub(super) fn draw(frame: &mut Frame, full: Rect, view: &ViewState<'_>) -> Frame
             .min(full.width)
     };
     let inner_w = box_w.saturating_sub(2).max(1);
-    let text_w = input_text_width(box_w);
-    let max_total_inner = full
-        .height
-        .saturating_sub(11)
-        .clamp(1, HOME_INPUT_MAX_ROWS + 4);
-    let strip_h = image_strip_height(view.pending_images, box_w, max_total_inner);
-    let max_text_rows = max_total_inner
-        .saturating_sub(strip_h)
-        .clamp(1, HOME_INPUT_MAX_ROWS);
-    let text_rows = (view.editor.visual_lines(text_w).len() as u16).clamp(1, max_text_rows);
-    let inner_rows = strip_h.saturating_add(text_rows);
-    let box_h = inner_rows + 2;
+    let (text_w, box_h) = composer_size(view, box_w, full.height, true);
 
     // 1. 预先计算快捷提示行数、抽屉实际高度与最近会话预览行数，保持垂直重心稳定且 Toast 不抖动
     let lang = view.tool_labels;
     let shortcut_chips = build_shortcut_chips(lang);
-    let shortcut_rows = pack_shortcut_rows(&shortcut_chips, usize::from(inner_w));
+    let shortcut_rows = if view.shell.is_some() {
+        Vec::new()
+    } else {
+        pack_shortcut_rows(&shortcut_chips, usize::from(inner_w))
+    };
     let hint_rows_h = shortcut_rows.len().clamp(1, 3) as u16;
 
     let (recent_title, recent_list, scoped_total) =
@@ -155,22 +145,7 @@ pub(super) fn draw(frame: &mut Frame, full: Rect, view: &ViewState<'_>) -> Frame
             box_y.saturating_add(dh),
         )
     } else {
-        let layout = draw_input_box(
-            frame,
-            box_area,
-            view.editor,
-            mask.allow_cursor,
-            true,
-            InputBoxStatus {
-                pending_images: view.pending_images,
-                allow_native_graphics: mask.allow_composer_native,
-                queued_mode: view.queued_mode,
-                queued_count: view.queued_count,
-                queued_head_preview: view.queued_head_preview,
-                busy: view.busy,
-                lang: view.tool_labels,
-            },
-        );
+        let layout = draw_composer(frame, box_area, view, mask, true);
         (layout, box_area.bottom())
     };
 
@@ -321,8 +296,7 @@ fn draw_header(frame: &mut Frame, area: Rect, view: &ViewState<'_>) {
     };
 
     let lang = view.tool_labels;
-    let right_room =
-        usize::from(area.width).saturating_sub(usize::from(brand_indent) + left_w + 3);
+    let right_room = usize::from(area.width).saturating_sub(usize::from(brand_indent) + left_w + 3);
     if let Some(label) = view.connection_label {
         if right_room >= 8 {
             let anim_frame = activity::frame_at(view.started_at.elapsed());
@@ -463,20 +437,30 @@ fn draw_meta_row(frame: &mut Frame, area: Rect, view: &ViewState<'_>, hits: &mut
 
     let left_used = usize::from(cursor_x.saturating_sub(area.x));
     let avail = usize::from(area.width).saturating_sub(left_used + 2);
-    let full_hint = crate::i18n::t(
-        lang,
-        "Enter 发送 · Shift+Enter 换行",
-        "Enter Send · Shift+Enter Newline",
-    );
-    let short_hint = crate::i18n::t(lang, "Enter 发送", "Enter Send");
-    let right_hint = if avail >= full_hint.width() {
-        Some(full_hint)
-    } else if avail >= short_hint.width() {
-        Some(short_hint)
+    let hints = if view.shell.is_some() {
+        [
+            crate::i18n::t(
+                lang,
+                "Enter 执行 · PgUp/PgDn 翻页",
+                "Enter Run · PgUp/PgDn Scroll",
+            ),
+            crate::i18n::t(lang, "Enter 执行", "Enter Run"),
+        ]
     } else {
-        None
+        [
+            crate::i18n::t(
+                lang,
+                "Enter 发送 · Shift+Enter 换行 · Ctrl+/ Shell",
+                "Enter Send · Shift+Enter Newline · Ctrl+/ Shell",
+            ),
+            crate::i18n::t(
+                lang,
+                "Enter 发送 · Ctrl+/ Shell",
+                "Enter Send · Ctrl+/ Shell",
+            ),
+        ]
     };
-    if let Some(hint) = right_hint {
+    if let Some(hint) = hints.into_iter().find(|s| s.width() <= avail) {
         frame.render_widget(
             Paragraph::new(Line::styled(hint, theme::faint()).right_aligned()),
             area,

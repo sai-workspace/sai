@@ -417,6 +417,7 @@ fn bg_pending_and_goal_work_safely_without_mutating_active_approval() {
         cwd: "/repo/sai-agent".into(),
         transcript: worker_transcript,
         editor: InputEditor::new(),
+        shell: None,
         pending_images: Vec::new(),
         image_seq: 0,
         config_options: Vec::new(),

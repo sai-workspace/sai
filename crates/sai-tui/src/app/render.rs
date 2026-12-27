@@ -99,10 +99,12 @@ impl App {
         } else {
             None
         };
+        let shell_visible = self.visible_shell().is_some();
         let view = ViewState {
             child_tabs: &self.child_tabs,
             transcript: child.map_or(&self.transcript, |tab| tab.transcript.as_ref()),
             editor: child.map_or(&self.editor, |tab| &tab.editor),
+            shell: self.shell.as_ref().filter(|_| shell_visible),
             cwd: child.map_or(&self.cwd, |tab| &tab.controls.cwd),
             git_branch: git_branch.as_deref().filter(|_| child.is_none()),
             agent_banner: &self.agent_banner,
@@ -138,7 +140,8 @@ impl App {
             tool_labels: self.tool_labels,
             started_at: self.started_at,
             toast,
-            show_background_shortcut: self.background_shortcut_available()
+            show_background_shortcut: !shell_visible
+                && self.background_shortcut_available()
                 && permission.is_none()
                 && self.elicitation.is_none(),
             background_tasks: if child.is_some() {

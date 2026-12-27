@@ -105,6 +105,9 @@ impl App {
         if self.elicitation.is_some() {
             return self.handle_elicitation_mouse(mouse);
         }
+        if self.scroll_shell(mouse) {
+            return Some(true);
+        }
         if self.active_completion_menu().is_some() {
             return self.handle_completion_mouse(mouse);
         }

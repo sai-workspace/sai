@@ -61,6 +61,7 @@ pub mod selection;
 #[cfg(test)]
 mod selection_tests;
 mod home_logo;
+mod shell;
 pub mod sidebar;
 mod sidebar_bots;
 pub mod sidebar_changes;
@@ -118,7 +119,7 @@ pub fn input_text_width(box_w: u16) -> u16 {
     box_w.saturating_sub(6).max(1)
 }
 
-use input_box::{InputBoxLayout, InputBoxStatus, draw_input_box};
+use input_box::{InputBoxLayout, draw_composer};
 use pulse_line::{draw_pulse_line, draw_scrollbar};
 use rows::{MdCache, build_body};
 use selection::{OffscreenRows, ScreenSnapshot, Viewport, apply_selection_highlight};
@@ -517,16 +518,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
 
     // 1.5 底部停靠任务清单条（窄屏/隐藏侧栏/手动展开时展示，点击或按 Ctrl+T 切换展开）
     let todo_bar_toggle = if todo_area.height > 0 {
-        todo_bar::draw(
-            frame,
-            todo_area,
-            &view.transcript.latest_plan,
-            view.todo_bar_expanded,
-            view.busy,
-            elapsed_ms,
-            view.tool_labels,
-            view.hover,
-        )
+        todo_bar::draw(frame, todo_area, view, elapsed_ms)
     } else {
         Rect::default()
     };
@@ -573,30 +565,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
             ..InputBoxLayout::default()
         }
     } else {
-        draw_input_box(
-            frame,
-            box_area,
-            view.editor,
-            mask.allow_cursor,
-            false,
-            InputBoxStatus {
-                pending_images: if child.is_some() {
-                    &[]
-                } else {
-                    view.pending_images
-                },
-                allow_native_graphics: mask.allow_composer_native,
-                queued_mode: view.queued_mode,
-                queued_count: if child.is_some() {
-                    0
-                } else {
-                    view.queued_count
-                },
-                queued_head_preview: view.queued_head_preview,
-                busy: view.busy,
-                lang: view.tool_labels,
-            },
-        )
+        draw_composer(frame, box_area, view, mask, false)
     };
     image_placements.extend(input_layout.image_placements);
 

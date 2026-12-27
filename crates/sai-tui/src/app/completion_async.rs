@@ -155,6 +155,9 @@ impl App {
     /// 返回:
     /// - 触发且未被本次 `Esc` 关闭时返回 `Some(CompletionMenu)`，否则返回 `None`
     pub fn active_completion_menu(&mut self) -> Option<CompletionMenu> {
+        if self.visible_shell().is_some() {
+            return None;
+        }
         if self.editor.is_empty() {
             self.completion_dismissed_text = None;
             return None;
