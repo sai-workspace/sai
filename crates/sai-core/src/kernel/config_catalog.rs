@@ -1,8 +1,6 @@
 //! 【内置内核】【内置模型基线目录】维护主流供应商开箱即用的模型规格与默认定价，
 //! 独立拆出以保持 `config.rs` 精简清晰。
 
-use std::collections::HashMap;
-
 use super::ai::{CacheRetention, ModelCost, ModelSpec, ThinkingLevel, WireApi};
 
 /// 按供应商与线协议推导默认基础请求地址（优先读取对应环境变量）。
@@ -51,7 +49,7 @@ pub(super) fn builtin_catalog() -> Vec<ModelSpec> {
             base_url: anthropic_url.clone(),
             api_key_env: Some("ANTHROPIC_API_KEY".into()),
             api_key_literal: None,
-            headers: HashMap::new(),
+            request: Default::default(),
             reasoning: true,
             thinking_levels: vec![
                 ThinkingLevel::Off,
@@ -80,7 +78,7 @@ pub(super) fn builtin_catalog() -> Vec<ModelSpec> {
             base_url: anthropic_url,
             api_key_env: Some("ANTHROPIC_API_KEY".into()),
             api_key_literal: None,
-            headers: HashMap::new(),
+            request: Default::default(),
             reasoning: true,
             thinking_levels: vec![
                 ThinkingLevel::Off,
@@ -109,7 +107,7 @@ pub(super) fn builtin_catalog() -> Vec<ModelSpec> {
             base_url: openai_url.clone(),
             api_key_env: Some("OPENAI_API_KEY".into()),
             api_key_literal: None,
-            headers: HashMap::new(),
+            request: Default::default(),
             reasoning: true,
             thinking_levels: vec![
                 ThinkingLevel::Off,
@@ -138,7 +136,7 @@ pub(super) fn builtin_catalog() -> Vec<ModelSpec> {
             base_url: openai_url,
             api_key_env: Some("OPENAI_API_KEY".into()),
             api_key_literal: None,
-            headers: HashMap::new(),
+            request: Default::default(),
             reasoning: false,
             thinking_levels: Vec::new(),
             supports_images: true,
@@ -161,7 +159,7 @@ pub(super) fn builtin_catalog() -> Vec<ModelSpec> {
             base_url: gemini_url.clone(),
             api_key_env: Some("GEMINI_API_KEY".into()),
             api_key_literal: None,
-            headers: HashMap::new(),
+            request: Default::default(),
             reasoning: true,
             thinking_levels: vec![
                 ThinkingLevel::Off,
@@ -190,7 +188,7 @@ pub(super) fn builtin_catalog() -> Vec<ModelSpec> {
             base_url: gemini_url,
             api_key_env: Some("GEMINI_API_KEY".into()),
             api_key_literal: None,
-            headers: HashMap::new(),
+            request: Default::default(),
             reasoning: true,
             thinking_levels: vec![
                 ThinkingLevel::Off,
@@ -219,7 +217,7 @@ pub(super) fn builtin_catalog() -> Vec<ModelSpec> {
             base_url: deepseek_url.clone(),
             api_key_env: Some("DEEPSEEK_API_KEY".into()),
             api_key_literal: None,
-            headers: HashMap::new(),
+            request: Default::default(),
             reasoning: true,
             thinking_levels: vec![
                 ThinkingLevel::Off,
@@ -246,7 +244,7 @@ pub(super) fn builtin_catalog() -> Vec<ModelSpec> {
             base_url: deepseek_url,
             api_key_env: Some("DEEPSEEK_API_KEY".into()),
             api_key_literal: None,
-            headers: HashMap::new(),
+            request: Default::default(),
             reasoning: false,
             thinking_levels: Vec::new(),
             supports_images: false,
@@ -269,7 +267,7 @@ pub(super) fn builtin_catalog() -> Vec<ModelSpec> {
             base_url: openrouter_url,
             api_key_env: Some("OPENROUTER_API_KEY".into()),
             api_key_literal: None,
-            headers: HashMap::new(),
+            request: Default::default(),
             reasoning: true,
             thinking_levels: vec![
                 ThinkingLevel::Off,

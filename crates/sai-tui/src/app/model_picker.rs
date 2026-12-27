@@ -42,8 +42,13 @@ impl ModelDirectory {
     }
 
     /// 【模型选择】【缓存接入结果】按发现结果 found 和表单凭据 raw_key 更新内存中的完整列表，无返回值。
-    pub(super) fn remember_connected(&mut self, found: &DiscoveredProviderResult, raw_key: &str) {
-        let key = model_cache::connected_key(found, raw_key);
+    pub(super) fn remember_connected(
+        &mut self,
+        found: &DiscoveredProviderResult,
+        raw_key: &str,
+        request: &crate::kernel::ai::RequestConfig,
+    ) {
+        let key = model_cache::request_key(found, raw_key, &request.resolved());
         self.models.insert(key, found.models.clone());
     }
 }
@@ -295,7 +300,7 @@ impl App {
                 api: Some(target.api),
                 base_url: None,
                 api_key: None,
-                headers: HashMap::new(),
+                request: Default::default(),
                 cache_retention: None,
                 models: Vec::new(),
             });
@@ -335,7 +340,7 @@ async fn fetch_models(
         &target.base_url,
         &target.key,
         target.api,
-        &target.headers,
+        &target.request,
     )
     .await
     .ok()?;

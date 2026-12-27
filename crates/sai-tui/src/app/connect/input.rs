@@ -26,6 +26,13 @@ impl App {
         if cleaned.is_empty() {
             return true;
         }
+        if let Some(panel) = &mut modal.request_panel {
+            if let Some(editor) = &mut panel.editor {
+                editor.error = None;
+                editor.fields[editor.focus].insert_str(&cleaned.replace('\t', " "));
+            }
+            return true;
+        }
         match &mut modal.step {
             ConnectStep::ChoosePreset {
                 filter,
@@ -74,6 +81,17 @@ impl App {
 
     /// 处理 `/connect` 弹窗的鼠标滚轮事件，用于上下移动高亮行。
     pub(crate) fn scroll_connect_modal(&mut self, up: bool) -> bool {
+        if self
+            .connect_modal
+            .as_ref()
+            .is_some_and(|m| m.request_panel.is_some())
+        {
+            self.handle_request_key(KeyEvent::new(
+                if up { KeyCode::Up } else { KeyCode::Down },
+                KeyModifiers::NONE,
+            ));
+            return true;
+        }
         let filtered_preset = self
             .connect_modal
             .as_ref()
@@ -130,6 +148,18 @@ impl App {
             return;
         }
 
+        if self
+            .connect_modal
+            .as_ref()
+            .is_some_and(|m| m.request_panel.is_some())
+        {
+            self.handle_request_key(key);
+            return;
+        }
+        if key.code == KeyCode::F(4) {
+            self.open_connect_request();
+            return;
+        }
         // 2. 按向导所处阶段分发按键
         let stage = self.connect_modal.as_ref().map(|m| match &m.step {
             ConnectStep::ChoosePreset { .. } => 0u8,

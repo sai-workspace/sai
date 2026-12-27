@@ -7,6 +7,10 @@ mod input;
 mod input_form;
 mod mouse;
 mod refresh;
+mod request;
+#[cfg(test)]
+mod request_tests;
+pub use request::{RequestEditor, RequestPanel};
 mod types;
 
 use std::collections::HashSet;
@@ -71,6 +75,7 @@ pub fn build_connect_rows(
                 protocol: proto,
                 api_key: saved.api_key.clone(),
                 detected_env: None,
+                requests: Box::new(saved.requests.clone()),
                 is_existing: true,
                 is_local: is_local_url(&saved.base_url),
                 is_active_provider: is_active,
@@ -99,6 +104,7 @@ pub fn build_connect_rows(
             protocol: spec.protocol,
             api_key: String::new(),
             detected_env: detect_env_key(spec.env_vars),
+            requests: Default::default(),
             is_existing: false,
             is_local: false,
             is_active_provider: active_provider
@@ -121,6 +127,7 @@ pub fn build_connect_rows(
                 protocol: svc.protocol,
                 api_key: String::new(),
                 detected_env: None,
+                requests: Default::default(),
                 is_existing: false,
                 is_local: true,
                 is_active_provider: active_provider
@@ -230,6 +237,7 @@ impl App {
                 step: ConnectStep::EditForm(Box::new(form)),
                 next_request_id: rand::random(),
                 local_services: Vec::new(),
+                request_panel: None,
                 catalog_cache: None,
             });
             if !raw_key.is_empty() && (url.starts_with("http://") || url.starts_with("https://")) {
@@ -244,6 +252,7 @@ impl App {
             step,
             next_request_id: rand::random(),
             local_services: Vec::new(),
+            request_panel: None,
             catalog_cache: None,
         });
 
@@ -332,8 +341,11 @@ impl App {
                 }
                 match result {
                     Ok(found) => {
-                        self.model_directory
-                            .remember_connected(&found, &form.api_key);
+                        self.model_directory.remember_connected(
+                            &found,
+                            &form.api_key,
+                            &form.requests.provider,
+                        );
                         modal.show_models(form, found, None, models_path.as_deref());
                     }
                     Err(failure) => {

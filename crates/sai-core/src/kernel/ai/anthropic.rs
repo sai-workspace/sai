@@ -9,7 +9,7 @@ use tokio::sync::{mpsc, watch};
 use crate::kernel::session::is_compaction_checkpoint_text;
 
 use super::openai_chat::parse_tool_args_lenient;
-use super::retry::{RetryPolicy, RetryResponse, send_with_retry};
+use super::retry::RetryPolicy;
 use super::sse::{SseEvent, SseReadOutcome, read_sse_stream};
 use super::{
     AssistantMessage, CacheRetention, ContentBlock, LlmContext, LlmMessage, LlmUsage, ModelSpec,
@@ -474,7 +474,7 @@ pub fn build_request_body(
         }
         body["tools"] = Value::Array(tools);
     }
-    body
+    model.request.apply_body(body)
 }
 
 /// 根据 `base_url` 构造 Anthropic Messages 端点 URL（避免尾部已含 `/v1` 时重复拼接）。
@@ -502,23 +502,18 @@ pub async fn stream_anthropic_messages(
     let url = resolve_messages_url(&model.base_url);
     let body = build_request_body(model, context, options);
 
-    let resp = match send_with_retry(retry, &mut cancel, || {
-        let mut req = http
-            .post(&url)
-            .header("content-type", "application/json")
-            .header("accept", "text/event-stream")
-            .header("anthropic-version", "2023-06-01");
-        if !api_key.is_empty() {
-            req = req.header("x-api-key", api_key);
-        }
-        req = super::apply_common_headers(req, model, options);
-        req.json(&body)
-    })
-    .await
+    let mut req = http
+        .post(&url)
+        .header("content-type", "application/json")
+        .header("accept", "text/event-stream")
+        .header("anthropic-version", "2023-06-01");
+    if !api_key.is_empty() {
+        req = req.header("x-api-key", api_key);
+    }
+    let resp = match super::send_model_request(req, model, options, retry, &mut cancel, &body).await
     {
-        RetryResponse::Ok(r) => r,
-        RetryResponse::Aborted => return AssistantMessage::failure(model, "已取消".into(), true),
-        RetryResponse::Err(msg) => return AssistantMessage::failure(model, msg, false),
+        Ok(resp) => resp,
+        Err(failure) => return *failure,
     };
 
     let mut acc = AnthropicAccumulator::default();

@@ -4,7 +4,7 @@
 //! 3. 遇到首个可变/写入工具立即封口，绝不越过写操作投机预读后续读工具；
 //! 4. 流因 `StopReason::Length` 截断时立即丢弃并中止全部预执行句柄，绝不泄露副作用。
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -46,7 +46,7 @@ fn dummy_model(api: WireApi) -> ModelSpec {
         base_url: "https://example.invalid".into(),
         api_key_env: None,
         api_key_literal: Some("k".into()),
-        headers: HashMap::new(),
+        request: Default::default(),
         reasoning: false,
         thinking_levels: Vec::new(),
         supports_images: false,

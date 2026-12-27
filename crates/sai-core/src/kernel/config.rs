@@ -7,7 +7,7 @@ use crate::acp::{ConfigChoice, ConfigOption};
 
 use super::BuiltinLaunchConfig;
 use super::agent::prompt::normalize_base_prompt_override;
-use super::ai::{CacheRetention, ModelSpec, ThinkingLevel, WireApi};
+use super::ai::{CacheRetention, ModelSpec, RequestConfig, ThinkingLevel, WireApi};
 use super::config_catalog::{builtin_catalog, default_base_url_for};
 use super::config_store::{ModelsFile, ProviderFileEntry, read_models_file};
 use super::context_budget::{CONTEXT_PRESETS, effective_context_tokens, format_context_tokens};
@@ -22,6 +22,7 @@ use super::tools::web::WebConfig;
 #[derive(Debug, Clone)]
 pub struct ModelRegistry {
     models: Vec<ModelSpec>,
+    provider_requests: HashMap<String, RequestConfig>,
     default_model_key: String,
     default_thinking: ThinkingLevel,
     instruction_file: Option<String>,
@@ -55,6 +56,7 @@ impl ModelRegistry {
     /// 【内置内核】【创建注册表】将启动项 launch 与已读取的 config 合并，返回模型和行为设置。
     pub(crate) fn from_config(launch: &BuiltinLaunchConfig, config: Option<ModelsFile>) -> Self {
         let mut models = builtin_catalog();
+        let mut provider_requests = HashMap::new();
         let mut file_default_provider: Option<String> = None;
         let mut file_default_model: Option<String> = None;
         let mut file_instruction_file: Option<String> = None;
@@ -98,7 +100,12 @@ impl ModelRegistry {
                     m.cache_retention = root_ret;
                 }
             }
-            merge_custom_providers(&mut models, parsed.providers, parsed.cache_retention);
+            merge_custom_providers(
+                &mut models,
+                parsed.providers,
+                parsed.cache_retention,
+                &mut provider_requests,
+            );
             apply_root_context_limits(&mut models, &parsed.context_limits);
         }
 
@@ -133,6 +140,7 @@ impl ModelRegistry {
 
         Self {
             models,
+            provider_requests,
             default_model_key: default_key,
             default_thinking: cli_thinking.unwrap_or(ThinkingLevel::Off),
             instruction_file: file_instruction_file,
@@ -206,12 +214,7 @@ impl ModelRegistry {
     /// - 按可用性排序的模型规格列表
     pub fn sorted_models(&self) -> Vec<&ModelSpec> {
         let mut sorted: Vec<&ModelSpec> = self.models.iter().collect();
-        sorted.sort_by_key(|m| {
-            let authed = m.resolve_api_key().is_some()
-                || m.base_url.contains("127.0.0.1")
-                || m.base_url.contains("localhost");
-            !authed
-        });
+        sorted.sort_by_key(|m| !m.is_configured());
         sorted
     }
 
@@ -296,6 +299,13 @@ impl ModelRegistry {
             .iter()
             .find(|m| m.provider.eq_ignore_ascii_case(prov.trim()))?;
         let mut derived = template.clone();
+        // 【模型请求】【动态派生】模板可能含单模型凭据，新模型只能继承供应商默认配置
+        if let Some(defaults) = self
+            .provider_requests
+            .get(&template.provider.to_ascii_lowercase())
+        {
+            derived.request = defaults.clone();
+        }
         derived.id = id.trim().to_string();
         derived.name = format!("{} ({})", derived.id, derived.provider);
         Some(derived)
@@ -507,6 +517,7 @@ fn merge_custom_providers(
     catalog: &mut Vec<ModelSpec>,
     providers: HashMap<String, ProviderFileEntry>,
     root_cache_retention: Option<CacheRetention>,
+    provider_requests: &mut HashMap<String, RequestConfig>,
 ) {
     let mut names: Vec<String> = providers.keys().cloned().collect();
     names.sort();
@@ -519,33 +530,26 @@ fn merge_custom_providers(
             .base_url
             .clone()
             .unwrap_or_else(|| default_base_url_for(&prov_name, default_api));
-        let resolved_headers: HashMap<String, String> = entry
-            .headers
-            .iter()
-            .map(|(k, v)| (k.clone(), expand_env_scalar(v)))
-            .collect();
-
-        // 若自定义配置未列出新模型但覆写了内置供应商地址或凭据，则同步更新已有条目
-        if entry.models.is_empty() {
-            for existing in catalog.iter_mut() {
-                if existing.provider.eq_ignore_ascii_case(&prov_name) {
-                    if let Some(url) = &entry.base_url {
-                        existing.base_url = url.clone();
-                    }
-                    if let Some(key) = &entry.api_key {
-                        existing.api_key_literal = Some(key.clone());
-                    }
-                    for (hk, hv) in &resolved_headers {
-                        existing.headers.insert(hk.clone(), hv.clone());
-                    }
-                    if let Some(ret) = entry.cache_retention {
-                        existing.cache_retention = ret;
-                    }
-                }
+        // 1. 【模型请求】【供应商默认值】同时覆盖目录中的内置模型和按名称派生的模型
+        let defaults = entry.request.resolved();
+        provider_requests.insert(prov_name.to_ascii_lowercase(), defaults.clone());
+        for existing in catalog
+            .iter_mut()
+            .filter(|m| m.provider.eq_ignore_ascii_case(&prov_name))
+        {
+            existing.request = existing.request.merged(&defaults);
+            if let Some(url) = &entry.base_url {
+                existing.base_url = url.clone();
             }
-            continue;
+            if let Some(key) = &entry.api_key {
+                existing.api_key_literal = Some(key.clone());
+            }
+            if let Some(ret) = entry.cache_retention {
+                existing.cache_retention = ret;
+            }
         }
 
+        // 2. 【模型请求】【单独覆盖】只将该模型的配置合入自己的运行时副本
         for m in &entry.models {
             let supports_images =
                 m.input.is_empty() || m.input.iter().any(|k| k.eq_ignore_ascii_case("image"));
@@ -563,7 +567,7 @@ fn merge_custom_providers(
                     .unwrap_or_else(|| default_base.clone()),
                 api_key_env: default_env_for_provider(&prov_name),
                 api_key_literal: entry.api_key.clone(),
-                headers: resolved_headers.clone(),
+                request: defaults.merged(&m.request.resolved()),
                 reasoning: m.reasoning || !m.thinking_levels.is_empty(),
                 thinking_levels: m.thinking_levels.clone(),
                 supports_images,
@@ -673,7 +677,10 @@ fn merge_winc_bridge(catalog: &mut Vec<ModelSpec>, bridge: &super::WincAiBridge)
         base_url,
         api_key_env: None,
         api_key_literal: Some(api_key),
-        headers: bridge.headers.clone(),
+        request: RequestConfig {
+            headers: bridge.headers.clone(),
+            ..Default::default()
+        },
         reasoning: true,
         thinking_levels: vec![
             ThinkingLevel::Off,
@@ -698,15 +705,6 @@ fn merge_winc_bridge(catalog: &mut Vec<ModelSpec>, bridge: &super::WincAiBridge)
         catalog.push(spec);
     }
     Some(full)
-}
-
-pub(super) fn expand_env_scalar(raw: &str) -> String {
-    if let Some(var) = raw.trim().strip_prefix('$')
-        && let Ok(val) = std::env::var(var)
-    {
-        return val;
-    }
-    raw.to_string()
 }
 
 pub(super) fn default_env_for_provider(provider: &str) -> Option<String> {

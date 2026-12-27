@@ -23,7 +23,8 @@ impl ModelDirectory {
             models: Vec::new(),
             catalog_enriched_count: 0,
         };
-        let key = model_cache::connected_key(&found, &form.api_key);
+        let key =
+            model_cache::request_key(&found, &form.api_key, &form.requests.provider.resolved());
         found.models = self.cached_models(&key, dir);
         (!found.models.is_empty()).then_some(found)
     }
@@ -111,7 +112,9 @@ impl ConnectModalState {
             return;
         };
         // 1. 原始目录与表单编辑分开，未修改的参数使用新数据
-        directory.remember_connected(&found, api_key);
+        if let Some(form) = origin_form.as_deref() {
+            directory.remember_connected(&found, api_key, &form.requests.provider);
+        }
         if origin_form.as_ref().is_some_and(|f| f.is_existing) {
             apply_existing_model_selection(path, provider_id, &mut found.models);
         }

@@ -1,6 +1,6 @@
 // 前缀缓存测试夹具。
 #![allow(dead_code, unused_imports)]
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -50,7 +50,7 @@ pub(super) fn make_model(provider: &str, id: &str, api: WireApi, base_url: &str)
         base_url: base_url.into(),
         api_key_env: None,
         api_key_literal: Some("test-key".into()),
-        headers: HashMap::new(),
+        request: Default::default(),
         reasoning: true,
         thinking_levels: Vec::new(),
         supports_images: true,

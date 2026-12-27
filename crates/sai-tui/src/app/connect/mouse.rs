@@ -54,6 +54,10 @@ impl App {
                 // 1. 底栏边框动作按钮（确认 / 返回关闭）
                 if let Some(action) = footer_hit {
                     match action {
+                        OverlayFooterAction::EditRequest => self.open_connect_request(),
+                        OverlayFooterAction::RevealHeaders => self.handle_request_key(
+                            KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL),
+                        ),
                         OverlayFooterAction::Confirm => {
                             self.handle_connect_key(KeyEvent::new(
                                 KeyCode::Enter,
@@ -71,6 +75,32 @@ impl App {
                     return true;
                 }
 
+                if let Some(panel) = self
+                    .connect_modal
+                    .as_mut()
+                    .and_then(|m| m.request_panel.as_mut())
+                {
+                    if !rect_contains(hits.popup, col, row) {
+                        self.handle_request_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+                    } else if let Some(&(_, idx)) = hits
+                        .list_items
+                        .iter()
+                        .find(|(r, _)| rect_contains(*r, col, row))
+                    {
+                        if let Some(editor) = panel.editor.as_mut() {
+                            if idx < editor.fields.len() {
+                                editor.focus = idx;
+                            }
+                        } else {
+                            panel.selected = idx;
+                            self.handle_request_key(KeyEvent::new(
+                                KeyCode::Enter,
+                                KeyModifiers::NONE,
+                            ));
+                        }
+                    }
+                    return true;
+                }
                 // 2. 点击弹窗外框之外：非探测态下关闭弹窗
                 if hits.popup.width > 0 && !rect_contains(hits.popup, col, row) {
                     if !self.is_connect_fetching() {
@@ -234,7 +264,9 @@ impl App {
                 _ => {}
             }
         }
-        if trigger_fetch {
+        if matches!(slot, FormSlot::ProviderRequest | FormSlot::ModelRequest) {
+            self.open_connect_request();
+        } else if trigger_fetch {
             self.trigger_connect_fetch();
         } else if trigger_save_anyway {
             self.trigger_save_anyway();

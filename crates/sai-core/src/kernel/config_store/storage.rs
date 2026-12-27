@@ -134,9 +134,20 @@ fn decode(
     strict: bool,
 ) -> Result<ModelsFile> {
     let mut config: ModelsFile = checked(models, strict, || {
-        Ok(serde_json::from_value(Value::Object(
-            sections.models.clone(),
-        ))?)
+        let file: ModelsFile = serde_json::from_value(Value::Object(sections.models.clone()))?;
+        for (id, provider) in &file.providers {
+            provider
+                .request
+                .validate()
+                .map_err(|e| anyhow::anyhow!("供应商 {id} 的{}", e.1))?;
+            for model in &provider.models {
+                model
+                    .request
+                    .validate()
+                    .map_err(|e| anyhow::anyhow!("模型 {id}/{} 的{}", model.id, e.1))?;
+            }
+        }
+        Ok(file)
     })?;
     let settings: ModelsFile = checked(agent, strict, || {
         let settings: ModelsFile = serde_json::from_value(Value::Object(sections.agent_fields()))?;

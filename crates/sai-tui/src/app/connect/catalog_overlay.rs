@@ -176,6 +176,7 @@ impl CatalogOverlayState {
             protocol: entry.protocol,
             api_key: String::new(),
             detected_env,
+            requests: Default::default(),
             is_existing: false,
             is_local,
             is_active_provider: false,

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::acp::AcpConfig;
 
-use crate::kernel::ai::{CacheRetention, ModelCost, ThinkingLevel, WireApi};
+use crate::kernel::ai::{CacheRetention, ModelCost, RequestConfig, ThinkingLevel, WireApi};
 use crate::kernel::context_budget::deserialize_optional_context_tokens;
 use crate::kernel::jev::JevConfig;
 use crate::kernel::session::memory_distill_config::MemoryDistillConfig;
@@ -96,8 +96,8 @@ pub struct ProviderFileEntry {
     pub api_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api: Option<WireApi>,
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub headers: HashMap<String, String>,
+    #[serde(flatten)]
+    pub request: RequestConfig,
     /// 可选供应商级 Prompt Cache 保留策略覆盖
     #[serde(
         default,
@@ -113,6 +113,8 @@ pub struct ProviderFileEntry {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelFileEntry {
+    #[serde(flatten)]
+    pub request: RequestConfig,
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,

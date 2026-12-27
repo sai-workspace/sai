@@ -139,7 +139,7 @@ pub use backend_switch::PrimaryBackendHost;
 pub use btw::BtwModalState;
 pub use connect::{
     CatalogOverlayState, ConnectEvent, ConnectModalState, ConnectRow, ConnectStep, EditFormState,
-    FormSlot, ProbeSuccessKind,
+    FormSlot, ProbeSuccessKind, RequestEditor, RequestPanel,
 };
 pub use elicitation::ElicitationState;
 pub use goal::{GoalBadgeTone, GoalModalState, GoalViewState};

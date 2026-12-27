@@ -5,16 +5,21 @@ mod background;
 pub mod gemini;
 pub mod openai_chat;
 pub mod openai_resp;
+pub mod request;
+#[cfg(test)]
+mod request_tests;
 pub mod retry;
 pub mod sse;
 mod tool_images;
 pub mod transform;
 pub mod types;
 
+pub use request::{RequestConfig, RequestError, RequestField};
 pub use types::*;
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use tokio::sync::{mpsc, watch};
@@ -39,6 +44,7 @@ pub trait LlmClient: Send + Sync {
 #[derive(Clone)]
 pub struct HttpLlmClient {
     http: reqwest::Client,
+    configured_http: Arc<OnceLock<reqwest::Result<reqwest::Client>>>,
     retry: retry::RetryPolicy,
     background: background::compat::Compatibility,
 }
@@ -58,6 +64,7 @@ impl HttpLlmClient {
             .unwrap_or_else(|_| reqwest::Client::new());
         Self {
             http,
+            configured_http: Default::default(),
             retry: retry::RetryPolicy::default(),
             background: Default::default(),
         }
@@ -73,28 +80,44 @@ impl HttpLlmClient {
         delta_tx: Option<mpsc::UnboundedSender<StreamDelta>>,
         cancel: watch::Receiver<bool>,
     ) -> AssistantMessage {
+        // 【模型请求】【连接池选择】按需复用限制跨站跳转的客户端，未配置时沿用原连接池
+        let http = if model.request.has_custom_payload() {
+            let client = self.configured_http.get_or_init(|| {
+                model
+                    .request
+                    .http_builder()
+                    .connect_timeout(Duration::from_secs(20))
+                    .build()
+            });
+            match client {
+                Ok(client) => client,
+                Err(err) => return AssistantMessage::failure(model, err.to_string(), false),
+            }
+        } else {
+            &self.http
+        };
         match model.api {
             WireApi::OpenAiCompletions => {
                 openai_chat::stream_openai_chat(
-                    &self.http, self.retry, model, context, options, api_key, delta_tx, cancel,
+                    http, self.retry, model, context, options, api_key, delta_tx, cancel,
                 )
                 .await
             }
             WireApi::OpenAiResponses => {
                 openai_resp::stream_openai_responses(
-                    &self.http, self.retry, model, context, options, api_key, delta_tx, cancel,
+                    http, self.retry, model, context, options, api_key, delta_tx, cancel,
                 )
                 .await
             }
             WireApi::AnthropicMessages => {
                 anthropic::stream_anthropic_messages(
-                    &self.http, self.retry, model, context, options, api_key, delta_tx, cancel,
+                    http, self.retry, model, context, options, api_key, delta_tx, cancel,
                 )
                 .await
             }
             WireApi::GoogleGenerativeAi => {
                 gemini::stream_gemini(
-                    &self.http, self.retry, model, context, options, api_key, delta_tx, cancel,
+                    http, self.retry, model, context, options, api_key, delta_tx, cancel,
                 )
                 .await
             }
@@ -118,7 +141,10 @@ impl LlmClient for HttpLlmClient {
                 .clone()
                 .or_else(|| model.resolve_api_key())
                 .unwrap_or_default();
-            if api_key.is_empty() && !is_local_base_url(&model.base_url) {
+            if api_key.is_empty()
+                && model.request.headers.is_empty()
+                && !is_local_base_url(&model.base_url)
+            {
                 let hint = model
                     .api_key_env
                     .as_deref()
@@ -212,7 +238,7 @@ pub fn merged_anthropic_beta_header(
     retention: CacheRetention,
 ) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
-    for (k, v) in &model.headers {
+    for (k, v) in &model.request.headers {
         if k.eq_ignore_ascii_case("anthropic-beta") {
             for item in v.split(',').map(str::trim).filter(|s| !s.is_empty()) {
                 if !parts.iter().any(|p| p.eq_ignore_ascii_case(item)) {
@@ -233,7 +259,7 @@ pub fn merged_anthropic_beta_header(
     (!parts.is_empty()).then(|| parts.join(","))
 }
 
-/// 为底层模型 HTTP 请求统一附加 `User-Agent`、OpenCode 会话亲和头、Anthropic 扩展缓存头与自定义 Header。
+/// 为底层模型 HTTP 请求统一附加 `User-Agent`、OpenCode 会话亲和头，自定义请求头由发送入口统一覆盖。
 ///
 /// 参数:
 /// - `req`: 已填入鉴权与基础 Content-Type 的请求构造器
@@ -241,24 +267,14 @@ pub fn merged_anthropic_beta_header(
 /// - `options`: 本次调用流式选项（含会话级 `session_id` 与 `cache_retention`）
 ///
 /// 返回:
-/// - 附加通用与自定义请求头后的 `RequestBuilder`
+/// - 附加通用请求头后的 `RequestBuilder`
 pub(crate) fn apply_common_headers(
     mut req: reqwest::RequestBuilder,
     model: &ModelSpec,
     options: &StreamOptions,
 ) -> reqwest::RequestBuilder {
-    let has_custom_ua = model
-        .headers
-        .keys()
-        .any(|k| k.eq_ignore_ascii_case("user-agent"));
-    if !has_custom_ua {
-        req = req.header("user-agent", concat!("sai/", env!("CARGO_PKG_VERSION")));
-    }
-    let has_custom_oc_session = model
-        .headers
-        .keys()
-        .any(|k| k.eq_ignore_ascii_case("x-opencode-session"));
-    if is_opencode_endpoint(&model.base_url) && !has_custom_oc_session {
+    req = req.header("user-agent", concat!("sai/", env!("CARGO_PKG_VERSION")));
+    if is_opencode_endpoint(&model.base_url) {
         let sid = options
             .session_id
             .as_deref()
@@ -290,28 +306,51 @@ pub(crate) fn apply_common_headers(
             &["session_id", "x-client-request-id", "x-session-affinity"]
         };
         for header in affinity_headers {
-            let has_custom = model
-                .headers
-                .keys()
-                .any(|k| k.eq_ignore_ascii_case(header));
-            if !has_custom {
-                req = req.header(*header, sid);
-            }
+            req = req.header(*header, sid);
         }
-    }
-    let merged_beta = (model.api == WireApi::AnthropicMessages)
-        .then(|| merged_anthropic_beta_header(model, options.cache_retention))
-        .flatten();
-    if let Some(beta) = &merged_beta {
-        req = req.header("anthropic-beta", beta.as_str());
-    }
-    for (k, v) in &model.headers {
-        if merged_beta.is_some() && k.eq_ignore_ascii_case("anthropic-beta") {
-            continue;
-        }
-        req = req.header(k.as_str(), v.as_str());
     }
     req
+}
+
+/// 【模型请求】【发送流式请求】为 req 补充协议头和两级配置，按 retry 重试并监听 cancel，返回响应或失败消息。
+async fn send_model_request(
+    req: reqwest::RequestBuilder,
+    model: &ModelSpec,
+    options: &StreamOptions,
+    retry: retry::RetryPolicy,
+    cancel: &mut watch::Receiver<bool>,
+    body: &serde_json::Value,
+) -> Result<reqwest::Response, Box<AssistantMessage>> {
+    // 1. 请求头使用覆盖语义，避免认证头在同一次请求中出现多个值
+    let mut headers = model
+        .request
+        .header_map()
+        .map_err(|e| AssistantMessage::failure(model, e.into(), false))?;
+    if model.api == WireApi::AnthropicMessages
+        && let Some(beta) = merged_anthropic_beta_header(model, options.cache_retention)
+    {
+        let mut value = reqwest::header::HeaderValue::from_str(&beta).map_err(|_| {
+            AssistantMessage::failure(model, "Anthropic 扩展请求头无效".into(), false)
+        })?;
+        value.set_sensitive(true);
+        headers.insert("anthropic-beta", value);
+    }
+    // 2. JSON 请求可重复发送，每次尝试独立计时
+    let req = apply_common_headers(req, model, options)
+        .headers(headers)
+        .json(body);
+    let req = model.request.apply_timeout(req);
+    match retry::send_with_retry(model.request.retry_policy(retry), cancel, req).await {
+        retry::RetryResponse::Ok(r) => Ok(r),
+        retry::RetryResponse::Aborted => Err(Box::new(AssistantMessage::failure(
+            model,
+            "已取消".into(),
+            true,
+        ))),
+        retry::RetryResponse::Err(msg) => {
+            Err(Box::new(AssistantMessage::failure(model, msg, false)))
+        }
+    }
 }
 
 /// 判断是否为本机回环推理地址（如 Ollama / vLLM / llama.cpp，允许无 API Key 访问）。

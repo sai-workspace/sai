@@ -12,6 +12,7 @@ mod connect_modal;
 mod connect_modal_catalog;
 mod connect_modal_form;
 mod connect_modal_models;
+mod connect_modal_request;
 pub(crate) mod context_inspector;
 mod display_width;
 mod elicitation;

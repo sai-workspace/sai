@@ -6,11 +6,11 @@ use std::time::Instant;
 
 use crate::acp::AcpCommand;
 use crate::i18n::{is_en, t};
-use crate::kernel::config_store::{delete_provider, upsert_provider_models};
+use crate::kernel::config_store::{delete_provider, upsert_provider_with_requests};
 use crate::kernel::discovery::{
-    DiscoveredModel, build_manual_model_entry, fetch_provider_models_detailed,
-    fetch_public_provider_catalog, is_valid_provider_id, normalize_base_url, probe_single_model,
-    suggest_unique_provider_id,
+    DiscoveredModel, build_manual_model_entry, fetch_provider_models_with_request,
+    fetch_public_provider_catalog, is_valid_provider_id, normalize_base_url,
+    probe_single_model_with_request, suggest_unique_provider_id,
 };
 
 use super::catalog_overlay::CatalogOverlayState;
@@ -215,7 +215,18 @@ impl App {
             }
             return;
         };
-        if form.is_preset && !form.is_local && form.api_key.trim().is_empty() {
+        let manual_model = form.model_id.trim().to_string();
+        let use_single_probe = form.needs_model && !manual_model.is_empty();
+        let request = if use_single_probe {
+            form.requests.effective(&manual_model)
+        } else {
+            form.requests.provider.resolved()
+        };
+        if form.is_preset
+            && !form.is_local
+            && form.api_key.trim().is_empty()
+            && request.headers.is_empty()
+        {
             form.error = Some(
                 t(
                     lang,
@@ -233,8 +244,6 @@ impl App {
 
         let proto = form.protocol;
         let key = form.api_key.trim().to_string();
-        let manual_model = form.model_id.trim().to_string();
-        let use_single_probe = form.needs_model && !manual_model.is_empty();
         form.error = None;
         form.warning = None;
 
@@ -270,7 +279,15 @@ impl App {
 
         if use_single_probe {
             tokio::spawn(async move {
-                let result = probe_single_model(&prov, &norm_url, &key, proto, &manual_model).await;
+                let result = probe_single_model_with_request(
+                    &prov,
+                    &norm_url,
+                    &key,
+                    proto,
+                    &manual_model,
+                    &request,
+                )
+                .await;
                 let _ = tx.send(ConnectEvent::SingleProbed {
                     request_id: req_id,
                     result,
@@ -278,9 +295,11 @@ impl App {
             });
         } else {
             tokio::spawn(async move {
-                let result = fetch_provider_models_detailed(&prov, &norm_url, &key, proto).await;
+                let result =
+                    fetch_provider_models_with_request(&prov, &norm_url, &key, proto, &request)
+                        .await;
                 if let (Some(dir), Ok(found)) = (cache_dir, &result) {
-                    let name = model_cache::connected_key(found, &key);
+                    let name = model_cache::request_key(found, &key, &request);
                     let _ = model_cache::write(&dir, &name, &found.models);
                 }
                 let _ = tx.send(ConnectEvent::Fetched {
@@ -383,6 +402,7 @@ impl App {
             api,
             api_key,
             models,
+            origin_form,
             default_model_id: pinned_default,
             selected_row,
             ..
@@ -436,7 +456,7 @@ impl App {
             return;
         };
 
-        match upsert_provider_models(
+        match upsert_provider_with_requests(
             &models_path,
             &provider_id,
             &base_url,
@@ -444,6 +464,7 @@ impl App {
             (!api_key.trim().is_empty()).then_some(api_key),
             &chosen,
             Some(&default_model_id),
+            origin_form.as_deref().map(|form| &form.requests),
         ) {
             Ok(_) => {
                 self.apply_connected_models(&provider_id, &default_model_id, chosen.len());

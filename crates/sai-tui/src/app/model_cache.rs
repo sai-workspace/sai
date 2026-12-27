@@ -12,7 +12,7 @@ use crate::kernel::discovery::{DiscoveredModel, DiscoveredProviderResult, resolv
 /// 【模型选择】【缓存标识】根据服务商连接和凭据生成摘要，返回不含明文密钥的文件名。
 pub(super) fn cache_key(target: &ProviderTarget) -> String {
     let mut hash = Sha256::new();
-    let headers: BTreeMap<_, _> = target.headers.iter().collect();
+    let headers: BTreeMap<_, _> = target.request.headers.iter().collect();
     for value in [
         &target.id,
         &target.base_url,
@@ -65,12 +65,22 @@ pub(super) fn write(dir: &Path, key: &str, models: &[DiscoveredModel]) -> std::i
 }
 
 /// 【模型选择】【接入标识】根据探测结果 found 和原始凭据 raw_key 返回向导对应的缓存文件名。
+#[cfg(test)]
 pub(super) fn connected_key(found: &DiscoveredProviderResult, raw_key: &str) -> String {
+    request_key(found, raw_key, &Default::default())
+}
+
+/// 【模型选择】【请求隔离】按 found、raw_key 和运行时供应商配置 request 返回缓存文件名，不包含任何模型私有请求头。
+pub(super) fn request_key(
+    found: &DiscoveredProviderResult,
+    raw_key: &str,
+    request: &crate::kernel::ai::RequestConfig,
+) -> String {
     cache_key(&ProviderTarget {
         id: found.provider_id.clone(),
         base_url: found.base_url.clone(),
         api: found.api,
         key: resolve_key_for_probe(raw_key),
-        headers: Default::default(),
+        request: request.clone(),
     })
 }

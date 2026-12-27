@@ -1,6 +1,5 @@
 // 测试公共夹具与模拟模型构造。
 #![allow(dead_code, unused_imports)]
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -72,7 +71,7 @@ pub(super) fn sample_model(provider: &str, id: &str, api: WireApi) -> ModelSpec 
         base_url: "http://127.0.0.1:9999".into(),
         api_key_env: None,
         api_key_literal: Some("test-key".into()),
-        headers: HashMap::new(),
+        request: Default::default(),
         reasoning: true,
         thinking_levels: Vec::new(),
         supports_images: true,

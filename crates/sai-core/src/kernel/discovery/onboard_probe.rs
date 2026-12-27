@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::kernel::ai::WireApi;
+use crate::kernel::ai::{RequestConfig, WireApi};
 
 use super::catalog::get_models_dev_catalog;
 use super::match_score::derive_provider_id_from_url;
@@ -326,6 +326,26 @@ pub async fn probe_single_model(
     protocol: ProtocolChoice,
     model_id: &str,
 ) -> std::result::Result<SingleModelProbeResult, ProbeFailure> {
+    probe_single_model_with_request(
+        provider_id,
+        base_url,
+        api_key,
+        protocol,
+        model_id,
+        &Default::default(),
+    )
+    .await
+}
+
+/// 【供应商接入】【单模型请求】以 provider_id、base_url、api_key 和 protocol 探测 model_id，使用合并后的 request，返回模型信息或失败阶段。
+pub async fn probe_single_model_with_request(
+    provider_id: &str,
+    base_url: &str,
+    api_key: &str,
+    protocol: ProtocolChoice,
+    model_id: &str,
+    request: &RequestConfig,
+) -> Result<SingleModelProbeResult, ProbeFailure> {
     let norm_url = normalize_base_url(base_url);
     if !norm_url.starts_with("http://") && !norm_url.starts_with("https://") {
         return Err(ProbeFailure {
@@ -349,7 +369,8 @@ pub async fn probe_single_model(
     };
     let resolved_api = protocol.resolve(&norm_url, &eff_provider_id);
     let probe_key = resolve_key_for_probe(api_key);
-    let http = reqwest::Client::builder()
+    let http = request
+        .http_builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(20))
         .build()
@@ -416,24 +437,22 @@ pub async fn probe_single_model(
         .header("Accept", "application/json")
         .header("Content-Type", "application/json")
         .header("User-Agent", concat!("sai/", env!("CARGO_PKG_VERSION")))
-        .json(&body);
+        .json(&request.apply_body(body));
+    if resolved_api == WireApi::AnthropicMessages {
+        req = req.header("anthropic-version", "2023-06-01");
+    }
     if !probe_key.is_empty() {
         req = match resolved_api {
-            WireApi::AnthropicMessages => req
-                .header("x-api-key", &probe_key)
-                .header("anthropic-version", "2023-06-01")
-                .bearer_auth(&probe_key),
+            WireApi::AnthropicMessages => {
+                req.header("x-api-key", &probe_key).bearer_auth(&probe_key)
+            }
             WireApi::GoogleGenerativeAi => req.header("x-goog-api-key", &probe_key),
             WireApi::OpenAiCompletions | WireApi::OpenAiResponses => req.bearer_auth(&probe_key),
         };
     }
 
     let started = Instant::now();
-    let resp = req.send().await.map_err(|e| ProbeFailure {
-        stage: ProbeFailureStage::Network,
-        message: format!("{url}: {e}"),
-        need_model: false,
-    })?;
+    let resp = super::send_probe(req, request).await?;
     let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let status = resp.status();
     if !status.is_success() {

@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 
 use super::{normalize_base_url, resolve_key_for_probe};
-use crate::kernel::ai::WireApi;
-use crate::kernel::config::{default_env_for_provider, expand_env_scalar};
+use crate::kernel::ai::{RequestConfig, WireApi};
+use crate::kernel::config::default_env_for_provider;
 use crate::kernel::config_catalog::{builtin_catalog, default_base_url_for};
 use crate::kernel::config_store::ModelsFile;
 
@@ -14,7 +14,7 @@ pub struct ProviderTarget {
     pub base_url: String,
     pub api: WireApi,
     pub key: String,
-    pub headers: HashMap<String, String>,
+    pub request: RequestConfig,
 }
 
 /// 【模型选择】【解析连接】根据配置快照返回可请求的服务商，每家只访问一次模型列表。
@@ -30,7 +30,7 @@ pub fn provider_targets(config: &ModelsFile) -> HashMap<String, ProviderTarget> 
                 base_url: normalize_base_url(&model.base_url),
                 api: model.api,
                 key,
-                headers: model.headers,
+                request: model.request,
             });
     }
     // 2. 【模型选择】【自定义服务商】只使用供应商级地址，避免把密钥发送至某一模型专用的地址
@@ -61,13 +61,9 @@ pub fn provider_targets(config: &ModelsFile) -> HashMap<String, ProviderTarget> 
                 .map(|value| value.trim().to_owned())
                 .unwrap_or_default(),
         };
-        let headers: HashMap<_, _> = entry
-            .headers
-            .iter()
-            .map(|(name, val)| (name.clone(), expand_env_scalar(val)))
-            .collect();
+        let request = entry.request.resolved();
         if key.is_empty()
-            && headers.is_empty()
+            && request.headers.is_empty()
             && !base_url.contains("://127.0.0.1")
             && !base_url.contains("://localhost")
             && !base_url.contains("://[::1]")
@@ -81,7 +77,7 @@ pub fn provider_targets(config: &ModelsFile) -> HashMap<String, ProviderTarget> 
                 base_url,
                 api,
                 key,
-                headers,
+                request,
             },
         );
     }

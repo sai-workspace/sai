@@ -18,14 +18,14 @@ pub use onboard::{
 pub use onboard_probe::{
     CatalogProviderEntry, ProbeFailure, ProbeFailureStage, SingleModelProbeResult,
     fetch_public_provider_catalog, offline_provider_catalog, parse_models_dev_providers,
-    probe_single_model,
+    probe_single_model, probe_single_model_with_request,
 };
 
 use std::time::Duration;
 
 use anyhow::Result;
 
-use crate::kernel::ai::{ModelCost, ThinkingLevel, WireApi};
+use crate::kernel::ai::{ModelCost, RequestConfig, ThinkingLevel, WireApi};
 
 use catalog::{enrich_from_public_catalogs, merge_metadata_patch};
 use match_score::{
@@ -259,12 +259,30 @@ pub async fn fetch_provider_models_detailed(
     api_key: &str,
     protocol: ProtocolChoice,
 ) -> std::result::Result<DiscoveredProviderResult, ProbeFailure> {
+    fetch_provider_models_with_request(
+        provider_id,
+        base_url,
+        api_key,
+        protocol,
+        &Default::default(),
+    )
+    .await
+}
+
+/// 【供应商接入】【配置探测】按 provider_id、base_url、api_key 和 protocol 探测模型，只用供应商级 request，返回补全结果或失败阶段。
+pub async fn fetch_provider_models_with_request(
+    provider_id: &str,
+    base_url: &str,
+    api_key: &str,
+    protocol: ProtocolChoice,
+    request: &RequestConfig,
+) -> Result<DiscoveredProviderResult, ProbeFailure> {
     fetch_model_list(
         provider_id,
         base_url,
         &resolve_key_for_probe(api_key),
         protocol,
-        &Default::default(),
+        request,
         true,
     )
     .await
@@ -276,17 +294,47 @@ pub async fn refresh_provider_models(
     base_url: &str,
     api_key: &str,
     api: WireApi,
-    headers: &std::collections::HashMap<String, String>,
+    request: &RequestConfig,
 ) -> std::result::Result<DiscoveredProviderResult, ProbeFailure> {
     fetch_model_list(
         provider_id,
         base_url,
         api_key,
         ProtocolChoice::from_wire_api(api),
-        headers,
+        request,
         false,
     )
     .await
+}
+
+/// 【供应商接入】【发送探测】按配置 request 为 req 设置请求头、单次时限和重试次数，返回原始响应供错误分类。
+async fn send_probe(
+    req: reqwest::RequestBuilder,
+    request: &RequestConfig,
+) -> Result<reqwest::Response, ProbeFailure> {
+    use crate::kernel::ai::retry::{RetryPolicy, RetryResponse, send_raw};
+
+    let headers = request.header_map().map_err(|message| ProbeFailure {
+        stage: ProbeFailureStage::Config,
+        message: message.to_owned(),
+        need_model: false,
+    })?;
+    let req = request.apply_timeout(req.headers(headers));
+    let policy = request.retry_policy(RetryPolicy {
+        max_attempts: 1,
+        ..Default::default()
+    });
+    let (_tx, mut cancel) = tokio::sync::watch::channel(false);
+    let message = match send_raw(policy, &mut cancel, req).await {
+        RetryResponse::Ok(resp) => return Ok(resp),
+        RetryResponse::Err(message) => message,
+        RetryResponse::Aborted => "已取消探测".into(),
+    };
+    Err(ProbeFailure {
+        stage: ProbeFailureStage::Network,
+        message,
+        need_model: false,
+    })
 }
 
 /// 【供应商接入】【请求列表】使用连接参数和请求头发现模型，按 enrich 决定是否补全公共目录，返回候选或失败阶段。
@@ -295,7 +343,7 @@ async fn fetch_model_list(
     base_url: &str,
     api_key: &str,
     protocol: ProtocolChoice,
-    headers: &std::collections::HashMap<String, String>,
+    request: &RequestConfig,
     enrich: bool,
 ) -> std::result::Result<DiscoveredProviderResult, ProbeFailure> {
     let norm_url = normalize_base_url(base_url);
@@ -313,23 +361,8 @@ async fn fetch_model_list(
     };
     let resolved_api = protocol.resolve(&norm_url, &eff_provider_id);
     let probe_key = api_key;
-    let mut custom_headers = reqwest::header::HeaderMap::new();
-    for (name, value) in headers {
-        let (Ok(name), Ok(value)) = (
-            reqwest::header::HeaderName::from_bytes(name.as_bytes()),
-            reqwest::header::HeaderValue::from_str(value),
-        ) else {
-            return Err(ProbeFailure {
-                stage: ProbeFailureStage::Config,
-                message: "Invalid provider header".into(),
-                need_model: false,
-            });
-        };
-        custom_headers.insert(name, value);
-    }
-
     let client = reqwest::Client::builder();
-    let client = if enrich {
+    let client = if enrich && request.headers.is_empty() {
         client
     } else {
         client.redirect(reqwest::redirect::Policy::none())
@@ -352,13 +385,13 @@ async fn fetch_model_list(
             .get(&url)
             .header("Accept", "application/json")
             .header("User-Agent", concat!("sai/", env!("CARGO_PKG_VERSION")));
+        if resolved_api == WireApi::AnthropicMessages {
+            req = req.header("anthropic-version", "2023-06-01");
+        }
         if !probe_key.is_empty() {
             match resolved_api {
                 WireApi::AnthropicMessages => {
-                    req = req
-                        .header("x-api-key", probe_key)
-                        .header("anthropic-version", "2023-06-01")
-                        .bearer_auth(probe_key);
+                    req = req.header("x-api-key", probe_key).bearer_auth(probe_key);
                 }
                 WireApi::GoogleGenerativeAi => {
                     req = req.header("x-goog-api-key", probe_key);
@@ -368,7 +401,7 @@ async fn fetch_model_list(
                 }
             }
         }
-        match req.headers(custom_headers.clone()).send().await {
+        match send_probe(req, request).await {
             Ok(resp) => {
                 let status = resp.status();
                 let body = resp.text().await.unwrap_or_default();
@@ -413,11 +446,7 @@ async fn fetch_model_list(
                 }
             }
             Err(err) => {
-                last_failure = Some(ProbeFailure {
-                    stage: ProbeFailureStage::Network,
-                    message: format!("Connection to {url} failed: {err}"),
-                    need_model: false,
-                });
+                last_failure = Some(err);
                 break;
             }
         }

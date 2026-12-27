@@ -55,7 +55,7 @@ pub fn parse_retry_after_ms(headers: &reqwest::header::HeaderMap) -> Option<u64>
 
 /// 带重试与实时取消能力的 HTTP 请求执行结果。
 pub enum RetryResponse {
-    /// 成功建立 2xx 响应流
+    /// 已取得 HTTP 响应，探测入口保留最终状态码
     Ok(reqwest::Response),
     /// 执行期间被取消信号中止
     Aborted,
@@ -63,71 +63,65 @@ pub enum RetryResponse {
     Err(String),
 }
 
-/// 【内置内核】【执行可重试 HTTP 请求】支持 429/5xx 退避重试，并在等待窗口内即时响应取消信号。
-///
-/// 参数:
-/// - `policy`: 重试策略
-/// - `cancel`: 取消监听通道
-/// - `make_request`: 构造单次 `reqwest::RequestBuilder` 的工厂闭包
-///
-/// 返回:
-/// - 最终响应状态 `RetryResponse`
-pub async fn send_with_retry<F>(
+/// 【模型请求】【处理响应】按 policy 尝试发送 req，监听 cancel，返回流式响应或取消与失败信息。
+pub async fn send_with_retry(
     policy: RetryPolicy,
     cancel: &mut watch::Receiver<bool>,
-    mut make_request: F,
-) -> RetryResponse
-where
-    F: FnMut() -> reqwest::RequestBuilder,
-{
+    req: reqwest::RequestBuilder,
+) -> RetryResponse {
+    match send_raw(policy, cancel, req).await {
+        RetryResponse::Ok(resp) if !resp.status().is_success() => {
+            let code = resp.status().as_u16();
+            let body = tokio::select! {
+                () = super::sse::wait_for_cancel(cancel) => return RetryResponse::Aborted,
+                body = resp.text() => body.unwrap_or_default(),
+            };
+            RetryResponse::Err(format!("HTTP {code}: {}", compact_error_body(&body)))
+        }
+        other => other,
+    }
+}
+
+/// 【模型请求】【发送与退避】按 policy 重发可复制的 req，监听 cancel，保留最后的状态码供探测分类。
+pub(crate) async fn send_raw(
+    policy: RetryPolicy,
+    cancel: &mut watch::Receiver<bool>,
+    req: reqwest::RequestBuilder,
+) -> RetryResponse {
     let attempts = policy.max_attempts.max(1);
+    let mut current = req;
     for attempt in 1..=attempts {
         if *cancel.borrow() {
             return RetryResponse::Aborted;
         }
-        let req = make_request();
-        let send_res = tokio::select! {
+        let next = (attempt < attempts).then(|| current.try_clone()).flatten();
+        let response = tokio::select! {
             biased;
-            () = super::sse::wait_for_cancel(cancel) => {
-                return RetryResponse::Aborted;
-            }
-            res = req.send() => res,
+            () = super::sse::wait_for_cancel(cancel) => return RetryResponse::Aborted,
+            res = current.send() => res,
         };
-
-        match send_res {
+        let after = match response {
             Ok(resp) => {
-                let status = resp.status();
-                if status.is_success() {
+                if next.is_none() || !is_retryable_status(resp.status().as_u16()) {
                     return RetryResponse::Ok(resp);
                 }
-                let code = status.as_u16();
-                let retry_after = parse_retry_after_ms(resp.headers());
-                let body = resp.text().await.unwrap_or_default();
-                let snippet = compact_error_body(&body);
-                if attempt < attempts && is_retryable_status(code) {
-                    let delay = compute_backoff_ms(policy, attempt, retry_after);
-                    if !sleep_abortable(delay, cancel).await {
-                        return RetryResponse::Aborted;
-                    }
-                    continue;
-                }
-                return RetryResponse::Err(format!("HTTP {code}: {snippet}"));
+                parse_retry_after_ms(resp.headers())
             }
             Err(err) => {
                 if *cancel.borrow() {
                     return RetryResponse::Aborted;
                 }
-                if attempt < attempts && (err.is_timeout() || err.is_connect() || err.is_request())
-                {
-                    let delay = compute_backoff_ms(policy, attempt, None);
-                    if !sleep_abortable(delay, cancel).await {
-                        return RetryResponse::Aborted;
-                    }
-                    continue;
+                if next.is_none() || !(err.is_timeout() || err.is_connect() || err.is_request()) {
+                    return RetryResponse::Err(format!("网络请求失败: {err}"));
                 }
-                return RetryResponse::Err(format!("网络请求失败: {err}"));
+                None
             }
+        };
+        let Some(next) = next else { break };
+        if !sleep_abortable(compute_backoff_ms(policy, attempt, after), cancel).await {
+            return RetryResponse::Aborted;
         }
+        current = next;
     }
     RetryResponse::Err("模型请求重试次数耗尽".into())
 }

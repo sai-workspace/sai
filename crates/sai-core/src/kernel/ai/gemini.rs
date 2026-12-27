@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
-use super::retry::{RetryPolicy, RetryResponse, send_with_retry};
+use super::retry::RetryPolicy;
 use super::sse::{SseEvent, SseReadOutcome, read_sse_stream};
 use super::{
     AssistantMessage, ContentBlock, LlmContext, LlmMessage, LlmUsage, ModelSpec, StopReason,
@@ -380,7 +380,7 @@ pub fn build_request_body(
             .collect();
         body["tools"] = json!([{ "functionDeclarations": decls }]);
     }
-    body
+    model.request.apply_body(body)
 }
 
 /// 将紧邻的多条 `role: "user"` 归并到同一轮 `parts` 数组中（防止压缩摘要与保留首条用户消息连续触发 Gemini 严格交替校验失败）。
@@ -420,22 +420,17 @@ pub async fn stream_gemini(
     let url = resolve_stream_url(&model.base_url, &model.id);
     let body = build_request_body(model, context, options);
 
-    let resp = match send_with_retry(retry, &mut cancel, || {
-        let mut req = http
-            .post(&url)
-            .header("content-type", "application/json")
-            .header("accept", "text/event-stream");
-        if !api_key.is_empty() {
-            req = req.header("x-goog-api-key", api_key);
-        }
-        req = super::apply_common_headers(req, model, options);
-        req.json(&body)
-    })
-    .await
+    let mut req = http
+        .post(&url)
+        .header("content-type", "application/json")
+        .header("accept", "text/event-stream");
+    if !api_key.is_empty() {
+        req = req.header("x-goog-api-key", api_key);
+    }
+    let resp = match super::send_model_request(req, model, options, retry, &mut cancel, &body).await
     {
-        RetryResponse::Ok(r) => r,
-        RetryResponse::Aborted => return AssistantMessage::failure(model, "已取消".into(), true),
-        RetryResponse::Err(msg) => return AssistantMessage::failure(model, msg, false),
+        Ok(resp) => resp,
+        Err(failure) => return *failure,
     };
 
     let mut acc = GeminiAccumulator::default();

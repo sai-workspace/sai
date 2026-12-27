@@ -46,6 +46,10 @@ pub(super) fn draw_edit_form(
         &[
             (t(lang, "Tab 切换 · ", "Tab Field · "), None),
             (key_hint, None),
+            (
+                t(lang, "F4 请求 · ", "F4 Request · "),
+                Some(OverlayFooterAction::EditRequest),
+            ),
             ("Enter", Some(OverlayFooterAction::Confirm)),
             (" · ", None),
             (
@@ -115,6 +119,10 @@ fn slot_line(
             },
             theme::dim(),
         )),
+        FormSlot::ProviderRequest => {
+            Some((t(lang, "供应商请求设置", "Provider requests"), theme::dim()))
+        }
+        FormSlot::ModelRequest => Some((t(lang, "单模型请求设置", "Model requests"), theme::dim())),
         FormSlot::ActionTest => Some((
             if form.needs_model && !form.model_id.trim().is_empty() {
                 t(lang, "验证模型", "Test model")

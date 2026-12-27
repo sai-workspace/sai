@@ -91,6 +91,7 @@ impl App {
             None,
             Fetch,
             SaveAnyway,
+            Request,
         }
         let mut action = EnterAction::None;
         if let Some(modal) = &mut self.connect_modal
@@ -133,6 +134,9 @@ impl App {
                     FormSlot::ToggleAdvanced => {
                         form.concise = !form.concise;
                         form.clamp_focus();
+                    }
+                    FormSlot::ProviderRequest | FormSlot::ModelRequest => {
+                        action = EnterAction::Request
                     }
                     FormSlot::ActionTest | FormSlot::ModelId => {
                         action = EnterAction::Fetch;
@@ -181,6 +185,7 @@ impl App {
             }
         }
         match action {
+            EnterAction::Request => self.open_connect_request(),
             EnterAction::Fetch => self.trigger_connect_fetch(),
             EnterAction::SaveAnyway => self.trigger_save_anyway(),
             EnterAction::None => {}

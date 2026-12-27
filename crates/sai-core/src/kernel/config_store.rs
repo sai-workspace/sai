@@ -1,12 +1,14 @@
 //! 【共享配置】【设置读写】供内核、终端与 Winc 共用的配置入口。
 
 mod migration;
+mod requests;
 mod schema;
 mod storage;
 
 #[cfg(test)]
 mod tests;
 
+pub use requests::{ProviderRequests, save_request_config};
 pub use schema::{ModelFileEntry, ModelsFile, ProviderFileEntry, SubagentConfig};
 pub use storage::{
     ConfigUpdate, acp_config_path, agent_config_path, load_config_checked, migrate_config,
@@ -37,6 +39,7 @@ pub struct ConfiguredProviderSummary {
     pub api: Option<WireApi>,
     pub api_key: String,
     pub model_count: usize,
+    pub requests: ProviderRequests,
 }
 
 /// 读取指定已配置供应商下已启用的模型 ID 列表（用于 `/connect` 重新编辑时保留原勾选态）。
@@ -134,6 +137,7 @@ pub fn list_configured_providers(path: Option<&Path>) -> Vec<ConfiguredProviderS
         .providers
         .into_iter()
         .map(|(id, p)| ConfiguredProviderSummary {
+            requests: ProviderRequests::from_entry(&p),
             id,
             base_url: p.base_url.unwrap_or_default(),
             api: p.api,
@@ -166,6 +170,7 @@ impl DiscoveredModel {
             .filter(|u| !u.is_empty() && *u != norm_provider_base)
             .map(String::from);
         ModelFileEntry {
+            request: Default::default(),
             id: self.id.clone(),
             name: (self.name != self.id).then(|| self.name.clone()),
             api: self.api.filter(|&a| a != api),
@@ -204,39 +209,52 @@ pub fn upsert_provider_models(
     selected_models: &[DiscoveredModel],
     default_model_id: Option<&str>,
 ) -> Result<PathBuf> {
+    upsert_provider_with_requests(
+        path,
+        provider_id,
+        base_url,
+        api,
+        api_key,
+        selected_models,
+        default_model_id,
+        None,
+    )
+}
+
+/// 【供应商接入】【保存请求】按 path、provider_id、base_url、api、api_key 更新勾选的 selected_models 和默认模型 default_model_id。
+/// requests 为空时沿用磁盘原值，否则保存两级草稿，返回写入路径或错误。
+#[allow(clippy::too_many_arguments)]
+pub fn upsert_provider_with_requests(
+    path: &Path,
+    provider_id: &str,
+    base_url: &str,
+    api: WireApi,
+    api_key: Option<String>,
+    selected_models: &[DiscoveredModel],
+    default_model_id: Option<&str>,
+    requests: Option<&ProviderRequests>,
+) -> Result<PathBuf> {
     let mut update = ConfigUpdate::open(path)?;
     let doc = &mut update.config;
-    let existing_headers = doc
-        .providers
-        .get(provider_id)
-        .map(|p| p.headers.clone())
+    let previous = doc.providers.get(provider_id);
+    let provider_request = requests
+        .map(|r| r.provider.clone())
+        .or_else(|| previous.map(|p| p.request.clone()))
         .unwrap_or_default();
-    let existing_cache_retention = doc
-        .providers
-        .get(provider_id)
-        .and_then(|p| p.cache_retention);
-    let existing_limits: HashMap<String, u64> = doc
-        .providers
-        .get(provider_id)
-        .map(|p| {
-            p.models
-                .iter()
-                .filter_map(|m| {
-                    m.context_limit
-                        .filter(|&v| v > 0)
-                        .map(|v| (m.id.to_ascii_lowercase(), v))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let existing_cache_retention = previous.and_then(|p| p.cache_retention);
+    let existing: HashMap<_, _> = previous
+        .into_iter()
+        .flat_map(|p| p.models.iter())
+        .map(|m| (m.id.to_ascii_lowercase(), m))
+        .collect();
 
     let model_entries: Vec<ModelFileEntry> = selected_models
         .iter()
         .map(|m| {
             let full_key = format!("{provider_id}/{}", m.id);
-            let preserved_limit = existing_limits
-                .get(&m.id.to_ascii_lowercase())
-                .copied()
+            let old = existing.get(&m.id.to_ascii_lowercase());
+            let preserved_limit = old
+                .and_then(|prev| prev.context_limit)
                 .or_else(|| {
                     doc.context_limits
                         .iter()
@@ -244,7 +262,13 @@ pub fn upsert_provider_models(
                         .map(|(_, &v)| v)
                 })
                 .filter(|&v| v > 0);
-            m.to_file_entry(base_url, api, preserved_limit)
+            let mut entry = m.to_file_entry(base_url, api, preserved_limit);
+            entry.cache_retention = old.and_then(|prev| prev.cache_retention);
+            entry.request = requests
+                .map(|r| r.model(&m.id))
+                .or_else(|| old.map(|prev| prev.request.clone()))
+                .unwrap_or_default();
+            entry
         })
         .collect();
 
@@ -254,7 +278,7 @@ pub fn upsert_provider_models(
             base_url: Some(base_url.to_string()),
             api_key: api_key.filter(|k| !k.trim().is_empty()),
             api: Some(api),
-            headers: existing_headers,
+            request: provider_request,
             cache_retention: existing_cache_retention,
             models: model_entries,
         },

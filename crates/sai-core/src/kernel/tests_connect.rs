@@ -1,6 +1,5 @@
 //! 【供应商接入】【配置持久化、思考变体收敛与内核热重载集成测试】
 
-use std::collections::HashMap;
 use std::time::Duration;
 
 use tokio::sync::mpsc;
@@ -42,7 +41,7 @@ fn model_spec_effective_thinking_levels_and_nearest_clamp() {
         max_tokens: 16_384,
         cache_retention: crate::kernel::ai::CacheRetention::Short,
         cost: ModelCost::default(),
-        headers: HashMap::new(),
+        request: Default::default(),
         api_key_env: None,
         api_key_literal: None,
     };
@@ -138,7 +137,11 @@ fn upsert_provider_models_preserves_other_providers_and_headers() {
     assert_eq!(relay.base_url.as_deref(), Some("https://new.relay.dev/v1"));
     assert_eq!(relay.api, Some(WireApi::AnthropicMessages));
     assert_eq!(
-        relay.headers.get("X-Custom-Tenant").map(String::as_str),
+        relay
+            .request
+            .headers
+            .get("X-Custom-Tenant")
+            .map(String::as_str),
         Some("team-a")
     );
     assert_eq!(relay.models.len(), 1);

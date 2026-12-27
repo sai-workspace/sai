@@ -2,8 +2,6 @@
 //! OpenAI Chat `prompt_cache_key` / OpenRouter 断点 / 原始 `arguments` / DeepSeek 命中统计、
 //! OpenAI Responses `reasoning.encrypted_content` 与 Gemini 纯文本 `thoughtSignature`。
 
-use std::collections::HashMap;
-
 use serde_json::{Value, json};
 
 use crate::kernel::ai::anthropic::{
@@ -34,7 +32,7 @@ pub(super) fn make_model(provider: &str, id: &str, api: WireApi, base_url: &str)
         base_url: base_url.into(),
         api_key_env: None,
         api_key_literal: Some("test-key".into()),
-        headers: HashMap::new(),
+        request: Default::default(),
         reasoning: true,
         thinking_levels: Vec::new(),
         supports_images: true,
@@ -93,7 +91,7 @@ fn anthropic_four_breakpoints_redacted_thinking_and_long_ttl_header() {
         WireApi::AnthropicMessages,
         "https://api.anthropic.com",
     );
-    model.headers.insert(
+    model.request.headers.insert(
         "Anthropic-Beta".into(),
         "interleaved-thinking-2025-05-14".into(),
     );

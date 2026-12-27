@@ -1,7 +1,7 @@
 //! 【内置内核】【AI 模型层核心数据结构】统一线协议类型、思考等级、缓存保留策略、
 //! 模型规格、多模态/不透明推理/工具调用内容块以及流式调用上下文定义。
 
-use std::collections::HashMap;
+use super::RequestConfig;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -184,8 +184,8 @@ pub struct ModelSpec {
     pub base_url: String,
     pub api_key_env: Option<String>,
     pub api_key_literal: Option<String>,
-    #[serde(default)]
-    pub headers: HashMap<String, String>,
+    #[serde(flatten)]
+    pub request: RequestConfig,
     #[serde(default)]
     pub reasoning: bool,
     /// 该模型显式支持的思考变体集合（空表示按 `reasoning` 开关走全量或关闭）
@@ -269,6 +269,7 @@ impl ModelSpec {
     /// - 已配置 API Key 或指向 `127.0.0.1` / `localhost` 返回 `true`
     pub fn is_configured(&self) -> bool {
         self.resolve_api_key().is_some()
+            || !self.request.headers.is_empty()
             || self.base_url.contains("127.0.0.1")
             || self.base_url.contains("localhost")
     }

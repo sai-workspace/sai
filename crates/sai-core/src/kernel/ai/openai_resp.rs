@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
 use super::openai_chat::parse_tool_args_lenient;
-use super::retry::{RetryPolicy, RetryResponse, send_with_retry};
+use super::retry::RetryPolicy;
 use super::sse::{SseEvent, SseReadOutcome, read_sse_stream};
 use super::{
     AssistantMessage, CacheRetention, ContentBlock, LlmContext, LlmMessage, LlmUsage, ModelSpec,
@@ -612,7 +612,7 @@ pub fn build_request_body(
             .collect();
         body["tools"] = Value::Array(tools);
     }
-    body
+    model.request.apply_body(body)
 }
 
 /// 【内置内核】【发起 OpenAI Responses 流式请求】发送请求并消费事件流。
@@ -630,22 +630,17 @@ pub async fn stream_openai_responses(
     let url = format!("{}/responses", model.base_url.trim_end_matches('/'));
     let body = build_request_body(model, context, options);
 
-    let resp = match send_with_retry(retry, &mut cancel, || {
-        let mut req = http
-            .post(&url)
-            .header("content-type", "application/json")
-            .header("accept", "text/event-stream");
-        if !api_key.is_empty() {
-            req = req.bearer_auth(api_key);
-        }
-        req = super::apply_common_headers(req, model, options);
-        req.json(&body)
-    })
-    .await
+    let mut req = http
+        .post(&url)
+        .header("content-type", "application/json")
+        .header("accept", "text/event-stream");
+    if !api_key.is_empty() {
+        req = req.bearer_auth(api_key);
+    }
+    let resp = match super::send_model_request(req, model, options, retry, &mut cancel, &body).await
     {
-        RetryResponse::Ok(r) => r,
-        RetryResponse::Aborted => return AssistantMessage::failure(model, "已取消".into(), true),
-        RetryResponse::Err(msg) => return AssistantMessage::failure(model, msg, false),
+        Ok(resp) => resp,
+        Err(failure) => return *failure,
     };
 
     let mut acc = OpenAiResponsesAccumulator::default();

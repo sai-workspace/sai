@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use crate::i18n::{UiLang, t};
 use crate::kernel::ai::WireApi;
+use crate::kernel::config_store::ProviderRequests;
 use crate::kernel::discovery::match_score::derive_provider_id_from_url;
 use crate::kernel::discovery::{
     CatalogProviderEntry, DetectedLocalService, DiscoveredModel, DiscoveredProviderResult,
@@ -13,6 +14,7 @@ use crate::kernel::discovery::{
 };
 
 use super::catalog_overlay::CatalogOverlayState;
+use super::request::RequestPanel;
 
 /// `/connect` 后台异步探测任务回传给主事件循环的消息。
 #[derive(Debug)]
@@ -75,6 +77,7 @@ impl ConnectSection {
 /// 第 1 步中的单家供应商条目（覆盖已配置、精选模板与本机探测服务）。
 #[derive(Debug, Clone)]
 pub struct ConnectPreset {
+    pub requests: Box<ProviderRequests>,
     pub label: String,
     pub provider_id: String,
     pub base_url: String,
@@ -121,6 +124,8 @@ pub enum FormSlot {
     BaseUrl,
     ApiKey,
     ToggleAdvanced,
+    ProviderRequest,
+    ModelRequest,
     ModelId,
     ActionTest,
     ActionSaveAnyway,
@@ -129,6 +134,7 @@ pub enum FormSlot {
 /// 第 2 步连接参数表单完整状态。
 #[derive(Debug, Clone)]
 pub struct EditFormState {
+    pub requests: ProviderRequests,
     pub provider_name: String,
     pub is_existing: bool,
     pub is_preset: bool,
@@ -166,9 +172,13 @@ impl EditFormState {
             if self.is_preset || self.is_existing {
                 out.push(FormSlot::ToggleAdvanced);
             }
+            out.push(FormSlot::ProviderRequest);
         }
         if self.needs_model {
             out.push(FormSlot::ModelId);
+            if !self.model_id.trim().is_empty() {
+                out.push(FormSlot::ModelRequest);
+            }
         }
         out.push(FormSlot::ActionTest);
         if self.probe_failed {
@@ -200,6 +210,7 @@ impl EditFormState {
     /// 构造新建自定义供应商的默认完整表单（焦点直达 Base URL）。
     pub fn new_custom(existing_ids: Vec<String>, lang: UiLang) -> Self {
         Self {
+            requests: Default::default(),
             provider_name: t(lang, "自定义供应商", "Custom Provider").into(),
             is_existing: false,
             is_preset: false,
@@ -236,6 +247,7 @@ impl EditFormState {
             FormSlot::ApiKey
         };
         Self {
+            requests: *preset.requests,
             provider_name: preset.label,
             is_existing: preset.is_existing,
             is_preset: !preset.is_existing,
@@ -315,8 +327,8 @@ pub enum ConnectStep {
 }
 
 /// 挂载在 `App` 上的 `/connect` 模态向导状态。
-#[derive(Debug, Clone)]
 pub struct ConnectModalState {
+    pub request_panel: Option<RequestPanel>,
     pub step: ConnectStep,
     pub next_request_id: u64,
     pub local_services: Vec<DetectedLocalService>,

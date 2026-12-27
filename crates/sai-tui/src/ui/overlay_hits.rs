@@ -25,6 +25,10 @@ pub enum OverlayFooterAction {
     Close,
     /// `/resume` 切换当前目录与全部会话范围（等效 `Tab`）
     ToggleResumeScope,
+    /// 编辑供应商或单模型的请求配置（F4）
+    EditRequest,
+    /// 切换请求头的遮罩
+    RevealHeaders,
     /// 会话选择器中删除当前选中的历史会话（等效 `Delete` / `Ctrl+D`）
     DeleteSession,
     /// URL 模式代理提问直接打开链接（等效 `O`）

@@ -27,6 +27,16 @@ pub fn draw(
     hover: &HoverTarget,
     lang: UiLang,
 ) -> View {
+    if let Some(panel) = &modal.request_panel {
+        return super::connect_modal_request::draw(
+            frame,
+            full,
+            panel,
+            matches!(modal.step, ConnectStep::ChoosePreset { .. }),
+            hover,
+            lang,
+        );
+    }
     match &modal.step {
         ConnectStep::ChoosePreset { .. } => draw_presets(frame, full, modal, hover, lang),
         ConnectStep::CatalogOverlay(overlay) => {
@@ -253,6 +263,14 @@ fn draw_presets(
             ),
             (t(lang, "Tab 浏览 · ", "Tab Next · "), None),
             (t(lang, "Shift+↑↓ 分组 · ", "Shift+↑↓ Group · "), None),
+            if saved && !filtering {
+                (
+                    t(lang, "F4 请求 · ", "F4 Request · "),
+                    Some(OverlayFooterAction::EditRequest),
+                )
+            } else {
+                ("", None)
+            },
             (
                 if *filtering {
                     t(lang, "Enter 完成", "Enter Done")

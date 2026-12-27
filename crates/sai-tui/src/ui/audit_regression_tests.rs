@@ -173,6 +173,7 @@ fn narrow_and_short_modals_keep_cursor_within_terminal_bounds() {
         form.error = Some("示例错误".into());
         form.focus = crate::app::FormSlot::ModelId;
         app.connect_modal = Some(ConnectModalState {
+            request_panel: None,
             next_request_id: 1,
             step: ConnectStep::EditForm(Box::new(form)),
             local_services: Vec::new(),

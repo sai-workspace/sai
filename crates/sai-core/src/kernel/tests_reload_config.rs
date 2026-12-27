@@ -441,3 +441,80 @@ async fn reload_config_rejects_invalid_json_without_corrupting_live_state() {
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&ws);
 }
+
+/// 【模型请求】【热重载回归】验证已有会话和新会话分别保留自己的模型，下一次推理直接使用已保存的配置。
+#[tokio::test]
+async fn request_reload_preserves_current_model_and_disk_default() {
+    let ws = temp_ws("request-reload");
+    let path = ws.join("models.json");
+    let mut file = json!({
+        "defaultProvider":"relay", "defaultModel":"current",
+        "providers":{"relay":{"baseUrl":"http://localhost/v1", "models":[{"id":"current"},{"id":"next"}]}}
+    });
+    std::fs::write(&path, file.to_string()).unwrap();
+    let llm = Arc::new(RecordingMockLlm::new(vec![
+        RecordingMockLlm::text("first"),
+        RecordingMockLlm::text("second"),
+    ]));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let cwd = ws.to_string_lossy().into_owned();
+    let backend = BuiltinBackend::spawn_with_clients(
+        cwd.clone(),
+        Vec::new(),
+        BuiltinLaunchConfig {
+            ephemeral: true,
+            models_path: Some(path.clone()),
+            ..Default::default()
+        },
+        llm.clone(),
+        None,
+        tx,
+    );
+    // 1. 【模型请求】【保存配置】在会话建立后更新默认模型和两级请求参数
+    backend.send(AcpCommand::NewSession { cwd: cwd.clone() });
+    let sid = wait_session_ready(&mut rx).await;
+    file["defaultModel"] = json!("next");
+    file["providers"]["relay"]["maxRetries"] = json!(2);
+    file["providers"]["relay"]["models"][0]["maxRetries"] = json!(0);
+    std::fs::write(&path, file.to_string()).unwrap();
+    backend.send(AcpCommand::SetConfigOption {
+        session_id: sid.clone(),
+        config_id: "__reload_models__".into(),
+        value: String::new(),
+    });
+    // 2. 【模型请求】【检查路由】当前会话沿用原模型，新会话使用磁盘默认值
+    for prompt_id in [1, 2] {
+        let session_id = if prompt_id == 1 {
+            sid.clone()
+        } else {
+            backend.send(AcpCommand::NewSession { cwd: cwd.clone() });
+            wait_session_ready(&mut rx).await
+        };
+        backend.send(AcpCommand::Prompt {
+            prompt_id,
+            session_id,
+            text: "test".into(),
+            images: vec![],
+        });
+        let (_, events) = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            collect_prompt_events(&mut rx, prompt_id),
+        )
+        .await
+        .unwrap();
+        if prompt_id == 1 {
+            assert!(events.iter().any(|ev| matches!(ev,
+                AcpEvent::Update { session_id, update: SessionUpdate::ConfigOptions(options) }
+                if session_id == &sid && options.iter().any(|o| o.id == "model" && o.current_value == "relay/current")
+            )));
+        }
+    }
+    let calls = llm.seen_calls();
+    assert_eq!(calls[0].0.id, "current");
+    assert_eq!(calls[0].0.request.max_retries, Some(0));
+    assert_eq!(calls[1].0.id, "next");
+    assert_eq!(calls[1].0.request.max_retries, Some(2));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), file.to_string());
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(ws);
+}

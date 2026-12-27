@@ -62,6 +62,10 @@ pub(super) fn draw_select_models(
             (t(lang, "Space 勾选 · ", "Space Toggle · "), None),
             (t(lang, "D 默认 · ", "D Default · "), None),
             (
+                t(lang, "F4 请求 · ", "F4 Request · "),
+                Some(OverlayFooterAction::EditRequest),
+            ),
+            (
                 t(lang, "Enter 保存", "Enter Save"),
                 Some(OverlayFooterAction::Confirm),
             ),

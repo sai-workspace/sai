@@ -2,6 +2,7 @@
 //! 并将内核流式输出、权限审批、表单提问、斜杠指令（`/compact`/`/tree`/`/fork`/`/session`）
 //! 双向映射为标准 `AcpEvent`。
 
+mod model_reload;
 mod prompt;
 
 use std::collections::HashMap;
@@ -584,24 +585,7 @@ pub async fn run_builtin_kernel_with_clients(
                         }
                     }
                 } else if config_id == "__reload_models__" {
-                    // /connect 保存新供应商后原地热重载共享配置，不丢失当前会话上下文
-                    let _ = runtime.config.reload_from_disk(false);
-                    let target = runtime.config.with_registry(|reg| {
-                        (!value.trim().is_empty())
-                            .then(|| reg.find_or_derive(&value))
-                            .flatten()
-                            .unwrap_or_else(|| reg.default_model())
-                    });
-                    super::adapter_prompt_inspect::apply_session_model_switch(
-                        &runtime,
-                        &store,
-                        &event_tx,
-                        &session_id,
-                        &mut guard,
-                        target,
-                        !value.trim().is_empty(),
-                    );
-                    updated = true;
+                    updated = model_reload::reload(&runtime, &session_id, &mut guard, &value);
                 } else if super::adapter_prompt_inspect::apply_runtime_reload_option(
                     &config_id, &mut guard, &runtime,
                 ) {
