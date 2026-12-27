@@ -34,7 +34,7 @@ use crate::acp::PlanItem;
 use crate::kernel::ai::{LlmMessage, ModelSpec, ThinkingLevel};
 use crate::kernel::code_mode::CodeModeService;
 use crate::kernel::goal::runtime::GoalRuntimeHandle;
-use crate::kernel::session::SessionTree;
+use crate::kernel::session::{PromptSource, SessionTree};
 use crate::kernel::tools::ToolRegistry;
 use crate::kernel::tools::exposure::{
     COMPACTION_RECALL_TOOLS, DynamicToolGates, GOAL_TOOLS, SessionToolVisibility, ToolPolicyConfig,
@@ -51,6 +51,18 @@ use runtime_context::{FrozenSystemPrompt, RuntimeContextBaseline};
 pub struct QueuedPromptEntry {
     pub prompt_id: u64,
     pub message: LlmMessage,
+    pub source: Option<PromptSource>,
+}
+
+impl QueuedPromptEntry {
+    /// 【会话管理】【记录来源】根据 prompt_id 与原始 message 创建队列项，零编号保留给内核自动输入。
+    pub fn new(prompt_id: u64, message: LlmMessage) -> Self {
+        Self {
+            prompt_id,
+            message,
+            source: (prompt_id != 0).then_some(PromptSource::User),
+        }
+    }
 }
 
 /// 运行中回合共享的 `steer`（回合间插话）与 `follow_up`（停机前续跑）双队列。

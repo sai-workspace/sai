@@ -108,3 +108,151 @@ fn session_resume_replay_folds_completed_turns_and_sidebar_jump_expands_hidden_e
         "auto-expanded turn must show plan detail and semantic collapse controls:\n{expanded}"
     );
 }
+
+/// 【后台任务】【历史界面】验证原工具卡、嵌套命令、输入历史与异步回复的实际折叠效果，无参数和返回值。
+#[test]
+fn background_replay_keeps_results_in_tool_cards_and_only_real_user_turns() {
+    use crate::kernel::ai::{AssistantMessage, ContentBlock, LlmMessage, WireApi};
+    use crate::kernel::session::{SessionEntryKind, SessionTree};
+    use crate::transcript::EntryKind;
+    use serde_json::json;
+
+    // 1. 【后台任务】【旧版记录】同一轮保存普通命令与父脚本，脚本内的后台命令没有独立启动记录
+    let mut tree = SessionTree::new("/tmp/sai-replay-bg".into(), None);
+    let text = |s: &str| ContentBlock::Text { text: s.into() };
+    let user = |s: &str| SessionEntryKind::Message {
+        message: LlmMessage::User {
+            content: vec![text(s)],
+            timestamp: 1,
+        },
+    };
+    let assistant = |content| SessionEntryKind::Message {
+        message: LlmMessage::Assistant(AssistantMessage {
+            content,
+            api: WireApi::OpenAiCompletions,
+            provider: "test".into(),
+            model: "test".into(),
+            usage: Default::default(),
+            stop_reason: Default::default(),
+            error_message: None,
+            timestamp: 1,
+        }),
+    };
+    tree.append(user("Check both builds"));
+    tree.append(assistant(vec![
+        ContentBlock::ToolCall {
+            id: "direct".into(),
+            name: "bash".into(),
+            arguments: json!({"command":"cargo check"}),
+            raw_arguments: None,
+        },
+        ContentBlock::ToolCall {
+            id: "script".into(),
+            name: "exec".into(),
+            arguments: json!({"code":"await tools.bash({command: 'cargo test'})"}),
+            raw_arguments: None,
+        },
+    ]));
+    for (id, name, output) in [
+        (
+            "direct",
+            "bash",
+            "Command is running in the background (task_id: `bg-1`).",
+        ),
+        (
+            "script",
+            "exec",
+            "Script completed\nOutput:\nCommand is running in the background (task_id: `bg-2`).",
+        ),
+    ] {
+        tree.append(SessionEntryKind::Message {
+            message: LlmMessage::ToolResult {
+                tool_call_id: id.into(),
+                tool_name: name.into(),
+                content: vec![text(output)],
+                is_error: false,
+                timestamp: 2,
+            },
+        });
+    }
+    tree.append(assistant(vec![text("Builds started")]));
+    tree.append(SessionEntryKind::TurnMetrics {
+        metrics: Default::default(),
+    });
+    tree.append(user("[后台任务完成通知]\n- task_id: bg-2\n- 状态: failed (exit 101)\n- 耗时: 1.0s\n- 命令: cargo test\n- 完整日志: /tmp/test.log\n\n最近输出：\nFAILED_CASE_42\n\n请基于上述后台任务结果继续推进或简洁向用户汇报。"));
+    tree.append(user("[后台任务完成通知]\n- task_id: bg-1\n- 状态: completed (exit 0)\n- 耗时: 2.1s\n- 命令: cargo check\n\n最近输出：\nCHECK_OK_42\n\n请基于上述后台任务结果继续推进或简洁向用户汇报。"));
+    tree.append(assistant(vec![text("Checks passed, tests failed")]));
+    tree.append(SessionEntryKind::TurnMetrics {
+        metrics: Default::default(),
+    });
+
+    // 2. 【后台任务】【会话恢复】通过正常事件入口回放，保留两条真实回复和一条用户输入
+    theme::init(ThemePreset::MiyuLavender, true);
+    let mut app = App::new(None, tree.header.cwd.clone(), None, true, false);
+    app.tool_labels = ToolLabelStyle::Semantic;
+    app.connecting = true;
+    app.pending_resume = Some(tree.header.id.clone());
+    for update in tree.replay_updates() {
+        app.handle_acp_event(AcpEvent::Update {
+            session_id: tree.header.id.clone(),
+            update,
+        });
+    }
+    app.handle_acp_event(AcpEvent::SessionReady {
+        session_id: tree.header.id,
+        config_options: Vec::new(),
+        modes: Vec::new(),
+        current_mode: None,
+        current_model_name: None,
+        tier: None,
+        is_load: true,
+    });
+    let prompts = app.transcript.user_prompts(10);
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(prompts[0].1, "Check both builds");
+    let tools: Vec<_> = app
+        .transcript
+        .entries
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntryKind::Tool { name, status, .. } => Some((e.id, name.as_str(), status.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        tools.iter().map(|&(_, n, s)| (n, s)).collect::<Vec<_>>(),
+        [
+            ("run_command", "completed"),
+            ("exec", "completed"),
+            ("run_command", "failed")
+        ]
+    );
+    let ids = [tools[0].0, tools[2].0];
+    let view = render_text(&mut app, 132, 44);
+    assert!(
+        view.contains("Builds started") && view.contains("Checks passed, tests failed"),
+        "{view}"
+    );
+    assert!(
+        !view.contains("后台任务完成通知") && !view.contains("cargo check"),
+        "{view}"
+    );
+    assert_eq!(app.transcript.active_turn_folds().len(), 2, "{view}");
+
+    // 3. 【后台任务】【展开输出】打开各自的过程和工具详情，最终输出可见且未夹带内部唤醒指令
+    for id in ids {
+        assert!(app.transcript.set_entry_expanded(id, true));
+    }
+    let expanded = render_text(&mut app, 132, 50);
+    for expected in [
+        "cargo check",
+        "CHECK_OK_42",
+        "cargo test",
+        "FAILED_CASE_42",
+        "failed (exit 101)",
+        "/tmp/test.log",
+    ] {
+        assert!(expanded.contains(expected), "{expected}\n{expanded}");
+    }
+    assert!(!expanded.contains("后台任务完成通知") && !expanded.contains("请基于上述"));
+}

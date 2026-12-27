@@ -100,6 +100,9 @@ pub fn collect_real_exchanges(tree: &SessionTree) -> Vec<TitleExchange> {
         };
         match message {
             LlmMessage::User { content, .. } => {
+                if entry.background_notice().is_some() {
+                    continue;
+                }
                 let text = extract_real_user_text(content);
                 if text.is_empty() {
                     continue;

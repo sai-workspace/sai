@@ -11,9 +11,9 @@ use crate::acp::{
 
 use super::agent::BuiltinSession;
 use super::agent::compaction_driver::current_fixed_prefix_tokens;
-use super::agent::jev_bridge::{is_internal_jev_preselect, restore_tool_visibility};
+use super::agent::jev_bridge::restore_tool_visibility;
 use super::agent::loop_runner::{LoopRuntime, persist_entry_best_effort};
-use super::agent::runtime_context::{is_internal_context_message, restore_frozen_system_prompt};
+use super::agent::runtime_context::restore_frozen_system_prompt;
 use super::ai::{ContentBlock, LlmMessage};
 use super::session::jsonl_store::JsonlSessionStore;
 use super::session::render::is_tree_internal_entry;
@@ -612,29 +612,14 @@ pub(super) fn resolve_navigation_target(
     Ok("root".to_owned())
 }
 
-/// 判断会话树节点是否对应时间线中可见的一条用户消息（跳过内部上下文注入与 Jev 预选节点）。
+/// 【会话管理】【定位用户输入】根据回放的可见性判断 entry 是否为可跳转的用户消息。
 fn is_visible_user_entry(entry: &SessionEntry) -> bool {
-    let SessionEntryKind::Message {
-        message: LlmMessage::User { content, .. },
-    } = &entry.kind
-    else {
-        return false;
-    };
-    let has_image = content
-        .iter()
-        .any(|b| matches!(b, ContentBlock::Image { .. }));
-    if has_image {
-        return true;
-    }
-    let text = content
-        .iter()
-        .filter_map(|b| match b {
-            ContentBlock::Text { text } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    !is_internal_jev_preselect(&text) && !is_internal_context_message(&text)
+    matches!(
+        entry.kind,
+        SessionEntryKind::Message {
+            message: LlmMessage::User { .. }
+        }
+    ) && !is_tree_internal_entry(entry)
 }
 
 #[cfg(test)]

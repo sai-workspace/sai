@@ -182,10 +182,7 @@ pub async fn run_headless_bot_automation(
 
     // 4. 运行单轮无头 Agent 回合并收集模型最终文本输出
     let sess_arc = Arc::new(AsyncMutex::new(sess));
-    let entry = QueuedPromptEntry {
-        prompt_id: 1,
-        message: build_user_llm_message(task_prompt, Vec::new()),
-    };
+    let entry = QueuedPromptEntry::new(1, build_user_llm_message(task_prompt, Vec::new()));
     let queues = Arc::new(TurnQueues::default());
     let (_cancel_tx, cancel_rx) = watch::channel(false);
     run_agent_turn(runtime, sess_arc, entry, queues, cancel_rx).await;
@@ -340,10 +337,7 @@ pub async fn run_headless_bot_prompt(
         worker_depth: 0,
     };
     let sess_arc = Arc::new(AsyncMutex::new(sess));
-    let entry = QueuedPromptEntry {
-        prompt_id: 1,
-        message: build_user_llm_message(prompt, Vec::new()),
-    };
+    let entry = QueuedPromptEntry::new(1, build_user_llm_message(prompt, Vec::new()));
     let queues = Arc::new(TurnQueues::default());
     let (_cancel_tx, cancel_rx) = watch::channel(false);
     run_agent_turn(runtime, sess_arc, entry, queues, cancel_rx).await;

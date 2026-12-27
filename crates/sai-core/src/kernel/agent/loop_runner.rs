@@ -105,9 +105,9 @@ pub async fn run_agent_turn_with_options(
         guard.prepare_context(&runtime, !just_captured, false);
         let sid = guard.tree.header.id.clone();
         let had_title = !guard.tree.derived_title().is_empty();
-        let entry = guard.append_input(initial_prompt.message, None);
+        let entry = inbox::record_prompt(&mut guard, initial_prompt);
         let just_materialized = persist_substantive_entry(&runtime.store, &mut guard, &entry);
-        if !had_title && !is_auto_goal_turn {
+        if !had_title && !is_auto_goal_turn && entry.background_notice().is_none() {
             let fallback = build_fallback_title(&initial_user_text);
             let derived = if fallback.is_empty() {
                 guard.tree.derived_title()

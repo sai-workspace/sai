@@ -41,6 +41,7 @@ impl SessionTree {
                 .map(|&i| &self.entries[i]);
             entries.push(SessionEntry {
                 id: item.entry_id,
+                prompt_source: source.and_then(|e| e.prompt_source.clone()),
                 before_image: source.and_then(|e| e.before_image.clone()),
                 summarized: item.shortened,
                 source_ids: item.sources,

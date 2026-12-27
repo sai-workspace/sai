@@ -2,10 +2,12 @@
 //! 并将内核流式输出、权限审批、表单提问、斜杠指令（`/compact`/`/tree`/`/fork`/`/session`）
 //! 双向映射为标准 `AcpEvent`。
 
+mod prompt;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
+use tokio::sync::{Mutex as AsyncMutex, mpsc};
 
 use crate::acp::{AcpCommand, AcpEvent, SessionUpdate};
 
@@ -14,10 +16,8 @@ use super::adapter_commands::{handle_kernel_slash_command, is_kernel_slash_comma
 pub use super::adapter_host::AdapterHost;
 use super::adapter_prompt_inspect::{build_user_llm_message, emit_session_ready_bundle};
 use super::agent::hooks::ExecutionMode;
-use super::agent::loop_runner::{
-    persist_entry_best_effort, run_agent_turn, run_agent_turn_with_options,
-};
-use super::agent::{ActiveTurnHandle, BuiltinSession, QueuedPromptEntry, TurnQueues};
+use super::agent::loop_runner::{persist_entry_best_effort, run_agent_turn_with_options};
+use super::agent::{BuiltinSession, QueuedPromptEntry};
 use super::ai::{LlmClient, ThinkingLevel};
 use super::config_store::save_model_context_limit;
 use super::context_budget::parse_context_tokens;
@@ -106,8 +106,11 @@ pub async fn run_builtin_kernel_with_clients(
                 Some(c) => c,
                 None => break,
             },
-            Some(done) = bg_done_rx.recv() => AcpCommand::Prompt {
-                prompt_id: 0, text: done.format_wakeup_prompt(), session_id: done.session_id, images: Vec::new(),
+            Some(done) = bg_done_rx.recv() => {
+                if let Some(sess) = sessions.get(&done.session_id).cloned() {
+                    prompt::wake(&runtime, sess, done).await;
+                }
+                continue;
             },
             Some(idle_sid) = goal_idle_rx.recv() => {
                 if let Some(sess) = sessions.get(&idle_sid).cloned() {
@@ -376,29 +379,8 @@ pub async fn run_builtin_kernel_with_clients(
                     continue;
                 }
 
-                let user_msg = build_user_llm_message(text, images);
-                let entry = QueuedPromptEntry {
-                    prompt_id,
-                    message: user_msg,
-                };
-
-                // 若该会话已有在途回合，走原生 steer 插话队列；否则立即拉起新回合任务
-                let mut guard = sess.lock().await;
-                if let Some(turn) = &guard.active_turn {
-                    turn.queues.push_steer(entry);
-                } else {
-                    let (cancel_tx, cancel_rx) = watch::channel(false);
-                    let queues = Arc::new(TurnQueues::default());
-                    guard.active_turn = Some(ActiveTurnHandle {
-                        cancel_tx,
-                        queues: Arc::clone(&queues),
-                    });
-                    drop(guard);
-                    let rt = runtime.clone();
-                    tokio::spawn(async move {
-                        run_agent_turn(rt, sess, entry, queues, cancel_rx).await;
-                    });
-                }
+                let message = build_user_llm_message(text, images);
+                prompt::dispatch(&runtime, sess, QueuedPromptEntry::new(prompt_id, message)).await;
             }
             AcpCommand::Cancel { session_id } => {
                 if let Some(sess) = sessions.get(&session_id) {

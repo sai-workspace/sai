@@ -348,10 +348,8 @@ impl GoalRuntimeHandle {
             cancel_tx,
             queues: Arc::clone(&queues),
         });
-        let entry = QueuedPromptEntry {
-            prompt_id: 0,
-            message: build_continuation_message(&goal, update_plan_enabled),
-        };
+        let entry =
+            QueuedPromptEntry::new(0, build_continuation_message(&goal, update_plan_enabled));
         Some((entry, queues, cancel_rx))
     }
 
@@ -359,10 +357,7 @@ impl GoalRuntimeHandle {
     pub async fn inject_active_turn_steering(&self, message: crate::kernel::ai::LlmMessage) {
         let guard = self.inner.session.lock().await;
         if let Some(turn) = &guard.active_turn {
-            turn.queues.push_steer(QueuedPromptEntry {
-                prompt_id: 0,
-                message,
-            });
+            turn.queues.push_steer(QueuedPromptEntry::new(0, message));
         }
     }
 

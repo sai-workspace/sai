@@ -171,6 +171,8 @@ impl RunningTask {
         {
             let _ = self.manager.completion_tx.send(BackgroundTaskCompleted {
                 session_id: self.spec.session_id,
+                call_id: self.spec.call_id,
+                name: self.spec.name,
                 task_id: self.info.task_id,
                 command: self.spec.command,
                 is_daemon: self.spec.is_daemon,

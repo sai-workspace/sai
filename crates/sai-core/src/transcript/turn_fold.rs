@@ -229,32 +229,22 @@ impl Transcript {
         }
     }
 
-    /// 【对话记录】【回放批量折叠】在加载历史会话或切换 `/tree` 分支回放后，折叠每个已完成回合的最终正文前置过程。
-    ///
-    /// 规则：按 `is_turn_start()` 划分各历史分段；带最终正文的回合收起正文前置过程，
-    /// 被后续并发插话/新一轮打断且未产出最终正文的非末段工具过程同样收起，仅末尾未收尾工具回合保持展开。
+    /// 【对话记录】【回放批量折叠】按已结束的助手回复分别恢复执行过程，旧记录沿用用户和目标分段，无参数和返回值。
     pub fn collapse_completed_turns(&mut self) {
         self.turn_process_folds.clear();
-        let len = self.entries.len();
-        let mut seg_start = 0usize;
-
-        while seg_start < len {
-            if self.entries[seg_start].kind.is_turn_start() {
-                seg_start += 1;
-                continue;
+        // 1. 【后台任务】【异步续答】同一次提问可产生多条已结束的回复，每条都应折叠各自的工具过程
+        let mut start = 0;
+        for index in 0..self.entries.len() {
+            if matches!(
+                self.entries[index].kind,
+                EntryKind::Assistant { done_line: Some(_) }
+            ) {
+                self.collapse_unclosed_turn_segments(start, index + 1, "end_turn");
+                start = index + 1;
             }
-            // 1. 找到当前分段结束位置（下一条 User / GoalTurn 或数组末尾）
-            let mut seg_end = seg_start;
-            while seg_end < len && !self.entries[seg_end].kind.is_turn_start() {
-                seg_end += 1;
-            }
-
-            let has_following_boundary =
-                seg_end < len && self.entries[seg_end].kind.is_turn_start();
-            self.collapse_segment(seg_start, seg_end, has_following_boundary);
-
-            seg_start = seg_end;
         }
+        // 2. 【对话记录】【兼容旧版】缺少结束统计的记录按原有分段规则处理，保留未收尾的工具
+        self.collapse_unclosed_turn_segments(start, self.entries.len(), "end_turn");
     }
 
     /// 【对话记录】【收集折叠区间】计算当前时间线中全部有效的回合过程折叠区间（按条目顺序排列且互不重叠）。

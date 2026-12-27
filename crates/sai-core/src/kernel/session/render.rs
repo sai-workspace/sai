@@ -12,6 +12,7 @@ use crate::kernel::agent::runtime_context::{
 use crate::kernel::ai::{ContentBlock, LlmMessage};
 use crate::kernel::goal::steering::{is_goal_continuation_context, parse_continuation_turn_meta};
 
+use super::background::BackgroundReplay;
 use super::{SessionEntry, SessionEntryKind, SessionTitleSource, SessionTree};
 
 /// 压缩检查点文本的固定开头前缀（供 Anthropic / OpenRouter 线协议精确定位检查点缓存断点）。
@@ -93,6 +94,7 @@ impl SessionTree {
         }
 
         // 2. 按时间顺序还原可见消息：将 `<goal-context kind="continuation">` 还原为每轮起点标记，跳过其余内部注入块
+        let mut background = BackgroundReplay::default();
         let mut active_goal: Option<&ThreadGoal> = None;
         let mut active_goal_id: Option<&str> = None;
         let mut goal_round = 0u32;
@@ -115,6 +117,10 @@ impl SessionTree {
             };
             match message {
                 LlmMessage::User { content, .. } => {
+                    if let Some(notice) = entry.background_notice() {
+                        background.finish(entry, notice, &mut updates);
+                        continue;
+                    }
                     let mut text = String::new();
                     let mut images = Vec::new();
                     for block in content {
@@ -212,6 +218,7 @@ impl SessionTree {
                                 {
                                     continue;
                                 }
+                                background.register(id, name, &out, updates.len());
                                 updates.push(SessionUpdate::ToolCall {
                                     call_id: id.clone(),
                                     name: name.clone(),
@@ -349,6 +356,9 @@ impl SessionTree {
         self.entries.iter().any(|entry| match &entry.kind {
             SessionEntryKind::Message { message } => match message {
                 LlmMessage::User { content, .. } => {
+                    if entry.background_notice().is_some() {
+                        return false;
+                    }
                     let has_image = content
                         .iter()
                         .any(|b| matches!(b, ContentBlock::Image { .. }));
@@ -451,6 +461,9 @@ impl SessionTree {
                 message: LlmMessage::User { content, .. },
             } = &entry.kind
             {
+                if entry.background_notice().is_some() {
+                    continue;
+                }
                 for b in content {
                     if let ContentBlock::Text { text } = b {
                         if is_internal_context_message(text) {
@@ -501,24 +514,9 @@ pub(crate) fn is_tree_internal_entry(entry: &SessionEntry) -> bool {
         SessionEntryKind::SystemPromptSnapshot { .. }
         | SessionEntryKind::ToolVisibility { .. }
         | SessionEntryKind::ContextEdit { .. } => true,
-        SessionEntryKind::Message {
-            message: LlmMessage::User { content, .. },
-        } => {
-            let has_image = content
-                .iter()
-                .any(|b| matches!(b, ContentBlock::Image { .. }));
-            if has_image {
-                return false;
-            }
-            let text = content
-                .iter()
-                .filter_map(|b| match b {
-                    ContentBlock::Text { text } => Some(text.as_str()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            is_internal_context_message(&text)
+        SessionEntryKind::Message { message } => {
+            entry.background_notice().is_some()
+                || super::projection::is_internal_user_message(message)
         }
         _ => false,
     }
@@ -701,10 +699,11 @@ fn estimate_block_chars(block: &ContentBlock) -> usize {
     }
 }
 
-fn infer_kind_from_tool_name(name: &str) -> &'static str {
+pub(super) fn infer_kind_from_tool_name(name: &str) -> &'static str {
     match name {
         "read" | "ls" => "read",
-        "grep" | "find" => "search",
+        "grep" | "find" | "web_search" => "search",
+        "web_fetch" => "fetch",
         "edit" => "edit",
         "write" => "write",
         "bash" => "execute",

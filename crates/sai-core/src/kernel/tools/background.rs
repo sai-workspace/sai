@@ -6,6 +6,9 @@ mod handoff;
 #[cfg(test)]
 mod handoff_tests;
 mod lifecycle;
+mod notice;
+
+pub(crate) use notice::CompletionNotice;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -75,6 +78,8 @@ impl BackgroundTaskStatus {
 #[derive(Debug, Clone)]
 pub struct BackgroundTaskCompleted {
     pub session_id: String,
+    pub call_id: String,
+    pub name: &'static str,
     pub task_id: String,
     pub command: String,
     pub is_daemon: bool,
@@ -82,32 +87,6 @@ pub struct BackgroundTaskCompleted {
     pub elapsed: Duration,
     pub log_path: Option<PathBuf>,
     pub tail_output: String,
-}
-
-impl BackgroundTaskCompleted {
-    /// 渲染为注入给模型的结构化完成通知文本。
-    pub fn format_wakeup_prompt(&self) -> String {
-        let mut out = format!(
-            "[后台任务完成通知]\n- task_id: {}\n- 状态: {}\n- 耗时: {:.1}s\n- 命令: {}",
-            self.task_id,
-            self.status.as_label(),
-            self.elapsed.as_secs_f64(),
-            self.command
-        );
-        if self.is_daemon {
-            out.push_str("\n- 类型: daemon（守护进程意外退出）");
-        }
-        if let Some(p) = &self.log_path {
-            out.push_str(&format!("\n- 完整日志: {}", p.display()));
-        }
-        if self.tail_output.trim().is_empty() {
-            out.push_str("\n\n(no output)");
-        } else {
-            out.push_str(&format!("\n\n最近输出：\n{}", self.tail_output));
-        }
-        out.push_str("\n\n请基于上述后台任务结果继续推进或简洁向用户汇报。");
-        out
-    }
 }
 
 /// 移交正在运行的 `bash` 子进程所需的全部上下文负载。

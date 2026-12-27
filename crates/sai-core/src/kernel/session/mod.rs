@@ -3,6 +3,7 @@
 
 pub mod active_state;
 pub mod audit;
+mod background;
 pub mod compaction;
 pub mod compaction_prompt;
 mod effective;
@@ -49,6 +50,14 @@ pub struct SessionHeader {
     pub parent_session: Option<String>,
 }
 
+/// 【会话管理】【输入来源】仅用于区分真人输入与后台唤醒，不改变发送给模型的消息。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PromptSource {
+    User,
+    Background { call_id: String, name: String },
+}
+
 /// 树状会话中的单条持久化节点。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -56,6 +65,9 @@ pub struct SessionEntry {
     pub id: String,
     pub parent_id: Option<String>,
     pub timestamp: String,
+    /// 旧记录无此字段，按完整通知格式兼容回放
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) prompt_source: Option<PromptSource>,
     /// 仅用于请求回放，记录本轮内部提示应紧靠的图文消息
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) before_image: Option<String>,
@@ -294,8 +306,18 @@ impl SessionTree {
     /// 返回:
     /// - 新生成的 `SessionEntry`
     pub fn append(&mut self, kind: SessionEntryKind) -> SessionEntry {
+        self.append_with_source(kind, None)
+    }
+
+    /// 【会话管理】【写入来源】将 kind 与可选输入来源 source 一起写入当前分支，返回待持久化的节点。
+    pub(crate) fn append_with_source(
+        &mut self,
+        kind: SessionEntryKind,
+        source: Option<PromptSource>,
+    ) -> SessionEntry {
         let entry = SessionEntry {
             id: generate_entry_id(),
+            prompt_source: source,
             before_image: None,
             summarized: false,
             source_ids: Vec::new(),
