@@ -24,6 +24,7 @@ impl InputEditor {
         let raw = std::mem::take(&mut self.text);
         let mut atoms = std::mem::take(&mut self.atoms);
         let expanded = expand_atoms(&raw, &atoms);
+        self.browse_start = None;
         self.cursor = 0;
         self.history_idx = None;
         self.draft = Default::default();
@@ -77,6 +78,7 @@ impl InputEditor {
             return false;
         }
         self.save_draft();
+        self.browse_start = None;
         self.history_idx = Some(index);
         (self.text, self.atoms) = self.history[index].clone();
         self.cursor = self.text.len();
@@ -119,6 +121,7 @@ impl InputEditor {
         };
         if !self.recall_message(index + 1..self.history.len()) {
             self.history_idx = None;
+            self.browse_start = None;
             (self.text, self.atoms) = std::mem::take(&mut self.draft);
             self.cursor = self.text.len();
         }

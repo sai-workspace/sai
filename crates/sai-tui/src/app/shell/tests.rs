@@ -307,6 +307,63 @@ mod pty {
         assert!(app.last_hits.cursor_pos.is_some());
     }
 
+    /// 【本地终端】【鼠标回滚】无参数，验证真实终端的轨道点击、越界拖动和模式切换，无返回值。
+    #[tokio::test]
+    async fn input_scrollbar_moves_shell_history_only() {
+        use MouseEventKind::{Down, Drag, Up};
+        use crossterm::event::MouseButton::Left;
+
+        let mut app = app_at("/tmp");
+        let mut term = Terminal::new(TestBackend::new(92, 27)).unwrap();
+        let draft = "keep draft\n".repeat(18);
+        app.editor.set_text(&draft);
+        paint(&mut app, &mut term);
+        app.handle_key(ctrl('/'));
+        paint(&mut app, &mut term);
+        command(
+            &mut app,
+            "i=0; while [ $i -lt 80 ]; do echo task-$i; i=$((i+1)); done",
+        );
+        output(&mut app, &mut term, "task-79").await;
+        let text = app.last_hits.input_text_area;
+        let body = (app.scroll, app.auto_follow);
+        let event = |kind, column, row| {
+            Event::Mouse(MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            })
+        };
+        // 1. 顶部按下即可看到最早输出，拖到底部恢复最新输出和 Shell 光标
+        assert!(app.handle_terminal_event(&event(Down(Left), text.right(), text.y), false));
+        let first = paint(&mut app, &mut term);
+        assert!(first.contains("task-0"), "{first}");
+        assert!(!first.contains("task-79"));
+        assert!(app.last_hits.cursor_pos.is_none());
+        assert!(app.selection.is_none());
+        assert!(app.handle_terminal_event(&event(Drag(Left), 0, text.bottom() + 1), false));
+        assert!(paint(&mut app, &mut term).contains("task-79"));
+        assert!(app.handle_terminal_event(&event(Up(Left), 0, text.bottom() + 1), false));
+        assert!(paint(&mut app, &mut term).contains("task-79"));
+        assert!(app.last_hits.cursor_pos.is_some());
+        assert_eq!((app.scroll, app.auto_follow), body);
+        assert_eq!(app.editor.text_before_cursor(), draft);
+
+        // 2. 重新抓取滑块回到顶部，切回草稿后不再处理旧拖动
+        assert!(
+            app.handle_terminal_event(&event(Down(Left), text.right(), text.bottom() - 1), false)
+        );
+        assert!(app.handle_terminal_event(&event(Drag(Left), text.x, 0), false));
+        assert!(paint(&mut app, &mut term).contains("task-0"));
+        app.handle_key(ctrl('/'));
+        paint(&mut app, &mut term);
+        app.handle_terminal_event(&event(Drag(Left), text.x, 0), false);
+        paint(&mut app, &mut term);
+        assert!(app.last_hits.cursor_pos.is_some());
+        assert_eq!(app.editor.text_before_cursor(), draft);
+    }
+
     /// 【本地终端】【浮层优先级】验证帮助、审批和提问期间的输入不会进入终端或对话，无参数和返回值。
     #[tokio::test]
     async fn overlays_keep_priority_over_shell() {

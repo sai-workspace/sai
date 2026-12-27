@@ -1,9 +1,9 @@
 //! 多行 UTF-8 安全输入框编辑器（支持中英文宽字精准光标定位、原子元素整块删除、上下行导航与历史记录翻页）。
 
 pub(crate) mod history;
+mod viewport;
 
 use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthStr;
 
 /// 粘贴文本折叠为原子块的阈值（与 `sai` 保持一致）。
 pub const LONG_PASTE_CHARS: usize = 200;
@@ -40,6 +40,8 @@ pub struct VisualLine {
 pub struct InputEditor {
     text: String,
     cursor: usize, // byte index, always on grapheme boundary
+    /// 【输入框】【回看草稿】手动滚动时记录首行起始字节，编辑或移动光标时恢复自动跟随
+    browse_start: Option<usize>,
     atoms: Vec<AtomicToken>,
     paste_seq: usize,
     history: Vec<(String, Vec<AtomicToken>)>,
@@ -52,6 +54,7 @@ impl InputEditor {
         Self {
             text: String::new(),
             cursor: 0,
+            browse_start: None,
             atoms: Vec::new(),
             paste_seq: 0,
             history: Vec::new(),
@@ -73,6 +76,7 @@ impl InputEditor {
     }
 
     pub fn clear(&mut self) {
+        self.browse_start = None;
         self.text.clear();
         self.cursor = 0;
         self.atoms.clear();
@@ -81,6 +85,7 @@ impl InputEditor {
 
     /// 用外部正文替换当前输入，并清除旧的原子标记与历史浏览状态。
     pub fn set_text(&mut self, s: impl Into<String>) {
+        self.browse_start = None;
         self.text = s.into();
         self.cursor = self.text.len();
         self.atoms.clear();
@@ -94,6 +99,7 @@ impl InputEditor {
 
     /// 用外部编辑器返回的正文替换输入内容，并保留仍存在于文本中的图片原子芯片。
     pub fn replace_from_external(&mut self, text: String, keep_image_markers: &[String]) {
+        self.browse_start = None;
         self.text = text;
         self.cursor = self.text.len();
         self.history_idx = None;
@@ -135,6 +141,7 @@ impl InputEditor {
     }
 
     pub fn insert_char(&mut self, ch: char) {
+        self.browse_start = None;
         self.snap_cursor_out_of_atom(true);
         self.history_idx = None;
         self.text.insert(self.cursor, ch);
@@ -142,6 +149,7 @@ impl InputEditor {
     }
 
     pub fn insert_str(&mut self, s: &str) {
+        self.browse_start = None;
         let normalized = s.replace("\r\n", "\n").replace('\r', "\n");
         if normalized.is_empty() {
             return;
@@ -169,6 +177,7 @@ impl InputEditor {
     /// 返回:
     /// - 成功移除返回 `true`，未找到返回 `false`
     pub fn remove_image_atom(&mut self, marker: &str) -> bool {
+        self.browse_start = None;
         let Some(pos) = self.text.find(marker) else {
             return false;
         };
@@ -226,6 +235,7 @@ impl InputEditor {
     }
 
     fn insert_atom(&mut self, atom: AtomicToken) {
+        self.browse_start = None;
         self.snap_cursor_out_of_atom(true);
         self.history_idx = None;
         // 紧贴另一个原子块右侧插入时补一个空格分隔，单个原子块末尾不留尾随空格以便一键退格删除
@@ -242,6 +252,7 @@ impl InputEditor {
 
     /// 删掉光标前方指定字节数（供 Windows 无括号粘贴替换首行使用）。
     pub fn delete_bytes_before_cursor(&mut self, byte_len: usize) {
+        self.browse_start = None;
         if byte_len == 0 || self.cursor == 0 {
             return;
         }
@@ -265,6 +276,7 @@ impl InputEditor {
     /// - `byte_start`: 替换起始字节偏移（相对全文起点）
     /// - `replacement`: 写入的替换文本
     pub fn replace_before_cursor(&mut self, byte_start: usize, replacement: &str) {
+        self.browse_start = None;
         let clamped = byte_start.min(self.cursor);
         let start = if self.text.is_char_boundary(clamped) {
             clamped
@@ -282,6 +294,7 @@ impl InputEditor {
 
     /// 退格删除：若光标紧邻或位于原子元素内，整块原子删除并返回被删条目。
     pub fn backspace(&mut self) -> Option<AtomicToken> {
+        self.browse_start = None;
         if self.cursor == 0 {
             return None;
         }
@@ -300,6 +313,7 @@ impl InputEditor {
 
     /// 前向删除：若光标位于原子元素起点或内部，整块原子删除并返回被删条目。
     pub fn delete(&mut self) -> Option<AtomicToken> {
+        self.browse_start = None;
         if self.cursor >= self.text.len() {
             return None;
         }
@@ -316,6 +330,7 @@ impl InputEditor {
     }
 
     pub fn delete_word_back(&mut self) {
+        self.browse_start = None;
         if self.cursor == 0 {
             return;
         }
@@ -353,6 +368,7 @@ impl InputEditor {
     }
 
     pub fn delete_to_start(&mut self) {
+        self.browse_start = None;
         let mut start = self.text[..self.cursor].rfind('\n').map_or(0, |i| i + 1);
         for span in self.atom_spans() {
             if start > span.start && start < span.end {
@@ -365,6 +381,7 @@ impl InputEditor {
     }
 
     pub fn delete_to_end(&mut self) {
+        self.browse_start = None;
         let mut end = self.text[self.cursor..]
             .find('\n')
             .map_or(self.text.len(), |i| self.cursor + i);
@@ -378,6 +395,7 @@ impl InputEditor {
     }
 
     pub fn move_left(&mut self) {
+        self.browse_start = None;
         if self.cursor == 0 {
             return;
         }
@@ -392,6 +410,7 @@ impl InputEditor {
     }
 
     pub fn move_right(&mut self) {
+        self.browse_start = None;
         if self.cursor >= self.text.len() {
             return;
         }
@@ -406,10 +425,12 @@ impl InputEditor {
     }
 
     pub fn move_home(&mut self) {
+        self.browse_start = None;
         self.cursor = self.text[..self.cursor].rfind('\n').map_or(0, |i| i + 1);
     }
 
     pub fn move_end(&mut self) {
+        self.browse_start = None;
         self.cursor = self.text[self.cursor..]
             .find('\n')
             .map_or(self.text.len(), |i| self.cursor + i);
@@ -417,110 +438,14 @@ impl InputEditor {
 
     /// 光标移至整个输入框最开头（`Ctrl+A`）。
     pub fn move_to_start(&mut self) {
+        self.browse_start = None;
         self.cursor = 0;
     }
 
     /// 光标移至整个输入框最末尾（`Ctrl+E`）。
     pub fn move_to_end(&mut self) {
+        self.browse_start = None;
         self.cursor = self.text.len();
-    }
-
-    /// 在多行输入框中上移一个视觉行；若已在首行则返回 `false`（可回退到历史上一条）。
-    pub fn move_up(&mut self, width: u16) -> bool {
-        let lines = self.visual_lines(width);
-        let (cur_row, cur_col) = self.cursor_visual_in(&lines);
-        if cur_row == 0 {
-            return false;
-        }
-        let target_vl = lines[cur_row - 1];
-        self.cursor = self.byte_at_visual_col(target_vl, usize::from(cur_col));
-        self.snap_cursor_out_of_atom(false);
-        true
-    }
-
-    /// 在多行输入框中下移一个视觉行；若已在末行则返回 `false`（可回退到历史下一条）。
-    pub fn move_down(&mut self, width: u16) -> bool {
-        let lines = self.visual_lines(width);
-        let (cur_row, cur_col) = self.cursor_visual_in(&lines);
-        if cur_row + 1 >= lines.len() {
-            return false;
-        }
-        let target_vl = lines[cur_row + 1];
-        self.cursor = self.byte_at_visual_col(target_vl, usize::from(cur_col));
-        self.snap_cursor_out_of_atom(true);
-        true
-    }
-
-    pub fn visual_lines(&self, width: u16) -> Vec<VisualLine> {
-        let max_w = usize::from(width.max(1));
-        let mut out = Vec::new();
-        let mut line_start = 0;
-        let mut used = 0;
-
-        for (idx, g) in self.text.grapheme_indices(true) {
-            if g == "\n" {
-                out.push(VisualLine {
-                    start: line_start,
-                    end: idx,
-                });
-                line_start = idx + 1;
-                used = 0;
-                continue;
-            }
-            let w = if g == "\t" { 4 } else { g.width() };
-            if used + w > max_w && idx > line_start {
-                out.push(VisualLine {
-                    start: line_start,
-                    end: idx,
-                });
-                line_start = idx;
-                used = w;
-            } else {
-                used += w;
-            }
-        }
-        out.push(VisualLine {
-            start: line_start,
-            end: self.text.len(),
-        });
-        out
-    }
-
-    /// 返回 `(row, col)`（均从 0 开始，col 为显示列宽）。
-    pub fn cursor_visual(&self, width: u16) -> (usize, u16) {
-        let lines = self.visual_lines(width);
-        self.cursor_visual_in(&lines)
-    }
-
-    fn cursor_visual_in(&self, lines: &[VisualLine]) -> (usize, u16) {
-        for (row, vl) in lines.iter().enumerate() {
-            let is_last = row + 1 == lines.len();
-            let ends_with_nl = self.text.as_bytes().get(vl.end) == Some(&b'\n');
-            if self.cursor >= vl.start
-                && (self.cursor < vl.end || (self.cursor == vl.end && (is_last || ends_with_nl)))
-            {
-                let col = display_width(&self.text[vl.start..self.cursor]);
-                return (row, u16::try_from(col).unwrap_or(u16::MAX));
-            }
-        }
-        let last_row = lines.len().saturating_sub(1);
-        let col = lines
-            .last()
-            .map_or(0, |vl| display_width(&self.text[vl.start..vl.end]));
-        (last_row, u16::try_from(col).unwrap_or(u16::MAX))
-    }
-
-    fn byte_at_visual_col(&self, vl: VisualLine, target_col: usize) -> usize {
-        let slice = &self.text[vl.start..vl.end];
-        let mut used = 0;
-        for (rel, g) in slice.grapheme_indices(true) {
-            let w = if g == "\t" { 4 } else { g.width() };
-            if used + w > target_col {
-                return vl.start + rel;
-            }
-            used += w;
-        }
-        vl.end
     }
 
     fn find_atom_around_cursor(&self, before: bool) -> Option<(usize, usize, usize)> {
@@ -570,15 +495,6 @@ impl InputEditor {
             .nth(1)
             .map_or(self.text.len(), |(i, _)| byte_idx + i)
     }
-}
-
-fn display_width(s: &str) -> usize {
-    if !s.contains('\t') {
-        return s.width();
-    }
-    s.graphemes(true)
-        .map(|g| if g == "\t" { 4 } else { g.width() })
-        .sum()
 }
 
 fn expand_atoms(raw: &str, atoms: &[AtomicToken]) -> String {

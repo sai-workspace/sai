@@ -173,6 +173,19 @@ impl Shell {
         self.terminal.lock().scroll_display(scroll);
     }
 
+    /// 【本地终端】【滚动定位】将帧内首行 first 按当时可滚动的总行数 max_scroll 换算到当前历史，无返回值。
+    pub(in crate::app) fn scroll_to(&self, first: usize, max_scroll: usize) {
+        let mut term = self.terminal.lock();
+        let history = term.history_size();
+        // 1. 抓取期间可能有新输出，按当前历史长度换算距离底部的行数
+        let target = history
+            - (first.min(max_scroll) * history)
+                .checked_div(max_scroll)
+                .unwrap_or(0);
+        let delta = target as i32 - term.grid().display_offset() as i32;
+        term.scroll_display(Scroll::Delta(delta));
+    }
+
     /// 【本地终端】【读取画面】按 cols 列、rows 行同步窗口，将同一帧的可见内容和历史行数交给 draw 并返回绘制结果。
     pub(crate) fn with_screen<R>(
         &self,

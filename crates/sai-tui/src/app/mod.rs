@@ -59,6 +59,7 @@ mod mouse;
 mod mouse_media;
 mod mouse_overlay;
 mod mouse_permission;
+mod mouse_scrollbar;
 mod picker;
 mod picker_info;
 mod picker_input;
@@ -281,6 +282,8 @@ pub struct App {
     pub hover: HoverTarget,
     pub dragging: bool,
     pub dragging_scrollbar: bool,
+    /// 【输入框】【鼠标拖动】当前抓取位置相对滑块顶端的行偏移
+    input_scroll_grab: Option<u16>,
     /// 当前是否正在拖动右侧边栏分隔线调整左右比例
     pub dragging_sidebar: bool,
     pub picker: Option<PickerState>,
@@ -427,6 +430,7 @@ impl App {
             hover: HoverTarget::None,
             dragging: false,
             dragging_scrollbar: false,
+            input_scroll_grab: None,
             dragging_sidebar: false,
             picker: None,
             model_directory: Default::default(),

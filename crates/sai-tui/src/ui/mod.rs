@@ -60,6 +60,7 @@ mod pulse_line;
 #[cfg(test)]
 mod render_audit_tests;
 pub mod rows;
+mod scrollbar;
 mod search_highlight;
 pub mod selection;
 #[cfg(test)]
@@ -705,6 +706,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
         footer: footer_hits,
         input_area: box_area,
         input_text_area: input_layout.text_area,
+        input_scrollbar: input_layout.scrollbar,
         input_text_width: input_text_w,
         cursor_pos: input_layout.cursor_pos,
         image_placements,

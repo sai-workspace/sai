@@ -128,6 +128,8 @@ pub struct FrameHits {
     pub input_area: Rect,
     /// 当前输入框纯文字区（不含圆角边框、`❯` 提示符与迷你滚动条）
     pub input_text_area: Rect,
+    /// 【输入框】【滚动条】仅记录实际显示的草稿或终端轨道，不包含图片预览行
+    pub(crate) input_scrollbar: Option<super::scrollbar::Scrollbar>,
     /// 当前输入框文字区净列宽（供多行上下键光标移动与折行严格对齐）
     pub input_text_width: u16,
     /// 本帧期望恢复的终端硬件光标位置（供同步帧图片叠绘后精准归位）

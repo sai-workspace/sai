@@ -22,7 +22,16 @@ impl App {
             return false;
         }
         if let Some(redraw) = self.handle_overlay_mouse(mouse) {
+            if matches!(
+                mouse.kind,
+                MouseEventKind::Down(_) | MouseEventKind::Up(_) | MouseEventKind::Drag(_)
+            ) {
+                self.input_scroll_grab = None;
+            }
             return redraw;
+        }
+        if self.handle_input_scrollbar(mouse) {
+            return true;
         }
 
         if let Some(changed) = self.handle_overview_mouse(mouse) {
@@ -696,53 +705,6 @@ impl App {
                     self.transcript.toggle_entry(eid);
                 }
             }
-        }
-    }
-
-    fn jump_to_bottom(&mut self) {
-        let max_scroll = self
-            .last_hits
-            .total_body_rows
-            .saturating_sub(self.last_hits.visible_body_rows);
-        self.scroll = max_scroll;
-        self.auto_follow = true;
-    }
-
-    fn scroll_to_scrollbar_row(&mut self, row: u16) {
-        let bar = self.last_hits.scrollbar;
-        if bar.height == 0 {
-            return;
-        }
-        let max_scroll = self
-            .last_hits
-            .total_body_rows
-            .saturating_sub(self.last_hits.visible_body_rows);
-        if max_scroll == 0 {
-            self.scroll = 0;
-            self.auto_follow = true;
-            return;
-        }
-        let clamped = row.clamp(bar.y, bar.bottom().saturating_sub(1));
-        let rel = clamped.saturating_sub(bar.y) as f64;
-        let span = bar.height.saturating_sub(1).max(1) as f64;
-        let target = ((rel / span) * max_scroll as f64).round() as usize;
-        self.scroll = target.min(max_scroll);
-        self.auto_follow = self.scroll >= max_scroll;
-    }
-
-    pub(super) fn scroll_up(&mut self, lines: usize) {
-        self.auto_follow = false;
-        self.scroll = self.scroll.saturating_sub(lines);
-    }
-
-    pub(super) fn scroll_down(&mut self, lines: usize) {
-        let max_scroll = self
-            .last_hits
-            .total_body_rows
-            .saturating_sub(self.last_hits.visible_body_rows);
-        self.scroll = (self.scroll + lines).min(max_scroll);
-        if self.scroll >= max_scroll {
-            self.auto_follow = true;
         }
     }
 }

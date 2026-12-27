@@ -16,7 +16,7 @@ use crate::term_image::{
 };
 use crate::theme;
 
-use super::pulse_line::{draw_scrollbar, draw_scrollbar_muted};
+use super::scrollbar::Scrollbar;
 use super::{CHAT_INPUT_MAX_ROWS, ViewState, input_text_width};
 
 /// 输入框顶部单张缩略图卡片的屏幕命中热区。
@@ -31,6 +31,7 @@ pub struct ComposerImageHit {
 #[derive(Debug, Default)]
 pub(super) struct InputBoxLayout {
     pub text_area: Rect,
+    pub scrollbar: Option<Scrollbar>,
     pub cursor_pos: Option<(u16, u16)>,
     pub image_placements: Vec<ImagePlacement>,
     pub image_hits: Vec<ComposerImageHit>,
@@ -262,12 +263,10 @@ pub(super) fn draw_input_box(
     } else {
         editor.visual_lines(text_w)
     };
-    let (cur_row, cur_col) = if editor.is_empty() {
-        (0, 0)
-    } else {
-        editor.cursor_visual(text_w)
-    };
+    let (cur_row, cur_col) = editor.cursor_visual_in(&vlines);
     let total_lines = vlines.len();
+    let scroll = editor.viewport_start(&vlines, visible_h, cur_row);
+    let cursor_visible = (scroll..scroll + visible_h).contains(&cur_row);
     let overflowing = total_lines > visible_h && visible_h > 0;
 
     let is_steer_busy = status.busy && status.queued_mode == QueuedMode::SendImmediately;
@@ -307,7 +306,7 @@ pub(super) fn draw_input_box(
     if overflowing {
         let label = crate::i18n::ui_copy::input_lines_title(
             lang,
-            cur_row + 1,
+            if cursor_visible { cur_row } else { scroll } + 1,
             total_lines,
             status.queued_count,
         );
@@ -417,10 +416,9 @@ pub(super) fn draw_input_box(
     let text_h = inner.height.saturating_sub(strip_h);
     if text_h == 0 {
         return InputBoxLayout {
-            text_area: Rect::default(),
-            cursor_pos: None,
             image_placements,
             image_hits,
+            ..Default::default()
         };
     }
 
@@ -460,19 +458,12 @@ pub(super) fn draw_input_box(
         };
         return InputBoxLayout {
             text_area,
+            scrollbar: None,
             cursor_pos,
             image_placements,
             image_hits,
         };
     }
-
-    let scroll = if total_lines <= visible_h {
-        0
-    } else {
-        cur_row
-            .saturating_sub(visible_h / 2)
-            .min(total_lines.saturating_sub(visible_h))
-    };
 
     let text = editor.text();
     let atoms = editor.atom_spans();
@@ -494,29 +485,24 @@ pub(super) fn draw_input_box(
         .collect();
     frame.render_widget(Paragraph::new(lines), text_area);
 
-    draw_input_scrollbar(frame, inner, text_area, total_lines, scroll, show_cursor);
-
-    let cursor_pos = if show_cursor {
-        let cy = text_area.y + (cur_row.saturating_sub(scroll)) as u16;
+    let scrollbar = draw_input_scrollbar(frame, inner, text_area, total_lines, scroll, show_cursor);
+    // 3. 【输入框】【回看草稿】仅在真实插入位置可见时设置硬件光标
+    let cursor_pos = (show_cursor && cursor_visible).then(|| {
+        let cy = text_area.y + (cur_row - scroll) as u16;
         let cx = text_area.x + cur_col.min(text_area.width.saturating_sub(1));
-        if cy < text_area.bottom() {
-            frame.set_cursor_position((cx, cy));
-            Some((cx, cy))
-        } else {
-            None
-        }
-    } else {
-        None
-    };
+        frame.set_cursor_position((cx, cy));
+        (cx, cy)
+    });
     InputBoxLayout {
         text_area,
+        scrollbar,
         cursor_pos,
         image_placements,
         image_hits,
     }
 }
 
-/// 【输入框】【滚动条】将 total 行中从 first 开始的可见范围画到 frame，使用 inner 内 text 右侧留白列，按 focused 调整亮度，无返回值。
+/// 【输入框】【滚动条】将 total 行中从 first 开始的可见范围画到 frame，使用 inner 内 text 右侧留白列，按 focused 调整亮度，返回实际绘制的滚动条。
 pub(super) fn draw_input_scrollbar(
     frame: &mut Frame,
     inner: Rect,
@@ -524,18 +510,14 @@ pub(super) fn draw_input_scrollbar(
     total: usize,
     first: usize,
     focused: bool,
-) {
-    let visible = usize::from(text.height);
-    if text.right() >= inner.right() || total <= visible {
-        return;
+) -> Option<Scrollbar> {
+    if text.right() >= inner.right() {
+        return None;
     }
     let rail = Rect::new(inner.right() - 1, text.y, 1, text.height);
-    let draw = if focused {
-        draw_scrollbar
-    } else {
-        draw_scrollbar_muted
-    };
-    draw(frame, rail, total, visible, first);
+    let bar = Scrollbar::new(rail, total, usize::from(text.height), first)?;
+    bar.draw(frame, false, !focused);
+    Some(bar)
 }
 
 /// 绘制待发图片解码失败时的字符占位框（失焦态同步施加 `Modifier::DIM`）。

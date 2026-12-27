@@ -111,6 +111,15 @@ impl App {
         if self.scroll_shell(mouse) {
             return Some(true);
         }
+        // 【输入框】【滑块拖动】经过补全菜单时，拖动与松开仍交给原滚动条，避免插入候选项
+        if self.input_scroll_grab.is_some()
+            && matches!(
+                mouse.kind,
+                MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left)
+            )
+        {
+            return None;
+        }
         if self.active_completion_menu().is_some() {
             return self.handle_completion_mouse(mouse);
         }

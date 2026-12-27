@@ -80,6 +80,7 @@ impl App {
         self.selection = None;
         self.dragging = false;
         self.dragging_scrollbar = false;
+        self.reset_input_scrollbar();
     }
 
     /// 【侧边栏】【打开子标签】在 bot_id 下复用 source 对应的标签，用 title、status 和可选日志 transcript 初始化
@@ -199,4 +200,51 @@ impl App {
         );
         true
     }
+}
+
+/// 【子会话】【草稿回看】无参数，验证子标签滚动只改变自身视口，切回主会话时释放抓取，无返回值。
+#[cfg(test)]
+#[test]
+fn input_scrollbar_stays_with_active_editor() {
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    use ratatui::{Terminal, backend::TestBackend};
+
+    let mut app = App::new(None, "/tmp".into(), None, false, false);
+    app.connecting = false;
+    app.active_bot = Some(("test".into(), "test".into()));
+    app.editor.set_text("主会话\n".repeat(18));
+    app.open_child_tab(
+        "test".into(),
+        Source::Log("child".into()),
+        ChildKind::Interactive,
+        "子会话".into(),
+        String::new(),
+        None,
+    );
+    app.child_tabs
+        .current_mut()
+        .unwrap()
+        .editor
+        .set_text("子会话\n".repeat(18));
+    let mut term = Terminal::new(TestBackend::new(90, 28)).unwrap();
+    term.draw(|frame| app.render(frame)).unwrap();
+    let rail = app.last_hits.input_scrollbar.unwrap().area;
+    let event = |kind| MouseEvent {
+        kind,
+        column: rail.x,
+        row: rail.y,
+        modifiers: KeyModifiers::NONE,
+    };
+    assert!(app.handle_mouse(event(MouseEventKind::Down(MouseButton::Left))));
+    term.draw(|frame| app.render(frame)).unwrap();
+    assert!(app.last_hits.cursor_pos.is_none());
+    assert!(app.child_tabs.current().unwrap().follow);
+    app.select_child_tab(None);
+    term.draw(|frame| app.render(frame)).unwrap();
+    app.handle_mouse(event(MouseEventKind::Drag(MouseButton::Left)));
+    term.draw(|frame| app.render(frame)).unwrap();
+    assert!(app.last_hits.cursor_pos.is_some());
+    app.select_child_tab(Some(0));
+    term.draw(|frame| app.render(frame)).unwrap();
+    assert!(app.last_hits.cursor_pos.is_none());
 }

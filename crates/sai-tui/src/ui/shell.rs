@@ -86,7 +86,7 @@ pub(super) fn draw(
     let pad = u16::from(inner.width >= 4);
     let text = Rect::new(inner.x + pad, inner.y, inner.width - pad * 2, inner.height);
     // 2. 只绘制可见行，宽字符的后半格交给 Ratatui，组合字符与主字符一起写入
-    let cursor_pos = shell.with_screen(text.width, text.height, |screen, history| {
+    let (cursor_pos, scrollbar) = shell.with_screen(text.width, text.height, |screen, history| {
         let offset = screen.display_offset;
         let buffer = frame.buffer_mut();
         let palette = theme::palette();
@@ -110,7 +110,7 @@ pub(super) fn draw(
             target.set_style(style(cell, &palette));
         }
         // 3. 【本地终端】【回滚位置】终端从底部计数，输入框滑块从顶部计数
-        draw_input_scrollbar(
+        let scrollbar = draw_input_scrollbar(
             frame,
             inner,
             text,
@@ -130,18 +130,19 @@ pub(super) fn draw(
                     .buffer_mut()
                     .set_string(text.x, area.bottom() - 1, label, theme::dim());
             }
-            return None;
+            return (None, scrollbar);
         }
         if !focused || screen.cursor.shape == CursorShape::Hidden {
-            return None;
+            return (None, scrollbar);
         }
         let point = screen.cursor.point;
         let pos = (text.x + point.column.0 as u16, text.y + point.line.0 as u16);
         frame.set_cursor_position(pos);
-        Some(pos)
+        (Some(pos), scrollbar)
     });
     InputBoxLayout {
         text_area: text,
+        scrollbar,
         cursor_pos,
         ..Default::default()
     }

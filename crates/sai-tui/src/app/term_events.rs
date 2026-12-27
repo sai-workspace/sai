@@ -19,6 +19,9 @@ impl App {
     pub fn set_terminal_focused(&mut self, focused: bool) -> bool {
         let mut changed = self.terminal_focused != focused;
         self.terminal_focused = focused;
+        if !focused {
+            self.input_scroll_grab = None;
+        }
         if !focused && self.hover != HoverTarget::None {
             self.hover = HoverTarget::None;
             changed = true;

@@ -45,6 +45,7 @@ impl App {
         if self.shell.as_ref().is_some_and(Shell::exited) {
             let visible = self.shell.take().is_some_and(|shell| shell.visible);
             if visible {
+                self.reset_input_scrollbar();
                 self.selection = None;
                 self.dragging = false;
                 self.toast(t(self.tool_labels, "Shell 已退出", "Shell exited"), false);
@@ -56,6 +57,7 @@ impl App {
 
     /// 【本地终端】【切换模式】首次进入时以会话目录创建进程，再次进入时复用原进程，无参数和返回值。
     fn toggle_shell(&mut self) {
+        self.reset_input_scrollbar();
         self.selection = None;
         self.dragging = false;
         self.windows_paste.reset();

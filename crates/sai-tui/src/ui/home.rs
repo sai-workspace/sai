@@ -239,6 +239,7 @@ pub(super) fn draw(frame: &mut Frame, full: Rect, view: &ViewState<'_>) -> Frame
         main_area: full,
         input_area: box_area,
         input_text_area: input_layout.text_area,
+        input_scrollbar: input_layout.scrollbar,
         input_text_width: text_w,
         cursor_pos: if mask.allow_cursor {
             input_layout.cursor_pos

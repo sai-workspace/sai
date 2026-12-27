@@ -211,6 +211,7 @@ impl App {
         self.dragging = false;
         self.permission_detail_scroll = 0;
         self.dragging_scrollbar = false;
+        self.reset_input_scrollbar();
         self.model_config_modal = None;
         self.pending_model_config_followup = None;
         self.goal_modal = None;
