@@ -45,6 +45,38 @@ fn click(app: &mut App, action: Action) {
     }));
 }
 
+/// 【用量统计】【选中样式】无参数，验证宽屏快捷键提示不会覆盖当前时段的前景色和背景色，无返回值。
+#[test]
+fn usage_stats_range_hint_preserves_selected_colors() {
+    use ratatui::{Terminal, backend::TestBackend};
+
+    crate::theme::init(crate::theme::ThemePreset::MiyuLavender, true);
+    let palette = crate::theme::palette();
+    let mut term = Terminal::new(TestBackend::new(96, 1)).unwrap();
+    for width in [36, 96] {
+        let mut hits = super::UsageModalHits::default();
+        term.draw(|frame| {
+            super::selector(
+                frame,
+                ratatui::layout::Rect::new(0, 0, width, 1),
+                Period::Month,
+                UiLang::Semantic,
+                &super::HoverTarget::None,
+                &mut hits,
+            );
+        })
+        .unwrap();
+        let (range, _) = hits
+            .footer_actions
+            .iter()
+            .find(|(_, action)| *action == Action::UsagePeriod(Period::Month))
+            .unwrap();
+        let cell = &term.backend().buffer()[(range.x + 1, range.y)];
+        assert_eq!(cell.symbol(), "3");
+        assert_eq!(cell.bg, palette.accent);
+        assert_eq!(cell.fg, palette.on_accent, "width={width}");
+    }
+}
 /// 【用量统计】【操作回归】无参数，验证本地会话启动路径、数据刷新、鼠标、窄屏和英文界面。
 #[test]
 fn usage_stats_modal_tracks_periods_refresh_and_quota() {

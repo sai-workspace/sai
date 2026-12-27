@@ -168,7 +168,7 @@ fn selector(
     if available >= 16 {
         frame.render_widget(
             Line::styled(linebreak::clip(hint, available), theme::dim()).right_aligned(),
-            rect,
+            Rect::new(rect.right() - available, rect.y, available, 1),
         );
     }
 }
