@@ -40,7 +40,6 @@ pub(super) struct InputBoxLayout {
 pub(super) struct InputBoxStatus<'a> {
     pub pending_images: &'a [&'a PendingImage],
     pub allow_native_graphics: bool,
-    pub show_shell_hint: bool,
     pub queued_mode: QueuedMode,
     pub queued_count: usize,
     pub queued_head_preview: Option<&'a str>,
@@ -219,7 +218,6 @@ pub(super) fn draw_composer(
         InputBoxStatus {
             pending_images: view.pending_images,
             allow_native_graphics: mask.allow_composer_native,
-            show_shell_hint: !home && view.child_tabs.active.is_none() && mask.allow_cursor,
             queued_mode: view.queued_mode,
             queued_count: view.queued_count,
             queued_head_preview: view.queued_head_preview,
@@ -298,12 +296,6 @@ pub(super) fn draw_input_box(
             .to_string(),
             styles.title_dim,
         ))
-    } else if status.show_shell_hint
-        && editor.is_empty()
-        && status.queued_count == 0
-        && !is_steer_busy
-    {
-        Some((" Ctrl+/ Shell ".into(), styles.title_dim))
     } else {
         None
     };
@@ -502,16 +494,7 @@ pub(super) fn draw_input_box(
         .collect();
     frame.render_widget(Paragraph::new(lines), text_area);
 
-    // 超过最大可见行数时，在输入框右侧留白列绘制迷你滚动条提示内部滚动位置
-    if overflowing && inner.width >= 5 {
-        let bar_x = inner.right().saturating_sub(1);
-        let bar_rect = Rect::new(bar_x, text_top, 1, text_h);
-        if show_cursor {
-            draw_scrollbar(frame, bar_rect, total_lines, visible_h, scroll);
-        } else {
-            draw_scrollbar_muted(frame, bar_rect, total_lines, visible_h, scroll);
-        }
-    }
+    draw_input_scrollbar(frame, inner, text_area, total_lines, scroll, show_cursor);
 
     let cursor_pos = if show_cursor {
         let cy = text_area.y + (cur_row.saturating_sub(scroll)) as u16;
@@ -531,6 +514,28 @@ pub(super) fn draw_input_box(
         image_placements,
         image_hits,
     }
+}
+
+/// 【输入框】【滚动条】将 total 行中从 first 开始的可见范围画到 frame，使用 inner 内 text 右侧留白列，按 focused 调整亮度，无返回值。
+pub(super) fn draw_input_scrollbar(
+    frame: &mut Frame,
+    inner: Rect,
+    text: Rect,
+    total: usize,
+    first: usize,
+    focused: bool,
+) {
+    let visible = usize::from(text.height);
+    if text.right() >= inner.right() || total <= visible {
+        return;
+    }
+    let rail = Rect::new(inner.right() - 1, text.y, 1, text.height);
+    let draw = if focused {
+        draw_scrollbar
+    } else {
+        draw_scrollbar_muted
+    };
+    draw(frame, rail, total, visible, first);
 }
 
 /// 绘制待发图片解码失败时的字符占位框（失焦态同步施加 `Modifier::DIM`）。

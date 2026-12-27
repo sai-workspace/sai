@@ -450,14 +450,10 @@ fn draw_meta_row(frame: &mut Frame, area: Rect, view: &ViewState<'_>, hits: &mut
         [
             crate::i18n::t(
                 lang,
-                "Enter 发送 · Shift+Enter 换行 · Ctrl+/ Shell",
-                "Enter Send · Shift+Enter Newline · Ctrl+/ Shell",
+                "Enter 发送 · Shift+Enter 换行",
+                "Enter Send · Shift+Enter Newline",
             ),
-            crate::i18n::t(
-                lang,
-                "Enter 发送 · Ctrl+/ Shell",
-                "Enter Send · Ctrl+/ Shell",
-            ),
+            crate::i18n::t(lang, "Enter 发送", "Enter Send"),
         ]
     };
     if let Some(hint) = hints.into_iter().find(|s| s.width() <= avail) {

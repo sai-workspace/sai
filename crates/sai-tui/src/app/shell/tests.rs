@@ -124,6 +124,7 @@ mod pty {
     async fn home_keeps_composer_state_and_commands_out_of_chat() {
         let mut app = app_at("/tmp");
         let mut term = Terminal::new(TestBackend::new(96, 29)).unwrap();
+        assert!(!paint(&mut app, &mut term).contains("Ctrl+/ Shell"));
         app.handle_key(KeyCode::Char('/').into());
         assert!(app.active_completion_menu().is_some());
         app.handle_key(ctrl('/'));
@@ -244,7 +245,7 @@ mod pty {
     async fn chat_scroll_and_resize_stay_inside_input_area() {
         let mut app = App::new(None, "/tmp".into(), None, false, true);
         let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        assert!(paint(&mut app, &mut term).contains("Ctrl+/ Shell"));
+        assert!(!paint(&mut app, &mut term).contains("Ctrl+/ Shell"));
         app.editor.set_text("draft");
         assert!(!paint(&mut app, &mut term).contains("Ctrl+/ Shell"));
         app.handle_key(ctrl('/'));
@@ -255,6 +256,27 @@ mod pty {
         );
         let text = output(&mut app, &mut term, "line-90").await;
         assert!(!text.contains("Ctrl+T"));
+        let input = app.last_hits.input_area;
+        let column = input.right() - 2;
+        let bar = |term: &Terminal<TestBackend>| {
+            (input.y + 1..input.bottom() - 1)
+                .map(|y| term.backend().buffer()[(column, y)].symbol())
+                .collect::<String>()
+        };
+        let bottom = bar(&term);
+        assert!(
+            bottom.contains('│') && bottom.ends_with('┃'),
+            "缺少终端回滚条 {bottom:?}\n{text}"
+        );
+        assert_eq!(app.last_hits.input_text_area.right(), column);
+        app.handle_terminal_event(&Event::FocusLost, false);
+        paint(&mut app, &mut term);
+        assert!(
+            term.backend().buffer()[(column, input.y + 1)]
+                .modifier
+                .contains(ratatui::style::Modifier::DIM)
+        );
+        app.handle_terminal_event(&Event::FocusGained, false);
         let scroll = app.scroll;
         let area = app.last_hits.input_text_area;
         app.handle_mouse(MouseEvent {
@@ -268,6 +290,7 @@ mod pty {
         assert!(app.last_hits.cursor_pos.is_none());
         app.handle_key(KeyCode::PageUp.into());
         let page = paint(&mut app, &mut term);
+        assert_ne!(bar(&term), bottom, "翻页后滑块应上移");
         assert!(!page.contains("line-90"));
         assert!(page.contains("line-78"));
         let mut narrow = Terminal::new(TestBackend::new(38, 16)).unwrap();

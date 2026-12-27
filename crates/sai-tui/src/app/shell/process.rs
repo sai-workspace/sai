@@ -173,12 +173,12 @@ impl Shell {
         self.terminal.lock().scroll_display(scroll);
     }
 
-    /// 【本地终端】【读取画面】按 cols 列、rows 行同步窗口，将可见内容交给 draw 并返回绘制结果。
+    /// 【本地终端】【读取画面】按 cols 列、rows 行同步窗口，将同一帧的可见内容和历史行数交给 draw 并返回绘制结果。
     pub(crate) fn with_screen<R>(
         &self,
         cols: u16,
         rows: u16,
-        draw: impl FnOnce(RenderableContent<'_>) -> R,
+        draw: impl FnOnce(RenderableContent<'_>, usize) -> R,
     ) -> R {
         let mut term = self.terminal.lock();
         let size = Size::new(cols, rows);
@@ -186,7 +186,7 @@ impl Shell {
             term.resize(size);
             self.signals.send(Msg::Resize(size.0));
         }
-        draw(term.renderable_content())
+        draw(term.renderable_content(), term.history_size())
     }
 }
 

@@ -9,7 +9,7 @@ use ratatui::text::Line;
 use ratatui::widgets::{Block, BorderType, Borders};
 use unicode_width::UnicodeWidthStr;
 
-use super::input_box::InputBoxLayout;
+use super::input_box::{InputBoxLayout, draw_input_scrollbar};
 use crate::app::shell::Shell;
 use crate::i18n::{UiLang, t};
 use crate::theme;
@@ -86,7 +86,7 @@ pub(super) fn draw(
     let pad = u16::from(inner.width >= 4);
     let text = Rect::new(inner.x + pad, inner.y, inner.width - pad * 2, inner.height);
     // 2. 只绘制可见行，宽字符的后半格交给 Ratatui，组合字符与主字符一起写入
-    let cursor_pos = shell.with_screen(text.width, text.height, |screen| {
+    let cursor_pos = shell.with_screen(text.width, text.height, |screen, history| {
         let offset = screen.display_offset;
         let buffer = frame.buffer_mut();
         let palette = theme::palette();
@@ -109,7 +109,16 @@ pub(super) fn draw(
             }
             target.set_style(style(cell, &palette));
         }
-        // 3. 浏览历史时隐藏光标并在下边框标注回滚行数
+        // 3. 【本地终端】【回滚位置】终端从底部计数，输入框滑块从顶部计数
+        draw_input_scrollbar(
+            frame,
+            inner,
+            text,
+            history + usize::from(text.height),
+            history.saturating_sub(offset),
+            focused,
+        );
+        // 4. 浏览历史时隐藏光标并在下边框标注回滚行数
         if offset != 0 {
             let label = if crate::i18n::is_en(lang) {
                 format!(" {offset} lines back ")
@@ -117,7 +126,9 @@ pub(super) fn draw(
                 format!(" 回看 {offset} 行 ")
             };
             if label.width() <= usize::from(text.width) {
-                buffer.set_string(text.x, area.bottom() - 1, label, theme::dim());
+                frame
+                    .buffer_mut()
+                    .set_string(text.x, area.bottom() - 1, label, theme::dim());
             }
             return None;
         }
