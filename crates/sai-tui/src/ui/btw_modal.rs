@@ -7,7 +7,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
+use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::app::BtwModalState;
@@ -70,7 +70,7 @@ pub fn draw(
     };
 
     let p = theme::palette();
-    frame.render_widget(Clear, popup);
+    frame.render_widget(super::ClearOverlay, popup);
 
     // 2. 顶部标题与右侧状态标签
     let title_line = build_title_line(modal, elapsed_ms, lang);

@@ -44,6 +44,7 @@ mod modals;
 mod model_config_modal;
 pub mod motion;
 pub mod overlay;
+mod overlay_clear;
 mod overlay_drawers;
 pub mod overlay_hits;
 mod overlay_resume;
@@ -124,6 +125,7 @@ pub fn input_text_width(box_w: u16) -> u16 {
 }
 
 use input_box::{InputBoxLayout, draw_composer};
+use overlay_clear::ClearOverlay;
 use pulse_line::{draw_pulse_line, draw_scrollbar};
 use rows::{MdCache, build_body};
 use selection::{OffscreenRows, ScreenSnapshot, Viewport, apply_selection_highlight};

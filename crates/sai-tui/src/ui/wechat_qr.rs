@@ -5,7 +5,7 @@ use ratatui::Frame;
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
+use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::WechatLoginOverlay;
@@ -60,7 +60,7 @@ pub fn draw(
     let y = full.y + full.height.saturating_sub(popup_h) / 2;
     let popup = Rect::new(x, y, popup_w, popup_h);
 
-    frame.render_widget(Clear, popup);
+    frame.render_widget(super::ClearOverlay, popup);
 
     let phase_style = match overlay.phase {
         WechatLoginPhase::Failed | WechatLoginPhase::Expired => theme::error(),

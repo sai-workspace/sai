@@ -4,7 +4,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
+use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
 use crate::i18n::{UiLang, is_en, t};
@@ -56,7 +56,7 @@ pub(super) fn draw_resume_picker(
     };
 
     let p = theme::palette();
-    frame.render_widget(Clear, popup);
+    frame.render_widget(super::ClearOverlay, popup);
 
     let cur_dir_count = picker.current_dir_count();
     let total_count = picker.items.len();

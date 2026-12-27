@@ -4,7 +4,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
+use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::{ConnectModalState, ConnectRow, ConnectStep};
@@ -102,7 +102,7 @@ pub(super) fn panel(
         .title_bottom(hint)
         .style(Style::new().bg(p.panel_bg).fg(p.text));
     let inner = block.inner(popup);
-    frame.render_widget(Clear, popup);
+    frame.render_widget(super::ClearOverlay, popup);
     frame.render_widget(block, popup);
     (
         inner,

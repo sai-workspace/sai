@@ -10,7 +10,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
+use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -82,7 +82,7 @@ pub fn draw(
     };
 
     let p = theme::palette();
-    frame.render_widget(Clear, popup);
+    frame.render_widget(super::ClearOverlay, popup);
 
     // 2. 顶部标题与右侧实时状态徽标（加载中 / 缓存新鲜度）
     let title_line = build_title_line(cache, elapsed_ms, w.saturating_sub(4), lang);

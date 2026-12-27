@@ -4,7 +4,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::Line;
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
+use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::ElicitationState;
@@ -68,7 +68,7 @@ pub fn draw_elicitation_drawer(
         area,
         ..ElicitationHits::default()
     };
-    frame.render_widget(Clear, area);
+    frame.render_widget(super::ClearOverlay, area);
 
     let field_count = state.req.fields.len();
     let title = build_drawer_title(state, area.width, lang);

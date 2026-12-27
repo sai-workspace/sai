@@ -4,7 +4,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
+use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
 use super::HoverTarget;
@@ -334,7 +334,7 @@ pub fn draw_picker(
     };
 
     let p = theme::palette();
-    frame.render_widget(Clear, popup);
+    frame.render_widget(super::ClearOverlay, popup);
     let mut title_line = Line::from(Span::styled(
         format!(" {} ", picker.title),
         theme::accent_bold(),

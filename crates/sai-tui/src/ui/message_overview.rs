@@ -8,7 +8,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
+use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use std::collections::HashMap;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -274,7 +274,7 @@ fn draw_preview(
             format!(" {number}/{total} · {status} "),
             color,
         ));
-    frame.render_widget(Clear, area);
+    frame.render_widget(super::ClearOverlay, area);
     frame.render_widget(border, area);
     frame.render_widget(
         Paragraph::new(lines),

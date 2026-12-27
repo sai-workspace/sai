@@ -4,7 +4,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
+use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
 use crate::completion::{CompletionKind, CompletionMenu};
@@ -199,7 +199,7 @@ pub fn draw_completion_menu(
     hits.footer_actions = footer_actions;
 
     let p = theme::palette();
-    frame.render_widget(Clear, area);
+    frame.render_widget(super::ClearOverlay, area);
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)

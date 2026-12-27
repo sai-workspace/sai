@@ -5,7 +5,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
+use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -109,7 +109,7 @@ pub fn draw_permission_drawer(
         footer_actions: Vec::new(),
     };
     let p = theme::palette();
-    frame.render_widget(Clear, area);
+    frame.render_widget(super::ClearOverlay, area);
 
     // 1. 解析去重后的工具徽标与完整折行明细
     let resolved = resolve_header_and_detail(req);

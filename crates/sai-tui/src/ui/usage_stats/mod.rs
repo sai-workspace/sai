@@ -9,7 +9,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
+use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use sai_core::usage_stats::Period;
 
 use super::HoverTarget;
@@ -84,7 +84,7 @@ pub(super) fn draw(
         .border_style(theme::accent())
         .title_top(Span::styled(title, theme::accent_bold()))
         .title_bottom(bottom);
-    frame.render_widget(Clear, popup);
+    frame.render_widget(super::ClearOverlay, popup);
     frame.render_widget(block, popup);
     let top = Rect::new(popup.x + 2, popup.y + 1, w - 4, 1);
     selector(frame, top, stats.period, lang, hover, &mut hits);

@@ -4,7 +4,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
+use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::model_config::{
@@ -57,7 +57,7 @@ pub fn draw(
     };
 
     let p = theme::palette();
-    frame.render_widget(Clear, popup);
+    frame.render_widget(super::ClearOverlay, popup);
 
     let title_line = Line::from(vec![Span::styled(
         format!(

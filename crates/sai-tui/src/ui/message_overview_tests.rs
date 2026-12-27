@@ -114,6 +114,64 @@ fn hover_and_click_use_measured_rows_and_stay_inside_main_pane() {
     }
 }
 
+/// 【终端】【速览边框】无参数，验证悬停时四角和两侧实际输出完整，移开后背景文字恢复，无返回值。
+#[test]
+fn overview_border_survives_wide_text_and_restores_it_on_leave() {
+    let mut crossed_corner = false;
+    for width in [80, 81, 120, 121] {
+        // 1. 相邻两种宽度使浮层左边缘分别落在汉字的起始列和占位列
+        let mut app = setup(0);
+        app.show_message_overview = true;
+        app.transcript.push_user("查看统计".into(), vec![]);
+        app.transcript.append_assistant(&"统计".repeat(600));
+        let mut term = Terminal::new(TestBackend::new(width, 28)).unwrap();
+        term.draw(|f| app.render(f)).unwrap();
+        let body = app.last_hits.body;
+        let original = capture(&term, body);
+        let background = term.backend().buffer().clone();
+        mouse(&mut app, 0, MouseEventKind::Moved);
+        term.draw(|f| app.render(f)).unwrap();
+        let popup = app.last_hits.overview.popup.unwrap();
+        crossed_corner |= background[(popup.x - 1, popup.y)].symbol().width() > 1;
+
+        // 2. 检查差分实际发出的边框和选区快照，避免只看绘制前的缓冲区
+        for y in popup.y..popup.bottom() {
+            let (left, right) = if y == popup.y {
+                ("╭", "╮")
+            } else if y == popup.bottom() - 1 {
+                ("╰", "╯")
+            } else {
+                ("│", "│")
+            };
+            for (x, expected) in [(popup.x, left), (popup.right() - 1, right)] {
+                assert_eq!(
+                    term.backend().buffer()[(x, y)].symbol(),
+                    expected,
+                    "width={width}, ({x},{y})"
+                );
+                assert!(
+                    app.last_hits
+                        .screen_snapshot
+                        .row_cells(y)
+                        .any(|cell| cell == (x, 1, expected))
+                );
+            }
+        }
+
+        // 3. 移开鼠标，整个正文应恢复到打开速览前的内容
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Moved,
+            column: body.x,
+            row: body.y,
+            modifiers: KeyModifiers::NONE,
+        });
+        term.draw(|f| app.render(f)).unwrap();
+        assert!(app.last_hits.overview.popup.is_none());
+        assert_eq!(capture(&term, body), original);
+    }
+    assert!(crossed_corner, "样本必须覆盖汉字跨过左上角的情形");
+}
+
 /// 【终端】【长会话】滚轮查看早期轮次时正文保持原位，点击后恢复按正文位置定位。
 #[test]
 fn overflow_wheel_pages_independently() {
