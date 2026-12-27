@@ -8,6 +8,7 @@ use serde_json::Value;
 use crate::acp::{PlanItem, ToolDiff, ToolImage, TurnMetrics, TurnUsage};
 
 mod changes;
+mod compaction_preview;
 mod fold;
 mod context_history;
 mod format;
@@ -114,6 +115,7 @@ pub struct Transcript {
     pub session_id: Option<String>,
     pub title: Option<String>,
     pub entries: Vec<Entry>,
+    compaction_preview: compaction_preview::CompactionPreview,
     user_times: HashMap<u64, i64>,
     pub latest_plan: Vec<PlanItem>,
     pub latest_plan_entry_id: Option<u64>,
@@ -168,6 +170,7 @@ impl Transcript {
             session_id: None,
             title: None,
             entries: Vec::new(),
+            compaction_preview: Default::default(),
             user_times: HashMap::new(),
             latest_plan: Vec::new(),
             latest_plan_entry_id: None,
@@ -203,6 +206,7 @@ impl Transcript {
     #[allow(dead_code)]
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.clear_compaction_preview();
         self.user_times.clear();
         self.latest_plan.clear();
         self.latest_plan_entry_id = None;
@@ -525,8 +529,12 @@ impl Transcript {
             turn_span_start -= 1;
         }
 
-        // 1. 末条为未关闭的助手回答时直接附着轮次结束行，并在存在最终正文时自动折叠其前置过程与登记耗时
-        if let Some(last) = self.entries.last_mut()
+        // 1. 忽略尾部压缩标记，将回合结束行附着到未关闭的最终答复
+        if let Some(last) = self
+            .entries
+            .iter_mut()
+            .rev()
+            .find(|entry| !matches!(entry.kind, EntryKind::ContextCompacted))
             && let EntryKind::Assistant { done_line } = &mut last.kind
             && done_line.is_none()
         {

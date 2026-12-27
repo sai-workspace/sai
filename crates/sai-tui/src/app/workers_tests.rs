@@ -27,6 +27,63 @@ use crate::worker::{
 use super::App;
 use super::session_slot::SessionLiveStatus;
 
+/// 【上下文压缩】【独立后端】只有已绑定会话接收预览，关闭或断开后保留的槽位不再显示预览。
+#[test]
+fn compaction_preview_checks_worker_session_and_closes_with_backend() {
+    use crate::acp::CompactionProgress as Progress;
+
+    for disconnect in [false, true] {
+        let mut app = App::new(None, "/tmp/sai-preview".into(), None, true, false);
+        app.connecting = false;
+        app.transcript.session_id = Some("parent".into());
+        let (_, key, backend, _rx) = insert_test_worker(
+            &mut app,
+            "coder",
+            "builtin",
+            None,
+            "parent",
+            WorkerPermissionPolicy::Auto,
+            false,
+            None,
+        );
+        app.handle_worker_acp_event(
+            backend,
+            AcpEvent::SessionReady {
+                session_id: "child".into(),
+                config_options: vec![],
+                modes: vec![],
+                current_mode: None,
+                current_model_name: None,
+                tier: None,
+                is_load: false,
+            },
+        );
+        let event = |sid: &str, progress| AcpEvent::Update {
+            session_id: sid.into(),
+            update: SessionUpdate::CompactionProgress { id: 1, progress },
+        };
+        app.handle_worker_acp_event(backend, event("parent", Progress::Started));
+        assert_eq!(
+            app.parallel_sessions[&key].transcript.compaction_preview(),
+            None
+        );
+        app.handle_worker_acp_event(backend, event("child", Progress::Started));
+        app.handle_worker_acp_event(backend, event("child", Progress::Text("part".into())));
+        assert_eq!(app.transcript.compaction_preview(), None);
+        app.switch_or_load_session(key.clone());
+        app.handle_worker_acp_event(backend, event("other", Progress::Finished));
+        app.handle_worker_acp_event(backend, event("child", Progress::Text(" two".into())));
+        assert_eq!(app.transcript.compaction_preview(), Some("part two"));
+        if disconnect {
+            app.handle_worker_acp_event(backend, AcpEvent::Disconnected("offline".into()));
+        } else {
+            app.close_single_worker(&key, false).unwrap();
+        }
+        app.handle_worker_acp_event(backend, event("child", Progress::Text("late".into())));
+        assert_eq!(app.transcript.compaction_preview(), None);
+    }
+}
+
 /// 【终端启动】【子代理侧栏】已就绪的内置子代理没有 ACP 标记，外部子代理保留协议名。
 #[test]
 fn startup_worker_badge_matches_backend() {

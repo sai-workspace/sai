@@ -97,6 +97,12 @@ pub async fn run_agent_turn_with_options(
         bot_turn,
     ) = {
         let mut guard = session.lock().await;
+        // 【上下文压缩】【回合衔接】新回合已登记，等手动摘要结算后再改写分支，等待期间释放会话锁
+        if let Some(pending) = guard.manual_compaction_cancel.clone() {
+            drop(guard);
+            pending.closed().await;
+            guard = session.lock().await;
+        }
         let idle_threshold = idle_microcompact_threshold(guard.model.cache_retention);
         let idle_expired = guard.idle_elapsed() >= idle_threshold;
         guard.touch_activity();

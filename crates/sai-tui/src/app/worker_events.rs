@@ -101,7 +101,12 @@ impl App {
                     self.refresh_resume_picker_items();
                 }
             }
-            AcpEvent::Update { update, .. } => {
+            AcpEvent::Update { session_id, update } => {
+                if matches!(update, SessionUpdate::CompactionProgress { .. })
+                    && !self.accepts_compaction_progress(backend_id, &slot_key, &session_id)
+                {
+                    return;
+                }
                 if is_worker {
                     self.record_worker_update_telemetry(&slot_key, is_fg, &update);
                 }
@@ -662,6 +667,7 @@ impl App {
         }
         self.record_worker_notice(slot_key, is_fg, reason.clone(), true);
         if is_fg {
+            self.transcript.clear_compaction_preview();
             self.connecting = false;
             self.busy = false;
             self.in_flight_prompts.clear();
@@ -676,6 +682,7 @@ impl App {
                 w.last_error = Some(reason.clone());
             }
         } else if let Some(slot) = self.parallel_sessions.get_mut(slot_key) {
+            slot.transcript.clear_compaction_preview();
             slot.connecting = false;
             slot.busy = false;
             slot.in_flight_prompts.clear();

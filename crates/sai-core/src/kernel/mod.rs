@@ -41,6 +41,8 @@ mod tests_code_mode_upgrades;
 #[cfg(test)]
 mod tests_codex_tools;
 #[cfg(test)]
+mod tests_compaction_progress;
+#[cfg(test)]
 mod tests_compaction_summary;
 #[cfg(test)]
 mod tests_compaction_tools;

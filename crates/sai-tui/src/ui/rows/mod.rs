@@ -114,6 +114,7 @@ pub fn build_body(
     let turn_folds = turn_fold::TurnFoldLookup::from_transcript(transcript);
     let entries = &transcript.entries;
     let mut idx = 0usize;
+    let mut previous_kind = None;
     while idx < entries.len() {
         let mut skip_gap = false;
         // 0. 已完成回合最终助手正文前的过程：收起态直接跳至最终正文，展开态输出顶部控制条后继续绘制明细
@@ -128,6 +129,7 @@ pub fn build_body(
             &mut rows,
         ) {
             if let Some(next_idx) = jump_to {
+                previous_kind = Some(&entries[next_idx - 1].kind);
                 idx = next_idx;
                 continue;
             }
@@ -161,8 +163,14 @@ pub fn build_body(
             }
         }
 
-        if idx > 0 && !skip_gap {
-            let need_gap = match (&entries[idx - 1].kind, &entries[idx].kind) {
+        // 【上下文压缩】【过程显示】没有展开过程时，标记不占行，也不影响相邻条目留白
+        if matches!(entries[idx].kind, EntryKind::ContextCompacted) && active_turn_fold.is_none() {
+            idx += 1;
+            continue;
+        }
+        let previous = previous_kind.replace(&entries[idx].kind);
+        if let Some(previous) = previous.filter(|_| !skip_gap) {
+            let need_gap = match (previous, &entries[idx].kind) {
                 (
                     EntryKind::Tool {
                         expanded: prev_exp,
@@ -197,6 +205,7 @@ pub fn build_body(
             }
             if end - idx >= 2 {
                 let group = &entries[idx..end];
+                previous_kind = group.last().map(|entry| &entry.kind);
                 let group_id = group[0].id;
                 if !transcript.is_read_group_expanded(group_id) {
                     let row_start = rows.len();
@@ -499,6 +508,9 @@ pub fn build_body(
         idx += 1;
     }
 
+    if let Some(text) = transcript.compaction_preview() {
+        compaction::build_preview(text, visible_width, tool_labels, &mut rows);
+    }
     BuiltBody {
         previews,
         rows,

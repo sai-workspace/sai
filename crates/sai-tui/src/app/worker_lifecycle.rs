@@ -228,6 +228,7 @@ impl App {
             }
             self.busy = false;
             self.connecting = false;
+            self.transcript.clear_compaction_preview();
             self.in_flight_prompts.clear();
             self.queued_messages.clear();
             self.permission = None;
@@ -287,6 +288,7 @@ impl App {
             }
             slot.busy = false;
             slot.connecting = false;
+            slot.transcript.clear_compaction_preview();
             slot.in_flight_prompts.clear();
             slot.queued_messages.clear();
             slot.permission = None;

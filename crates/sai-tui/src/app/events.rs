@@ -140,6 +140,11 @@ impl App {
                 self.on_wechat_sessions_listed();
             }
             AcpEvent::Update { session_id, update } => {
+                if matches!(update, SessionUpdate::CompactionProgress { .. })
+                    && !self.accepts_compaction_progress(0, &session_id, &session_id)
+                {
+                    return;
+                }
                 // 1. 若属于后台并行会话池中的会话，原地推进其独立状态，不污染当前前台
                 if !session_id.is_empty()
                     && self.transcript.session_id.as_deref() != Some(session_id.as_str())
@@ -408,6 +413,7 @@ impl App {
                     self.subagents.clear();
                     self.todo_call_ids.clear();
                     self.transcript.clear_preparing_tool_calls();
+                    self.transcript.clear_compaction_preview();
                     self.transcript.push_notice(reason.clone(), true);
                 }
                 for wid in &lost_worker_ids {
@@ -689,6 +695,9 @@ impl App {
                 self.transcript.apply_request_usage(&usage);
             }
             SessionUpdate::ContextCompacted => self.transcript.push_context_compaction(),
+            SessionUpdate::CompactionProgress { id, progress } => {
+                self.transcript.apply_compaction_progress(id, progress);
+            }
             SessionUpdate::TurnMetrics(metrics) => {
                 self.transcript.apply_turn_metrics(metrics);
             }

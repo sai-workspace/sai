@@ -2,6 +2,7 @@
 //! 并将内核流式输出、权限审批、表单提问、斜杠指令（`/compact`/`/tree`/`/fork`/`/session`）
 //! 双向映射为标准 `AcpEvent`。
 
+mod compaction;
 mod model_reload;
 mod prompt;
 
@@ -88,6 +89,7 @@ pub async fn run_builtin_kernel_with_clients(
     let mut history = super::adapter_history::SessionLists::default();
 
     let mut sessions: HashMap<String, Arc<AsyncMutex<BuiltinSession>>> = HashMap::new();
+    let mut compactions = tokio::task::JoinSet::new();
 
     // 1. 启动后立即完成握手通知，前端随即下发 NewSession / LoadSession
     let _ = event_tx.send(AcpEvent::Initialized {
@@ -107,6 +109,8 @@ pub async fn run_builtin_kernel_with_clients(
                 Some(c) => c,
                 None => break,
             },
+            // 【上下文压缩】【任务回收】内核退出时由 JoinSet 一并停止未结算的手动摘要
+            Some(_) = compactions.join_next(), if !compactions.is_empty() => continue,
             Some(done) = bg_done_rx.recv() => {
                 if let Some(sess) = sessions.get(&done.session_id).cloned() {
                     prompt::wake(&runtime, sess, done).await;
@@ -137,6 +141,7 @@ pub async fn run_builtin_kernel_with_clients(
                         let mut guard = sess.lock().await;
                         let sid = guard.tree.header.id.clone();
                         guard.cancel_active_turn();
+                        guard.cancel_manual_compaction();
                         guard.cancel_pending_title();
                         guard.cancel_pending_btw();
                         (sid, guard.code_mode.clone())
@@ -368,7 +373,24 @@ pub async fn run_builtin_kernel_with_clients(
                     continue;
                 };
 
-                // 拦截内核专属斜杠指令（/compact、/tree、/fork、/session）
+                // 【上下文压缩】【命令分派】先登记取消句柄，再分派摘要请求
+                if prompt_id != 0
+                    && images.is_empty()
+                    && let Some(instructions) = compaction::instructions(&text)
+                {
+                    compaction::dispatch(
+                        &mut compactions,
+                        &runtime,
+                        sess,
+                        session_id,
+                        prompt_id,
+                        instructions,
+                    )
+                    .await;
+                    continue;
+                }
+
+                // 拦截其他内核专属斜杠指令
                 if prompt_id != 0 && images.is_empty() && is_kernel_slash_command(&text) {
                     let rt = runtime.clone();
                     let sid = session_id.clone();
@@ -389,6 +411,7 @@ pub async fn run_builtin_kernel_with_clients(
                         gr.accounting().set_continuation_deferred(true);
                     }
                     guard.cancel_active_turn();
+                    guard.cancel_manual_compaction();
                 }
                 host.cancel_session_waiters(&session_id);
             }

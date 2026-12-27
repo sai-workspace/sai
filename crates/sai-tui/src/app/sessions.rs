@@ -316,6 +316,29 @@ impl App {
         self.reset_transient_view_state();
     }
 
+    /// 【上下文压缩】【校验会话】按 backend_id 和 slot_key 定位已就绪的槽位，返回是否接受 session_id 的实时预览。
+    pub(super) fn accepts_compaction_progress(
+        &self,
+        backend_id: u64,
+        slot_key: &str,
+        session_id: &str,
+    ) -> bool {
+        if session_id.is_empty() {
+            return false;
+        }
+        if self.active_backend_id == backend_id
+            && self.transcript.session_id.as_deref() == Some(session_id)
+        {
+            return !self.connecting && self.active_worker.as_ref().is_none_or(|w| !w.closed);
+        }
+        self.parallel_sessions.get(slot_key).is_some_and(|slot| {
+            slot.backend_id == backend_id
+                && slot.session_id == session_id
+                && !slot.connecting
+                && slot.worker.as_ref().is_none_or(|w| !w.closed)
+        })
+    }
+
     /// 【并行会话】【路由后台流式更新】若 `session_id` 属于后台会话池则直接更新对应槽位。
     ///
     /// 返回:

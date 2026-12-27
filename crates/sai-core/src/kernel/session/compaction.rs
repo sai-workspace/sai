@@ -5,6 +5,10 @@
 //! 2. 超限急救或共享前缀触顶时自动无缝降级为独立文本摘要模式（并保留 `Short` 缓存以加速 A1 重试）；
 //! 3. 思考模型自适应推理强度 + 空摘要/误调工具降档保护 + 末条 `user` 第 2 文本块追加反馈保 KV 断点。
 
+mod progress;
+
+pub(crate) use progress::CompactionProgressSink;
+
 use std::collections::BTreeSet;
 
 use tokio::sync::watch;
@@ -295,6 +299,20 @@ pub async fn run_compaction_with_context(
     run_ctx: &CompactionRunContext<'_>,
     cancel: watch::Receiver<bool>,
 ) -> Result<CompactionOutput, String> {
+    run_compaction_with_progress(llm, model, tree, settings, run_ctx, cancel, None).await
+}
+
+/// 【上下文压缩】【带进度执行】压缩 tree，按 run_ctx 请求 llm；progress 存在时实时转发候选正文。
+/// 保留原有 cancel 语义，返回通过校验的检查点或错误说明。
+pub(crate) async fn run_compaction_with_progress(
+    llm: &dyn LlmClient,
+    model: &ModelSpec,
+    tree: &SessionTree,
+    settings: CompactionSettings,
+    run_ctx: &CompactionRunContext<'_>,
+    cancel: watch::Receiver<bool>,
+    progress: Option<&CompactionProgressSink<'_>>,
+) -> Result<CompactionOutput, String> {
     let effective = tree.effective_entries();
     let path: Vec<_> = effective.iter().collect();
     let recall = super::effective::recall_hint();
@@ -427,7 +445,10 @@ pub async fn run_compaction_with_context(
             )
         };
 
-        let resp = llm.stream(model, &ctx, &opts, None, cancel.clone()).await;
+        let resp = match progress {
+            Some(sink) => sink.stream(llm, model, &ctx, &opts, cancel.clone()).await,
+            None => llm.stream(model, &ctx, &opts, None, cancel.clone()).await,
+        };
         if *cancel.borrow() || resp.stop_reason == StopReason::Aborted {
             return Err("上下文压缩已取消".into());
         }

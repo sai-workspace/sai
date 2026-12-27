@@ -174,6 +174,8 @@ pub struct BuiltinSession {
     pub mode: ExecutionMode,
     pub always_allowed_kinds: HashSet<String>,
     pub active_turn: Option<ActiveTurnHandle>,
+    /// 手动摘要独立于主回合，保留至请求结算，取消时不提前释放。
+    pub(super) manual_compaction_cancel: Option<watch::Sender<bool>>,
     pub goal_runtime: Option<GoalRuntimeHandle>,
     /// 只读历史回查句柄（含回合级连续回查刹车）
     pub history_handle: Option<SessionHistoryHandle>,
@@ -292,6 +294,7 @@ impl BuiltinSession {
             mode,
             always_allowed_kinds: HashSet::new(),
             active_turn: None,
+            manual_compaction_cancel: None,
             goal_runtime: None,
             history_handle: None,
             latest_plan: Vec::new(),
@@ -433,6 +436,13 @@ impl BuiltinSession {
     pub fn cancel_active_turn(&self) {
         if let Some(turn) = &self.active_turn {
             let _ = turn.cancel_tx.send(true);
+        }
+    }
+
+    /// 【上下文压缩】【取消手动请求】通知正在运行的 `/compact`，不影响主回合，无参数和返回值。
+    pub(super) fn cancel_manual_compaction(&self) {
+        if let Some(tx) = &self.manual_compaction_cancel {
+            let _ = tx.send(true);
         }
     }
 

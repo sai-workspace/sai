@@ -554,6 +554,9 @@ impl SessionSlot {
                 self.transcript.apply_request_usage(&usage);
             }
             SessionUpdate::ContextCompacted => self.transcript.push_context_compaction(),
+            SessionUpdate::CompactionProgress { id, progress } => {
+                self.transcript.apply_compaction_progress(id, progress);
+            }
             SessionUpdate::TurnMetrics(metrics) => {
                 self.transcript.apply_turn_metrics(metrics);
             }

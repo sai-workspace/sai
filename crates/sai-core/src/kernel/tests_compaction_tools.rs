@@ -10,11 +10,11 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
 
-use crate::acp::{AcpCommand, AcpEvent, SessionUpdate};
+use crate::acp::{AcpCommand, AcpEvent, CompactionProgress, SessionUpdate};
 use crate::kernel::adapter_host::AdapterHost;
 use crate::kernel::agent::BuiltinSession;
 use crate::kernel::agent::compaction_driver::{
-    commit_compaction_output, commit_microcompact, maybe_auto_compact,
+    commit_compaction_output, commit_microcompact, force_compact_now, maybe_auto_compact,
 };
 use crate::kernel::agent::hooks::ExecutionMode;
 use crate::kernel::agent::loop_runner::LoopRuntime;
@@ -466,7 +466,7 @@ fn compaction_fixture(
     (runtime, session, ev_rx)
 }
 
-/// 【上下文压缩】【自动触发】模拟长会话越过阈值，验证仅在实际提交后报告一次，无参数和返回值。
+/// 【上下文压缩】【自动触发】验证常规和超限压缩均在预览结束后报告一次提交，无参数和返回值。
 #[tokio::test]
 async fn automatic_context_compaction_emits_one_boundary() {
     let mut tree = SessionTree::new("/repo".into(), None);
@@ -496,27 +496,56 @@ async fn automatic_context_compaction_emits_one_boundary() {
     }
     let summary = "## 1. 目标与核心约束\n保留构建结果。\n## 2. 已完成进展与关键决策\n已核对构建。\n## 3. 涉及文件与精确变更\n无。\n## 4. 近期关键原话锚点\n（由引擎补全）";
     let sid = tree.header.id.clone();
-    let (runtime, session, mut events) = compaction_fixture(tree, vec![ScriptedLlm::text(summary)]);
-    session.lock().await.model.context_window = 32_000;
-    let (_cancel, flag) = watch::channel(false);
-    maybe_auto_compact(&runtime, &session, &sid, flag).await;
-    let mut count = 0;
-    while let Ok(event) = events.try_recv() {
-        if let AcpEvent::Update {
-            session_id,
-            update: SessionUpdate::ContextCompacted,
-        } = event
-        {
-            assert_eq!(session_id, sid);
-            count += 1;
+    // 1. 自动触发和超限恢复共用相同的压缩进度协议
+    for overflow in [false, true] {
+        let (runtime, session, mut events) =
+            compaction_fixture(tree.clone(), vec![ScriptedLlm::text(summary)]);
+        session.lock().await.model.context_window = 32_000;
+        let (_cancel, flag) = watch::channel(false);
+        if overflow {
+            assert!(force_compact_now(&runtime, &session, &sid, flag).await);
+        } else {
+            maybe_auto_compact(&runtime, &session, &sid, flag).await;
         }
+
+        // 2. 完整正文与预览结束必须先于提交事件，不能插入普通助手消息
+        let mut updates = std::iter::from_fn(|| events.try_recv().ok()).filter_map(|event| {
+            if let AcpEvent::Update { session_id, update } = event {
+                assert_eq!(session_id, sid);
+                Some(update)
+            } else {
+                None
+            }
+        });
+        let Some(SessionUpdate::CompactionProgress {
+            id,
+            progress: CompactionProgress::Started,
+        }) = updates.next()
+        else {
+            panic!("未开始摘要预览");
+        };
+        assert!(
+            matches!(updates.next(), Some(SessionUpdate::CompactionProgress {
+            id: active, progress: CompactionProgress::Text(text),
+        }) if active == id && text == summary)
+        );
+        assert!(
+            matches!(updates.next(), Some(SessionUpdate::CompactionProgress {
+            id: active, progress: CompactionProgress::Finished,
+        }) if active == id)
+        );
+        assert!(matches!(
+            updates.next(),
+            Some(SessionUpdate::ContextCompacted)
+        ));
+        assert!(matches!(updates.next(), Some(SessionUpdate::Usage { .. })));
+        assert!(updates.next().is_none());
+        let guard = session.lock().await;
+        assert!(guard.tree.entries.iter().any(|entry| matches!(
+            entry.kind,
+            SessionEntryKind::Compaction { is_snip: false, .. }
+        )));
     }
-    assert_eq!(count, 1);
-    let guard = session.lock().await;
-    assert!(guard.tree.entries.iter().any(|entry| matches!(
-        entry.kind,
-        SessionEntryKind::Compaction { is_snip: false, .. }
-    )));
 }
 
 #[tokio::test]

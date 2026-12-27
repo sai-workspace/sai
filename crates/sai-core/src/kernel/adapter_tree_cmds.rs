@@ -146,6 +146,10 @@ pub(super) fn navigate_session_tree_in_place(
         return Err("当前回合仍在执行中，请先停止或等待结束后再切换分支".into());
     }
 
+    if guard.manual_compaction_cancel.is_some() {
+        return Err("当前会话正在压缩，请先等待结束或取消后再切换分支".into());
+    }
+
     // 1. 解析目标节点（支持 `"__before_user_turn__:<idx>"` 自动定位对应用户消息父节点），切换叶指针并持久化 `Leaf`
     let resolved_target = resolve_navigation_target(&guard.tree, target)?;
     let leaf_entry = guard.tree.navigate_to(&resolved_target)?;

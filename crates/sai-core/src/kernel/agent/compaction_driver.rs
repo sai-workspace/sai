@@ -12,7 +12,8 @@ use tokio::sync::{Mutex as AsyncMutex, watch};
 use crate::acp::{AcpEvent, SessionUpdate};
 use crate::kernel::ai::CacheRetention;
 use crate::kernel::session::compaction::{
-    CompactionOutput, CompactionRunContext, run_compaction_with_context, should_auto_compact,
+    CompactionOutput, CompactionProgressSink, CompactionRunContext, run_compaction_with_progress,
+    should_auto_compact,
 };
 use crate::kernel::session::microcompact::{
     DEFAULT_IDLE_MICROCOMPACT_MINUTES, LONG_CACHE_IDLE_MICROCOMPACT_MINUTES, MicroCompactMode,
@@ -198,13 +199,18 @@ pub async fn maybe_auto_compact(
         allow_cache_sharing: true,
     };
 
-    match run_compaction_with_context(
+    let progress = CompactionProgressSink {
+        session_id,
+        event_tx: &runtime.event_tx,
+    };
+    match run_compaction_with_progress(
         runtime.llm.as_ref(),
         &model,
         &snapshot,
         runtime.compaction,
         &run_ctx,
         cancel.clone(),
+        Some(&progress),
     )
     .await
     {
@@ -323,13 +329,18 @@ pub async fn force_compact_now(
         allow_cache_sharing: false,
     };
 
-    if let Ok(output) = run_compaction_with_context(
+    let progress = CompactionProgressSink {
+        session_id,
+        event_tx: &runtime.event_tx,
+    };
+    if let Ok(output) = run_compaction_with_progress(
         runtime.llm.as_ref(),
         &model,
         &snapshot,
         aggressive,
         &run_ctx,
         cancel.clone(),
+        Some(&progress),
     )
     .await
     {

@@ -257,9 +257,9 @@ fn background_replay_keeps_results_in_tool_cards_and_only_real_user_turns() {
     assert!(!expanded.contains("后台任务完成通知") && !expanded.contains("请基于上述"));
 }
 
-/// 【上下文压缩】【历史与分支】验证两个折叠区之间只绘制一条分割线，无参数和返回值。
+/// 【上下文压缩】【历史与分支】验证同一回合的压缩标记只在展开时显示，无参数和返回值。
 #[test]
-fn context_compaction_replays_in_place_and_survives_process_folding() {
+fn context_compaction_replays_only_inside_expanded_process() {
     use crate::kernel::ai::{AssistantMessage, ContentBlock, LlmMessage, WireApi};
     use crate::kernel::session::{SessionEntryKind, SessionTree};
     use crate::transcript::EntryKind;
@@ -312,7 +312,14 @@ fn context_compaction_replays_in_place_and_survives_process_folding() {
         archived_to_id: None,
         is_snip: false,
     });
-    tree.append(part("beta", "After checkpoint"));
+    tree.append(part("beta", "Between checkpoints"));
+    tree.append(SessionEntryKind::MicroCompact {
+        folded_tool_results: [("beta".into(), "folded".into())].into(),
+        offloaded_image_entries: vec![],
+        tokens_saved: 512,
+        reason: "idle".into(),
+    });
+    tree.append(part("gamma", "Final answer"));
     tree.append(SessionEntryKind::TurnMetrics {
         metrics: Default::default(),
     });
@@ -338,30 +345,35 @@ fn context_compaction_replays_in_place_and_survives_process_folding() {
         tier: None,
         is_load: true,
     });
-    let view = render_text(&mut app, 110, 38);
-    assert_eq!(view.matches("Context compacted").count(), 1, "{view}");
-    let (before, after) = view.split_once("─ Context compacted ─").unwrap();
-    assert!(before.contains("Before checkpoint") && after.contains("After checkpoint"));
-    assert!(before.contains("Collapsed process") && after.contains("Collapsed process"));
-    assert!(!view.contains("private summary"));
+    let view = render_text(&mut app, 110, 42);
+    assert_eq!(view.matches("Collapsed process").count(), 1, "{view}");
+    assert!(!view.contains("Context compacted"), "{view}");
+    assert!(!view.contains("Between checkpoints"), "{view}");
+    assert!(view.contains("Final answer") && !view.contains("private summary"));
     assert_eq!(app.transcript.user_prompts(10).len(), 1);
-    assert_eq!(
-        app.transcript
-            .entries
-            .iter()
-            .filter(|e| matches!(e.kind, EntryKind::Assistant { .. }))
-            .count(),
-        2
-    );
-    app.transcript.expand_all_turn_folds();
-    app.tool_labels = ToolLabelStyle::Zh;
-    let expanded = render_text(&mut app, 64, 42);
-    let (before, after) = expanded.split_once("─ 上下文已压缩 ─").unwrap();
-    assert!(
-        before.contains("alpha") && after.contains("beta"),
-        "{expanded}"
-    );
+    let folds = app.transcript.active_turn_folds();
+    assert_eq!(folds.len(), 1);
+    let fold = folds[0];
+    assert!(matches!(
+        app.transcript.entries[fold.anchor_idx].kind,
+        EntryKind::Assistant { .. }
+    ));
+    assert_eq!(app.last_hits.turn_fold_rows.len(), 1);
+    let y = *app.last_hits.turn_fold_rows.keys().next().unwrap();
+    let x = app.last_hits.body.x + 2;
+    click_at(&mut app, x, y);
 
+    let expanded = render_text(&mut app, 110, 42);
+    let parts: Vec<_> = expanded.split("─ Context compacted ─").collect();
+    assert_eq!(parts.len(), 3, "{expanded}");
+    assert!(parts[0].contains("Before checkpoint") && parts[0].contains("alpha"));
+    assert!(parts[1].contains("Between checkpoints") && parts[1].contains("beta"));
+    assert!(parts[2].contains("Final answer") && parts[2].contains("gamma"));
+    assert!(!expanded.contains("private summary"));
+
+    let y = *app.last_hits.turn_fold_rows.keys().max().unwrap();
+    click_at(&mut app, x, y);
+    assert_eq!(render_text(&mut app, 110, 42), view);
     // 3. 【上下文压缩】【分支导航】切回旧节点时不会显示另一分支的分割线
     tree.navigate_to(&first.id).unwrap();
     assert!(
@@ -370,6 +382,54 @@ fn context_compaction_replays_in_place_and_survives_process_folding() {
             .iter()
             .any(|u| matches!(u, SessionUpdate::ContextCompacted))
     );
+}
+
+/// 【上下文压缩】【实时折叠】验证独立压缩标记不增加空白行或空过程控件，无参数和返回值。
+#[test]
+fn context_compaction_without_a_process_preserves_body_layout() {
+    use crate::ui::rows::{MdCache, build_body};
+
+    let body = |with_markers| {
+        let mut transcript = crate::transcript::Transcript::new();
+        if with_markers {
+            transcript.push_context_compaction();
+        }
+        transcript.push_user("Check builds".into(), vec![]);
+        if with_markers {
+            transcript.push_context_compaction();
+        }
+        transcript.append_assistant("Final answer");
+        if with_markers {
+            transcript.push_context_compaction();
+        }
+        transcript.begin_turn();
+        transcript.apply_turn_metrics(crate::acp::TurnMetrics {
+            finished_at_ms: 1_700_000_000_000,
+            ..Default::default()
+        });
+        transcript.finish_turn("test", "end_turn", None);
+        transcript.collapse_completed_turns();
+        assert!(transcript.active_turn_folds().is_empty());
+        build_body(
+            &transcript,
+            &[],
+            80,
+            false,
+            0,
+            ToolLabelStyle::Semantic,
+            &mut MdCache::new(),
+        )
+        .rows
+        .into_iter()
+        .map(|row| {
+            row.spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(body(true), body(false));
 }
 
 /// 【上下文压缩】【并行会话】验证用量变化不触发分割线，后台压缩不会串入前台，无参数和返回值。

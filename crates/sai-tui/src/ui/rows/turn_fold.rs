@@ -64,7 +64,7 @@ impl TurnFoldLookup {
         rows: &mut Vec<RenderRow>,
     ) -> Option<Option<usize>> {
         let &fold = self.by_start.get(&idx)?;
-        if idx > 0 {
+        if !rows.is_empty() {
             rows.push(super::blank_row(entries[idx].id));
         }
         let slice = &entries[fold.start_idx..fold.anchor_idx];

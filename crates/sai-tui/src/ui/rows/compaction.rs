@@ -1,6 +1,7 @@
-//! 【上下文压缩】【终端分割线】在正文列内居中显示压缩完成标记。
+//! 【上下文压缩】【终端展示】绘制已完成分割线和实时摘要预览。
 
 use ratatui::text::Span;
+use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use super::{RenderRow, RowCopyMeta, ToolLabelStyle, blank_row};
@@ -32,6 +33,45 @@ pub(super) fn divider(entry_id: u64, width: u16, lang: ToolLabelStyle) -> Render
     row
 }
 
+/// 【上下文压缩】【绘制预览】按 width 和 lang 将实时正文 text 追加至 rows，不建立历史定位或复制区，无返回值。
+pub(super) fn build_preview(
+    text: &str,
+    width: u16,
+    lang: ToolLabelStyle,
+    rows: &mut Vec<RenderRow>,
+) {
+    if width == 0 {
+        return;
+    }
+    if !rows.is_empty() {
+        let mut gap = blank_row(0);
+        gap.copy_meta = RowCopyMeta::decorative_line(0);
+        rows.push(gap);
+    }
+    let label = i18n::t(lang, "正在压缩上下文…", "Compacting context…");
+    let mut heading = blank_row(0);
+    heading.copy_meta = RowCopyMeta::decorative_line(0);
+    heading.spans.push(Span::styled(
+        crate::linebreak::clip(label, width),
+        theme::dim(),
+    ));
+    rows.push(heading);
+
+    // 1. 清洗控制字符并按字素折行，候选内容不进入 Markdown、链接或复制逻辑
+    let clean = crate::sanitize::sanitize_multiline(text, 4);
+    for raw in clean.lines() {
+        let cells: Vec<_> = raw.graphemes(true).collect();
+        for range in crate::linebreak::lines(&cells, usize::from(width)) {
+            let mut row = blank_row(0);
+            row.copy_meta = RowCopyMeta::decorative_line(0);
+            let line = cells[range].concat();
+            row.spans
+                .push(Span::raw(crate::linebreak::clip(line.trim_end(), width)));
+            rows.push(row);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -39,17 +79,9 @@ mod tests {
     /// 【上下文压缩】【终端宽度】检查中英文标签在极窄、奇数和常规列宽下均不换行，无参数和返回值。
     #[test]
     fn divider_fits_the_column_and_stays_out_of_selection() {
-        use super::super::{MdCache, build_body};
-        use crate::transcript::Transcript;
-
-        let mut transcript = Transcript::new();
-        transcript.push_context_compaction();
-        let mut cache = MdCache::new();
         for lang in [ToolLabelStyle::Zh, ToolLabelStyle::Semantic] {
             for width in 0..=120 {
-                let body = build_body(&transcript, &[], width, false, 0, lang, &mut cache);
-                assert_eq!(body.rows.len(), 1);
-                let row = &body.rows[0];
+                let row = divider(1, width, lang);
                 let cells: usize = row.spans.iter().map(Span::width).sum();
                 assert_eq!(cells, usize::from(width));
                 assert!(row.copy_meta.decorative);

@@ -398,6 +398,14 @@ pub enum GoalCommandOp {
     Clear,
 }
 
+/// 【上下文压缩】【实时预览】同一次摘要候选的开始、正文增量和结束，不进入历史或跨进程协议。
+#[derive(Debug, Clone)]
+pub enum CompactionProgress {
+    Started,
+    Text(String),
+    Finished,
+}
+
 #[derive(Debug, Clone)]
 pub enum SessionUpdate {
     UserMessageChunk {
@@ -452,6 +460,11 @@ pub enum SessionUpdate {
     SessionTitle(String),
     /// 当前分支已提交上下文压缩，实时通知与历史回放共用同一标记。
     ContextCompacted,
+    /// 仅内置会话实时发送；id 区分重试与迟到的结束通知。
+    CompactionProgress {
+        id: u64,
+        progress: CompactionProgress,
+    },
     Usage {
         used: u64,
         size: u64,

@@ -10,11 +10,6 @@ impl EntryKind {
     pub const fn is_turn_start(&self) -> bool {
         matches!(self, Self::User { .. } | Self::GoalTurn { .. })
     }
-
-    /// 【上下文压缩】【折叠分段】返回当前条目是否隔开两个过程区间，压缩不计作新回合。
-    fn is_fold_boundary(&self) -> bool {
-        self.is_turn_start() || matches!(self, Self::ContextCompacted)
-    }
 }
 
 /// 单轮已完成对话中“最后一条助手正文之前”的过程折叠区间描述。
@@ -30,10 +25,11 @@ pub struct TurnProcessFold {
     pub collapsed: bool,
 }
 
-/// 判断条目是否为尾部可忽略的空占位条目（空助手条目或空思考条目），避免其遮蔽真实最终正文。
+/// 判断 entry 是否为不遮蔽最终答复的末尾占位或压缩标记。
 fn is_ignorable_trailing_entry(entry: &Entry) -> bool {
     match &entry.kind {
         EntryKind::Assistant { .. } | EntryKind::Thought { .. } => entry.text.trim().is_empty(),
+        EntryKind::ContextCompacted => true,
         _ => false,
     }
 }
@@ -41,7 +37,7 @@ fn is_ignorable_trailing_entry(entry: &Entry) -> bool {
 /// 【对话记录】【解析过程区间】给定折叠锚点下标，向前定位同一回合的过程条目起始下标。
 ///
 /// 规则：
-/// - 支持两类锚点：非空 `EntryKind::Assistant`（本轮最终答复），以及 `is_fold_boundary()` 边界条目（插话、目标续跑或上下文压缩）；
+/// - 支持两类锚点：非空 `EntryKind::Assistant`（本轮最终答复），以及 `is_turn_start()` 边界条目（用户消息、插话或目标续跑）；
 /// - 向前扫描至最近的 `User`、上一轮带 `done_line` 的 `Assistant` 或已有折叠锚点即止，确保多轮互不越界；
 /// - 跳过边界处紧邻的前导 `Notice`（如上一轮结束后用户执行斜杠命令产生的提示），避免误吞非本轮输出；
 /// - 仅当区间至少包含 1 条过程条目（`start_idx < anchor_idx`）时返回 `Some(start_idx)`。
@@ -61,7 +57,7 @@ pub(crate) fn resolve_turn_process_start(
     let anchor = entries.get(anchor_idx)?;
     let valid_prose_anchor =
         matches!(anchor.kind, EntryKind::Assistant { .. }) && !anchor.text.trim().is_empty();
-    let valid_boundary_anchor = anchor.kind.is_fold_boundary();
+    let valid_boundary_anchor = anchor.kind.is_turn_start();
     if !valid_prose_anchor && !valid_boundary_anchor {
         return None;
     }
@@ -70,7 +66,7 @@ pub(crate) fn resolve_turn_process_start(
     let mut start = anchor_idx;
     while start > 0 {
         let prev = &entries[start - 1];
-        if prev.kind.is_fold_boundary()
+        if prev.kind.is_turn_start()
             || matches!(prev.kind, EntryKind::Assistant { done_line: Some(_) })
             || existing_folds.contains_key(&prev.id)
         {
@@ -79,12 +75,22 @@ pub(crate) fn resolve_turn_process_start(
         start -= 1;
     }
 
-    // 2. 剔除边界后紧邻的前导 Notice（例如斜杠命令输出），仅折叠本轮实际执行过程
-    while start < anchor_idx && matches!(entries[start].kind, EntryKind::Notice { .. }) {
-        start += 1;
+    // 2. 跳过前导提示，压缩标记不把相邻提示算作回合过程
+    let mut index = start;
+    while index < anchor_idx {
+        match entries[index].kind {
+            EntryKind::Notice { .. } => start = index + 1,
+            EntryKind::ContextCompacted => {}
+            _ => break,
+        }
+        index += 1;
     }
 
-    (start < anchor_idx).then_some(start)
+    // 3. 只有压缩标记时不创建空折叠条
+    entries[start..anchor_idx]
+        .iter()
+        .any(|entry| !matches!(entry.kind, EntryKind::ContextCompacted))
+        .then_some(start)
 }
 
 impl Transcript {
@@ -149,7 +155,7 @@ impl Transcript {
         }
     }
 
-    /// 【对话记录】【单段折叠判定】对 `[seg_start..seg_end]` 内的单个无 `is_fold_boundary()` 分段执行折叠登记。
+    /// 【对话记录】【单段折叠判定】对 `[seg_start..seg_end]` 内的单个无 `is_turn_start()` 分段执行折叠登记。
     ///
     /// 规则：
     /// 1. 优先寻找分段末尾最后一条有效非空条目：若为非空 `Assistant`，则折叠其前置过程；
@@ -187,7 +193,7 @@ impl Transcript {
 
         if allow_boundary_anchor
             && seg_end < self.entries.len()
-            && self.entries[seg_end].kind.is_fold_boundary()
+            && self.entries[seg_end].kind.is_turn_start()
         {
             self.collapse_turn_before_anchor(seg_end, "end_turn");
             return;
@@ -219,16 +225,16 @@ impl Transcript {
         }
         let mut seg_start = turn_span_start;
         while seg_start < end_idx {
-            if self.entries[seg_start].kind.is_fold_boundary() {
+            if self.entries[seg_start].kind.is_turn_start() {
                 seg_start += 1;
                 continue;
             }
             let mut seg_end = seg_start;
-            while seg_end < end_idx && !self.entries[seg_end].kind.is_fold_boundary() {
+            while seg_end < end_idx && !self.entries[seg_end].kind.is_turn_start() {
                 seg_end += 1;
             }
             let has_following_boundary =
-                seg_end < end_idx && self.entries[seg_end].kind.is_fold_boundary();
+                seg_end < end_idx && self.entries[seg_end].kind.is_turn_start();
             self.collapse_segment(seg_start, seg_end, has_following_boundary);
             seg_start = seg_end;
         }

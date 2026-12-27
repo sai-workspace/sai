@@ -8,6 +8,8 @@ mod audit_regression_tests;
 mod btw_modal;
 pub(crate) mod child_tabs;
 mod codemode_config_panel;
+#[cfg(test)]
+mod compaction_preview_tests;
 mod connect_modal;
 mod connect_modal_catalog;
 mod connect_modal_form;
@@ -146,6 +148,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
     // 多并行会话或常驻 Bot 视图始终保留双栏对话区与侧栏
     let is_home = view.child_tabs.tabs.is_empty()
         && view.transcript.entries.is_empty()
+        && view.transcript.compaction_preview().is_none()
         && !view.busy
         && view.parallel_count <= 1
         && view.active_worker_header.is_none()

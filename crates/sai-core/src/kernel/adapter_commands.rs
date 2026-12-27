@@ -1,20 +1,17 @@
-//! 【内置内核】【斜杠命令处理器】处理内置内核专属斜杠指令（`/compact`、`/tree`、`/fork`、`/session`），
+//! 【内置内核】【斜杠命令处理器】处理内置内核专属斜杠指令（`/tree`、`/fork`、`/session`），
 //! 并向前端回报命令补全清单与执行结果。
 
 use std::sync::Arc;
 
-use tokio::sync::{Mutex as AsyncMutex, watch};
+use tokio::sync::Mutex as AsyncMutex;
 
 use crate::acp::{AcpEvent, GoalCommandOp, SessionUpdate, SlashCommandInfo, ThreadGoalStatus};
 
 use super::agent::BuiltinSession;
-use super::agent::compaction_driver::{commit_compaction_output, ensure_frozen_system_prompt};
 use super::agent::loop_runner::LoopRuntime;
 use super::agent::title_driver::handle_rename_slash;
 use super::context_budget::format_context_tokens;
 use super::goal::split_goal_objective_and_budget;
-use super::session::compaction::{CompactionRunContext, run_compaction_with_context};
-use super::session::estimate_fixed_prefix_tokens;
 use super::session::jsonl_store::JsonlSessionStore;
 use super::tools::exposure::ToolMode;
 
@@ -85,7 +82,6 @@ pub(super) fn is_kernel_slash_command(text: &str) -> bool {
     matches!(
         cmd,
         "goal"
-            | "compact"
             | "tree"
             | "fork"
             | "session"
@@ -98,7 +94,7 @@ pub(super) fn is_kernel_slash_command(text: &str) -> bool {
     )
 }
 
-/// 【内置内核】【执行内核斜杠命令】处理 `/session`、`/tree`、`/fork`、`/compact` 并结算 `prompt_id`。
+/// 【内置内核】【执行内核斜杠命令】处理同步会话指令并结算 `prompt_id`。
 pub(super) async fn handle_kernel_slash_command(
     runtime: LoopRuntime,
     session: Arc<AsyncMutex<BuiltinSession>>,
@@ -199,106 +195,19 @@ pub(super) async fn handle_kernel_slash_command(
                 Err(err) => format!("分叉失败：{err}"),
             }
         }
-        "/compact" => {
-            let (
-                model,
-                thinking,
-                frozen_sp,
-                tools,
-                fixed_prefix_tokens,
-                snapshot,
-                active_goal,
-                active_plan,
-            ) = {
-                let mut guard = session.lock().await;
-                ensure_frozen_system_prompt(&mut guard, &runtime);
-                let direct_tools = guard.request_tools(&runtime);
-                let sp = guard
-                    .frozen_system_prompt
-                    .as_ref()
-                    .map(|f| f.text.clone())
-                    .unwrap_or_default();
-                let prefix_tok = estimate_fixed_prefix_tokens(&sp, &direct_tools);
-                let goal = guard.tree.build_context().goal;
-                (
-                    guard.model.clone(),
-                    guard.thinking,
-                    sp,
-                    direct_tools,
-                    prefix_tok,
-                    guard.tree.clone(),
-                    goal,
-                    crate::kernel::session::active_state::resolve_active_plan(
-                        &guard.tree,
-                        &guard.latest_plan,
-                    ),
-                )
-            };
-            let (_cancel_tx, cancel_rx) = watch::channel(false);
-            let instructions = (!arg.is_empty()).then_some(arg);
-            let run_ctx = CompactionRunContext {
-                active_goal: active_goal.as_ref(),
-                active_plan: &active_plan,
-                session_thinking: thinking,
-                custom_instructions: instructions,
-                force_full_merge: false,
-                enforce_strict_shrink: false,
-                session_id: Some(&session_id),
-                session_system_prompt: Some(&frozen_sp),
-                session_tools: &tools,
-                session_cache_retention: model.cache_retention,
-                allow_cache_sharing: true,
-            };
-            match run_compaction_with_context(
-                runtime.llm.as_ref(),
-                &model,
-                &snapshot,
-                runtime.compaction,
-                &run_ctx,
-                cancel_rx.clone(),
-            )
-            .await
-            {
-                Ok(output) => {
-                    let before = output.tokens_before;
-                    let mode_tag = if output.incremental {
-                        "增量保前缀"
-                    } else {
-                        "全量合并"
-                    };
-                    let pin_note = if output.audit_pinned_count > 0 {
-                        format!(" · A1 Pin 兜底 {} 条", output.audit_pinned_count)
-                    } else {
-                        String::new()
-                    };
-                    let summary = output.summary.clone();
-                    match commit_compaction_output(
-                        &runtime,
-                        &session,
-                        &session_id,
-                        &snapshot,
-                        output,
-                        fixed_prefix_tokens,
-                        &cancel_rx,
-                    )
-                    .await
-                    {
-                        Some(after) => format!(
-                            "上下文压缩完成（{mode_tag}{pin_note}）：约 {before} tokens -> ~{after} tokens。\n\n{summary}"
-                        ),
-                        None => "上下文压缩未执行，会话或分支已变化".into(),
-                    }
-                }
-                Err(err) => format!("上下文压缩未执行：{err}"),
-            }
-        }
         _ => String::new(),
     };
 
     finish_kernel_slash(&runtime, prompt_id, session_id, reply);
 }
 
-fn finish_kernel_slash(runtime: &LoopRuntime, prompt_id: u64, session_id: String, reply: String) {
+/// 【内置内核】【命令回执】通过 runtime 向 session_id 发送非空 reply，并结算 prompt_id，无返回值。
+pub(super) fn finish_kernel_slash(
+    runtime: &LoopRuntime,
+    prompt_id: u64,
+    session_id: String,
+    reply: String,
+) {
     if !reply.is_empty() {
         let _ = runtime.event_tx.send(AcpEvent::Update {
             session_id,
