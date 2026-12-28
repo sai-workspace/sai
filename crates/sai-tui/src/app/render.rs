@@ -64,13 +64,6 @@ impl App {
         }
         self.sync_child_owner();
         let completion_menu = self.active_completion_menu();
-        if let Some(menu) = &completion_menu {
-            self.completion_selected = self
-                .completion_selected
-                .min(menu.items.len().saturating_sub(1));
-        } else {
-            self.completion_selected = 0;
-        }
         let git_branch = self.current_git_branch();
         let need_sidebar = self.show_sidebar && frame.area().width >= 115;
         let sidebar_changes_items = if need_sidebar {
@@ -200,6 +193,7 @@ impl App {
             parallel_count,
             completion_menu: completion_menu.as_ref().filter(|_| child.is_none()),
             completion_selected: self.completion_selected,
+            completion_enter_hint: self.completion_enter_hint(completion_menu.as_ref()),
             pending_images: if child.is_some() {
                 &[]
             } else {

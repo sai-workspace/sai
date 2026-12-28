@@ -155,6 +155,13 @@ impl App {
     /// 返回:
     /// - 触发且未被本次 `Esc` 关闭时返回 `Some(CompletionMenu)`，否则返回 `None`
     pub fn active_completion_menu(&mut self) -> Option<CompletionMenu> {
+        let menu = self.build_completion_menu();
+        self.sync_completion_selection(menu.as_ref());
+        menu
+    }
+
+    /// 【终端补全】【生成候选】根据当前光标和输入构建菜单，无参数，未触发或已关闭时返回空值。
+    fn build_completion_menu(&mut self) -> Option<CompletionMenu> {
         if self.visible_shell().is_some() {
             return None;
         }

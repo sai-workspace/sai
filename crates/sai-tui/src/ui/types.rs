@@ -217,6 +217,7 @@ pub struct ViewState<'a> {
     pub parallel_count: usize,
     pub completion_menu: Option<&'a CompletionMenu>,
     pub completion_selected: usize,
+    pub completion_enter_hint: &'static str,
     pub pending_images: &'a [&'a PendingImage],
     pub queued_mode: QueuedMode,
     pub queued_count: usize,

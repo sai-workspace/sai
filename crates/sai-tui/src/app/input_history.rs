@@ -62,8 +62,7 @@ impl App {
             editor.recall_prompt(item.meta);
         }
         if self.child_tabs.active.is_none() {
-            self.completion_selected = 0;
-            self.completion_dismissed_text = Some(self.editor.text().to_owned());
+            self.dismiss_completion();
         }
     }
 }

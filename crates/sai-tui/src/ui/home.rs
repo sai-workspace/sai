@@ -222,6 +222,7 @@ pub(super) fn draw(frame: &mut Frame, full: Rect, view: &ViewState<'_>) -> Frame
             box_area,
             menu,
             view.completion_selected,
+            view.completion_enter_hint,
             view.hover,
             view.tool_labels,
         );

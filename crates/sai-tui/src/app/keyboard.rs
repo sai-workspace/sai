@@ -14,6 +14,14 @@ use crate::ui::overlay::PickerKind;
 use super::App;
 
 impl App {
+    /// 【终端输入】【提交草稿】记录最终确认的文本并按原消息流程提交，无参数和返回值。
+    pub(super) fn submit_editor_input(&mut self) {
+        self.windows_paste.reset();
+        let (_raw, expanded) = self.take_and_record_input();
+        if !expanded.trim().is_empty() || !self.pending_images.is_empty() {
+            self.submit_text(expanded);
+        }
+    }
     #[cfg(test)]
     pub fn handle_key(&mut self, key: KeyEvent) {
         self.handle_key_queued(key, false);
@@ -217,6 +225,7 @@ impl App {
             self.windows_paste.reset();
             self.selection = None;
             self.dragging = false;
+            self.reset_completion_selection();
             self.editor.move_to_start();
             return;
         }
@@ -334,7 +343,7 @@ impl App {
             (KeyCode::Char('s' | 'S'), KeyModifiers::CONTROL) => {
                 self.windows_paste.reset();
                 self.completion_dismissed_text = None;
-                self.completion_selected = 0;
+                self.reset_completion_selection();
                 let (_raw, expanded) = self.take_and_record_input();
                 if !expanded.trim().is_empty() || !self.pending_images.is_empty() {
                     self.submit_message(expanded, true);
@@ -395,8 +404,7 @@ impl App {
                 self.windows_paste.reset();
                 // 优先收起当前弹出的 `/ # @` 补全菜单，不误清空用户输入
                 if self.active_completion_menu().is_some() {
-                    self.completion_dismissed_text = Some(self.editor.text().to_string());
-                    self.completion_selected = 0;
+                    self.dismiss_completion();
                     return;
                 }
                 if self.selection.take().is_some() {
@@ -448,12 +456,8 @@ impl App {
             if len > 0 {
                 let sel = self.completion_selected.min(len.saturating_sub(1));
                 match key.code {
-                    KeyCode::Up => {
-                        self.completion_selected = if sel == 0 { len - 1 } else { sel - 1 };
-                        return;
-                    }
-                    KeyCode::Down => {
-                        self.completion_selected = (sel + 1) % len;
+                    KeyCode::Up | KeyCode::Down => {
+                        self.navigate_completion(&menu, key.code == KeyCode::Down);
                         return;
                     }
                     KeyCode::Tab => {
@@ -509,13 +513,7 @@ impl App {
             (KeyCode::Char('\n'), _) | (KeyCode::Char('j' | 'J'), KeyModifiers::CONTROL) => {
                 self.editor.insert_char('\n');
             }
-            (KeyCode::Enter, KeyModifiers::NONE) => {
-                self.windows_paste.reset();
-                let (_raw, expanded) = self.take_and_record_input();
-                if !expanded.trim().is_empty() || !self.pending_images.is_empty() {
-                    self.submit_text(expanded);
-                }
-            }
+            (KeyCode::Enter, KeyModifiers::NONE) => self.submit_editor_input(),
             (KeyCode::Backspace, _) => {
                 if let Some(atom) = self.editor.backspace()
                     && atom.kind == AtomKind::Image
@@ -576,8 +574,10 @@ impl App {
             }
             _ => {}
         }
-        if self.editor.text() != prev_text {
-            self.completion_selected = 0;
+        if self.editor.text() != prev_text
+            || self.editor.text_before_cursor().len() != self.editor.text().len()
+        {
+            self.reset_completion_selection();
         }
     }
 

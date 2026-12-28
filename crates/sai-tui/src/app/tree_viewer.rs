@@ -284,11 +284,9 @@ impl TreeViewerState {
 
     /// 判断当前是否存在处于折叠态的工具分组。
     pub fn has_collapsed_tool_groups(&self) -> bool {
-        self.visible_rows.iter().any(|row| {
-            row.tool_group
-                .as_ref()
-                .is_some_and(|group| !group.expanded)
-        })
+        self.visible_rows
+            .iter()
+            .any(|row| row.tool_group.as_ref().is_some_and(|group| !group.expanded))
     }
 
     /// 切换指定工具分组的展开/折叠状态并保持分组头行处于选中态。
@@ -317,7 +315,10 @@ impl TreeViewerState {
     /// 返回:
     /// - 当前选中行确为工具分组头并完成切换时返回 `true`
     pub fn toggle_selected_tool_group(&mut self) -> bool {
-        let Some(group_id) = self.selected_tool_group().map(|group| group.group_id.clone()) else {
+        let Some(group_id) = self
+            .selected_tool_group()
+            .map(|group| group.group_id.clone())
+        else {
             return false;
         };
         self.toggle_tool_group(&group_id);
@@ -709,8 +710,7 @@ impl App {
 
         if let Some(text) = self.pending_tree_input.take() {
             self.editor.set_text(text);
-            self.completion_selected = 0;
-            self.completion_dismissed_text = Some(self.editor.text().to_owned());
+            self.dismiss_completion();
         }
 
         let msg = match nav.target_leaf_id.as_deref() {

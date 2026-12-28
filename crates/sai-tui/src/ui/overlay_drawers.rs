@@ -21,6 +21,7 @@ use super::overlay_hits::{CompletionHits, OverlayFooterAction, build_right_hint_
 /// - `input_frame`: 输入框外框区域
 /// - `menu`: 补全菜单快照
 /// - `selected`: 当前选中项索引
+/// - `enter_hint`: 与当前回车动作一致的提示
 /// - `hover`: 当前悬停目标（用于顶部提示按钮前景高亮）
 ///
 /// 返回:
@@ -30,6 +31,7 @@ pub fn draw_completion_menu(
     input_frame: Rect,
     menu: &CompletionMenu,
     selected: usize,
+    enter_hint: &str,
     hover: &HoverTarget,
     lang: crate::i18n::UiLang,
 ) -> CompletionHits {
@@ -122,7 +124,7 @@ pub fn draw_completion_menu(
             } else {
                 format!(" Skills ({ext_cnt}) ")
             };
-            (title, t(lang, "Enter 插入", "Enter Insert"))
+            (title, enter_hint)
         }
         CompletionKind::File => (
             if loading_empty {
@@ -142,7 +144,7 @@ pub fn draw_completion_menu(
             } else {
                 format!(" 工作区文件 ({count_label}) ")
             },
-            t(lang, "Enter 插入", "Enter Insert"),
+            enter_hint,
         ),
     };
     let narrow_hdr = usize::from(area.width) < title.width() + 46;
@@ -152,30 +154,32 @@ pub fn draw_completion_menu(
             Some(OverlayFooterAction::Close),
         )]
     } else if menu.kind == CompletionKind::Command {
-        if usize::from(area.width) < title.width() + 34 {
+        let select = t(lang, "↑↓ 选择 · ", "↑↓ Select · ");
+        let close = t(lang, "Esc 关闭", "Esc Close");
+        let required =
+            title.width() + accept_label.width() + enter_hint.width() + close.width() + 10;
+        if usize::from(area.width) < required {
             &[
-                ("Tab/Enter", Some(OverlayFooterAction::AcceptCompletion)),
-                (" · ", None),
+                ("Tab", Some(OverlayFooterAction::AcceptCompletion)),
+                (" · Enter · ", None),
                 ("Esc", Some(OverlayFooterAction::Close)),
             ]
-        } else if usize::from(area.width) < title.width() + 56 {
+        } else if usize::from(area.width) < required + select.width() {
             &[
                 (accept_label, Some(OverlayFooterAction::AcceptCompletion)),
-                (" · Enter · ", None),
-                (
-                    t(lang, "Esc 关闭", "Esc Close"),
-                    Some(OverlayFooterAction::Close),
-                ),
+                (" · ", None),
+                (enter_hint, None),
+                (" · ", None),
+                (close, Some(OverlayFooterAction::Close)),
             ]
         } else {
             &[
-                (t(lang, "↑↓/点击 选择 · ", "↑↓/Click Select · "), None),
+                (select, None),
                 (accept_label, Some(OverlayFooterAction::AcceptCompletion)),
-                (t(lang, " · Enter 确认 · ", " · Enter Confirm · "), None),
-                (
-                    t(lang, "Esc 关闭", "Esc Close"),
-                    Some(OverlayFooterAction::Close),
-                ),
+                (" · ", None),
+                (enter_hint, None),
+                (" · ", None),
+                (close, Some(OverlayFooterAction::Close)),
             ]
         }
     } else if narrow_hdr {

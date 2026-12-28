@@ -230,6 +230,7 @@ impl App {
         self.completion_cache.invalidate();
         self.prewarm_workspace_files();
         self.completion_dismissed_text = None;
+        self.reset_completion_selection();
         self.selection = None;
         self.dragging = false;
         self.permission_detail_scroll = 0;

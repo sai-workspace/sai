@@ -624,6 +624,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
             box_area,
             menu,
             view.completion_selected,
+            view.completion_enter_hint,
             view.hover,
             view.tool_labels,
         );

@@ -264,13 +264,14 @@ impl App {
                     {
                         return true;
                     }
-                    if let Some(p) = &mut self.picker && p.kind != PickerKind::Help {
+                    if let Some(p) = &mut self.picker
+                        && p.kind != PickerKind::Help
+                    {
                         p.selected = *idx;
                         if p.kind == PickerKind::Sessions {
-                            let selectable = p
-                                .filtered()
-                                .get(*idx)
-                                .is_some_and(|(_, item)| p.deletable_session_ids.contains(&item.id));
+                            let selectable = p.filtered().get(*idx).is_some_and(|(_, item)| {
+                                p.deletable_session_ids.contains(&item.id)
+                            });
                             if selectable {
                                 self.toggle_picker_session_selection();
                                 return true;
@@ -527,8 +528,7 @@ impl App {
 
         if !in_menu {
             if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) && !in_input {
-                self.completion_dismissed_text = Some(self.editor.text().to_string());
-                self.completion_selected = 0;
+                self.dismiss_completion();
                 if matches!(self.hover, HoverTarget::OverlayAction(_)) {
                     self.hover = HoverTarget::None;
                 }
@@ -550,14 +550,8 @@ impl App {
             .map(|(_, a)| *a);
 
         match mouse.kind {
-            MouseEventKind::ScrollUp => {
-                let sel = self.completion_selected.min(len - 1);
-                self.completion_selected = if sel == 0 { len - 1 } else { sel - 1 };
-                Some(true)
-            }
-            MouseEventKind::ScrollDown => {
-                let sel = self.completion_selected.min(len - 1);
-                self.completion_selected = (sel + 1) % len;
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                self.navigate_completion(&menu, mouse.kind == MouseEventKind::ScrollDown);
                 Some(true)
             }
             MouseEventKind::Moved | MouseEventKind::Down(MouseButton::Left) => {
@@ -571,6 +565,8 @@ impl App {
                     .find(|(rect, _)| rect_contains(*rect, col, row))
                     && self.completion_selected != *idx
                 {
+                    // 【终端补全】【悬停预览】仅移动鼠标不等同于确认选中命令
+                    self.slash_selection = None;
                     self.completion_selected = *idx;
                     sel_changed = true;
                 }
@@ -593,8 +589,7 @@ impl App {
                             }
                         }
                         OverlayFooterAction::Close => {
-                            self.completion_dismissed_text = Some(self.editor.text().to_string());
-                            self.completion_selected = 0;
+                            self.dismiss_completion();
                         }
                         _ => {}
                     }
