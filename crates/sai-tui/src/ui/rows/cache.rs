@@ -18,6 +18,7 @@ const MD_CACHE_MAX: usize = 512;
 const THOUGHT_CACHE_MAX: usize = 512;
 const DIFF_CACHE_MAX: usize = 512;
 const READ_FILE_CACHE_MAX: usize = 64;
+const FILE_CACHE_BUDGET: usize = 8 * 1024 * 1024;
 const MAX_CACHED_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Hash, PartialEq, Eq, Clone)]
@@ -43,6 +44,7 @@ struct CachedEntry<V> {
 }
 
 struct CachedReadFile {
+    bytes: usize,
     len: u64,
     modified: Option<SystemTime>,
     last_used: u64,
@@ -162,20 +164,46 @@ impl MdCache {
             return cached.lines.clone();
         }
 
-        // 2. 超出容量时按 LRU 淘汰最久未用的 25%，避免全量清空抖动
-        if self.read_files.len() >= READ_FILE_CACHE_MAX && !self.read_files.contains_key(path) {
-            evict_oldest_files(&mut self.read_files, READ_FILE_CACHE_MAX / 4);
-        }
-
+        // 2. 【渲染缓存】【限制文件预览】分行后的字符串表也计入预算，单项超限时只供本次使用
+        self.read_files.remove(path);
         let loaded = std::fs::read_to_string(path).ok().map(|content| {
             let norm = crate::sanitize::normalize_line_endings(&content);
-            Arc::new(norm.lines().map(String::from).collect())
+            Arc::new(norm.lines().map(String::from).collect::<Vec<_>>())
         });
+        let bytes = loaded.as_ref().map_or(0, |lines| {
+            lines.capacity() * std::mem::size_of::<String>()
+                + lines.iter().map(String::capacity).sum::<usize>()
+        });
+        if bytes > FILE_CACHE_BUDGET {
+            return loaded;
+        }
+        if self.read_files.len() >= READ_FILE_CACHE_MAX {
+            evict_oldest_files(&mut self.read_files, READ_FILE_CACHE_MAX / 4);
+        }
+        let mut used = self
+            .read_files
+            .values()
+            .map(|entry| entry.bytes)
+            .sum::<usize>();
+        while used + bytes > FILE_CACHE_BUDGET {
+            let Some(key) = self
+                .read_files
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            if let Some(entry) = self.read_files.remove(&key) {
+                used -= entry.bytes;
+            }
+        }
         self.read_files.insert(
-            path.to_string(),
+            path.to_owned(),
             CachedReadFile {
                 len,
                 modified,
+                bytes,
                 last_used: tick,
                 lines: loaded.clone(),
             },
@@ -374,6 +402,32 @@ mod tests {
         assert!(cache.entries.keys().any(|k| k.entry_id == 0));
     }
 
+    /// 【渲染缓存】【预览预算】未达到条数上限时也需按实际分行容量淘汰最旧的文件。
+    #[test]
+    fn file_cache_bounds_line_storage() {
+        let root = std::env::temp_dir().join(format!("sai-preview-{:x}", rand::random::<u64>()));
+        std::fs::create_dir(&root).unwrap();
+        let mut cache = MdCache::new();
+        let content = "x".repeat(1024 * 1024);
+        for n in 0..10 {
+            let path = root.join(n.to_string());
+            std::fs::write(&path, &content).unwrap();
+            let lines = cache.read_local_file(path.to_str().unwrap()).unwrap();
+            assert_eq!(lines[0], content);
+        }
+        assert!(
+            !cache
+                .read_files
+                .contains_key(root.join("0").to_str().unwrap())
+        );
+        assert!(
+            cache
+                .read_files
+                .contains_key(root.join("9").to_str().unwrap())
+        );
+        assert!(cache.read_files.values().map(|f| f.bytes).sum::<usize>() <= FILE_CACHE_BUDGET);
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn detects_equal_length_content_change_and_file_mtime_change() {
         let mut cache = MdCache::new();

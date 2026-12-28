@@ -21,7 +21,9 @@ pub(crate) struct SplitPreviewCache<V> {
     clock: u64,
     pos_max: usize,
     neg_max: usize,
-    positive: HashMap<u64, (u64, V)>,
+    positive: HashMap<u64, (u64, V, usize)>,
+    budget: usize,
+    weight: fn(&V) -> usize,
     negative: HashMap<u64, u64>,
 }
 
@@ -40,10 +42,46 @@ impl<V: Clone> SplitPreviewCache<V> {
             pos_max: pos_max.max(1),
             neg_max: neg_max.max(1),
             positive: HashMap::new(),
+            budget: usize::MAX,
+            weight: |_| 0,
             negative: HashMap::new(),
         }
     }
 
+    /// 【终端图片】【限制容量】按 budget 限制正缓存，weight 返回每项预估字节数，不影响负缓存。
+    pub(crate) fn with_budget(mut self, budget: usize, weight: fn(&V) -> usize) -> Self {
+        self.budget = budget;
+        self.weight = weight;
+        self
+    }
+
+    /// 【终端图片】【回收空间】按访问顺序为 bytes 字节的新条目腾出空间，数量超限时批量淘汰。
+    fn make_room(&mut self, bytes: usize) {
+        let mut used: usize = self.positive.values().map(|(_, _, n)| *n).sum();
+        let available = self.budget - bytes;
+        let batch = if self.positive.len() >= self.pos_max {
+            (self.pos_max / 4).max(1)
+        } else {
+            0
+        };
+        if batch == 0 && used <= available {
+            return;
+        }
+        let mut order: Vec<_> = self
+            .positive
+            .iter()
+            .map(|(&k, (ts, _, _))| (*ts, k))
+            .collect();
+        order.sort_unstable();
+        for (i, (_, key)) in order.into_iter().enumerate() {
+            if i >= batch && used <= available {
+                break;
+            }
+            if let Some((_, _, n)) = self.positive.remove(&key) {
+                used -= n;
+            }
+        }
+    }
     fn next_tick(&mut self) -> u64 {
         self.clock = self.clock.wrapping_add(1);
         self.clock
@@ -59,7 +97,7 @@ impl<V: Clone> SplitPreviewCache<V> {
     pub(crate) fn get(&mut self, key: u64) -> Option<Option<V>> {
         if self.positive.contains_key(&key) {
             let tick = self.next_tick();
-            if let Some((last_used, val)) = self.positive.get_mut(&key) {
+            if let Some((last_used, val, _)) = self.positive.get_mut(&key) {
                 *last_used = tick;
                 return Some(Some(val.clone()));
             }
@@ -84,10 +122,12 @@ impl<V: Clone> SplitPreviewCache<V> {
         match value {
             Some(v) => {
                 self.negative.remove(&key);
-                if self.positive.len() >= self.pos_max && !self.positive.contains_key(&key) {
-                    evict_oldest_positive(&mut self.positive, (self.pos_max / 4).max(1));
+                self.positive.remove(&key);
+                let bytes = (self.weight)(&v);
+                if bytes <= self.budget {
+                    self.make_room(bytes);
+                    self.positive.insert(key, (tick, v, bytes));
                 }
-                self.positive.insert(key, (tick, v));
             }
             None => {
                 self.positive.remove(&key);
@@ -97,15 +137,6 @@ impl<V: Clone> SplitPreviewCache<V> {
                 self.negative.insert(key, tick);
             }
         }
-    }
-}
-
-fn evict_oldest_positive<V>(map: &mut HashMap<u64, (u64, V)>, count: usize) {
-    let drop_n = count.max(1).min(map.len());
-    let mut order: Vec<(u64, u64)> = map.iter().map(|(&k, (ts, _))| (*ts, k)).collect();
-    order.sort_unstable_by_key(|(ts, _)| *ts);
-    for (_, k) in order.into_iter().take(drop_n) {
-        map.remove(&k);
     }
 }
 
@@ -184,6 +215,21 @@ pub fn cached_is_file(path: &Path) -> bool {
 mod tests {
     use super::*;
 
+    /// 【终端图片】【容量回归】超限时淘汰冷项，替换同键不重复计费，超大单项不污染正负缓存。
+    #[test]
+    fn byte_budget_preserves_hot_entries_and_skips_oversized_values() {
+        let mut cache = SplitPreviewCache::new(16, 8).with_budget(10, |v: &String| v.len());
+        cache.insert(1, Some("1234".into()));
+        cache.insert(2, Some("5678".into()));
+        cache.get(1);
+        cache.insert(3, Some("90123".into()));
+        assert_eq!(cache.get(2), None);
+        cache.insert(1, Some("abcde".into()));
+        assert!(cache.get(3).is_some());
+        cache.insert(1, Some("x".repeat(11)));
+        assert!(cache.get(1).is_none());
+        assert!(cache.get(3).is_some());
+    }
     #[test]
     fn negative_insertions_never_evict_positive_entries() {
         let mut cache = SplitPreviewCache::<u32>::new(4, 8);

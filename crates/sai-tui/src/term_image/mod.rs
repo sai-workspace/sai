@@ -36,6 +36,18 @@ const GRAPHIC_NEG_MAX: usize = 512;
 
 type ComposerTileRows = Arc<Vec<Vec<Span<'static>>>>;
 
+/// 【终端图片】【预览计量】按 rows 的行表、样式片段容量与文本长度估算缓存字节数。
+fn halfblock_bytes(rows: &[Vec<Span<'static>>]) -> usize {
+    std::mem::size_of_val(rows)
+        + rows
+            .iter()
+            .map(|row| {
+                row.capacity() * std::mem::size_of::<Span<'static>>()
+                    + row.iter().map(|s| s.content.len()).sum::<usize>()
+            })
+            .sum::<usize>()
+}
+
 /// 图片放置种类（区分输入框 `6x3` 带边框缩略图、正文/工具块级图与行内/表格居中透明图）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PlacementKind {
@@ -112,10 +124,10 @@ pub fn composer_tile_halfblocks(source: &ImageSource) -> Option<Arc<Vec<Vec<Span
 
     static CACHE: OnceLock<Mutex<SplitPreviewCache<ComposerTileRows>>> = OnceLock::new();
     let lock = CACHE.get_or_init(|| {
-        Mutex::new(SplitPreviewCache::new(
-            COMPOSER_TILE_POS_MAX,
-            GRAPHIC_NEG_MAX,
-        ))
+        Mutex::new(
+            SplitPreviewCache::new(COMPOSER_TILE_POS_MAX, GRAPHIC_NEG_MAX)
+                .with_budget(1024 * 1024, |v: &ComposerTileRows| halfblock_bytes(v)),
+        )
     });
     if let Ok(mut guard) = lock.lock()
         && let Some(cached) = guard.get(key)
@@ -187,10 +199,12 @@ pub fn tool_image_preview_with_key(
 
     static CACHE: OnceLock<Mutex<SplitPreviewCache<Arc<ToolImagePreview>>>> = OnceLock::new();
     let lock = CACHE.get_or_init(|| {
-        Mutex::new(SplitPreviewCache::new(
-            TOOL_PREVIEW_POS_MAX,
-            PREVIEW_NEG_MAX,
-        ))
+        Mutex::new(
+            SplitPreviewCache::new(TOOL_PREVIEW_POS_MAX, PREVIEW_NEG_MAX)
+                .with_budget(12 * 1024 * 1024, |v: &Arc<ToolImagePreview>| {
+                    halfblock_bytes(&v.halfblock_rows)
+                }),
+        )
     });
     if let Ok(mut guard) = lock.lock()
         && let Some(cached) = guard.get(key)
@@ -242,8 +256,18 @@ pub fn encode_placement_cached(
     let key = h.finish();
 
     static CACHE: OnceLock<Mutex<SplitPreviewCache<Arc<EncodedGraphic>>>> = OnceLock::new();
-    let lock =
-        CACHE.get_or_init(|| Mutex::new(SplitPreviewCache::new(GRAPHIC_POS_MAX, GRAPHIC_NEG_MAX)));
+    let lock = CACHE.get_or_init(|| {
+        Mutex::new(
+            SplitPreviewCache::new(GRAPHIC_POS_MAX, GRAPHIC_NEG_MAX).with_budget(
+                16 * 1024 * 1024,
+                |v: &Arc<EncodedGraphic>| {
+                    v.transmission.as_ref().map_or(0, String::capacity)
+                        + v.payload.capacity()
+                        + v.cleanup.capacity()
+                },
+            ),
+        )
+    });
     if let Ok(mut guard) = lock.lock()
         && let Some(cached) = guard.get(key)
     {

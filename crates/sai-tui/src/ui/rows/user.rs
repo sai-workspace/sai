@@ -66,14 +66,16 @@ pub(super) fn build_user(
         .as_deref()
         .unwrap_or_else(|| entry.text.trim_matches('\n'));
 
-    // 1. 先按可用宽度折出全部文字视觉行，超过 8 行时自动折叠并提供展开/收起条
+    // 1. 【终端界面】【折叠文本】统计所有视觉行，只为当前展开范围生成样式与交互信息
     let clean_display = crate::sanitize::sanitize_multiline(display_text, 4);
-    let mut text_rows = Vec::new();
+    let mut total_text_rows = 0usize;
     for raw_line in clean_display.split('\n') {
         let cells: Vec<&str> = raw_line.graphemes(true).collect();
         let ranges = linebreak::lines(&cells, inner_w);
         let total_wraps = ranges.len();
-        for (wrap_idx, range) in ranges.into_iter().enumerate() {
+        let visible = text_limit.saturating_sub(total_text_rows);
+        total_text_rows += total_wraps;
+        for (wrap_idx, range) in ranges.into_iter().take(visible).enumerate() {
             let (wrap_core_width, wrap_trailing_ws) =
                 linebreak::soft_wrap_tail(&cells[range.clone()], wrap_idx + 1 < total_wraps);
             let text = cells[range].concat();
@@ -82,7 +84,7 @@ pub(super) fn build_user(
             let mut spans = Vec::with_capacity(1 + styled_spans.len());
             spans.push(bar.clone());
             spans.extend(styled_spans);
-            text_rows.push(RenderRow {
+            out.push(RenderRow {
                 entry_id: entry.id,
                 spans,
                 links: line_links,
@@ -93,9 +95,7 @@ pub(super) fn build_user(
         }
     }
 
-    let total_text_rows = text_rows.len();
     let omitted = total_text_rows.saturating_sub(text_limit);
-    out.extend(text_rows.into_iter().take(text_limit));
 
     let inner_bar_w = width.saturating_sub(2).max(10);
     if omitted > 0 {
