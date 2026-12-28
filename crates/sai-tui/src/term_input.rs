@@ -24,6 +24,8 @@ struct TerminalInputControl {
 pub struct TerminalInputReader {
     ctrl: Arc<TerminalInputControl>,
     pub rx: mpsc::UnboundedReceiver<Event>,
+    #[cfg(not(windows))]
+    graphics: crate::term_image::probe::GraphicsProbe,
 }
 
 impl TerminalInputReader {
@@ -100,7 +102,46 @@ impl TerminalInputReader {
             }
         });
 
-        Self { ctrl, rx }
+        Self {
+            ctrl,
+            rx,
+            #[cfg(not(windows))]
+            graphics: crate::term_image::probe::GraphicsProbe::start(),
+        }
+    }
+
+    /// 【终端输入】【批量分发】无参数，返回本批用户事件和图像协议变更标志，输入线程关闭时返回空值。
+    pub async fn next_batch(&mut self) -> Option<(Vec<Event>, bool)> {
+        // 1. 【终端输入】【应答超时】只有可能属于协议的残片需要定时唤醒，取消等待不会丢掉已读按键
+        #[cfg(not(windows))]
+        let first = if let Some(wait) = self.graphics.remaining() {
+            match tokio::time::timeout(wait, self.rx.recv()).await {
+                Ok(event) => event?,
+                Err(_) => return Some((self.graphics.expire(), false)),
+            }
+        } else {
+            self.rx.recv().await?
+        };
+        #[cfg(windows)]
+        let first = self.rx.recv().await?;
+        // 2. 【终端输入】【顺序交付】从同一输入队列连续读取至多 512 项，不在处理批次时挂起
+        let mut events = Vec::with_capacity(16);
+        #[cfg(not(windows))]
+        let mut changed = false;
+        #[cfg(windows)]
+        let changed = false;
+        for event in std::iter::once(first)
+            .chain(std::iter::from_fn(|| self.rx.try_recv().ok()))
+            .take(512)
+        {
+            #[cfg(not(windows))]
+            {
+                changed |= self.graphics.push(event, &mut events);
+            }
+            #[cfg(windows)]
+            events.push(event);
+        }
+        Some((events, changed))
     }
 
     /// 暂停输入线程并同步等待其彻底停止读取 `/dev/tty`（供 `$EDITOR` 外部编辑器安全接管终端）。

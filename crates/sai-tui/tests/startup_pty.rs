@@ -1,0 +1,136 @@
+//! 【终端启动】【伪终端回归】用独立配置启动真实进程，不依赖测试宿主的终端能力。
+#![cfg(target_os = "linux")]
+
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+struct Terminal {
+    child: Child,
+    master: File,
+    root: PathBuf,
+    output: Vec<u8>,
+}
+
+impl Terminal {
+    /// 【终端启动】【创建会话】无参数，返回连接到独立伪终端的内置客户端与输出缓冲区。
+    fn open() -> Self {
+        let root = std::env::temp_dir().join(format!("sai-startup-{:x}", rand::random::<u64>()));
+        fs::create_dir(&root).unwrap();
+        let size = libc::winsize {
+            ws_row: 40,
+            ws_col: 140,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        let (mut master, mut slave) = (-1, -1);
+        // 1. 【终端启动】【描述符】openpty 成功后两个独立描述符各移交一次，主端不传给子进程
+        let (master, slave) = unsafe {
+            assert_eq!(
+                libc::openpty(
+                    &mut master,
+                    &mut slave,
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                    &size
+                ),
+                0
+            );
+            let master = File::from_raw_fd(master);
+            let slave = File::from_raw_fd(slave);
+            assert_eq!(
+                libc::fcntl(master.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC),
+                0
+            );
+            (master, slave)
+        };
+        let mut command = Command::new(env!("CARGO_BIN_EXE_sai"));
+        command
+            .arg("--builtin")
+            .env_clear()
+            .env("TERM", "xterm-256color")
+            .env("HOME", &root)
+            .env("PATH", "/usr/bin:/bin")
+            .current_dir(&root)
+            .stdin(slave.try_clone().unwrap())
+            .stdout(slave)
+            .stderr(Stdio::null());
+        // 2. 【终端启动】【控制终端】子进程只调用系统函数，以标准输入作为控制终端
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY, 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let child = command.spawn().unwrap();
+        Self {
+            child,
+            master,
+            root,
+            output: Vec::new(),
+        }
+    }
+
+    /// 【终端启动】【检查输出】按原始字节查找 needle，返回是否出现完整序列。
+    fn contains(&self, needle: &[u8]) -> bool {
+        self.output.windows(needle.len()).any(|w| w == needle)
+    }
+
+    /// 【终端启动】【读取帧】读取到 needle 或 deadline，超时则判定输入仍被探测阻塞，无返回值。
+    fn until(&mut self, needle: &[u8], deadline: Instant) {
+        let mut fd = libc::pollfd {
+            fd: self.master.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let mut buf = [0; 8192];
+        while !self.contains(needle) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            // 【终端启动】【等待输出】fd 指向当前作用域内有效的单个 pollfd
+            let ready = unsafe { libc::poll(&mut fd, 1, left.as_millis() as i32) };
+            if ready < 0
+                && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+            {
+                continue;
+            }
+            assert!(ready > 0, "终端不应答时未能及时输出 {needle:?}");
+            let n = self.master.read(&mut buf).unwrap();
+            assert_ne!(n, 0);
+            self.output.extend_from_slice(&buf[..n]);
+        }
+    }
+}
+
+impl Drop for Terminal {
+    /// 【终端启动】【清理会话】无参数，测试退出时回收子进程并移除本次临时目录，无返回值。
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+/// 【终端启动】【探测与输入】无参数，验证没有终端应答时可绘制和输入，迟到的图形应答不污染正文，无返回值。
+#[test]
+fn silent_terminal_accepts_input_and_filters_late_graphics_reply() {
+    let mut tty = Terminal::open();
+    let deadline = Instant::now() + Duration::from_millis(1200);
+    tty.until(b"\x1b[?2026l", deadline);
+    assert!(!tty.contains(b"\x1b[?u\x1b[c"));
+    tty.master
+        .write_all(b"\x1b[200~earlytext\x1b[201~")
+        .unwrap();
+    tty.until(b"earlytext", deadline);
+    tty.until(b"\x1b_Gi=314159265", deadline);
+    tty.master
+        .write_all(b"\x1b_Gi=314159265;OK\x1b\\\x1b[200~latertext\x1b[201~")
+        .unwrap();
+    tty.until(b"latertext", deadline);
+    assert!(!tty.contains(b"314159265;OK"));
+}

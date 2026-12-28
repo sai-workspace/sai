@@ -272,9 +272,6 @@ async fn main() -> Result<()> {
     execute!(stdout, EnterAlternateScreen)?;
     // 独占备用屏期间隔离进程级 stderr，防止底层依赖 eprintln! 直接污染输入框与画面
     let stderr_guard = term_guard::silence_stderr_guard();
-    // 在开启鼠标/键盘增强协议与后台输入线程前完成一次有界终端图形能力探测（兼容 Herdr 等封装终端的 Kitty Graphics），
-    // 并保留探测窗口内用户提前输入的普通事件交给主循环回放。
-    let initial_events = term_image::probe::initialize_terminal_graphics();
     execute!(
         stdout,
         EnableBracketedPaste,
@@ -298,7 +295,6 @@ async fn main() -> Result<()> {
         &mut completion_rx,
         &mut git_changes_rx,
         &mut personal_rx,
-        initial_events,
     )
     .await;
 
@@ -397,7 +393,6 @@ async fn run_loop(
     completion_rx: &mut mpsc::UnboundedReceiver<CompletionIndexEvent>,
     git_changes_rx: &mut mpsc::UnboundedReceiver<GitChangesEvent>,
     personal_rx: &mut mpsc::UnboundedReceiver<sai_core::kernel::personal::PersonalRuntimeEvent>,
-    initial_events: Vec<Event>,
 ) -> Result<()> {
     let mut term_input = TerminalInputReader::spawn();
     let mut image_presenter = term_image::TerminalImagePresenter::new();
@@ -406,14 +401,6 @@ async fn run_loop(
     let mut last_bg_draw = std::time::Instant::now();
     let mut last_shell_draw = std::time::Instant::now();
     let mut dirty = true;
-
-    // 回放启动图形探测期间用户提前输入的普通事件（含窗口焦点切换事件）
-    for (i, ev) in initial_events.iter().enumerate() {
-        let has_more = initial_events[i + 1..]
-            .iter()
-            .any(|e| matches!(e, Event::Key(k) if k.kind != KeyEventKind::Release));
-        let _ = app.handle_terminal_event(ev, has_more);
-    }
 
     loop {
         if app.external_editor_pending {
@@ -532,18 +519,11 @@ async fn run_loop(
                 last_shell_draw = std::time::Instant::now();
                 dirty = true;
             }
-            maybe_term = term_input.rx.recv() => {
-                let Some(first_ev) = maybe_term else {
+            maybe_term = term_input.next_batch() => {
+                let Some((batch, protocol_changed)) = maybe_term else {
                     break;
                 };
-                let mut batch = Vec::with_capacity(16);
-                batch.push(first_ev);
-                while batch.len() < 512 {
-                    match term_input.rx.try_recv() {
-                        Ok(ev) => batch.push(ev),
-                        Err(_) => break,
-                    }
-                }
+                dirty |= protocol_changed;
                 for i in 0..batch.len() {
                     let has_more_in_batch = batch[i + 1..].iter().any(|ev| {
                         matches!(ev, Event::Key(k) if k.kind != KeyEventKind::Release)

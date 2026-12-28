@@ -1,31 +1,16 @@
-//! 终端图形能力检测与单元格像素尺寸查询（参考 SAI `terminal_image/probe.rs`）。
-//! 支持启动时对未知终端（如 Herdr 等带虚拟终端的复用器/工作区管理器）执行有界 Kitty `a=q` 与
-//! CSI 16 t 格像素主动探测，并兼容 Kitty Graphics、iTerm2 Inline Image、Sixel 与通用真彩半块降级。
+//! 【终端图像】【协议检测】按环境和异步探测应答选择图像协议，使用系统接口读取单元格尺寸。
 
-#[cfg(not(windows))]
-use std::io::{self, IsTerminal, Write};
 use std::sync::OnceLock;
-#[cfg(not(windows))]
-use std::time::{Duration, Instant};
 
 #[cfg(not(windows))]
-use crossterm::event;
-use crossterm::event::Event;
+use super::probe_response;
 #[cfg(not(windows))]
-use crossterm::terminal;
-
+mod startup;
 #[cfg(not(windows))]
-use super::probe_response::{ProbeReply, ProbeResponse};
+pub(crate) use startup::GraphicsProbe;
 
 const DEFAULT_CELL_WIDTH_PX: usize = 8;
 const DEFAULT_CELL_HEIGHT_PX: usize = 16;
-
-#[cfg(not(windows))]
-const KITTY_QUERY_ID: u32 = 314_159_265;
-#[cfg(not(windows))]
-const KITTY_QUERY: &[u8] = b"\x1b_Gi=314159265,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\";
-#[cfg(not(windows))]
-const PROBE_TIMEOUT: Duration = Duration::from_millis(200);
 
 /// 启动探针缓存的终端图形能力与格像素尺寸。
 #[derive(Clone, Copy, Default)]
@@ -86,98 +71,6 @@ pub mod test_override {
 /// - 非 Windows 平台返回 `true`，Windows 平台返回 `false`
 pub const fn supports_active_vt_probe(is_windows: bool) -> bool {
     !is_windows
-}
-
-/// 在进入主事件循环和启动后台输入线程之前执行一次有界终端图形能力探测。
-///
-/// 对于剥离宿主环境变量（如 `TERM_PROGRAM=herdr`、`TERM=xterm-256color`）但支持 Kitty 图形协议的终端，
-/// 在 Unix 平台上主动发送 Kitty `a=q` 探针确认真实支持，并在 `ioctl(TIOCGWINSZ)` 未上报像素尺寸时补查 CSI 16 t；
-/// Windows 平台统一走环境变量识别与默认格尺寸，避免 ConPTY 应答被拆成普通字符落入输入框。
-///
-/// 返回:
-/// - 探测窗口内用户提前输入的普通终端事件（交由调用方回放给事件循环）
-pub fn initialize_terminal_graphics() -> Vec<Event> {
-    // 1. Windows 平台跳过主动 VT 探针，避免 ConPTY 应答被 crossterm 丢弃 ESC 后作为普通字符输入
-    if !supports_active_vt_probe(cfg!(windows)) {
-        let _ = PROBED.set(ProbedCapabilities::default());
-        return Vec::new();
-    }
-    #[cfg(not(windows))]
-    {
-        // 2. 已初始化、非交互 TTY、处于传统不透传复用器或已命中 iTerm2 时跳过主动探测
-        if PROBED.get().is_some()
-            || !io::stdin().is_terminal()
-            || !io::stdout().is_terminal()
-            || in_legacy_multiplexer()
-            || supports_iterm_inline_image()
-        {
-            return Vec::new();
-        }
-
-        let need_kitty_probe = !known_kitty_graphics_env() && !supports_sixel_env();
-        // crossterm 0.28 解析器会丢弃 CSI 16t 应答，Unix 格像素仅依赖 ioctl(TIOCGWINSZ) 与默认回退，
-        // 避免无谓空等 120ms 启动超时。
-        if !need_kitty_probe {
-            let _ = PROBED.set(ProbedCapabilities::default());
-            return Vec::new();
-        }
-
-        // 3. 在 raw mode 下同步完成有界 Kitty 探针（仅 200ms 上限），避免与后台读线程竞争 /dev/tty
-        let mut response = ProbeResponse::new(KITTY_QUERY_ID);
-        let mut caps = ProbedCapabilities::default();
-        if let Ok(_guard) = RawModeGuard::enable() {
-            caps.kitty = Some(run_kitty_query(&mut response).unwrap_or(false));
-            response.finish_query();
-        }
-        let _ = PROBED.set(caps);
-        response.into_input()
-    }
-    #[cfg(windows)]
-    {
-        Vec::new()
-    }
-}
-
-#[cfg(not(windows))]
-fn run_kitty_query(response: &mut ProbeResponse) -> io::Result<bool> {
-    let mut out = io::stdout();
-    out.write_all(KITTY_QUERY)?;
-    out.flush()?;
-    let deadline = Instant::now() + PROBE_TIMEOUT;
-    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
-        if !event::poll(remaining)? {
-            break;
-        }
-        if let Some(reply) = response.push(event::read()?)
-            && let ProbeReply::Kitty(supported) = reply
-        {
-            return Ok(supported);
-        }
-    }
-    Ok(false)
-}
-
-#[cfg(not(windows))]
-struct RawModeGuard(bool);
-
-#[cfg(not(windows))]
-impl RawModeGuard {
-    fn enable() -> io::Result<Self> {
-        let changed = !terminal::is_raw_mode_enabled()?;
-        if changed {
-            terminal::enable_raw_mode()?;
-        }
-        Ok(Self(changed))
-    }
-}
-
-#[cfg(not(windows))]
-impl Drop for RawModeGuard {
-    fn drop(&mut self) {
-        if self.0 {
-            let _ = terminal::disable_raw_mode();
-        }
-    }
 }
 
 /// 检测当前终端支持的最佳图片渲染协议（优先级：启动实测 Kitty > 已知环境 Kitty > iTerm2 > Sixel > Halfblock）。

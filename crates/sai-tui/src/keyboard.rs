@@ -2,13 +2,10 @@
 //!
 //! Linux / macOS 下的 Kitty、Ghostty、WezTerm 等终端在默认传统模式中，
 //! 会将 `Shift+Enter` 编码为与普通 `Enter` 相同的 `\r` (0x0D)，导致直接提交消息。
-//! 本模块在进入备用屏后按需探测并压入 `DISAMBIGUATE_ESCAPE_CODES`，退出备用屏前成对弹出。
+//! 进入备用屏时直接压入 `DISAMBIGUATE_ESCAPE_CODES`，退出前成对弹出，不等待能力查询。
 
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
-
-#[cfg(not(windows))]
-use std::sync::OnceLock;
 
 #[cfg(not(windows))]
 use crossterm::event::{
@@ -23,17 +20,14 @@ static ENHANCEMENT_ACTIVE: AtomicBool = AtomicBool::new(false);
 #[cfg(windows)]
 static RESTORE_WINDOWS_VT_INPUT: AtomicBool = AtomicBool::new(false);
 
-/// 探测当前终端是否支持 Kitty 键盘增强协议（进程内仅探测一次）。
-///
-/// 返回:
-/// - 终端明确支持协议时返回 `true`，Windows 与不支持的终端返回 `false`
+/// 【终端启动】【键盘模式】无参数，返回是否可以对交互终端发送成对的协议栈指令。
 #[cfg(not(windows))]
-fn supports_enhancement() -> bool {
-    if cfg!(test) {
-        return false;
-    }
-    static SUPPORTED: OnceLock<bool> = OnceLock::new();
-    *SUPPORTED.get_or_init(|| crossterm::terminal::supports_keyboard_enhancement().unwrap_or(false))
+fn use_keyboard_stack() -> bool {
+    use std::io::{self, IsTerminal};
+    !cfg!(test)
+        && io::stdin().is_terminal()
+        && io::stdout().is_terminal()
+        && !std::env::var("TERM").is_ok_and(|term| term == "dumb")
 }
 
 /// 清除 Windows 控制台输入句柄上继承自父 Shell 的 `ENABLE_VIRTUAL_TERMINAL_INPUT` 标志位。
@@ -111,8 +105,8 @@ pub fn enable<W: Write>(writer: &mut W) -> bool {
     }
     #[cfg(not(windows))]
     {
-        // 1. 若当前已在增强态或终端不支持，则直接跳过
-        if ENHANCEMENT_ACTIVE.load(Ordering::SeqCst) || !supports_enhancement() {
+        // 1. 【终端启动】【键盘模式】未知私有 CSI 由终端忽略，不调用会阻塞输入队列的同步查询
+        if ENHANCEMENT_ACTIVE.load(Ordering::SeqCst) || !use_keyboard_stack() {
             return false;
         }
         // 2. 仅压入 Level 1 消歧义标志，精准区分 Shift+Enter / Ctrl+Enter / Alt+Enter 且不影响普通字符

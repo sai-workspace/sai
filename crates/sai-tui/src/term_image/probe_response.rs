@@ -120,6 +120,19 @@ impl ProbeResponse {
         None
     }
 
+    /// 【终端启动】【应答前缀】无参数，返回是否已确认图像前缀，没有待定片段时返回空值。
+    pub(super) fn pending_prefix(&self) -> Option<bool> {
+        (!self.text.is_empty()).then(|| self.text.starts_with(KITTY_PREFIX))
+    }
+
+    /// 【终端启动】【释放输入】将已经确定与控制序列无关的事件按原始顺序移入 out，无返回值。
+    pub(super) fn drain_ready(&mut self, out: &mut Vec<Event>) {
+        if self.pending.is_empty() {
+            out.extend(self.input.drain(..).flatten());
+        }
+    }
+
+    #[cfg(test)]
     /// 结束当前轮次查询，丢弃已确认属于协议前缀的残缺片段，并归还所有未消费的普通输入事件。
     pub(super) fn into_input(mut self) -> Vec<Event> {
         self.finish_query();
