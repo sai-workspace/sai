@@ -8,7 +8,10 @@ use crate::completion::{is_sai_builtin_uri, read_builtin_skill_by_uri};
 use crate::kernel::ai::ContentBlock;
 
 use super::image_norm::normalize_image_for_llm;
-use super::truncate::{DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, format_size, truncate_head};
+use super::truncate::format_size;
+mod page;
+#[cfg(test)]
+mod page_tests;
 use super::{BoxFuture, KernelTool, ToolContext, ToolOutput, ToolRisk, resolve_tool_path};
 
 /// 单次 read 调用允许读取的最大文件数量，避免批量请求耗尽文件句柄或上下文。
@@ -179,7 +182,9 @@ async fn read_single(raw_path: &str, args: &Value, ctx: &ToolContext) -> ToolOut
             }
             bridge.mark_skill_loaded(skill_name).await;
         }
-        return format_paged_text(body, args);
+        let mut page = page::Page::new(args);
+        page.push(body);
+        return page.finish();
     }
 
     let abs = resolve_tool_path(&ctx.cwd, raw_path);
@@ -255,20 +260,18 @@ async fn read_single(raw_path: &str, args: &Value, ctx: &ToolContext) -> ToolOut
     }
 
     // 2. 读取文本文件并按 offset/limit 与默认行/字节上限截断
-    let bytes = match tokio::fs::read(&abs).await {
-        Ok(b) => b,
-        Err(err) => {
-            return ToolOutput::err_text(format!("读取文件 `{raw_path}` 失败: {err}"));
-        }
-    };
-    if bytes.iter().take(8192).any(|&b| b == 0) {
-        return ToolOutput::err_text(format!(
+    // 2. 【文件工具】【读取文本】将阻塞扫描移出异步运行线程，避免按文件大小分配缓冲区
+    let page = page::Page::new(args);
+    let result = tokio::task::spawn_blocking(move || page.read(std::fs::File::open(abs)?)).await;
+    match result {
+        Ok(Ok(Some(output))) => output,
+        Ok(Ok(None)) => ToolOutput::err_text(format!(
             "`{raw_path}` 疑似二进制文件（{}），无法按文本读取",
-            format_size(bytes.len())
-        ));
+            format_size(meta.len() as usize)
+        )),
+        Ok(Err(err)) => ToolOutput::err_text(format!("读取文件 `{raw_path}` 失败: {err}")),
+        Err(err) => ToolOutput::err_text(format!("读取任务失败: {err}")),
     }
-    let text = String::from_utf8_lossy(&bytes);
-    format_paged_text(&text, args)
 }
 
 /// 【内置内核】【批量读取】按顺序读取 paths 中每个文件，聚合文本分节与多模态图片块，单文件失败不中断其余文件。
@@ -386,48 +389,6 @@ fn clip_first_line(text: &str, max_chars: usize) -> String {
     } else {
         format!("{}…", line.chars().take(max_chars).collect::<String>())
     }
-}
-
-/// 按 `offset`/`limit` 与行/字节上限格式化文本内容（供磁盘文件与 `builtin://sai/` 内置技能共用）。
-fn format_paged_text(text: &str, args: &Value) -> ToolOutput {
-    let all_lines: Vec<&str> = text.split('\n').collect();
-    let total_lines = all_lines.len();
-
-    let offset = args["offset"]
-        .as_u64()
-        .map(|n| n.max(1) as usize)
-        .unwrap_or(1);
-    if offset > total_lines {
-        return ToolOutput::err_text(format!("offset={offset} 超出文件总行数 ({total_lines})"));
-    }
-    let start_idx = offset - 1;
-    let user_limit = args["limit"].as_u64().map(|n| n.max(1) as usize);
-    let end_idx = match user_limit {
-        Some(lim) => (start_idx + lim).min(total_lines),
-        None => total_lines,
-    };
-
-    let sliced = all_lines[start_idx..end_idx].join("\n");
-    let trunc = truncate_head(&sliced, DEFAULT_MAX_LINES, DEFAULT_MAX_BYTES);
-    let shown_end = offset + trunc.output_lines.saturating_sub(1);
-
-    let mut out = trunc.text;
-    if trunc.truncated {
-        let next_offset = shown_end + 1;
-        let reason = trunc.truncated_by.unwrap_or("bytes");
-        out.push_str(&format!(
-            "\n\n[Showing lines {offset}-{shown_end} of {total_lines} ({reason} limit, {}/{}). Use offset={next_offset} to continue.]",
-            format_size(trunc.output_bytes),
-            format_size(trunc.total_bytes),
-        ));
-    } else if end_idx < total_lines {
-        let remaining = total_lines - end_idx;
-        let next_offset = end_idx + 1;
-        out.push_str(&format!(
-            "\n\n[{remaining} more lines in file. Use offset={next_offset} to continue.]"
-        ));
-    }
-    ToolOutput::ok_text(out)
 }
 
 fn detect_image_mime(path: &std::path::Path) -> Option<&'static str> {
