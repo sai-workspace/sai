@@ -79,6 +79,7 @@ mod quit;
 mod reload;
 mod render;
 mod replay;
+mod request_export;
 mod search_input;
 #[cfg(test)]
 mod search_tests;

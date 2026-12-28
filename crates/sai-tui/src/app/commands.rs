@@ -43,6 +43,20 @@ impl App {
             let mut parts = rest.splitn(2, char::is_whitespace);
             let cmd = parts.next().unwrap_or("").to_ascii_lowercase();
             let arg = parts.next().unwrap_or("").trim();
+            // 【终端】【请求导出】禁止把带附件的导出指令当成模型提示词发送
+            if cmd == "export-request" && !attached.is_empty() {
+                self.pending_images = attached;
+                self.editor.set_text(text);
+                self.toast(
+                    crate::i18n::t(
+                        self.tool_labels,
+                        "导出命令不接受图片，请只填写文件路径",
+                        "Export only accepts a file path, not images",
+                    ),
+                    true,
+                );
+                return;
+            }
             // `/goal` 允许随目标附带剪贴板截图/图片附件，自动物化落盘引用（对齐 Codex goal_files）
             if cmd == "goal" {
                 if self.handle_goal_command(arg, attached.clone()) {
@@ -153,6 +167,10 @@ impl App {
                 true
             }
             "rename" => self.handle_rename_command(arg),
+            "export-request" => {
+                self.export_request(arg);
+                true
+            }
             "system-prompt" | "sysprompt" => {
                 self.handle_system_prompt_command();
                 true

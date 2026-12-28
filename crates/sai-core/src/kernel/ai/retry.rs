@@ -95,11 +95,15 @@ pub(crate) async fn send_raw(
             return RetryResponse::Aborted;
         }
         let next = (attempt < attempts).then(|| current.try_clone()).flatten();
+        let snapshot = super::request_snapshot::record(&current, attempt, attempts);
         let response = tokio::select! {
             biased;
             () = super::sse::wait_for_cancel(cancel) => return RetryResponse::Aborted,
             res = current.send() => res,
         };
+        if let Some(snapshot) = snapshot {
+            snapshot.finish(&response);
+        }
         let after = match response {
             Ok(resp) => {
                 if next.is_none() || !is_retryable_status(resp.status().as_u16()) {

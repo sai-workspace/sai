@@ -243,6 +243,9 @@ impl App {
             AcpEvent::HostConfigReloaded => {
                 self.completion_cache.invalidate();
             }
+            AcpEvent::RequestExported { session_id, result } => {
+                self.request_exported(backend_id, session_id, result);
+            }
             AcpEvent::SystemPromptSnapshot(snapshot) => {
                 self.route_prompt_snapshot(backend_id, snapshot);
             }

@@ -537,6 +537,11 @@ pub enum AcpCommand {
         session_id: String,
         op: GoalCommandOp,
     },
+    /// 导出当前会话最近一次主模型请求，未指定路径时使用用户专属目录
+    ExportRequest {
+        session_id: String,
+        path: Option<std::path::PathBuf>,
+    },
     /// 请求内置内核导出当前会话的系统提示词与工具定义快照（供 TUI `/system-prompt` 离屏阅读器展示）
     InspectSystemPrompt {
         session_id: String,
@@ -617,6 +622,11 @@ pub enum AcpEvent {
     ConfigUpdated(Vec<ConfigOption>),
     /// 内核 `reload_config` 完成后通知前端宿主热重载 `prefs.json`、自定义主题与补全缓存
     HostConfigReloaded,
+    /// 请求文件导出结果，成功但路径为空表示当前会话尚无可用请求
+    RequestExported {
+        session_id: String,
+        result: std::io::Result<Option<std::path::PathBuf>>,
+    },
     /// 内置内核导出当前会话的系统提示词与工具定义完整快照，触发全屏离屏阅读器
     SystemPromptSnapshot(super::SystemPromptSnapshot),
     /// 内置内核导出当前会话的树状分支快照，触发 `/tree` 全屏交互跳转视图

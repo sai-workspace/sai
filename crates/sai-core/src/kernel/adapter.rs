@@ -5,6 +5,7 @@
 mod compaction;
 mod model_reload;
 mod prompt;
+mod request_export;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -430,22 +431,20 @@ pub async fn run_builtin_kernel_with_clients(
                     }
                 }
             }
+            AcpCommand::ExportRequest { session_id, path } => {
+                request_export::dispatch(
+                    sessions.get(&session_id).cloned(),
+                    session_id,
+                    path,
+                    event_tx.clone(),
+                );
+            }
             AcpCommand::InspectSystemPrompt { session_id } => {
-                if let Some(sess) = sessions.get(&session_id).cloned() {
-                    let rt = runtime.clone();
-                    let tx = event_tx.clone();
-                    tokio::spawn(async move {
-                        let guard = sess.lock().await;
-                        let snap = super::adapter_prompt_inspect::build_system_prompt_snapshot(
-                            &guard, &rt,
-                        );
-                        let _ = tx.send(AcpEvent::SystemPromptSnapshot(snap));
-                    });
-                } else {
-                    let _ = event_tx.send(AcpEvent::Error(format!(
-                        "未找到内置会话 `{session_id}`，无法导出系统提示词"
-                    )));
-                }
+                super::adapter_prompt_inspect::dispatch_snapshot(
+                    sessions.get(&session_id).cloned(),
+                    &runtime,
+                    session_id,
+                );
             }
             AcpCommand::InspectSessionTree { session_id } => {
                 if let Some(sess) = sessions.get(&session_id).cloned() {

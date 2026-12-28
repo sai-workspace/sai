@@ -329,6 +329,9 @@ impl App {
                     self.completion_cache.invalidate();
                 }
             }
+            AcpEvent::RequestExported { session_id, result } => {
+                self.request_exported(0, session_id, result);
+            }
             AcpEvent::SystemPromptSnapshot(snapshot) => {
                 self.route_prompt_snapshot(0, snapshot);
             }

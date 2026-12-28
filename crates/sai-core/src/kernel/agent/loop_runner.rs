@@ -88,6 +88,7 @@ pub async fn run_agent_turn_with_options(
     // 1. 判定真实闲置冷窗、冻结静态系统提示词、尾部注入运行期差异并落盘首条用户消息
     let (
         session_id,
+        last_request,
         goal_runtime,
         history_handle,
         initial_mode,
@@ -155,6 +156,7 @@ pub async fn run_agent_turn_with_options(
         }
         (
             sid,
+            guard.last_request.clone(),
             guard.goal_runtime.clone(),
             guard.history_handle.clone(),
             guard.mode,
@@ -399,6 +401,8 @@ pub async fn run_agent_turn_with_options(
                 Some(delta_tx),
                 cancel.clone(),
             );
+            // 【模型请求】【主回合采集】只包裹这次模型推理，不包含自动标题、摘要或旁路任务
+            let stream = last_request.scope(&session_id, &turn_id, &model, stream);
             let assistant_msg = if is_bot {
                 match super::bot_execution::stream(stream, stream_steer, cancel.clone()).await {
                     Ok(message) => message,

@@ -174,6 +174,8 @@ pub struct BuiltinSession {
     pub mode: ExecutionMode,
     pub always_allowed_kinds: HashSet<String>,
     pub active_turn: Option<ActiveTurnHandle>,
+    /// 【会话调试】【最近请求】仅保留当前实例实际发送的主模型请求
+    pub(crate) last_request: crate::kernel::ai::request_snapshot::LastRequest,
     /// 手动摘要独立于主回合，保留至请求结算，取消时不提前释放。
     pub(super) manual_compaction_cancel: Option<watch::Sender<bool>>,
     pub goal_runtime: Option<GoalRuntimeHandle>,
@@ -294,6 +296,7 @@ impl BuiltinSession {
             mode,
             always_allowed_kinds: HashSet::new(),
             active_turn: None,
+            last_request: Default::default(),
             manual_compaction_cancel: None,
             goal_runtime: None,
             history_handle: None,

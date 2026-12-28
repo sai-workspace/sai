@@ -390,6 +390,12 @@ async fn dispatch_command(
                 "当前外部 ACP 后端不支持内置结构化 GoalOp（请使用 `/goal` 指令由后端处理）".into(),
             ));
         }
+        AcpCommand::ExportRequest { session_id, .. } => {
+            let _ = event_tx.send(AcpEvent::RequestExported {
+                session_id,
+                result: Err(std::io::ErrorKind::Unsupported.into()),
+            });
+        }
         AcpCommand::InspectSystemPrompt { .. } => {
             let _ = event_tx.send(AcpEvent::Error(
                 "当前外部 ACP 后端未暴露内部系统提示词，仅内置内核支持 `/system-prompt`".into(),

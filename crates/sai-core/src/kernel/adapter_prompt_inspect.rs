@@ -538,3 +538,24 @@ pub fn build_user_llm_message(
         timestamp: chrono::Utc::now().timestamp_millis(),
     }
 }
+
+/// 【内置内核】【提示词检查】读取 session_id 对应的 session，通过 runtime 发送提示词快照，无返回值。
+pub(super) fn dispatch_snapshot(
+    session: Option<std::sync::Arc<tokio::sync::Mutex<BuiltinSession>>>,
+    runtime: &LoopRuntime,
+    session_id: String,
+) {
+    let tx = runtime.event_tx.clone();
+    let Some(session) = session else {
+        let _ = tx.send(AcpEvent::Error(format!(
+            "未找到内置会话 `{session_id}`，无法导出系统提示词"
+        )));
+        return;
+    };
+    let rt = runtime.clone();
+    tokio::spawn(async move {
+        let guard = session.lock().await;
+        let snapshot = build_system_prompt_snapshot(&guard, &rt);
+        let _ = tx.send(AcpEvent::SystemPromptSnapshot(snapshot));
+    });
+}

@@ -6,6 +6,7 @@ pub mod gemini;
 pub mod openai_chat;
 pub mod openai_resp;
 pub mod request;
+pub(crate) mod request_snapshot;
 #[cfg(test)]
 mod request_tests;
 pub mod retry;

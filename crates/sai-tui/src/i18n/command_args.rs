@@ -3,9 +3,7 @@
 
 use crate::acp::SlashCommandInfo;
 
-use super::command_args_extra::{
-    OVERVIEW_ARGS, RENAME_ARGS, TITLE_ARGS, WIDTH_ARGS,
-};
+use super::command_args_extra::{OVERVIEW_ARGS, RENAME_ARGS, TITLE_ARGS, WIDTH_ARGS};
 use super::{UiLang, is_en, t};
 
 /// 单个斜杠子命令或固定参数的补全规格。
@@ -308,7 +306,11 @@ const JEV_ARGS: &[SlashArgSpec] = &[
 ];
 
 const WEB_ARGS: &[SlashArgSpec] = &[
-    SlashArgSpec::leaf("ui", "打开 Web 网络搜索配置视图", "Open web search config UI"),
+    SlashArgSpec::leaf(
+        "ui",
+        "打开 Web 网络搜索配置视图",
+        "Open web search config UI",
+    ),
     SlashArgSpec::leaf(
         "status",
         "查看默认搜索/抓取供应商与密钥状态",
@@ -668,14 +670,12 @@ pub fn command_category_badge(cmd: &str, lang: UiLang) -> Option<&'static str> {
             t(lang, "会话", "session")
         }
         "connect" | "acp" | "model" | "effort" | "title" => t(lang, "模型", "model"),
-        "mode" | "yolo" | "plan" | "queue" | "codemode" | "tools" => {
-            t(lang, "模式", "mode")
-        }
+        "mode" | "yolo" | "plan" | "queue" | "codemode" | "tools" => t(lang, "模式", "mode"),
         "worker" | "goal" | "skills" | "memory" | "bg-tools" => t(lang, "任务", "agent"),
         "context" | "system-prompt" | "image" | "theme" | "lang" | "thought" | "todos" | "bg"
         | "sidebar" | "width" | "overview" | "copy" => t(lang, "视图", "view"),
         "acp-config" | "prompt-config" | "jev" | "web" | "wechat" | "mouse" | "usage" | "stats"
-        | "status" | "help" | "quit" => t(lang, "系统", "system"),
+        | "status" | "help" | "quit" | "export-request" => t(lang, "系统", "system"),
         _ => return None,
     };
     Some(label)

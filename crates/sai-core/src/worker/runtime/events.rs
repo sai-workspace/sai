@@ -232,6 +232,7 @@ impl WorkerActorState {
             AcpEvent::SessionsListed(_)
             | AcpEvent::HostConfigReloaded
             | AcpEvent::SystemPromptSnapshot(_)
+            | AcpEvent::RequestExported { .. }
             | AcpEvent::SessionTreeSnapshot(_)
             | AcpEvent::SessionTreeNavigated(_)
             | AcpEvent::BtwDelta { .. }

@@ -390,3 +390,135 @@ async fn retry_after_timeout_starts_a_fresh_deadline() {
     .unwrap();
     assert_eq!(reply.joined_text(), "ok");
 }
+
+/// 【模型请求】【导出比对】比较四种协议在本地实际收到的 JSON 与导出结果，包括重试和错误状态。
+#[tokio::test]
+async fn export_matches_last_wire_request_for_each_protocol() {
+    use super::request_snapshot::LastRequest;
+
+    let client = HttpLlmClient::new();
+    let last = LastRequest::default();
+    let other = LastRequest::default();
+    assert!(last.latest().is_none());
+    for api in [
+        WireApi::OpenAiCompletions,
+        WireApi::OpenAiResponses,
+        WireApi::AnthropicMessages,
+        WireApi::GoogleGenerativeAi,
+    ] {
+        // 1. 带上额外参数和自定义敏感头，服务端拒绝第一次尝试，第二次返回不可重试错误
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut model = sample_model("relay", "demo", api);
+        model.base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        model.request = RequestConfig::from_fields([
+            r#"{"X-Private-Gateway":"secret-header"}"#,
+            r#"{"debug_extra":{"active":true}}"#,
+            "3",
+            "1",
+        ])
+        .unwrap();
+        let mut ctx = context();
+        ctx.messages.push(super::LlmMessage::User {
+            content: vec![super::ContentBlock::Text {
+                text: "请检查导出内容".into(),
+            }],
+            timestamp: 1,
+        });
+        let service = async {
+            let (mut first, _) = listener.accept().await.unwrap();
+            let (_, original) = capture(&mut first).await;
+            respond(&mut first, 429, "busy").await;
+            let (mut second, _) = listener.accept().await.unwrap();
+            let (headers, body) = capture(&mut second).await;
+            assert!(headers.contains("secret-header"));
+            assert_eq!(original, body);
+            respond(&mut second, 400, "bad request").await;
+            body
+        };
+        let (_tx, rx) = watch::channel(false);
+        let options = StreamOptions {
+            api_key: Some("test-provider-key".into()),
+            ..Default::default()
+        };
+        let task = last.scope(
+            "session-a",
+            "turn-1",
+            &model,
+            client.stream(&model, &ctx, &options, None, rx),
+        );
+        let (received, _) = tokio::time::timeout(Duration::from_secs(6), async {
+            tokio::join!(service, task)
+        })
+        .await
+        .unwrap();
+
+        // 2. 不读写真实配置目录，导出后验证快照可复用、不会跨会话、不会覆盖已有文件
+        assert!(other.latest().is_none());
+        let snapshot = last.latest().unwrap();
+        let dir = std::env::temp_dir();
+        let name =
+            std::path::PathBuf::from(format!("sai-wire-test-{}.json", rand::random::<u64>()));
+        let path = snapshot.export(&dir, Some(name.clone())).unwrap();
+        assert_eq!(path, dir.join(&name));
+        assert_eq!(
+            snapshot.export(&dir, Some(name)).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        let raw = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let exported: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(exported["body"], received);
+        assert_eq!(exported["api"], api.as_str());
+        assert_eq!(exported["method"], "POST");
+        assert_eq!(exported["session_id"], "session-a");
+        assert_eq!(exported["http_status"], 400);
+        assert_eq!(exported["timeout_ms"], 3000);
+        assert_eq!(exported["attempt"], 2);
+        assert_eq!(exported["max_attempts"], 2);
+        assert!(!raw.contains("secret-header") && !raw.contains("test-provider-key"));
+    }
+}
+
+/// 【模型请求】【作用域隔离】验证共享客户端下，旁路请求、子任务及另一会话不会改变当前会话的最近请求。
+#[tokio::test]
+async fn export_request_is_scoped_to_the_active_main_call() {
+    use super::request_snapshot::{LastRequest, record};
+    let model = sample_model("local", "test", WireApi::OpenAiCompletions);
+    let first = LastRequest::default();
+    let second = LastRequest::default();
+    let client = reqwest::Client::new();
+    let request = client
+        .post("http://localhost/v1/chat/completions")
+        .json(&json!({"input":"first"}));
+    assert!(record(&request, 1, 1).is_none());
+    let saved = first
+        .scope("a", "turn-a", &model, async {
+            let sent = record(&request, 1, 1).unwrap();
+            let background = client
+                .post("http://localhost/v1/title")
+                .json(&json!({"input":"title"}));
+            tokio::spawn(async move {
+                assert!(record(&background, 1, 1).is_none());
+            })
+            .await
+            .unwrap();
+            second
+                .scope("b", "turn-b", &model, async {
+                    record(&request, 1, 1).unwrap();
+                })
+                .await;
+            sent
+        })
+        .await;
+    assert!(record(&request, 1, 1).is_none());
+    assert!(std::sync::Arc::ptr_eq(&saved, &first.latest().unwrap()));
+    assert!(!std::sync::Arc::ptr_eq(&saved, &second.latest().unwrap()));
+}

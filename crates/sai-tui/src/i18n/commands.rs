@@ -59,6 +59,10 @@ pub const LOCAL_COMMANDS_ZH: &[(&str, &str)] = &[
         "手动修改当前会话标题或用标题模型重起 (/rename [新标题|--auto])",
     ),
     (
+        "export-request",
+        "导出内置模型最近一次请求的 JSON（/export-request [文件路径]）",
+    ),
+    (
         "system-prompt",
         "在全屏离屏阅读器中查看当前系统提示词与工具定义",
     ),
@@ -200,6 +204,10 @@ pub const LOCAL_COMMANDS_EN: &[(&str, &str)] = &[
     (
         "rename",
         "Rename current session manually or regenerate via title model (/rename [title|--auto])",
+    ),
+    (
+        "export-request",
+        "Export the last built-in model request to JSON (/export-request [file])",
     ),
     (
         "system-prompt",
@@ -430,6 +438,10 @@ const HELP_ROWS_ZH: &[(&str, &str)] = &[
         "微信扫码接入、开关异步守护与状态查询（发图暂存，/end 提交）",
     ),
     (
+        "/export-request [文件路径]",
+        "导出最近一次模型请求（含会话内容，不覆盖文件）",
+    ),
+    (
         "/status · /usage",
         "查看当前会话上下文状态或查询 Codex 或 AGY 账号额度与重置倒计时",
     ),
@@ -562,6 +574,10 @@ const HELP_ROWS_EN: &[(&str, &str)] = &[
     (
         "/wechat [on|off|login]",
         "WeChat QR login, toggle async bridge daemon, and inspect status",
+    ),
+    (
+        "/export-request [file]",
+        "Export the last request (contains conversation data; never overwrites files)",
     ),
     (
         "/status · /usage",
