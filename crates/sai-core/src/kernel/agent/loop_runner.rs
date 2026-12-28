@@ -138,7 +138,7 @@ pub async fn run_agent_turn_with_options(
                 .event_tx
                 .send(AcpEvent::SessionsListed(st.list(None)));
         }
-        let goal_snap = guard.tree.build_context().goal;
+        let goal_snap = guard.tree.current_goal();
         // 1.1 若本回合为 Goal 自动续跑，立即向前端广播带轮次号与进度的起点标记，避免多轮执行混成一团
         if is_auto_goal_turn && let Some(goal) = goal_snap.as_ref() {
             let round = guard.tree.active_goal_continuation_round().max(1);

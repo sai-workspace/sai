@@ -115,7 +115,7 @@ impl GoalRuntimeHandle {
     /// 读取当前会话树最新持久化的 Goal 快照。
     pub async fn current_goal(&self) -> Option<ThreadGoal> {
         let guard = self.session_lock().await.ok()?;
-        guard.tree.build_context().goal
+        guard.tree.current_goal()
     }
 
     /// 通知外层内核调度循环当前会话已回到空闲态，尝试触发自动续跑。
@@ -275,7 +275,7 @@ impl GoalRuntimeHandle {
 
         let updated_goal = {
             let mut guard = self.session_lock().await?;
-            let Some(mut goal) = guard.tree.build_context().goal else {
+            let Some(mut goal) = guard.tree.current_goal() else {
                 self.inner.accounting.clear_active_goal();
                 return Ok(());
             };
@@ -324,7 +324,7 @@ impl GoalRuntimeHandle {
         if guard.active_turn.is_some() || guard.mode == ExecutionMode::Plan {
             return None;
         }
-        let Some(goal) = guard.tree.build_context().goal else {
+        let Some(goal) = guard.tree.current_goal() else {
             self.inner.accounting.clear_active_goal();
             return None;
         };
@@ -376,7 +376,7 @@ impl GoalRuntimeHandle {
         time_delta_seconds: u64,
     ) -> Option<(ThreadGoal, bool)> {
         let mut guard = self.session_lock().await.ok()?;
-        let mut goal = guard.tree.build_context().goal?;
+        let mut goal = guard.tree.current_goal()?;
         if goal.goal_id != expected_goal_id {
             return None;
         }

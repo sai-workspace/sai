@@ -140,9 +140,7 @@ pub async fn maybe_auto_compact(
         active_plan,
     ) = {
         let mut guard = session.lock().await;
-        if *cancel.borrow()
-            || guard.tree.header.id != session_id
-        {
+        if *cancel.borrow() || guard.tree.header.id != session_id {
             return;
         }
         if let Some(plan) = plan_image_only_offload(&guard.tree) {
@@ -159,7 +157,7 @@ pub async fn maybe_auto_compact(
         let est = guard.tree.estimate_context_tokens_with_overhead(prefix_tok);
         let eff = guard.model.effective_context_window();
         let flag = should_auto_compact(est, eff, runtime.compaction);
-        let built_goal = flag.then(|| guard.tree.build_context().goal).flatten();
+        let built_goal = flag.then(|| guard.tree.current_goal()).flatten();
         (
             flag,
             est,
@@ -293,7 +291,7 @@ pub async fn force_compact_now(
             .map(|f| f.text.clone())
             .unwrap_or_default();
         let prefix_tok = estimate_fixed_prefix_tokens(&sp, &direct_tools);
-        let goal = guard.tree.build_context().goal;
+        let goal = guard.tree.current_goal();
         (
             guard.model.clone(),
             guard.thinking,

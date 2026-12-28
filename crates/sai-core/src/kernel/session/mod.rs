@@ -554,28 +554,31 @@ impl SessionTree {
         }
 
         if let Some((usage_idx, base_tokens)) = last_post_comp_usage {
-            let trailing: u64 = if usage_idx + 1 == path.len() {
-                0
-            } else {
-                let trailing_ids: HashSet<_> = path[usage_idx + 1..]
-                    .iter()
-                    .map(|e| e.id.as_str())
-                    .collect();
-                projection::project_branch_entries(self)
-                    .into_iter()
-                    .filter(|item| trailing_ids.contains(item.entry_id.as_str()))
-                    .map(|item| estimate_message_tokens(&item.into_model_message()))
-                    .sum()
-            };
+            // 2. 【会话管理】【估算增量】用量基准在最后一个压缩屏障之后，后续消息无需再次投影
+            let trailing: u64 = path[usage_idx + 1..]
+                .iter()
+                .filter_map(|entry| match &entry.kind {
+                    SessionEntryKind::Message { message } => Some(estimate_message_tokens(message)),
+                    _ => None,
+                })
+                .sum();
             return base_tokens.saturating_add(trailing);
         }
 
-        // 2. 屏障后尚无真实助手用量时，按投影消息 + 固定前缀（system + tools）估算，避免漏计前缀引发误判
-        let msg_tokens: u64 = self
-            .model_messages()
-            .iter()
-            .map(estimate_message_tokens)
-            .sum();
+        // 3. 【会话管理】【估算全量】未压缩时直接借用消息，存在压缩屏障时保持投影语义
+        let msg_tokens: u64 = if latest_barrier_idx.is_none() {
+            path.iter()
+                .filter_map(|entry| match &entry.kind {
+                    SessionEntryKind::Message { message } => Some(estimate_message_tokens(message)),
+                    _ => None,
+                })
+                .sum()
+        } else {
+            projection::project_branch_entries(self)
+                .iter()
+                .map(|item| estimate_message_tokens(&item.message))
+                .sum()
+        };
         if msg_tokens == 0 {
             0
         } else {

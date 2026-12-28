@@ -61,14 +61,13 @@ impl SessionTree {
     /// 将当前激活路径还原为一组 `SessionUpdate`，用于 `LoadSession` 时在 TUI 重建对话时间线。
     pub fn replay_updates(&self) -> Vec<SessionUpdate> {
         let mut updates = Vec::new();
-        let ctx = self.build_context();
-        if let Some(title) = ctx.title {
+        if let Some(title) = self.explicit_title() {
             updates.push(SessionUpdate::SessionTitle(title));
         }
-        updates.push(SessionUpdate::GoalUpdated(ctx.goal));
+        updates.push(SessionUpdate::GoalUpdated(self.current_goal()));
 
-        // 1. 先索引全部工具结果，便于回放 Assistant 的 ToolCall 时附带终态输出
-        let mut tool_results: HashMap<&str, (String, bool)> = HashMap::new();
+        // 1. 【会话回放】【索引输出】只借用结果块，匹配到工具调用后才构建展示文本
+        let mut tool_results: HashMap<&str, (&[ContentBlock], bool)> = HashMap::new();
         let path = self.path_to_leaf();
         for entry in &path {
             if let SessionEntryKind::Message {
@@ -81,15 +80,7 @@ impl SessionTree {
                     },
             } = &entry.kind
             {
-                let text = content
-                    .iter()
-                    .filter_map(|b| match b {
-                        ContentBlock::Text { text } => Some(text.as_str()),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                tool_results.insert(tool_call_id.as_str(), (text, *is_error));
+                tool_results.insert(tool_call_id.as_str(), (content, *is_error));
             }
         }
 
@@ -215,10 +206,16 @@ impl SessionTree {
                                 arguments,
                                 ..
                             } => {
-                                let (out, failed) = tool_results
-                                    .get(id.as_str())
-                                    .cloned()
-                                    .unwrap_or_else(|| (String::new(), false));
+                                let (content, failed) =
+                                    tool_results.get(id.as_str()).copied().unwrap_or_default();
+                                let out = content
+                                    .iter()
+                                    .filter_map(|block| match block {
+                                        ContentBlock::Text { text } => Some(text.as_str()),
+                                        _ => None,
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join("\n");
                                 // 【个人助手】【审批回放】申请回执不生成命令执行记录，兼容旧版回执
                                 if out.starts_with("<bot-review id=")
                                     || (failed && out.starts_with("操作尚未执行，审批单 ny-"))
@@ -288,7 +285,8 @@ impl SessionTree {
 
     /// 生成会话概要信息文本（用于 `/session` 指令，含压缩遥测与 KV Cache 命中率）。
     pub fn stats_summary(&self, file_path: Option<&std::path::Path>) -> String {
-        let ctx = self.build_context();
+        let mut message_count = 0;
+        let mut total_cost_usd = 0.0;
         let est_tokens = self.estimate_context_tokens();
         let path = self.path_to_leaf();
         let mut micro_count = 0usize;
@@ -298,7 +296,9 @@ impl SessionTree {
         let mut total_cache_read = 0u64;
         let mut total_input_all = 0u64;
         for e in &path {
+            message_count += usize::from(matches!(e.kind, SessionEntryKind::Message { .. }));
             if let Some(usage) = e.assistant_usage() {
+                total_cost_usd += usage.cost_usd;
                 let denom = usage
                     .input
                     .saturating_add(usage.cache_read)
@@ -343,14 +343,14 @@ impl SessionTree {
             self.header.cwd,
             path_str,
             self.entries.len(),
-            ctx.message_count,
+            message_count,
             est_tokens,
             micro_count,
             micro_saved,
             comp_count,
             incr_count,
             cache_hit_str,
-            ctx.total_cost_usd
+            total_cost_usd
         )
     }
 

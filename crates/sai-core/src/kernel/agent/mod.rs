@@ -273,7 +273,7 @@ impl BuiltinSession {
         let frozen_system_prompt = runtime_context::restore_frozen_system_prompt(&path);
         let tool_visibility = jev_bridge::restore_tool_visibility(&path);
         let has_compacted = tree.has_compaction_history();
-        let has_goal = tree.build_context().goal.is_some();
+        let has_goal = tree.current_goal().is_some();
         let auto_title_attempted = tree.has_ai_or_manual_title();
         let tool_router = Arc::new(ToolRouter::build_with_gates(
             tools,
@@ -386,7 +386,7 @@ impl BuiltinSession {
     /// 返回:
     /// - Goal 激活状态发生变化并已重建 `ToolRouter` 时返回 `true`
     pub fn sync_goal_state(&mut self, tools: &ToolRegistry) -> bool {
-        let now_has_goal = self.tree.build_context().goal.is_some();
+        let now_has_goal = self.tree.current_goal().is_some();
         if now_has_goal != self.has_goal {
             self.has_goal = now_has_goal;
             self.rebuild_tool_router(tools);

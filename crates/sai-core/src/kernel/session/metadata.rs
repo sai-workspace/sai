@@ -77,3 +77,50 @@ impl SessionEntry {
         })
     }
 }
+
+impl super::SessionTree {
+    /// 【会话管理】【查询目标】沿当前分支返回最近的目标快照，清除记录阻止恢复旧目标。
+    pub(crate) fn current_goal(&self) -> Option<crate::acp::ThreadGoal> {
+        let mut cursor = self.leaf_id.as_deref();
+        // 1. 【会话管理】【遍历父链】最多访问节点总数次，防止损坏的历史形成环
+        for _ in 0..self.entries.len() {
+            let entry = &self.entries[*self.index_by_id.get(cursor?)?];
+            if let SessionEntryKind::GoalSnapshot { goal } = &entry.kind {
+                return goal.clone();
+            }
+            cursor = entry.parent_id.as_deref();
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::acp::{ThreadGoal, ThreadGoalStatus};
+    use crate::kernel::session::SessionTree;
+
+    /// 【会话管理】【分支目标】清除目标后不应恢复旧值，切换分支应与完整投影结果相同。
+    #[test]
+    fn goal_lookup_tracks_clears_and_branches() {
+        let mut tree = SessionTree::new("/test".into(), None);
+        let goal = ThreadGoal {
+            goal_id: "test".into(),
+            objective: "测试".into(),
+            status: ThreadGoalStatus::Active,
+            token_budget: None,
+            tokens_used: 0,
+            time_used_seconds: 0,
+            created_at: 0,
+            updated_at: 0,
+            wake_at: None,
+            wake_reason: None,
+        };
+        let start = tree.append(SessionEntryKind::GoalSnapshot { goal: Some(goal) });
+        tree.append(SessionEntryKind::GoalSnapshot { goal: None });
+        assert!(tree.current_goal().is_none());
+        tree.navigate_to(&start.id).unwrap();
+        assert_eq!(tree.current_goal(), tree.build_context().goal);
+        assert_eq!(tree.current_goal().unwrap().goal_id, "test");
+    }
+}

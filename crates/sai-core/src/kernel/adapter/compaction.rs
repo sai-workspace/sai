@@ -123,7 +123,7 @@ async fn compact(
             tools,
             fixed_prefix_tokens,
             guard.tree.clone(),
-            guard.tree.build_context().goal,
+            guard.tree.current_goal(),
             resolve_active_plan(&guard.tree, &guard.latest_plan),
         )
     };

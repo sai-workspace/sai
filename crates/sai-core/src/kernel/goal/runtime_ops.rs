@@ -30,7 +30,7 @@ impl GoalRuntimeHandle {
         let now = chrono::Utc::now().timestamp();
         let (goal, maybe_title, just_materialized) = {
             let mut guard = self.session_lock().await?;
-            if let Some(existing) = guard.tree.build_context().goal
+            if let Some(existing) = guard.tree.current_goal()
                 && !existing.status.is_terminal()
             {
                 return Err(
@@ -112,7 +112,7 @@ impl GoalRuntimeHandle {
 
         let goal = {
             let mut guard = self.session_lock().await?;
-            let Some(mut goal) = guard.tree.build_context().goal else {
+            let Some(mut goal) = guard.tree.current_goal() else {
                 return Err("no goal exists for this thread".into());
             };
             let final_status = if goal.status == ThreadGoalStatus::BudgetLimited
@@ -171,7 +171,7 @@ impl GoalRuntimeHandle {
 
         let goal = {
             let mut guard = self.session_lock().await?;
-            let Some(mut goal) = guard.tree.build_context().goal else {
+            let Some(mut goal) = guard.tree.current_goal() else {
                 return Err("no goal exists for this thread".into());
             };
             if goal.status.is_terminal() {
@@ -208,7 +208,7 @@ impl GoalRuntimeHandle {
     ) -> Result<Option<ThreadGoal>, String> {
         let due = {
             let guard = self.session_lock().await?;
-            guard.tree.build_context().goal.is_some_and(|g| {
+            guard.tree.current_goal().is_some_and(|g| {
                 g.status == ThreadGoalStatus::Sleeping
                     && g.wake_at.is_some_and(|ms| now_epoch_ms >= ms)
             })
@@ -323,7 +323,7 @@ impl GoalRuntimeHandle {
                 }
                 let (goal, objective_changed, has_active_turn) = {
                     let mut guard = self.session_lock().await?;
-                    let mut goal = guard.tree.build_context().goal.ok_or_else(|| {
+                    let mut goal = guard.tree.current_goal().ok_or_else(|| {
                         "当前会话尚无目标，请先使用 `/goal <目标>` 创建".to_string()
                     })?;
                     let changed = goal.objective != objective;
@@ -394,8 +394,7 @@ impl GoalRuntimeHandle {
                     let mut guard = self.session_lock().await?;
                     let mut goal = guard
                         .tree
-                        .build_context()
-                        .goal
+                        .current_goal()
                         .ok_or_else(|| "当前会话尚无目标".to_string())?;
                     if target_status == ThreadGoalStatus::Active
                         && goal.status == ThreadGoalStatus::BudgetLimited
@@ -467,8 +466,7 @@ impl GoalRuntimeHandle {
                     let mut guard = self.session_lock().await?;
                     let mut goal = guard
                         .tree
-                        .build_context()
-                        .goal
+                        .current_goal()
                         .ok_or_else(|| "当前会话尚无目标".to_string())?;
                     if goal.status.is_terminal() {
                         return Err("已结束的目标无法进入休眠态".into());

@@ -166,7 +166,7 @@ pub(super) fn navigate_session_tree_in_place(
     guard.frozen_system_prompt = restored_sp;
     guard.tool_visibility = restored_vis;
 
-    let ctx = guard.tree.build_context();
+    let ctx = guard.tree.model_selection();
     if let Some((provider, model_id)) = ctx.model {
         let full_key = format!("{provider}/{model_id}");
         let found = runtime

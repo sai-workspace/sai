@@ -424,7 +424,7 @@ pub(super) fn format_session_slash_summary(
     let bg_summary = runtime
         .background_tasks
         .running_summary_for_session(session_id);
-    let goal_summary = match guard.tree.build_context().goal {
+    let goal_summary = match guard.tree.current_goal() {
         Some(g) => {
             let budget_s = g
                 .token_budget
