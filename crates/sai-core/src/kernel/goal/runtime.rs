@@ -4,9 +4,9 @@
 //! 严格锁序（严禁颠倒）：
 //! `goal_state_lock` -> `progress_accounting_lock` -> `BuiltinSession` -> `GoalAccountingState::inner`。
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
-use tokio::sync::{Mutex as AsyncMutex, MutexGuard, Semaphore, SemaphorePermit, mpsc, watch};
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, Semaphore, SemaphorePermit, mpsc, watch};
 
 use crate::acp::{AcpEvent, SessionUpdate, ThreadGoal, ThreadGoalStatus};
 use crate::kernel::agent::hooks::ExecutionMode;
@@ -33,7 +33,7 @@ pub struct GoalRuntimeHandle {
 
 struct GoalRuntimeInner {
     session_id: String,
-    session: Arc<AsyncMutex<BuiltinSession>>,
+    session: Weak<AsyncMutex<BuiltinSession>>,
     tools: Arc<ToolRegistry>,
     store: Option<JsonlSessionStore>,
     event_tx: mpsc::UnboundedSender<AcpEvent>,
@@ -63,7 +63,7 @@ impl GoalRuntimeHandle {
         Self {
             inner: Arc::new(GoalRuntimeInner {
                 session_id,
-                session,
+                session: Arc::downgrade(&session),
                 tools,
                 store,
                 event_tx,
@@ -90,8 +90,14 @@ impl GoalRuntimeHandle {
             .map_err(|err| err.to_string())
     }
 
-    pub(super) async fn session_lock(&self) -> MutexGuard<'_, BuiltinSession> {
-        self.inner.session.lock().await
+    /// 【目标管理】【获取会话】仅在操作期间持有强引用，返回会话锁或已关闭错误。
+    pub(super) async fn session_lock(&self) -> Result<OwnedMutexGuard<BuiltinSession>, String> {
+        let session = self
+            .inner
+            .session
+            .upgrade()
+            .ok_or_else(|| "目标所属会话已关闭".to_owned())?;
+        Ok(session.lock_owned().await)
     }
 
     pub(super) fn store(&self) -> &Option<JsonlSessionStore> {
@@ -108,7 +114,7 @@ impl GoalRuntimeHandle {
 
     /// 读取当前会话树最新持久化的 Goal 快照。
     pub async fn current_goal(&self) -> Option<ThreadGoal> {
-        let guard = self.inner.session.lock().await;
+        let guard = self.session_lock().await.ok()?;
         guard.tree.build_context().goal
     }
 
@@ -268,7 +274,7 @@ impl GoalRuntimeHandle {
             .await;
 
         let updated_goal = {
-            let mut guard = self.inner.session.lock().await;
+            let mut guard = self.session_lock().await?;
             let Some(mut goal) = guard.tree.build_context().goal else {
                 self.inner.accounting.clear_active_goal();
                 return Ok(());
@@ -314,7 +320,7 @@ impl GoalRuntimeHandle {
             return None;
         }
 
-        let mut guard = self.inner.session.lock().await;
+        let mut guard = self.session_lock().await.ok()?;
         if guard.active_turn.is_some() || guard.mode == ExecutionMode::Plan {
             return None;
         }
@@ -355,7 +361,9 @@ impl GoalRuntimeHandle {
 
     /// 往正在运行的回合注入一条即时 steering 消息（预算耗尽或中途改目标时调用）。
     pub async fn inject_active_turn_steering(&self, message: crate::kernel::ai::LlmMessage) {
-        let guard = self.inner.session.lock().await;
+        let Ok(guard) = self.session_lock().await else {
+            return;
+        };
         if let Some(turn) = &guard.active_turn {
             turn.queues.push_steer(QueuedPromptEntry::new(0, message));
         }
@@ -367,7 +375,7 @@ impl GoalRuntimeHandle {
         token_delta: u64,
         time_delta_seconds: u64,
     ) -> Option<(ThreadGoal, bool)> {
-        let mut guard = self.inner.session.lock().await;
+        let mut guard = self.session_lock().await.ok()?;
         let mut goal = guard.tree.build_context().goal?;
         if goal.goal_id != expected_goal_id {
             return None;

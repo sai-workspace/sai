@@ -81,6 +81,8 @@ mod tests_prefix_wire;
 #[cfg(test)]
 mod tests_reload_config;
 #[cfg(test)]
+mod tests_session_lifetime;
+#[cfg(test)]
 mod tests_session_title;
 #[cfg(test)]
 mod tests_skill_policy;

@@ -7,7 +7,7 @@
 //! - `TurnRecallTracker`：回合级同参重复调用短路 + 连续无进展回查连击刹车（3-4 次提醒，5+ 次强收敛护栏）。
 
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -89,21 +89,23 @@ impl TurnRecallTracker {
 /// 注入 `ToolContext` 的只读历史访问句柄（短暂拍取 `SessionTree` 快照后立即释放会话锁，绝不死锁）。
 #[derive(Clone)]
 pub struct SessionHistoryHandle {
-    session: Arc<AsyncMutex<BuiltinSession>>,
+    session: Weak<AsyncMutex<BuiltinSession>>,
     recall: Arc<TurnRecallTracker>,
 }
 
 impl SessionHistoryHandle {
     pub fn new(session: Arc<AsyncMutex<BuiltinSession>>) -> Self {
         Self {
-            session,
+            session: Arc::downgrade(&session),
             recall: Arc::new(TurnRecallTracker::default()),
         }
     }
 
-    pub async fn snapshot_tree(&self) -> SessionTree {
-        let guard = self.session.lock().await;
-        guard.tree.clone()
+    /// 【历史召回】【获取快照】仅在复制时持有会话，若所属会话已关闭则返回空值。
+    pub async fn snapshot_tree(&self) -> Option<SessionTree> {
+        let session = self.session.upgrade()?;
+        let guard = session.lock().await;
+        Some(guard.tree.clone())
     }
 
     pub fn recall_tracker(&self) -> &TurnRecallTracker {
@@ -236,7 +238,9 @@ impl KernelTool for HistorySearchTool {
                 RecallGuardOutcome::Proceed { consecutive_count } => consecutive_count,
             };
 
-            let tree = handle.snapshot_tree().await;
+            let Some(tree) = handle.snapshot_tree().await else {
+                return ToolOutput::err_text("历史所属会话已关闭");
+            };
             let path = tree.path_to_leaf();
             let docs = build_indexed_docs(&path);
 
@@ -434,7 +438,9 @@ impl KernelTool for HistoryReadTool {
                 RecallGuardOutcome::Proceed { consecutive_count } => consecutive_count,
             };
 
-            let tree = handle.snapshot_tree().await;
+            let Some(tree) = handle.snapshot_tree().await else {
+                return ToolOutput::err_text("历史所属会话已关闭");
+            };
             let path = tree.path_to_leaf();
             let docs = build_indexed_docs(&path);
 

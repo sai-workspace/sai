@@ -29,7 +29,7 @@ impl GoalRuntimeHandle {
         let _permit = self.goal_state_permit().await?;
         let now = chrono::Utc::now().timestamp();
         let (goal, maybe_title, just_materialized) = {
-            let mut guard = self.session_lock().await;
+            let mut guard = self.session_lock().await?;
             if let Some(existing) = guard.tree.build_context().goal
                 && !existing.status.is_terminal()
             {
@@ -111,7 +111,7 @@ impl GoalRuntimeHandle {
         }
 
         let goal = {
-            let mut guard = self.session_lock().await;
+            let mut guard = self.session_lock().await?;
             let Some(mut goal) = guard.tree.build_context().goal else {
                 return Err("no goal exists for this thread".into());
             };
@@ -170,7 +170,7 @@ impl GoalRuntimeHandle {
         }
 
         let goal = {
-            let mut guard = self.session_lock().await;
+            let mut guard = self.session_lock().await?;
             let Some(mut goal) = guard.tree.build_context().goal else {
                 return Err("no goal exists for this thread".into());
             };
@@ -207,7 +207,7 @@ impl GoalRuntimeHandle {
         now_epoch_ms: i64,
     ) -> Result<Option<ThreadGoal>, String> {
         let due = {
-            let guard = self.session_lock().await;
+            let guard = self.session_lock().await?;
             guard.tree.build_context().goal.is_some_and(|g| {
                 g.status == ThreadGoalStatus::Sleeping
                     && g.wake_at.is_some_and(|ms| now_epoch_ms >= ms)
@@ -251,7 +251,7 @@ impl GoalRuntimeHandle {
                     return Err("目标 Token 预算必须为正整数".into());
                 }
                 let (goal, maybe_title, has_active_turn, just_materialized) = {
-                    let mut guard = self.session_lock().await;
+                    let mut guard = self.session_lock().await?;
                     let goal = ThreadGoal {
                         goal_id: format!("goal-{}", generate_entry_id()),
                         objective: objective.clone(),
@@ -322,7 +322,7 @@ impl GoalRuntimeHandle {
                     return Err("目标 Token 预算必须为正整数".into());
                 }
                 let (goal, objective_changed, has_active_turn) = {
-                    let mut guard = self.session_lock().await;
+                    let mut guard = self.session_lock().await?;
                     let mut goal = guard.tree.build_context().goal.ok_or_else(|| {
                         "当前会话尚无目标，请先使用 `/goal <目标>` 创建".to_string()
                     })?;
@@ -391,7 +391,7 @@ impl GoalRuntimeHandle {
             }
             GoalCommandOp::UpdateStatus(target_status) => {
                 let (goal, has_active_turn) = {
-                    let mut guard = self.session_lock().await;
+                    let mut guard = self.session_lock().await?;
                     let mut goal = guard
                         .tree
                         .build_context()
@@ -464,7 +464,7 @@ impl GoalRuntimeHandle {
                 wake_reason,
             } => {
                 let (goal, has_active_turn) = {
-                    let mut guard = self.session_lock().await;
+                    let mut guard = self.session_lock().await?;
                     let mut goal = guard
                         .tree
                         .build_context()
@@ -496,7 +496,7 @@ impl GoalRuntimeHandle {
             }
             GoalCommandOp::Clear => {
                 let has_active_turn = {
-                    let mut guard = self.session_lock().await;
+                    let mut guard = self.session_lock().await?;
                     let snap = guard
                         .tree
                         .append(SessionEntryKind::GoalSnapshot { goal: None });
