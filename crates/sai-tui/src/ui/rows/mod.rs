@@ -106,6 +106,7 @@ pub fn build_body(
     tool_labels: ToolLabelStyle,
     cache: &mut MdCache,
 ) -> BuiltBody {
+    cache.begin_frame();
     let width = visible_width.max(16);
     let mut rows = Vec::new();
     let mut previews = Vec::new();
@@ -177,6 +178,7 @@ pub fn build_body(
         }
         let entry = &entries[idx];
         let compaction_expanded = transcript.compaction_expanded(entry.id);
+        let mut prepared = None;
         let previous = previous_kind.replace(&entry.kind);
         if let Some(previous) = previous.filter(|_| !skip_gap) {
             let need_gap = match (previous, &entries[idx].kind) {
@@ -190,9 +192,9 @@ pub fn build_body(
                     EntryKind::Tool { .. },
                 ) => *prev_exp || (!prev_imgs.is_empty() && !*prev_img_col),
                 (_, EntryKind::Assistant { .. }) if compaction_expanded.is_some() => true,
-                // 【终端】【正文分隔】带文档顶栏分割线的助手消息自身已占 1 行分隔，避免与段前空行叠加成两行
-                (_, EntryKind::Assistant { .. }) => !cache
-                    .render(entries[idx].id, &entries[idx].text, width)
+                // 【终端】【正文分隔】文档顶栏自带分隔，判断间距后直接移交本次排版，超限消息也只渲染一次
+                (_, EntryKind::Assistant { .. }) => !prepared
+                    .insert(cache.render(entry.id, &entry.text, width))
                     .cards
                     .first()
                     .is_some_and(|card| {
@@ -410,6 +412,7 @@ pub fn build_body(
             EntryKind::Assistant { .. } => assistant::build(
                 entry,
                 compaction_expanded,
+                prepared,
                 visible_width,
                 tool_labels,
                 cache,

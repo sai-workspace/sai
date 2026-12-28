@@ -1,20 +1,22 @@
 //! 【终端界面】【助手消息】绘制普通回复、手动压缩回执和回合统计。
 
 use ratatui::text::Span;
+use std::sync::Arc;
 use unicode_width::UnicodeWidthStr;
 
 use super::{
     BodyImageBlock, Entry, MdCache, RenderRow, RowAction, RowCopyMeta, ToolLabelStyle, blank_row,
     compaction, preview,
 };
-use crate::{linebreak, theme};
+use crate::{linebreak, markdown::MdRenderResult, theme};
 
 /// 【终端界面】【助手正文】将 entry 按 width 和 tool_labels 排版到 out，使用 cache 并登记 inline_images 和 previews。
-/// expanded 仅用于手动压缩回执，返回值为空。
+/// expanded 仅用于手动压缩回执，prepared 复用判断间距时生成的排版，返回值为空。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build(
     entry: &Entry,
     expanded: Option<bool>,
+    prepared: Option<Arc<MdRenderResult>>,
     width: u16,
     tool_labels: ToolLabelStyle,
     cache: &mut MdCache,
@@ -38,7 +40,7 @@ pub(super) fn build(
     let width = width.max(16);
     let base_row = out.len();
     let focus = cache.preview_focus();
-    let md = cache.render(entry_id, text, width);
+    let md = prepared.unwrap_or_else(|| cache.render(entry_id, text, width));
     let mut cards = md.cards.iter().peekable();
     for (index, line) in md.lines.iter().enumerate() {
         if let Some(card) = cards.next_if(|card| card.row == index) {

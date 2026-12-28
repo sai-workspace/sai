@@ -9,25 +9,24 @@ use std::time::SystemTime;
 
 use crate::acp::ToolDiff;
 use crate::markdown::MdRenderResult;
-use crate::term_image::{self, ImageProtocol};
+use crate::term_image;
 use crate::{diff, linebreak, markdown, theme};
 
+mod budget;
+mod footprint;
+#[cfg(test)]
+mod tests;
+
+use budget::Budget;
+
+const MD_CACHE_BUDGET: usize = 16 * 1024 * 1024;
+const DIFF_CACHE_BUDGET: usize = 8 * 1024 * 1024;
 const MD_CACHE_MAX: usize = 512;
 const THOUGHT_CACHE_MAX: usize = 512;
 const DIFF_CACHE_MAX: usize = 512;
 const READ_FILE_CACHE_MAX: usize = 64;
 const FILE_CACHE_BUDGET: usize = 8 * 1024 * 1024;
 const MAX_CACHED_FILE_BYTES: u64 = 2 * 1024 * 1024;
-
-#[derive(Hash, PartialEq, Eq, Clone)]
-struct CacheKey {
-    scope: u64,
-    entry_id: u64,
-    width: u16,
-    theme_revision: u64,
-    protocol: ImageProtocol,
-    cell_px: (usize, usize),
-}
 
 #[derive(Hash, PartialEq, Eq, Clone)]
 struct ThoughtCacheKey {
@@ -113,9 +112,9 @@ pub struct MdCache {
     focus: Option<(u64, usize)>,
     source_modes: HashMap<(u64, u64), HashSet<usize>>,
     clock: u64,
-    entries: HashMap<CacheKey, CachedEntry<MdRenderResult>>,
+    entries: Budget<(u64, u64), MdRenderResult>,
     thoughts: HashMap<ThoughtCacheKey, CachedEntry<ThoughtWindow>>,
-    diffs: HashMap<(u64, usize), CachedEntry<Arc<diff::ComputedDiff>>>,
+    diffs: Budget<(u64, usize), diff::ComputedDiff>,
     read_files: HashMap<String, CachedReadFile>,
 }
 
@@ -127,9 +126,9 @@ impl MdCache {
             focus: None,
             source_modes: HashMap::new(),
             clock: 0,
-            entries: HashMap::new(),
+            entries: Budget::new(MD_CACHE_MAX, MD_CACHE_BUDGET, footprint::markdown),
             thoughts: HashMap::new(),
-            diffs: HashMap::new(),
+            diffs: Budget::new(DIFF_CACHE_MAX, DIFF_CACHE_BUDGET, footprint::diff),
             read_files: HashMap::new(),
         }
     }
@@ -169,7 +168,7 @@ impl MdCache {
                     .min_by_key(|k| (k.0 == self.scope, k.1))
             {
                 self.source_modes.remove(&old);
-                self.entries.retain(|k, _| (k.scope, k.entry_id) != old);
+                self.entries.remove(&old);
             }
             self.source_modes.entry(key).or_default().insert(block);
         } else if let Some(modes) = self.source_modes.get_mut(&key) {
@@ -178,7 +177,13 @@ impl MdCache {
                 self.source_modes.remove(&key);
             }
         }
-        self.entries.retain(|k, _| (k.scope, k.entry_id) != key);
+        self.entries.remove(&key);
+    }
+
+    /// 【渲染缓存】【正文遍历】无参数，标记 Markdown 和差异缓存的新一帧起点，无返回值。
+    pub(super) fn begin_frame(&mut self) {
+        self.entries.begin_frame();
+        self.diffs.begin_frame();
     }
 
     fn next_tick(&mut self) -> u64 {
@@ -266,37 +271,15 @@ impl MdCache {
     /// - `width`: 渲染宽度
     ///
     /// 返回:
-    /// - 已渲染的 `MdRenderResult` 引用
-    pub fn render(&mut self, entry_id: u64, text: &str, width: u16) -> &MdRenderResult {
-        let key = CacheKey {
-            scope: self.scope,
-            entry_id,
-            width,
-            theme_revision: theme::revision(),
-            protocol: term_image::detect_protocol(),
-            cell_px: term_image::probe::cell_pixel_size(),
-        };
-        if self.entries.len() >= MD_CACHE_MAX && !self.entries.contains_key(&key) {
-            evict_oldest_entries(&mut self.entries, MD_CACHE_MAX / 4);
-        }
-        let fp = content_fingerprint(text.as_bytes());
-        let tick = self.next_tick();
-        let slot = self.entries.entry(key).or_insert_with(|| CachedEntry {
-            fingerprint: u64::MAX,
-            last_used: tick,
-            value: MdRenderResult::default(),
-        });
-        slot.last_used = tick;
-        if slot.fingerprint != fp {
-            slot.fingerprint = fp;
+    /// - 可由段间距判断和正文绘制共享的 `MdRenderResult`，单项超限时仅供本次绘制使用
+    pub fn render(&mut self, entry_id: u64, text: &str, width: u16) -> Arc<MdRenderResult> {
+        let key = (self.scope, entry_id);
+        let fingerprint = markdown_fingerprint(text, width, theme::revision());
+        self.entries.get_or_build(key, fingerprint, || {
             let empty = HashSet::new();
-            let modes = self
-                .source_modes
-                .get(&(self.scope, entry_id))
-                .unwrap_or(&empty);
-            slot.value = markdown::preview::render(text, width, modes);
-        }
-        &slot.value
+            let modes = self.source_modes.get(&key).unwrap_or(&empty);
+            markdown::preview::render(text, width, modes)
+        })
     }
 
     /// 缓存思考文本按宽度的折行结果，避免每帧重跑历史思考的字素切分与折行。
@@ -354,28 +337,24 @@ impl MdCache {
         td: &ToolDiff,
     ) -> Arc<diff::ComputedDiff> {
         let key = (entry_id, diff_idx);
-        if self.diffs.len() >= DIFF_CACHE_MAX && !self.diffs.contains_key(&key) {
-            evict_oldest_entries(&mut self.diffs, DIFF_CACHE_MAX / 4);
-        }
         let fp = diff_fingerprint(&td.old_text, &td.new_text);
-        let tick = self.next_tick();
-        if let Some(slot) = self.diffs.get_mut(&key)
-            && slot.fingerprint == fp
-        {
-            slot.last_used = tick;
-            return Arc::clone(&slot.value);
-        }
-        let computed = Arc::new(diff::compute(&td.old_text, &td.new_text));
-        self.diffs.insert(
-            key,
-            CachedEntry {
-                fingerprint: fp,
-                last_used: tick,
-                value: Arc::clone(&computed),
-            },
-        );
-        computed
+        self.diffs
+            .get_or_build(key, fp, || diff::compute(&td.old_text, &td.new_text))
     }
+}
+
+/// 【渲染缓存】【排版版本】按 text、width、revision 和终端图像参数返回指纹，同一消息只保留一份排版。
+fn markdown_fingerprint(text: &str, width: u16, revision: u64) -> u64 {
+    let mut h = DefaultHasher::new();
+    (
+        width,
+        revision,
+        term_image::detect_protocol(),
+        term_image::probe::cell_pixel_size(),
+        text,
+    )
+        .hash(&mut h);
+    h.finish()
 }
 
 fn content_fingerprint(bytes: &[u8]) -> u64 {
@@ -413,108 +392,5 @@ fn evict_oldest_files(map: &mut HashMap<String, CachedReadFile>, count: usize) {
     order.sort_unstable_by_key(|(ts, _)| *ts);
     for (_, k) in order.into_iter().take(drop_n) {
         map.remove(&k);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// 【渲染缓存】【思考预览】无参数，验证预览、展开、收起与等长更新时的折行窗口，无返回值。
-    #[test]
-    fn thought_preview_keeps_only_visible_tail() {
-        let mut cache = MdCache::new();
-        let text = "1234\n\nabc def ghi\n尾行";
-        let (hidden, preview) = cache.wrap_thought(1, text, 4, 2);
-        assert_eq!(hidden, 4);
-        assert_eq!(preview.len(), 2);
-        assert_eq!(preview[0].text, "ghi");
-        assert!(preview[0].join_previous);
-        assert!(!preview[1].join_previous);
-        let (hidden, all) = cache.wrap_thought(1, text, 4, usize::MAX);
-        assert_eq!((hidden, all.len()), (0, 6));
-        assert_eq!(all[1].text, "");
-        assert_eq!(all[2].wrap_trailing_ws.as_str(), " ");
-        let (hidden, preview) = cache.wrap_thought(1, text, 4, 1);
-        assert_eq!((hidden, preview.len()), (5, 1));
-        let (_, preview) = cache.wrap_thought(1, &text.replace("尾行", "更新"), 4, 1);
-        assert_eq!(preview[0].text, "更新");
-        let (hidden, preview) = cache.wrap_thought(1, &"a".repeat(40_000), 4, 3);
-        assert_eq!((hidden, preview.len()), (9997, 3));
-        assert_eq!(cache.thoughts.len(), 1);
-        assert_eq!(cache.thoughts.values().next().unwrap().value.lines.len(), 3);
-    }
-
-    #[test]
-    fn lru_evicts_oldest_without_clearing_hot_entries() {
-        let mut cache = MdCache::new();
-        // 填充超过容量并持续访问第 1 条热点，验证不会触发全量清空悬崖
-        for i in 0..(MD_CACHE_MAX + 32) {
-            let _ = cache.render(i as u64, "hello", 80);
-            if i % 10 == 0 {
-                let _ = cache.render(0, "hello", 80);
-            }
-        }
-        assert!(cache.entries.len() <= MD_CACHE_MAX);
-        assert!(cache.entries.keys().any(|k| k.entry_id == 0));
-    }
-
-    /// 【渲染缓存】【预览预算】未达到条数上限时也需按实际分行容量淘汰最旧的文件。
-    #[test]
-    fn file_cache_bounds_line_storage() {
-        let root = std::env::temp_dir().join(format!("sai-preview-{:x}", rand::random::<u64>()));
-        std::fs::create_dir(&root).unwrap();
-        let mut cache = MdCache::new();
-        let content = "x".repeat(1024 * 1024);
-        for n in 0..10 {
-            let path = root.join(n.to_string());
-            std::fs::write(&path, &content).unwrap();
-            let lines = cache.read_local_file(path.to_str().unwrap()).unwrap();
-            assert_eq!(lines[0], content);
-        }
-        assert!(
-            !cache
-                .read_files
-                .contains_key(root.join("0").to_str().unwrap())
-        );
-        assert!(
-            cache
-                .read_files
-                .contains_key(root.join("9").to_str().unwrap())
-        );
-        assert!(cache.read_files.values().map(|f| f.bytes).sum::<usize>() <= FILE_CACHE_BUDGET);
-        std::fs::remove_dir_all(root).unwrap();
-    }
-    #[test]
-    fn detects_equal_length_content_change_and_file_mtime_change() {
-        let mut cache = MdCache::new();
-        let td1 = ToolDiff {
-            path: "a.rs".into(),
-            old_text: "aaa".into(),
-            new_text: "bbb".into(),
-        };
-        let d1 = cache.compute_diff(1, 0, &td1);
-        let td2 = ToolDiff {
-            path: "a.rs".into(),
-            old_text: "aaa".into(),
-            new_text: "ccc".into(),
-        };
-        let d2 = cache.compute_diff(1, 0, &td2);
-        assert!(!Arc::ptr_eq(&d1, &d2));
-
-        let path = std::env::temp_dir().join(format!(
-            "agy_tui_cache_file_{}_{}.txt",
-            std::process::id(),
-            rand::random::<u32>()
-        ));
-        std::fs::write(&path, "line1\n").unwrap();
-        let pstr = path.to_string_lossy().into_owned();
-        let first = cache.read_local_file(&pstr).unwrap();
-        assert_eq!(first.as_slice(), &["line1".to_string()]);
-
-        std::fs::write(&path, "line1-updated\nline2\n").unwrap();
-        let second = cache.read_local_file(&pstr).unwrap();
-        assert_eq!(second.len(), 2);
-        let _ = std::fs::remove_file(&path);
     }
 }
