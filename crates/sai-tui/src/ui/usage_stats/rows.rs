@@ -97,8 +97,8 @@ pub(super) fn build(stats: &StatsState, area: Rect, lang: UiLang) -> Content {
     out.lines.push(Line::styled(
         t(
             lang,
-            "总量仅含新输入和输出，缓存读写另计。",
-            "Tokens include new input and output only.",
+            "总量 = 输入（含缓存读写）+ 输出。",
+            "Total = input (including cache reads and writes) + output.",
         ),
         theme::dim(),
     ));
@@ -163,7 +163,11 @@ fn metrics(lines: &mut Vec<Line<'static>>, totals: Totals, w: u16, lang: UiLang)
         (
             t(lang, "Token 总量", "Total tokens"),
             count(totals.tokens()),
-            format!("{} {}", t(lang, "输入", "Input"), count(totals.input)),
+            format!(
+                "{} {}",
+                t(lang, "输入", "Input"),
+                count(totals.input_tokens())
+            ),
             format!("{} {}", t(lang, "输出", "Output"), count(totals.output)),
         ),
         (
@@ -319,7 +323,7 @@ fn table(
         if details {
             let values = [
                 ("Token", v.tokens()),
-                (t(lang, "输入", "In"), v.input),
+                (t(lang, "新输入", "New input"), v.input),
                 (t(lang, "输出", "Out"), v.output),
                 (t(lang, "推理", "Reasoning"), v.reasoning),
                 (t(lang, "缓存读取", "Read"), v.read),

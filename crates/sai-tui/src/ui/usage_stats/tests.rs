@@ -129,7 +129,10 @@ fn usage_stats_page_tracks_periods_refresh_and_quota() {
         "命中率 80%",
         "缓存读取",
         "Demo / Local",
-        "2,500",
+        "1.05万",
+        "输入 1万",
+        "输出 500",
+        "每次 1.05万",
     ] {
         assert!(wide.contains(label), "{label}\n{wide}");
     }
@@ -153,7 +156,10 @@ fn usage_stats_page_tracks_periods_refresh_and_quota() {
     click(&mut app, Action::Details);
     let details = render_screen(&mut app, 44, 14);
     assert!(
-        details.contains("Demo / Local") && details.contains("缓存写入 0"),
+        details.contains("Demo / Local")
+            && details.contains("缓存写入 0")
+            && details.contains("Token 10,500")
+            && details.contains("新输入 2,000"),
         "{details}"
     );
     press(&mut app, KeyCode::Char('d'));
@@ -193,7 +199,11 @@ fn usage_stats_page_tracks_periods_refresh_and_quota() {
     settle(&mut app);
     let en = render_screen(&mut app, 104, 30);
     assert!(
-        en.contains("Usage statistics") && en.contains("Cache read") && en.contains("Hit 80%"),
+        en.contains("Usage statistics")
+            && en.contains("Cache read")
+            && en.contains("Hit 80%")
+            && en.contains("10.5K")
+            && en.contains("Input 10K"),
         "{en}"
     );
     assert!(!app.usage_cache.loading);
@@ -254,6 +264,44 @@ fn usage_stats_status_route_isolates_chat_and_retries_read_errors() {
     assert!(app.usage_page.is_none() && !app.usage_cache.loading);
     assert_eq!(app.editor.text(), "draft to keep");
     assert_eq!((app.scroll, app.sidebar_scroll), (17, 8));
+}
+
+/// 【用量统计】【纯缓存趋势】无参数，验证缓存读写归入输入，低于最小柱高的缓存命中也不显示为输出，无返回值。
+#[test]
+fn usage_stats_cached_buckets_are_drawn_as_input() {
+    use sai_core::usage_stats::{Bucket, Report, Totals};
+
+    crate::theme::init(crate::theme::ThemePreset::MiyuLavender, true);
+    let bucket = |read, write| Bucket {
+        label: "00h".into(),
+        range: "00:00–00:59".into(),
+        totals: Totals {
+            calls: 1,
+            read,
+            write,
+            ..Default::default()
+        },
+    };
+    let report = Report {
+        totals: Totals {
+            calls: 2,
+            read: 8001,
+            write: 2000,
+            ..Default::default()
+        },
+        providers: vec![],
+        models: vec![],
+        series: vec![bucket(8000, 2000), bucket(1, 0)],
+    };
+    let mut chart = super::rows::Content::default();
+    super::chart::append(&mut chart, &report, 84, 2, Some(0), UiLang::Zh);
+    assert!(chart.lines[0].to_string().contains("峰值 1万"));
+    let reading = chart.lines[chart.reading.unwrap()].to_string();
+    assert!(reading.contains("输入 10,000  输出 0"), "{reading}");
+    let input_color = chart.lines[0].spans[0].style.fg;
+    let bottom = &chart.lines[2].spans;
+    assert_eq!(bottom[0].style.fg, input_color);
+    assert_eq!(bottom[2].style.fg, input_color);
 }
 
 /// 【用量统计】【单位边界】无参数，验证中文进位、英文缩写和极大整数显示，无返回值。

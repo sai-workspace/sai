@@ -93,7 +93,7 @@ fn usage_stats_fork_and_partial_history() {
             priced: 2
         }
     );
-    assert_eq!(report.totals.tokens(), 240);
+    assert_eq!(report.totals.tokens(), 990);
     assert_eq!(report.totals.hit_rate(), "80%");
     assert_eq!(report.totals.cost(), "≈$0.50");
     // 2. 删除原会话后仍能从分叉中的唯一副本恢复已发生的请求
@@ -142,6 +142,62 @@ fn usage_stats_periods_include_today_without_future_rows() {
     assert_eq!(week[1].totals.tokens(), 0);
     assert_eq!(Period::Today.step(-1), Period::All);
     assert_eq!(Period::All.step(1), Period::Today);
+}
+
+/// 【用量统计】【分组合计】无参数，验证纯缓存请求参与排名，推理和协议总量不重复计入，无返回值。
+#[test]
+fn usage_stats_counts_cache_once_in_totals_and_rankings() {
+    let at = Local::now();
+    let mut agg = Aggregate::default();
+    // 1. 【用量统计】【请求分项】缓存读写与新输入互斥，推理已包含在输出中
+    let usage = LlmUsage {
+        input: 2000,
+        cache_read: 8000,
+        cache_write: 500,
+        output: 500,
+        thought: 75,
+        total_tokens: 11_000,
+        ..Default::default()
+    };
+    let expected = usage.context_tokens();
+    let mixed = Totals::request(usage).unwrap();
+    assert_eq!(mixed.tokens(), expected);
+    let cached = Totals::request(LlmUsage {
+        cache_read: 20_000,
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(cached.tokens(), 20_000);
+    assert_eq!(cached.hit_rate(), "100%");
+    // 2. 【用量统计】【分组排序】每个周期的两个分组维度和时间序列各自合计后都应等于总量
+    agg.record(at, "local".into(), "mixed".into(), mixed);
+    agg.record(at, "remote".into(), "cached".into(), cached);
+    let stats = agg.finish(at.date_naive());
+    for period in Period::OPTIONS {
+        let report = stats.report(period);
+        assert_eq!(report.totals.calls, 2);
+        assert_eq!(report.totals.tokens(), 31_000);
+        assert_eq!(report.providers[0].provider, "remote");
+        assert_eq!(report.models[0].model, "cached");
+        for groups in [&report.providers, &report.models] {
+            assert_eq!(
+                groups.iter().map(|g| g.totals.tokens()).sum::<u64>(),
+                report.totals.tokens()
+            );
+        }
+        assert_eq!(
+            report.series.iter().map(|b| b.totals.tokens()).sum::<u64>(),
+            report.totals.tokens()
+        );
+    }
+    assert_eq!(
+        Totals {
+            read: u64::MAX,
+            ..mixed
+        }
+        .tokens(),
+        u64::MAX
+    );
 }
 
 /// 【用量统计】【空数据】无参数，验证新目录、读取失败和未计价的区别。

@@ -62,12 +62,19 @@ impl Totals {
             cost_usd: if priced { usage.cost_usd } else { 0.0 },
             priced: u64::from(priced),
         };
-        (value.tokens() > 0 || value.read > 0 || value.write > 0 || priced).then_some(value)
+        (value.tokens() > 0 || priced).then_some(value)
     }
 
-    /// 【用量统计】【合计】无参数，返回新输入与输出之和，不重复累加缓存、推理或协议总量。
+    /// 【用量统计】【输入合计】无参数，返回新输入、缓存读取与缓存写入的总和。
+    pub fn input_tokens(self) -> u64 {
+        self.input
+            .saturating_add(self.read)
+            .saturating_add(self.write)
+    }
+
+    /// 【用量统计】【合计】无参数，返回全部输入与输出之和，推理已计入输出。
     pub fn tokens(self) -> u64 {
-        self.input.saturating_add(self.output)
+        self.input_tokens().saturating_add(self.output)
     }
 
     /// 【用量统计】【累加】将 other 合并到当前分组，无返回值。

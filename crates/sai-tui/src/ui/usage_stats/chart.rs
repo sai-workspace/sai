@@ -29,7 +29,10 @@ pub(super) fn append(
     };
     let mut title = Line::from(vec![
         Span::styled("■ ", Style::new().fg(input_color)),
-        Span::styled(t(lang, "输入  ", "Input  "), theme::dim()),
+        Span::styled(
+            t(lang, "输入（含缓存）  ", "Input incl. cache  "),
+            theme::dim(),
+        ),
         Span::styled("■ ", theme::accent()),
         Span::styled(t(lang, "输出", "Output"), theme::dim()),
     ]);
@@ -67,8 +70,12 @@ pub(super) fn append(
         let scale = height as f64 * 8.0 / peak as f64;
         let all = ((b.totals.tokens() as f64 * scale).round() as usize)
             .max(usize::from(b.totals.tokens() > 0));
-        let input = ((b.totals.input as f64 * scale).round() as usize)
-            .min(all.saturating_sub(usize::from(b.totals.output > 0)));
+        // 【用量统计】【柱高分配】无输出时，最小可见高度也应全部绘制为输入
+        let input = if b.totals.output == 0 {
+            all
+        } else {
+            ((b.totals.input_tokens() as f64 * scale).round() as usize).min(all.saturating_sub(1))
+        };
         for (y, line) in lines.iter_mut().enumerate() {
             let base = (height - y - 1) * 8;
             let total = all.saturating_sub(base).min(8);
@@ -111,7 +118,7 @@ pub(super) fn append(
         let detail = format!(
             "{} {}  {} {}",
             t(lang, "输入", "In"),
-            count(bucket.totals.input),
+            count(bucket.totals.input_tokens()),
             t(lang, "输出", "Out"),
             count(bucket.totals.output)
         );
