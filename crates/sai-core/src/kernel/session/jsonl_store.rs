@@ -4,6 +4,8 @@
 mod index;
 pub(crate) mod journal;
 mod lookup;
+mod resume;
+pub use resume::{ResumeSeed, ResumeSnapshot};
 mod summary;
 #[cfg(test)]
 mod summary_tests;
@@ -162,6 +164,11 @@ impl JsonlSessionStore {
 
     /// 【会话管理】【继续主会话】返回 cwd 下最近的有效主会话，忽略子会话、草稿和不可读记录。
     pub fn latest_main(&self, cwd: &str) -> Option<SessionTree> {
+        self.latest_main_snapshot(cwd).map(|s| s.unpack(self).1)
+    }
+
+    /// 【会话管理】【继续主会话】返回 cwd 下最近的有效主会话快照，供启动时移交内核。
+    pub fn latest_main_snapshot(&self, cwd: &str) -> Option<ResumeSnapshot> {
         // 1. 【会话管理】【筛选文件头】不同路径可能编码到同一目录，先核对原始目录和父会话
         self.history_files(Some(cwd))
             .into_iter()
@@ -171,8 +178,8 @@ impl JsonlSessionStore {
                     return None;
                 }
                 // 2. 【会话管理】【按需读取】确认首个可恢复的会话后停止读取更早的历史
-                let (_, tree) = load_candidate(path, &header.id).ok()?;
-                tree.has_substantive_content().then_some(tree)
+                let snapshot = ResumeSnapshot::read(path, &header.id).ok()?;
+                snapshot.has_content().then_some(snapshot)
             })
     }
 
@@ -261,13 +268,6 @@ impl JsonlSessionStore {
         }
         Err(anyhow!("未找到内置会话: {target}"))
     }
-}
-
-/// 【会话管理】【复核文件】读取 path 对应的会话树，确认其完整 ID 仍为 id 后返回路径和会话树。
-fn load_candidate(path: PathBuf, id: &str) -> Result<(PathBuf, SessionTree)> {
-    let tree = read_jsonl_tree(&path)?;
-    anyhow::ensure!(tree.header.id == id, "会话文件已变化，请重新选择会话");
-    Ok((path, tree))
 }
 
 /// 【内置内核】【读取会话头】从 path 的首个非空行解析会话头，返回内容或带路径的读取错误。

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, ensure};
 
 use super::{
-    JsonlSessionStore, SessionTree, encode_cwd_bucket, load_candidate, read_session_header,
+    JsonlSessionStore, ResumeSnapshot, SessionTree, encode_cwd_bucket, read_session_header,
     sanitize_filename,
 };
 
@@ -26,6 +26,17 @@ impl JsonlSessionStore {
         session_id: &str,
         cwd_hint: Option<&str>,
     ) -> Result<Option<(PathBuf, SessionTree)>> {
+        Ok(self
+            .snapshot_if_found(session_id, cwd_hint)?
+            .map(|s| s.unpack(self)))
+    }
+
+    /// 【会话管理】【定位快照】按 session_id 和 cwd_hint 读取已校验的会话，未匹配时返回空值。
+    pub fn snapshot_if_found(
+        &self,
+        session_id: &str,
+        cwd_hint: Option<&str>,
+    ) -> Result<Option<ResumeSnapshot>> {
         let target = session_id.trim();
         ensure!(!target.is_empty(), "会话 ID 不能为空");
         let file_id = sanitize_filename(target);
@@ -44,7 +55,7 @@ impl JsonlSessionStore {
                     && path.is_file()
                     && read_session_header(&path).is_ok_and(|header| header.id == target)
                 {
-                    return load_candidate(path, target).map(Some);
+                    return ResumeSnapshot::read(path, target).map(Some);
                 }
             }
         }
@@ -75,7 +86,7 @@ impl JsonlSessionStore {
                     }
                 };
                 if header.id == target {
-                    return load_candidate(path, target).map(Some);
+                    return ResumeSnapshot::read(path, target).map(Some);
                 }
                 if header.id.starts_with(target) {
                     if let Some((_, previous)) = &matched {
@@ -94,7 +105,7 @@ impl JsonlSessionStore {
             return Err(error);
         }
         matched
-            .map(|(path, id)| load_candidate(path, &id))
+            .map(|(path, id)| ResumeSnapshot::read(path, &id))
             .transpose()
     }
 

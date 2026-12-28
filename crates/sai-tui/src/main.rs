@@ -196,6 +196,7 @@ async fn main() -> Result<()> {
     let mut app = App::new(client, cwd, cli.resume, show_sidebar, cli.demo);
     // 【终端入口】【隔离启动选项】仅主后端的首个实例需要知道指定的恢复目标
     builtin_launch.resume_override = None;
+    builtin_launch.resume_seed = None;
     builtin_launch.thinking = None;
     app.editor.set_history(prefs.input_history.clone());
     app.sidebar_ratio = prefs.sidebar_ratio.filter(|r| r.is_finite());

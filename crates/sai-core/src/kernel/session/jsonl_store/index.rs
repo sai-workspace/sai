@@ -11,7 +11,7 @@ const MAX_ENTRIES: usize = 4096;
 const MAX_ENTRY_BYTES: usize = 4096;
 
 #[derive(Debug, Eq, PartialEq)]
-struct Stamp {
+pub(super) struct Stamp {
     modified: SystemTime,
     len: u64,
     #[cfg(unix)]
@@ -20,7 +20,7 @@ struct Stamp {
 
 impl Stamp {
     /// 【会话存储】【检查版本】从 meta 获取文件版本，无法获取修改时间时跳过缓存。
-    fn new(meta: &Metadata) -> Option<Self> {
+    pub(super) fn new(meta: &Metadata) -> Option<Self> {
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt;
         Some(Self {
@@ -40,6 +40,33 @@ pub(super) struct SummaryIndex {
 }
 
 impl SummaryIndex {
+    /// 【会话存储】【登记摘要】从已加载的 tree 提取 path 在 stamp 版本的列表信息，不持有正文。
+    pub(super) fn remember(&mut self, path: &Path, stamp: Stamp, tree: &super::SessionTree) {
+        let item = tree.has_substantive_content().then(|| SessionSummary {
+            title: tree.derived_title(),
+            session_id: tree.header.id.clone(),
+            cwd: tree.header.cwd.clone(),
+            updated_at: chrono::DateTime::<chrono::Utc>::from(stamp.modified).to_rfc3339(),
+            backend: "builtin".into(),
+            parent_session_id: tree.header.parent_session.clone(),
+        });
+        self.entries.remove(path);
+        if self.accepts(&item) {
+            self.entries.insert(path.to_path_buf(), (stamp, item));
+        }
+    }
+
+    /// 【会话存储】【限制索引】核对条目数量和 item 总文本长度，返回是否允许缓存。
+    fn accepts(&self, item: &Option<SessionSummary>) -> bool {
+        self.entries.len() < MAX_ENTRIES
+            && item.as_ref().is_none_or(|s| {
+                s.title.len()
+                    + s.cwd.len()
+                    + s.session_id.len()
+                    + s.parent_session_id.as_ref().map_or(0, String::len)
+                    <= MAX_ENTRY_BYTES
+            })
+    }
     /// 【会话存储】【查询列表】按 files 的时间顺序返回 cwd 下有效会话，完整扫描时清理已删除的路径。
     pub(super) fn list(
         &mut self,
@@ -77,17 +104,10 @@ impl SummaryIndex {
         }
         let file = File::open(path).ok()?;
         let item = summary::read(BufReader::new(&file), modified.to_rfc3339()).ok()?;
-        if self.entries.len() < MAX_ENTRIES
+        if self.accepts(&item)
             && let Some(stamp) = stamp
             && chrono::DateTime::<chrono::Utc>::from(stamp.modified) == modified
             && file.metadata().ok().and_then(|m| Stamp::new(&m)).as_ref() == Some(&stamp)
-            && item.as_ref().is_none_or(|s| {
-                s.title.len()
-                    + s.cwd.len()
-                    + s.session_id.len()
-                    + s.parent_session_id.as_ref().map_or(0, String::len)
-                    <= MAX_ENTRY_BYTES
-            })
         {
             self.entries.insert(path.to_owned(), (stamp, item.clone()));
         }

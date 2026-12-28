@@ -118,6 +118,7 @@ pub fn prepare(cli: &mut Cli, prefs: &UserPrefs) -> Result<Startup> {
     }
 
     // 5. 【命令行】【主题选择】对失效的旧偏好保留默认主题，仅显式参数出错时中止启动
+    launch.resume_seed = history.map(|snapshot| snapshot.into_seed());
     let theme_id = cli.theme.as_deref().unwrap_or(&prefs.theme);
     let found = theme::init_by_id(theme_id, !cli.transparent && prefs.paint_bg);
     ensure!(

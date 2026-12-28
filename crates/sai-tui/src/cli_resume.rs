@@ -10,7 +10,7 @@ use crate::app::App;
 use crate::cli_args::Cli;
 use crate::i18n::t;
 use crate::kernel::BuiltinLaunchConfig;
-use crate::kernel::session::{SessionTree, jsonl_store::JsonlSessionStore};
+use crate::kernel::session::jsonl_store::{JsonlSessionStore, ResumeSnapshot};
 use crate::paths;
 use crate::sanitize::sanitize_inline;
 
@@ -82,29 +82,27 @@ pub fn resolve(
     launch: &BuiltinLaunchConfig,
     cwd: &mut String,
     require_local: bool,
-) -> Result<Option<SessionTree>> {
+) -> Result<Option<ResumeSnapshot>> {
     let store = store(launch);
     // 1. 【命令行】【定位历史】最近会话只在当前目录查找，显式恢复可跨目录定位
     let tree = if cli.continue_last {
-        store.latest_main(cwd).with_context(|| {
+        store.latest_main_snapshot(cwd).with_context(|| {
             format!("目录 {cwd} 没有可继续的主会话，请用 `sai sessions` 查看其他目录")
         })?
     } else if let Some(id) = &cli.resume {
-        if require_local {
-            store.load(id, Some(cwd))?.1
-        } else if let Some((_, tree)) = store.load_if_found(id, Some(cwd))? {
-            tree
-        } else {
-            return Ok(None);
+        match store.snapshot_if_found(id, Some(cwd))? {
+            Some(snapshot) => snapshot,
+            None if require_local => anyhow::bail!("未找到内置会话: {}", id.trim()),
+            None => return Ok(None),
         }
     } else {
         return Ok(None);
     };
     // 2. 【命令行】【对齐工作区】终端与后端使用历史目录和完整会话 ID
-    if !tree.header.cwd.is_empty() {
-        *cwd = directory(Path::new(&tree.header.cwd))?;
+    if !tree.header().cwd.is_empty() {
+        *cwd = directory(Path::new(&tree.header().cwd))?;
     }
-    cli.resume = Some(tree.header.id.clone());
+    cli.resume = Some(tree.header().id.clone());
     Ok(Some(tree))
 }
 

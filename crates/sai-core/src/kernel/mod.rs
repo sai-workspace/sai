@@ -141,6 +141,8 @@ pub struct BuiltinLaunchConfig {
     pub thinking: Option<ai::ThinkingLevel>,
     /// 仅对这次启动恢复的会话应用显式模型或等级，其他历史会话保留自己的选择
     pub resume_override: Option<String>,
+    /// 启动时已校验的历史会话，仅交给第一个恢复请求，不参与后续配置重载
+    pub resume_seed: Option<session::jsonl_store::ResumeSeed>,
     /// 可选初始执行模式覆盖（如通过 `--yolo` / `--plan` / `--mode` 指定）
     pub default_mode: Option<agent::hooks::ExecutionMode>,
     /// 可选显式指定的单个指令文件路径（来自 `--instruction-file`，优先级高于配置文件）

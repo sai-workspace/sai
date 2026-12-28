@@ -61,6 +61,8 @@ pub async fn run_builtin_kernel_with_clients(
     mut cmd_rx: mpsc::UnboundedReceiver<AcpCommand>,
     event_tx: mpsc::UnboundedSender<AcpEvent>,
 ) {
+    let mut launch = launch;
+    let mut resume_seed = launch.resume_seed.take();
     let default_mode = launch.default_mode.unwrap_or(ExecutionMode::Default);
     let host = Arc::new(AdapterHost::new(event_tx.clone()));
     let (bg_done_tx, mut bg_done_rx) = mpsc::unbounded_channel::<BackgroundTaskCompleted>();
@@ -268,7 +270,7 @@ pub async fn run_builtin_kernel_with_clients(
                     )));
                     continue;
                 };
-                match st.load(&session_id, Some(&cwd)) {
+                match st.load_startup(&session_id, &cwd, resume_seed.take()) {
                     Ok((path, tree)) => {
                         let real_sid = tree.header.id.clone();
                         let eff_cwd = if tree.header.cwd.is_empty() {
