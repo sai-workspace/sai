@@ -2,12 +2,10 @@
 //! 提供基于内容哈希、文件 mtime 与访问代际（LRU）的有界缓存，消除 512 条清空悬崖与每帧深拷贝。
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::time::SystemTime;
-
-use unicode_segmentation::UnicodeSegmentation;
 
 use crate::acp::ToolDiff;
 use crate::markdown::MdRenderResult;
@@ -60,6 +58,55 @@ pub struct WrappedThoughtLine {
     pub wrap_trailing_ws: linebreak::SoftWrapSpace,
 }
 
+/// 【渲染缓存】【思考预览】仅缓存当前展开范围及其上方省略的准确行数。
+#[derive(Default)]
+struct ThoughtWindow {
+    limit: usize,
+    omitted: usize,
+    lines: Vec<WrappedThoughtLine>,
+}
+
+impl ThoughtWindow {
+    /// 【渲染缓存】【思考预览】按 width 折行 text，返回末尾 limit 行及省略行数。
+    fn new(text: &str, width: usize, limit: usize) -> Self {
+        // 1. 【渲染缓存】【思考预览】滚动保留原文切片，隐藏行不分配正文与空白字符串
+        let clean = crate::sanitize::sanitize_multiline_cow(text, 4);
+        let mut tail = VecDeque::new();
+        let mut total = 0;
+        for raw_line in clean.lines() {
+            linebreak::wrap_plain(raw_line, width, |line| {
+                total += 1;
+                if limit == 0 {
+                    return;
+                }
+                if tail.len() == limit {
+                    tail.pop_front();
+                }
+                tail.push_back(line);
+            });
+        }
+        // 2. 【渲染缓存】【思考预览】只为最终显示的视觉行复制正文和软折行元信息
+        let omitted = total - tail.len();
+        let lines = tail
+            .into_iter()
+            .map(|line| {
+                let (wrap_core_width, wrap_trailing_ws) = line.copy_tail();
+                WrappedThoughtLine {
+                    text: line.text.to_owned(),
+                    join_previous: line.join_previous,
+                    wrap_core_width,
+                    wrap_trailing_ws,
+                }
+            })
+            .collect();
+        Self {
+            limit,
+            omitted,
+            lines,
+        }
+    }
+}
+
 /// 渲染帧间复用的时间线多级有界 LRU 缓存。
 pub struct MdCache {
     scope: u64,
@@ -67,7 +114,7 @@ pub struct MdCache {
     source_modes: HashMap<(u64, u64), HashSet<usize>>,
     clock: u64,
     entries: HashMap<CacheKey, CachedEntry<MdRenderResult>>,
-    thoughts: HashMap<ThoughtCacheKey, CachedEntry<Vec<WrappedThoughtLine>>>,
+    thoughts: HashMap<ThoughtCacheKey, CachedEntry<ThoughtWindow>>,
     diffs: HashMap<(u64, usize), CachedEntry<Arc<diff::ComputedDiff>>>,
     read_files: HashMap<String, CachedReadFile>,
 }
@@ -258,15 +305,17 @@ impl MdCache {
     /// - `entry_id`: 思考条目 ID
     /// - `trimmed`: 去除首尾空白后的思考文本
     /// - `inner_w`: 可用列宽
+    /// - `limit`: 最多显示的末尾行数
     ///
     /// 返回:
-    /// - 折行后的 `WrappedThoughtLine` 切片
+    /// - 省略行数和当前显示的折行切片
     pub fn wrap_thought(
         &mut self,
         entry_id: u64,
         trimmed: &str,
         inner_w: usize,
-    ) -> &[WrappedThoughtLine] {
+        limit: usize,
+    ) -> (usize, &[WrappedThoughtLine]) {
         let key = ThoughtCacheKey {
             entry_id,
             width: u16::try_from(inner_w).unwrap_or(u16::MAX),
@@ -279,31 +328,14 @@ impl MdCache {
         let slot = self.thoughts.entry(key).or_insert_with(|| CachedEntry {
             fingerprint: u64::MAX,
             last_used: tick,
-            value: Vec::new(),
+            value: ThoughtWindow::default(),
         });
         slot.last_used = tick;
-        if slot.fingerprint != fp {
-            let clean = crate::sanitize::sanitize_multiline(trimmed, 4);
-            let mut wrapped = Vec::new();
-            for raw_line in clean.lines() {
-                let cells: Vec<&str> = raw_line.graphemes(true).collect();
-                let ranges = linebreak::lines(&cells, inner_w);
-                let total = ranges.len();
-                for (wrap_idx, range) in ranges.into_iter().enumerate() {
-                    let (wrap_core_width, wrap_trailing_ws) =
-                        linebreak::soft_wrap_tail(&cells[range.clone()], wrap_idx + 1 < total);
-                    wrapped.push(WrappedThoughtLine {
-                        text: cells[range].concat(),
-                        join_previous: wrap_idx > 0,
-                        wrap_core_width,
-                        wrap_trailing_ws,
-                    });
-                }
-            }
+        if slot.fingerprint != fp || slot.value.limit != limit {
+            slot.value = ThoughtWindow::new(trimmed, inner_w, limit);
             slot.fingerprint = fp;
-            slot.value = wrapped;
         }
-        &slot.value
+        (slot.value.omitted, &slot.value.lines)
     }
 
     /// 缓存工具调用的 Myers Diff 计算结果并以 `Arc` 零拷贝共享。
@@ -387,6 +419,31 @@ fn evict_oldest_files(map: &mut HashMap<String, CachedReadFile>, count: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 【渲染缓存】【思考预览】无参数，验证预览、展开、收起与等长更新时的折行窗口，无返回值。
+    #[test]
+    fn thought_preview_keeps_only_visible_tail() {
+        let mut cache = MdCache::new();
+        let text = "1234\n\nabc def ghi\n尾行";
+        let (hidden, preview) = cache.wrap_thought(1, text, 4, 2);
+        assert_eq!(hidden, 4);
+        assert_eq!(preview.len(), 2);
+        assert_eq!(preview[0].text, "ghi");
+        assert!(preview[0].join_previous);
+        assert!(!preview[1].join_previous);
+        let (hidden, all) = cache.wrap_thought(1, text, 4, usize::MAX);
+        assert_eq!((hidden, all.len()), (0, 6));
+        assert_eq!(all[1].text, "");
+        assert_eq!(all[2].wrap_trailing_ws.as_str(), " ");
+        let (hidden, preview) = cache.wrap_thought(1, text, 4, 1);
+        assert_eq!((hidden, preview.len()), (5, 1));
+        let (_, preview) = cache.wrap_thought(1, &text.replace("尾行", "更新"), 4, 1);
+        assert_eq!(preview[0].text, "更新");
+        let (hidden, preview) = cache.wrap_thought(1, &"a".repeat(40_000), 4, 3);
+        assert_eq!((hidden, preview.len()), (9997, 3));
+        assert_eq!(cache.thoughts.len(), 1);
+        assert_eq!(cache.thoughts.values().next().unwrap().value.lines.len(), 3);
+    }
 
     #[test]
     fn lru_evicts_oldest_without_clearing_hot_entries() {

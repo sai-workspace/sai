@@ -1,6 +1,11 @@
 //! 中英文混排与避头尾折行算法（参考 LiteMiyu `linebreak.rs`）。
 //! 英文按空格断词，中文任意字间可断，句读与括号严格避头尾，超长词/路径智能断在 `/`、`\`、`.` 等分隔符或硬切。
 
+mod plain;
+#[cfg(test)]
+mod plain_tests;
+
+pub(crate) use plain::wrap_plain;
 use std::ops::Range;
 use unicode_width::UnicodeWidthStr;
 
@@ -101,7 +106,7 @@ pub fn lines(cells: &[&str], width: usize) -> Vec<Range<usize>> {
             }
             let cut = (start + 1..=i)
                 .rev()
-                .find(|&j| breakable(cells, j))
+                .find(|&j| breakable(cells[j - 1], cells[j]))
                 .or_else(|| {
                     // 长路径或 URL 优先在路径分隔符后断开，避免生硬劈开单词
                     (start + 1..=i)
@@ -121,8 +126,8 @@ pub fn lines(cells: &[&str], width: usize) -> Vec<Range<usize>> {
     out
 }
 
-fn breakable(cells: &[&str], j: usize) -> bool {
-    let (before, after) = (cells[j - 1], cells[j]);
+/// 【终端界面】【自然断点】判断相邻的 before 和 after 之间是否允许按词或宽字素断行。
+fn breakable(before: &str, after: &str) -> bool {
     if marked(NO_START, after) || marked(NO_END, before) {
         return false;
     }

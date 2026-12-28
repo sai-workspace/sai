@@ -115,21 +115,19 @@ pub(super) fn build_thought(
 
     // 3. 常态预览末尾 3 行（支持步进展开），展开态展示完整正文并保留软折行无损复制元信息
     let inner_w = usize::from(width.saturating_sub(2)).max(1);
-    let wrapped = cache.wrap_thought(entry.id, trimmed, inner_w);
-    let slice_start = if is_expanded || wrapped.len() <= preview_limit {
-        0
+    let limit = if is_expanded {
+        usize::MAX
     } else {
-        wrapped.len() - preview_limit
+        preview_limit
     };
-    let shown = &wrapped[slice_start..];
-
-    let has_top_fold = !is_expanded && wrapped.len() > preview_limit;
+    let (omitted, shown) = cache.wrap_thought(entry.id, trimmed, inner_w, limit);
+    let has_top_fold = omitted > 0;
     let show_bottom_collapse = is_expanded || preview_limit > 3;
     if has_top_fold
         && let Some(bar) = fold::action_bar(
             entry.id,
             fold::ActionBarOptions {
-                fold: Some((FoldSection::Thought, wrapped.len() - preview_limit)),
+                fold: Some((FoldSection::Thought, omitted)),
                 show_full_file: false,
                 // 若底部已有收起条则顶部不再重复「▴ 收起」，消除上下双收起按钮
                 show_collapse: !show_bottom_collapse,
@@ -143,7 +141,7 @@ pub(super) fn build_thought(
 
     for (idx, line) in shown.iter().enumerate() {
         // 截断窗口首行强制不拼接前序被隐藏行，其余续行完整保留软折行拼接与精确空白
-        let join_previous = if idx == 0 && slice_start > 0 {
+        let join_previous = if idx == 0 && omitted > 0 {
             false
         } else {
             line.join_previous

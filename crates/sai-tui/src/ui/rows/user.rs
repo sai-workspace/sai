@@ -1,7 +1,6 @@
 //! 【终端界面】【用户消息】绘制文本、图片与展开控件。
 
 use ratatui::text::Span;
-use unicode_segmentation::UnicodeSegmentation;
 
 use super::{BodyImageBlock, RenderRow, RowAction, RowCopyMeta, ToolLabelStyle, fold, user_image};
 use crate::linebreak;
@@ -67,20 +66,17 @@ pub(super) fn build_user(
         .unwrap_or_else(|| entry.text.trim_matches('\n'));
 
     // 1. 【终端界面】【折叠文本】统计所有视觉行，只为当前展开范围生成样式与交互信息
-    let clean_display = crate::sanitize::sanitize_multiline(display_text, 4);
+    let clean_display = crate::sanitize::sanitize_multiline_cow(display_text, 4);
     let mut total_text_rows = 0usize;
     for raw_line in clean_display.split('\n') {
-        let cells: Vec<&str> = raw_line.graphemes(true).collect();
-        let ranges = linebreak::lines(&cells, inner_w);
-        let total_wraps = ranges.len();
-        let visible = text_limit.saturating_sub(total_text_rows);
-        total_text_rows += total_wraps;
-        for (wrap_idx, range) in ranges.into_iter().take(visible).enumerate() {
-            let (wrap_core_width, wrap_trailing_ws) =
-                linebreak::soft_wrap_tail(&cells[range.clone()], wrap_idx + 1 < total_wraps);
-            let text = cells[range].concat();
+        linebreak::wrap_plain(raw_line, inner_w, |line| {
+            total_text_rows += 1;
+            if total_text_rows > text_limit {
+                return;
+            }
+            let (wrap_core_width, wrap_trailing_ws) = line.copy_tail();
             let (styled_spans, line_buttons, line_links) =
-                user_image::style_user_image_chips(&text, images, chip_style, 2);
+                user_image::style_user_image_chips(line.text, images, chip_style, 2);
             let mut spans = Vec::with_capacity(1 + styled_spans.len());
             spans.push(bar.clone());
             spans.extend(styled_spans);
@@ -90,9 +86,14 @@ pub(super) fn build_user(
                 links: line_links,
                 buttons: line_buttons,
                 action: RowAction::None,
-                copy_meta: RowCopyMeta::wrapped(2, wrap_idx > 0, wrap_core_width, wrap_trailing_ws),
+                copy_meta: RowCopyMeta::wrapped(
+                    2,
+                    line.join_previous,
+                    wrap_core_width,
+                    wrap_trailing_ws,
+                ),
             });
-        }
+        });
     }
 
     let omitted = total_text_rows.saturating_sub(text_limit);

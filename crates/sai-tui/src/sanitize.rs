@@ -248,8 +248,13 @@ pub fn normalize_line_endings(text: &str) -> Cow<'_, str> {
 /// 返回:
 /// - 可安全送入折行与 `ratatui` 渲染的纯多行文本
 pub fn sanitize_multiline(text: &str, tab_width: usize) -> String {
+    sanitize_multiline_cow(text, tab_width).into_owned()
+}
+
+/// 【终端界面】【清洗正文】按 tab_width 处理 text 的制表符和控制字符，无需清洗时返回借用的原文。
+pub fn sanitize_multiline_cow(text: &str, tab_width: usize) -> Cow<'_, str> {
     if !needs_multiline_sanitize(text) {
-        return text.to_string();
+        return Cow::Borrowed(text);
     }
     let stripped = strip_ansi(text);
     let normalized = normalize_line_endings(&stripped);
@@ -277,7 +282,7 @@ pub fn sanitize_multiline(text: &str, tab_width: usize) -> String {
             }
         }
     }
-    out
+    Cow::Owned(out)
 }
 
 /// 清洗单行代码或明细行文本：剥离 ANSI 转义码、按列展开 Tab 并剔除换行与一切 C0/DEL/C1 控制符。
@@ -442,6 +447,19 @@ mod tests {
                 "### ✨ Feature",
                 "- Shape complex scripts",
             ]
+        );
+    }
+
+    /// 【终端界面】【清洗正文】无参数，验证普通文本不复制且特殊字符仍按列清洗，无返回值。
+    #[test]
+    fn multiline_borrows_unchanged_input() {
+        let text = "abc\n中文";
+        assert!(
+            matches!(super::sanitize_multiline_cow(text, 4), std::borrow::Cow::Borrowed(s) if std::ptr::eq(s, text))
+        );
+        assert_eq!(
+            super::sanitize_multiline_cow("中\tA\r\n\x1b[31mB", 4),
+            "中  A\nB"
         );
     }
 
