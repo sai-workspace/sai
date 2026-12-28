@@ -434,9 +434,9 @@ pub fn build_request_body(
     let mut body = json!({
         "model": model.id,
         "max_tokens": max_tokens,
-        "messages": api_messages,
         "stream": true,
     });
+    body["messages"] = Value::Array(api_messages);
     if has_system {
         let mut sys_block = json!({
             "type": "text",
@@ -493,14 +493,15 @@ pub async fn stream_anthropic_messages(
     http: &reqwest::Client,
     retry: RetryPolicy,
     model: &ModelSpec,
-    context: &LlmContext,
+    context: impl std::borrow::Borrow<LlmContext>,
     options: &StreamOptions,
     api_key: &str,
     delta_tx: Option<mpsc::UnboundedSender<StreamDelta>>,
     mut cancel: watch::Receiver<bool>,
 ) -> AssistantMessage {
     let url = resolve_messages_url(&model.base_url);
-    let body = build_request_body(model, context, options);
+    let body = build_request_body(model, context.borrow(), options);
+    drop(context);
 
     let mut req = http
         .post(&url)
@@ -510,7 +511,7 @@ pub async fn stream_anthropic_messages(
     if !api_key.is_empty() {
         req = req.header("x-api-key", api_key);
     }
-    let resp = match super::send_model_request(req, model, options, retry, &mut cancel, &body).await
+    let resp = match super::send_model_request(req, model, options, retry, &mut cancel, body).await
     {
         Ok(resp) => resp,
         Err(failure) => return *failure,

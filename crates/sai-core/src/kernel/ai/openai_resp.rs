@@ -564,11 +564,11 @@ pub fn build_request_body(
     let max_tokens = options.max_tokens.unwrap_or(model.max_tokens);
     let mut body = json!({
         "model": model.id,
-        "input": input_items,
         "stream": true,
         "store": false,
         "max_output_tokens": max_tokens,
     });
+    body["input"] = Value::Array(input_items);
     if !context.system_prompt.trim().is_empty() {
         body["instructions"] = json!(context.system_prompt);
     }
@@ -621,14 +621,15 @@ pub async fn stream_openai_responses(
     http: &reqwest::Client,
     retry: RetryPolicy,
     model: &ModelSpec,
-    context: &LlmContext,
+    context: impl std::borrow::Borrow<LlmContext>,
     options: &StreamOptions,
     api_key: &str,
     delta_tx: Option<mpsc::UnboundedSender<StreamDelta>>,
     mut cancel: watch::Receiver<bool>,
 ) -> AssistantMessage {
     let url = format!("{}/responses", model.base_url.trim_end_matches('/'));
-    let body = build_request_body(model, context, options);
+    let body = build_request_body(model, context.borrow(), options);
+    drop(context);
 
     let mut req = http
         .post(&url)
@@ -637,7 +638,7 @@ pub async fn stream_openai_responses(
     if !api_key.is_empty() {
         req = req.bearer_auth(api_key);
     }
-    let resp = match super::send_model_request(req, model, options, retry, &mut cancel, &body).await
+    let resp = match super::send_model_request(req, model, options, retry, &mut cancel, body).await
     {
         Ok(resp) => resp,
         Err(failure) => return *failure,

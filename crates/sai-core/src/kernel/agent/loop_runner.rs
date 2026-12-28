@@ -392,9 +392,9 @@ pub async fn run_agent_turn_with_options(
                 prefetcher
             });
 
-            let stream = runtime.llm.stream(
+            let stream = runtime.llm.stream_owned(
                 &model,
-                &llm_ctx,
+                llm_ctx,
                 &stream_opts,
                 Some(delta_tx),
                 cancel.clone(),

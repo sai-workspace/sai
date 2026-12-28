@@ -12,6 +12,8 @@ pub mod retry;
 pub mod sse;
 mod tool_images;
 pub mod transform;
+#[cfg(test)]
+mod transform_tests;
 pub mod types;
 
 pub use request::{RequestConfig, RequestError, RequestField};
@@ -38,6 +40,21 @@ pub trait LlmClient: Send + Sync {
         delta_tx: Option<mpsc::UnboundedSender<StreamDelta>>,
         cancel: watch::Receiver<bool>,
     ) -> StreamFuture<'a>;
+
+    /// 【内置内核】【移交请求】消费独占的 context，按 model、options 发送，向 delta_tx 回传增量，监听 cancel 并返回助手消息任务。
+    fn stream_owned<'a>(
+        &'a self,
+        model: &'a ModelSpec,
+        context: LlmContext,
+        options: &'a StreamOptions,
+        delta_tx: Option<mpsc::UnboundedSender<StreamDelta>>,
+        cancel: watch::Receiver<bool>,
+    ) -> StreamFuture<'a> {
+        Box::pin(async move {
+            self.stream(model, &context, options, delta_tx, cancel)
+                .await
+        })
+    }
 }
 
 /// 生产环境基于 `reqwest` 连接池的多协议 HTTP 流式客户端。
@@ -74,7 +91,7 @@ impl HttpLlmClient {
     async fn stream_once(
         &self,
         model: &ModelSpec,
-        context: &LlmContext,
+        context: impl std::borrow::Borrow<LlmContext>,
         options: &StreamOptions,
         api_key: &str,
         delta_tx: Option<mpsc::UnboundedSender<StreamDelta>>,
@@ -135,6 +152,21 @@ impl LlmClient for HttpLlmClient {
         cancel: watch::Receiver<bool>,
     ) -> StreamFuture<'a> {
         Box::pin(async move {
+            self.stream_owned(model, context.clone(), options, delta_tx, cancel)
+                .await
+        })
+    }
+
+    /// 【内置内核】【移交请求】按 model 和 options 原地清洗 context，向 delta_tx 回传增量并监听 cancel，返回助手消息任务。
+    fn stream_owned<'a>(
+        &'a self,
+        model: &'a ModelSpec,
+        mut context: LlmContext,
+        options: &'a StreamOptions,
+        delta_tx: Option<mpsc::UnboundedSender<StreamDelta>>,
+        cancel: watch::Receiver<bool>,
+    ) -> StreamFuture<'a> {
+        Box::pin(async move {
             // 1. 解析 API Key，缺失时直接返回清晰可操作错误而不发起无效网络调用
             let api_key = options
                 .api_key
@@ -157,36 +189,34 @@ impl LlmClient for HttpLlmClient {
                 );
             }
 
-            // 2. 在进入具体线协议前统一做跨供应商消息清洗与孤立工具结果修复
-            let sanitized_messages =
-                transform::transform_messages(&context.messages, &model.provider, model.api);
-            let mut sanitized_ctx = LlmContext {
-                system_prompt: context.system_prompt.clone(),
-                messages: sanitized_messages,
-                tools: context.tools.clone(),
-            };
+            // 2. 【内置内核】【消息清洗】只修改本次请求的消息，不改动会话树或借用方的原文
+            context.messages =
+                transform::transform_owned(context.messages, &model.provider, model.api);
 
-            // 3. 【后台任务】【兼容探测】按路由选择历史通知角色，普通输入沿用原有协议
-            let route = self.background.prepare(model, &mut sanitized_ctx);
+            // 3. 【后台任务】【兼容探测】只有角色可能被拒绝时才保留请求上下文供回退使用
+            let Some(route) = self.background.prepare(model, &mut context) else {
+                return self
+                    .stream_once(model, context, options, &api_key, delta_tx, cancel)
+                    .await;
+            };
             let reply = self
                 .stream_once(
                     model,
-                    &sanitized_ctx,
+                    &context,
                     options,
                     &api_key,
                     delta_tx.clone(),
                     cancel.clone(),
                 )
                 .await;
-            let Some(route) = route.filter(|route| route.rejected(&reply) && !*cancel.borrow())
-            else {
+            if !route.rejected(&reply) || *cancel.borrow() {
                 return reply;
-            };
+            }
 
             // 4. 【后台任务】【单次回退】只重建当前请求，不重新执行命令或向会话追加消息
-            background::compat::use_user_role(&mut sanitized_ctx);
+            background::compat::use_user_role(&mut context);
             let fallback = self
-                .stream_once(model, &sanitized_ctx, options, &api_key, delta_tx, cancel)
+                .stream_once(model, context, options, &api_key, delta_tx, cancel)
                 .await;
             self.background.remember(route, &fallback);
             fallback
@@ -319,7 +349,7 @@ async fn send_model_request(
     options: &StreamOptions,
     retry: retry::RetryPolicy,
     cancel: &mut watch::Receiver<bool>,
-    body: &serde_json::Value,
+    body: serde_json::Value,
 ) -> Result<reqwest::Response, Box<AssistantMessage>> {
     // 1. 请求头使用覆盖语义，避免认证头在同一次请求中出现多个值
     let mut headers = model
@@ -338,7 +368,9 @@ async fn send_model_request(
     // 2. JSON 请求可重复发送，每次尝试独立计时
     let req = apply_common_headers(req, model, options)
         .headers(headers)
-        .json(body);
+        .json(&body);
+    // 3. 【模型请求】【释放请求体】重试只复用已序列化的请求字节，不在网络等待期间保留 JSON 树
+    drop(body);
     let req = model.request.apply_timeout(req);
     match retry::send_with_retry(model.request.retry_policy(retry), cancel, req).await {
         retry::RetryResponse::Ok(r) => Ok(r),
