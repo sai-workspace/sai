@@ -3,23 +3,20 @@
 
 use std::path::PathBuf;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use super::config_draft::Draft;
 use serde_json::json;
 
+use super::App;
+pub use super::web_config_fields::WebSettingField;
 use crate::acp::AcpCommand;
 use crate::i18n::{UiLang, is_en, t};
-use crate::input::InputEditor;
 use crate::kernel::config_store::{load_web_config, save_web_config};
 use crate::kernel::tools::web::WebConfig;
-use crate::ui::overlay_hits::KnowledgeManagerAction;
-
-use super::App;
-pub use super::web_config_fields::{WebFieldKind, WebSettingField};
 
 /// 单个 Web 字段的内联编辑表单状态。
 pub struct WebFieldEditorState {
     pub field: WebSettingField,
-    pub input: InputEditor,
+    pub draft: Draft,
 }
 
 /// `[Web]` 标签页独立状态子模块（挂在 `KnowledgeManagerState` 上）。
@@ -48,11 +45,15 @@ impl WebConfigPanelState {
         })
     }
 
-    /// 打开指定字段的内联编辑框。
-    pub fn open_editor(&mut self, field: WebSettingField) {
-        let mut input = InputEditor::new();
-        input.insert_str(&field.raw_edit_text(&self.config));
-        self.editor = Some(WebFieldEditorState { field, input });
+    /// 【配置面板】【打开 Web 字段】用 field 的原值初始化草稿，choose 为真时显示枚举候选，无返回值。
+    pub fn open_editor(&mut self, field: WebSettingField, choose: bool) {
+        let options = if choose {
+            field.options(&self.config)
+        } else {
+            Vec::new()
+        };
+        let draft = Draft::new(field.kind(), field.raw_edit_text(&self.config), options);
+        self.editor = Some(WebFieldEditorState { field, draft });
     }
 
     /// 校验并提交内联编辑框内容到 `agent.json -> web`。
@@ -65,9 +66,8 @@ impl WebConfigPanelState {
             return Err(t(lang, "当前未处于编辑态", "No active field editor").into());
         };
         let field = ed.field;
-        let raw = ed.input.text().trim().to_string();
         let mut next = self.config.clone();
-        field.apply_text(&mut next, &raw)?;
+        field.apply_text(&mut next, ed.draft.input.text())?;
         self.persist_config(models_path, next, lang)?;
         self.editor = None;
         Ok(format!(
@@ -215,186 +215,6 @@ impl App {
                 config_id: "__reload_web__".into(),
                 value: String::new(),
             });
-        }
-    }
-
-    /// 激活当前选中的 `[Web]` 配置项（枚举/布尔直接切换，文本/数值/密钥打开编辑框）。
-    pub(super) fn activate_selected_web_field(&mut self) {
-        let lang = self.tool_labels;
-        let Some(field) = self
-            .knowledge_manager
-            .as_ref()
-            .and_then(|m| m.selected_web_field(lang))
-        else {
-            return;
-        };
-        match field.kind() {
-            WebFieldKind::Bool | WebFieldKind::Choice => self.step_selected_web_field(1),
-            WebFieldKind::Number | WebFieldKind::Text | WebFieldKind::Secret => {
-                if let Some(mgr) = &mut self.knowledge_manager {
-                    mgr.web.open_editor(field);
-                }
-            }
-        }
-    }
-
-    /// 步进切换或微调当前选中的 `[Web]` 配置项并热重载内核。
-    pub(super) fn step_selected_web_field(&mut self, delta: i32) {
-        let lang = self.tool_labels;
-        let res = self.knowledge_manager.as_mut().and_then(|mgr| {
-            let field = mgr.selected_web_field(lang)?;
-            let r = mgr
-                .web
-                .step_field(mgr.models_path.as_ref(), field, delta, lang);
-            if r.is_ok() {
-                mgr.invalidate_preview();
-            }
-            Some(r)
-        });
-        if let Some(res) = res {
-            match res {
-                Ok(msg) => {
-                    self.notify_kernel_web_reloaded();
-                    self.toast(msg, false);
-                }
-                Err(err) => self.toast(err, true),
-            }
-        }
-    }
-
-    /// 重置当前选中的 `[Web]` 配置项为默认值并热重载内核。
-    pub(super) fn reset_selected_web_field(&mut self) {
-        let lang = self.tool_labels;
-        let res = self.knowledge_manager.as_mut().and_then(|mgr| {
-            let field = mgr.selected_web_field(lang)?;
-            let r = mgr.web.reset_field(mgr.models_path.as_ref(), field, lang);
-            if r.is_ok() {
-                mgr.invalidate_preview();
-            }
-            Some(r)
-        });
-        if let Some(res) = res {
-            match res {
-                Ok(msg) => {
-                    self.notify_kernel_web_reloaded();
-                    self.toast(msg, false);
-                }
-                Err(err) => self.toast(err, true),
-            }
-        }
-    }
-
-    /// 处理 `[Web]` 标签页的常规快捷键（Space/Enter/Left/Right/e/0）。
-    pub(super) fn handle_web_tab_key(&mut self, code: KeyCode) -> bool {
-        let lang = self.tool_labels;
-        match code {
-            KeyCode::Enter | KeyCode::Char(' ') => self.activate_selected_web_field(),
-            KeyCode::Char('e' | 'E') => {
-                if let Some(mgr) = &mut self.knowledge_manager
-                    && let Some(field) = mgr.selected_web_field(lang)
-                {
-                    mgr.web.open_editor(field);
-                }
-            }
-            KeyCode::Left => self.step_selected_web_field(-1),
-            KeyCode::Right => self.step_selected_web_field(1),
-            KeyCode::Char('0') => self.reset_selected_web_field(),
-            _ => return false,
-        }
-        true
-    }
-
-    /// 处理 `[Web]` 标签页的鼠标按钮动作（返回 `true` 表示已消费）。
-    pub(super) fn handle_web_mouse_action(&mut self, action: KnowledgeManagerAction) -> bool {
-        let lang = self.tool_labels;
-        match action {
-            KnowledgeManagerAction::WebToggleOrEdit => self.activate_selected_web_field(),
-            KnowledgeManagerAction::WebStep { delta } => self.step_selected_web_field(delta),
-            KnowledgeManagerAction::WebResetField => self.reset_selected_web_field(),
-            KnowledgeManagerAction::WebSaveEdit => {
-                let res = self.knowledge_manager.as_mut().map(|mgr| {
-                    let r = mgr.web.commit_editor(mgr.models_path.as_ref(), lang);
-                    if r.is_ok() {
-                        mgr.invalidate_preview();
-                    }
-                    r
-                });
-                if let Some(res) = res {
-                    match res {
-                        Ok(msg) => {
-                            self.notify_kernel_web_reloaded();
-                            self.toast(msg, false);
-                        }
-                        Err(err) => self.toast(err, true),
-                    }
-                }
-            }
-            KnowledgeManagerAction::WebCancelEdit => {
-                if let Some(mgr) = &mut self.knowledge_manager {
-                    mgr.web.editor = None;
-                }
-            }
-            _ => return false,
-        }
-        true
-    }
-
-    /// 处理 `[Web]` 字段内联编辑器的键盘输入。
-    pub(super) fn handle_web_editor_key(&mut self, key: KeyEvent) {
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let alt = key.modifiers.contains(KeyModifiers::ALT);
-        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
-        let lang = self.tool_labels;
-
-        if key.code == KeyCode::Esc {
-            if let Some(mgr) = &mut self.knowledge_manager {
-                mgr.web.editor = None;
-            }
-            return;
-        }
-        if key.code == KeyCode::Enter || (ctrl && matches!(key.code, KeyCode::Char('s' | 'S'))) {
-            let res = self.knowledge_manager.as_mut().map(|mgr| {
-                let r = mgr.web.commit_editor(mgr.models_path.as_ref(), lang);
-                if r.is_ok() {
-                    mgr.invalidate_preview();
-                }
-                r
-            });
-            if let Some(res) = res {
-                match res {
-                    Ok(msg) => {
-                        self.notify_kernel_web_reloaded();
-                        self.toast(msg, false);
-                    }
-                    Err(err) => self.toast(err, true),
-                }
-            }
-            return;
-        }
-        let Some(mgr) = &mut self.knowledge_manager else {
-            return;
-        };
-        let Some(ed) = &mut mgr.web.editor else {
-            return;
-        };
-        match key.code {
-            KeyCode::Backspace => {
-                let _ = ed.input.backspace();
-            }
-            KeyCode::Delete => {
-                let _ = ed.input.delete();
-            }
-            KeyCode::Left => ed.input.move_left(),
-            KeyCode::Right => ed.input.move_right(),
-            KeyCode::Home => ed.input.move_to_start(),
-            KeyCode::End => ed.input.move_to_end(),
-            KeyCode::Char('a') if ctrl => ed.input.move_to_start(),
-            KeyCode::Char('e') if ctrl => ed.input.move_to_end(),
-            KeyCode::Char('u') if ctrl => ed.input.clear(),
-            KeyCode::Char(c) if !ctrl && !alt && (!shift || !c.is_control()) => {
-                ed.input.insert_char(c);
-            }
-            _ => {}
         }
     }
 }

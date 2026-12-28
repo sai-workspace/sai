@@ -67,7 +67,9 @@ pub(super) fn draw_footer_row(
     }
 
     // 2. 短暂 Toast 反馈
-    if let Some((msg, is_err)) = toast {
+    if let Some((msg, is_err)) = toast
+        && (is_err || mgr.config_draft().is_none())
+    {
         let style = if is_err {
             theme::error()
         } else {
@@ -81,6 +83,17 @@ pub(super) fn draw_footer_row(
         return;
     }
 
+    if matches!(mgr.tab, KnowledgeTab::Jev | KnowledgeTab::Web) {
+        let hint = super::config_actions::hint(mgr, area.width, lang);
+        frame.render_widget(
+            Paragraph::new(Line::styled(
+                linebreak::clip(&hint, area.width),
+                theme::dim(),
+            )),
+            area,
+        );
+        return;
+    }
     // 3. 常规快捷键提示
     let hint = if mgr.editor.is_some() {
         t(
@@ -88,10 +101,7 @@ pub(super) fn draw_footer_row(
             " Tab 切字段 · Ctrl+T 切项目/全局 · Ctrl+S 保存记忆 · Esc 取消返回 ",
             " Tab Field · Ctrl+T Scope · Ctrl+S Save · Esc Cancel ",
         )
-    } else if mgr.jev.editor.is_some()
-        || mgr.codemode.editor.is_some()
-        || mgr.web.editor.is_some()
-    {
+    } else if mgr.codemode.editor.is_some() {
         t(
             lang,
             " Enter/Ctrl+S 校验并保存 · Esc 取消返回 ",

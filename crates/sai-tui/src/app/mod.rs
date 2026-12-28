@@ -21,6 +21,10 @@ mod commands;
 pub mod completion_async;
 mod composer_images;
 mod composer_paste;
+pub(crate) mod config_draft;
+pub(crate) mod config_editor;
+#[cfg(test)]
+mod config_editor_tests;
 mod connect;
 #[cfg(test)]
 mod connect_tests;

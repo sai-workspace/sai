@@ -76,6 +76,7 @@ impl App {
             self.effective_models_path(),
             self.effective_memories_dir(),
         );
+        mgr.lang = self.tool_labels;
         if let Some(name) = focus_name {
             mgr.focus_item_by_name(name);
         }

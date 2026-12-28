@@ -11,20 +11,7 @@ use crate::kernel::tools::web::config::{
     WebConfig, WebProviderEntry,
 };
 
-/// Web 配置项的交互类型（决定 `Space` / `←→` / `Enter` 行为与渲染控件）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WebFieldKind {
-    /// 普通文本（接口地址、供应商名称等）
-    Text,
-    /// 密钥文本（界面脱敏展示）
-    Secret,
-    /// 数值输入与步进微调
-    Number,
-    /// 布尔开关
-    Bool,
-    /// 可选枚举（左右循环切换）
-    Choice,
-}
+use super::config_draft::Kind as WebFieldKind;
 
 /// `[Web]` 标签页全部可配置字段清单（按全局路由 -> 供应商连接顺序排列）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -71,13 +58,14 @@ impl WebSettingField {
     /// 字段交互类型。
     pub const fn kind(self) -> WebFieldKind {
         match self {
-            Self::SearchProvider | Self::FetchProvider | Self::KeenableMode | Self::KeenableModeration => {
-                WebFieldKind::Choice
-            }
+            Self::SearchProvider
+            | Self::FetchProvider
+            | Self::KeenableMode
+            | Self::KeenableModeration => WebFieldKind::Choice,
             Self::FallbackToDirectFetch | Self::KeenableDisableCards => WebFieldKind::Bool,
-            Self::TimeoutSecs
-            | Self::KeenableSnippetMaxLength
-            | Self::KeenableFetchMaxAgeHours => WebFieldKind::Number,
+            Self::TimeoutSecs | Self::KeenableSnippetMaxLength | Self::KeenableFetchMaxAgeHours => {
+                WebFieldKind::Number
+            }
             Self::DeepseekApiKey | Self::KeenableApiKey => WebFieldKind::Secret,
             _ => WebFieldKind::Text,
         }
@@ -125,9 +113,11 @@ impl WebSettingField {
             Self::KeenableModeration => t(lang, "Keenable 内容过滤", "Keenable Moderation"),
             Self::KeenableDisableCards => t(lang, "Keenable 禁用卡片", "Keenable Disable Cards"),
             Self::KeenableAppTitle => t(lang, "Keenable 免密应用名", "Keenable App Title"),
-            Self::KeenableFetchMaxAgeHours => {
-                t(lang, "Keenable 抓取缓存时限 (小时)", "Keenable Fetch Max Age (h)")
-            }
+            Self::KeenableFetchMaxAgeHours => t(
+                lang,
+                "Keenable 抓取缓存时限 (小时)",
+                "Keenable Fetch Max Age (h)",
+            ),
         }
     }
 
@@ -240,10 +230,7 @@ impl WebSettingField {
             Self::FallbackFetch => !cfg.fallback_fetch_providers.is_empty(),
             Self::FallbackToDirectFetch => !cfg.fallback_to_direct_fetch,
             Self::TimeoutSecs => cfg.timeout_secs != DEFAULT_WEB_TIMEOUT_SECS,
-            Self::DeepseekApiKey => cfg
-                .provider_entry(DEEPSEEK_PROVIDER_ID)
-                .api_key
-                .is_some(),
+            Self::DeepseekApiKey => cfg.provider_entry(DEEPSEEK_PROVIDER_ID).api_key.is_some(),
             Self::DeepseekBaseUrl => cfg
                 .provider_entry(DEEPSEEK_PROVIDER_ID)
                 .base_url
@@ -275,34 +262,34 @@ impl WebSettingField {
             Self::FallbackFetch => join_or_none(&cfg.fallback_fetch_providers, lang),
             Self::FallbackToDirectFetch => bool_label(cfg.fallback_to_direct_fetch, lang),
             Self::TimeoutSecs => format!("{}s", cfg.effective_timeout_secs()),
-            Self::DeepseekApiKey => {
-                mask_secret(cfg.provider_entry(DEEPSEEK_PROVIDER_ID).api_key.as_deref(), lang, false)
-            }
+            Self::DeepseekApiKey => mask_secret(
+                cfg.provider_entry(DEEPSEEK_PROVIDER_ID).api_key.as_deref(),
+                lang,
+                false,
+            ),
             Self::DeepseekBaseUrl => cfg
                 .provider_entry(DEEPSEEK_PROVIDER_ID)
                 .base_url
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| DEFAULT_DEEPSEEK_WEB_BASE_URL.to_string()),
-            Self::KeenableApiKey => {
-                mask_secret(cfg.provider_entry(KEENABLE_PROVIDER_ID).api_key.as_deref(), lang, true)
-            }
+            Self::KeenableApiKey => mask_secret(
+                cfg.provider_entry(KEENABLE_PROVIDER_ID).api_key.as_deref(),
+                lang,
+                true,
+            ),
             Self::KeenableBaseUrl => cfg
                 .provider_entry(KEENABLE_PROVIDER_ID)
                 .base_url
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| DEFAULT_KEENABLE_WEB_BASE_URL.to_string()),
-            Self::KeenableMode => {
-                keenable_extra(cfg, "mode")
-                    .and_then(Value::as_str)
-                    .map(ToOwned::to_owned)
-                    .unwrap_or_else(|| t(lang, "默认(pro)", "Default (pro)").to_string())
-            }
-            Self::KeenableSnippetMaxLength => {
-                keenable_extra(cfg, "snippetMaxLength")
-                    .and_then(Value::as_u64)
-                    .map(|v| v.to_string())
-                    .unwrap_or_else(|| t(lang, "默认", "Default").to_string())
-            }
+            Self::KeenableMode => keenable_extra(cfg, "mode")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| t(lang, "默认(pro)", "Default (pro)").to_string()),
+            Self::KeenableSnippetMaxLength => keenable_extra(cfg, "snippetMaxLength")
+                .and_then(Value::as_u64)
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| t(lang, "默认", "Default").to_string()),
             Self::KeenableModeration => keenable_extra(cfg, "moderation")
                 .and_then(Value::as_str)
                 .map(ToOwned::to_owned)
@@ -315,12 +302,10 @@ impl WebSettingField {
                 .and_then(Value::as_str)
                 .map(ToOwned::to_owned)
                 .unwrap_or_else(|| "sai".to_string()),
-            Self::KeenableFetchMaxAgeHours => {
-                keenable_extra(cfg, "fetchMaxAgeHours")
-                    .and_then(|v| v.as_f64())
-                    .map(|v| format!("{v}h"))
-                    .unwrap_or_else(|| t(lang, "不限制", "Unlimited").to_string())
-            }
+            Self::KeenableFetchMaxAgeHours => keenable_extra(cfg, "fetchMaxAgeHours")
+                .and_then(|v| v.as_f64())
+                .map(|v| format!("{v}h"))
+                .unwrap_or_else(|| t(lang, "不限制", "Unlimited").to_string()),
         }
     }
 
@@ -350,10 +335,13 @@ impl WebSettingField {
                 .base_url
                 .unwrap_or_default(),
             Self::KeenableMode => extra_string(cfg, "mode").unwrap_or_default(),
-            Self::KeenableSnippetMaxLength => extra_string(cfg, "snippetMaxLength").unwrap_or_default(),
+            Self::KeenableSnippetMaxLength => {
+                extra_string(cfg, "snippetMaxLength").unwrap_or_default()
+            }
             Self::KeenableModeration => extra_string(cfg, "moderation").unwrap_or_default(),
             Self::KeenableDisableCards => {
-                (keenable_extra(cfg, "disableCards").and_then(Value::as_bool) == Some(true)).to_string()
+                (keenable_extra(cfg, "disableCards").and_then(Value::as_bool) == Some(true))
+                    .to_string()
             }
             Self::KeenableAppTitle => extra_string(cfg, "appTitle").unwrap_or_default(),
             Self::KeenableFetchMaxAgeHours => {
@@ -385,7 +373,8 @@ impl WebSettingField {
                 cfg.fallback_fetch_providers = parse_id_list(text);
             }
             Self::FallbackToDirectFetch => {
-                cfg.fallback_to_direct_fetch = parse_bool_text(text).unwrap_or(false);
+                cfg.fallback_to_direct_fetch =
+                    parse_bool_text(text).ok_or("请输入 true 或 false")?;
             }
             Self::TimeoutSecs => {
                 let parsed = if text.is_empty() {
@@ -439,7 +428,7 @@ impl WebSettingField {
                 }
             }
             Self::KeenableDisableCards => {
-                let val = parse_bool_text(text).unwrap_or(false);
+                let val = parse_bool_text(text).ok_or("请输入 true 或 false")?;
                 set_keenable_extra(cfg, "disableCards", val.then_some(Value::Bool(true)));
             }
             Self::KeenableAppTitle => {
@@ -466,6 +455,16 @@ impl WebSettingField {
         cfg.validate()
     }
 
+    /// 【Web 配置】【枚举值】按 cfg 返回当前字段的可选值，空串表示关闭；步进和选择框共用顺序。
+    pub fn options(self, cfg: &WebConfig) -> Vec<String> {
+        match self {
+            Self::SearchProvider => cfg.available_search_providers(),
+            Self::FetchProvider => cfg.available_fetch_providers(),
+            Self::KeenableMode => vec!["pro".into(), "realtime".into()],
+            Self::KeenableModeration => vec![String::new(), "moderate".into(), "strict".into()],
+            _ => Vec::new(),
+        }
+    }
     /// 对布尔/枚举/数值字段执行切换或步进微调（文本与密钥字段返回错误由调用方打开编辑框）。
     pub fn step_adjust(self, cfg: &mut WebConfig, delta: i32, lang: UiLang) -> Result<(), String> {
         match self.kind() {
@@ -476,8 +475,8 @@ impl WebSettingField {
                         cfg.fallback_to_direct_fetch
                     }
                     Self::KeenableDisableCards => {
-                        let cur =
-                            keenable_extra(cfg, "disableCards").and_then(Value::as_bool) == Some(true);
+                        let cur = keenable_extra(cfg, "disableCards").and_then(Value::as_bool)
+                            == Some(true);
                         let next = !cur;
                         set_keenable_extra(cfg, "disableCards", next.then_some(Value::Bool(true)));
                         next
@@ -486,40 +485,14 @@ impl WebSettingField {
                 };
                 let _ = next;
             }
-            WebFieldKind::Choice => match self {
-                Self::SearchProvider => {
-                    cfg.search_provider =
-                        cycle_choice(&cfg.available_search_providers(), &cfg.search_provider, delta);
+            WebFieldKind::Choice => {
+                let options = self.options(cfg);
+                let mut value = self.raw_edit_text(cfg);
+                if value.is_empty() && !options.contains(&value) {
+                    value = options.first().cloned().unwrap_or_default();
                 }
-                Self::FetchProvider => {
-                    cfg.fetch_provider =
-                        cycle_choice(&cfg.available_fetch_providers(), &cfg.fetch_provider, delta);
-                }
-                Self::KeenableMode => {
-                    let cur = extra_string(cfg, "mode").unwrap_or_else(|| "pro".into());
-                    let next = cycle_choice(
-                        &["pro".to_string(), "realtime".to_string()],
-                        &cur,
-                        delta,
-                    );
-                    set_keenable_extra(cfg, "mode", Some(Value::String(next)));
-                }
-                Self::KeenableModeration => {
-                    let choices = [
-                        String::new(),
-                        "moderate".to_string(),
-                        "strict".to_string(),
-                    ];
-                    let cur = extra_string(cfg, "moderation").unwrap_or_default();
-                    let next = cycle_choice(&choices, &cur, delta);
-                    if next.is_empty() {
-                        set_keenable_extra(cfg, "moderation", None);
-                    } else {
-                        set_keenable_extra(cfg, "moderation", Some(Value::String(next)));
-                    }
-                }
-                _ => {}
-            },
+                return self.apply_text(cfg, &cycle_choice(&options, &value, delta));
+            }
             WebFieldKind::Number => match self {
                 Self::TimeoutSecs => {
                     let cur = cfg.effective_timeout_secs() as i64;
@@ -549,8 +522,13 @@ impl WebSettingField {
                 }
                 _ => {}
             },
-            WebFieldKind::Text | WebFieldKind::Secret => {
-                let _ = lang;
+            WebFieldKind::Text | WebFieldKind::Secret | WebFieldKind::Multiline => {
+                return Err(t(
+                    lang,
+                    "请按 Enter 编辑此字段",
+                    "Press Enter to edit this field",
+                )
+                .into());
             }
         }
         cfg.validate()
@@ -701,50 +679,4 @@ fn update_entry(cfg: &mut WebConfig, id: &str, f: impl FnOnce(&mut WebProviderEn
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn edits_keenable_fields_and_masks_secret() {
-        let mut cfg = WebConfig::default();
-        WebSettingField::KeenableApiKey
-            .apply_text(&mut cfg, "keen_secret_token_1234")
-            .unwrap();
-        assert_eq!(
-            cfg.provider_entry(KEENABLE_PROVIDER_ID).api_key.as_deref(),
-            Some("keen_secret_token_1234")
-        );
-        let masked = WebSettingField::KeenableApiKey.short_value_styled(&cfg, UiLang::Zh);
-        assert_eq!(masked, "keen…1234");
-
-        WebSettingField::KeenableMode
-            .apply_text(&mut cfg, "realtime")
-            .unwrap();
-        assert_eq!(keenable_extra(&cfg, "mode"), Some(&json!("realtime")));
-        WebSettingField::SearchProvider
-            .apply_text(&mut cfg, "keenable")
-            .unwrap();
-        assert_eq!(cfg.search_provider, "keenable");
-    }
-
-    #[test]
-    fn step_cycles_providers_and_moderation() {
-        let mut cfg = WebConfig::default();
-        WebSettingField::SearchProvider
-            .step_adjust(&mut cfg, 1, UiLang::Zh)
-            .unwrap();
-        assert_eq!(cfg.search_provider, "keenable");
-        WebSettingField::KeenableModeration
-            .step_adjust(&mut cfg, 1, UiLang::Zh)
-            .unwrap();
-        assert_eq!(keenable_extra(&cfg, "moderation"), Some(&json!("moderate")));
-        WebSettingField::KeenableModeration
-            .step_adjust(&mut cfg, 1, UiLang::Zh)
-            .unwrap();
-        assert_eq!(keenable_extra(&cfg, "moderation"), Some(&json!("strict")));
-        WebSettingField::KeenableModeration
-            .step_adjust(&mut cfg, 1, UiLang::Zh)
-            .unwrap();
-        assert_eq!(keenable_extra(&cfg, "moderation"), None);
-    }
-}
+mod tests;

@@ -56,6 +56,20 @@ impl App {
         }
         if let Some(mgr) = &mut self.knowledge_manager {
             let text_w = crate::ui::knowledge_manager::compute_preview_text_width(frame.area());
+            if matches!(
+                mgr.tab,
+                super::knowledge_manager::KnowledgeTab::Jev
+                    | super::knowledge_manager::KnowledgeTab::Web
+            ) {
+                if frame.area().width >= crate::ui::knowledge_manager::WIDE_SPLIT_MIN_COLS {
+                    mgr.narrow_preview_open = false;
+                }
+                let visible = usize::from(frame.area().height.saturating_sub(4)).max(1);
+                if mgr.list_visible_rows != visible {
+                    mgr.list_visible_rows = visible;
+                    mgr.ensure_selected_visible();
+                }
+            }
             mgr.ensure_preview_rendered_styled(text_w, self.tool_labels);
         }
         if let Some(tree) = &mut self.tree_viewer {

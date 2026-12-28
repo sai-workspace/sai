@@ -3,15 +3,7 @@
 
 use crate::kernel::jev::JevConfig;
 
-/// Jev 配置项的交互类型（决定键盘 `Space`/`←→`/`Enter` 行为与渲染控件）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum JevFieldKind {
-    Bool,
-    Number,
-    Text,
-    Secret,
-    Multiline,
-}
+use super::config_draft::Kind as JevFieldKind;
 
 /// Jev System One 全部可配置字段清单（按连接 -> 语义路由 -> 权限审计顺序排列）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

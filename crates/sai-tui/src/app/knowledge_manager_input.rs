@@ -54,12 +54,7 @@ impl App {
             self.handle_memory_editor_key(key);
             return;
         }
-        let in_jev_editor = self
-            .knowledge_manager
-            .as_ref()
-            .is_some_and(|m| m.jev.editor.is_some());
-        if in_jev_editor {
-            self.handle_jev_editor_key(key);
+        if self.config_key(key) {
             return;
         }
         if self
@@ -68,14 +63,6 @@ impl App {
             .is_some_and(|m| m.codemode.editor.is_some())
         {
             self.handle_codemode_editor_key(key);
-            return;
-        }
-        if self
-            .knowledge_manager
-            .as_ref()
-            .is_some_and(|m| m.web.editor.is_some())
-        {
-            self.handle_web_editor_key(key);
             return;
         }
 
@@ -159,6 +146,9 @@ impl App {
             }
             KeyCode::Char('/') => {
                 if let Some(mgr) = &mut self.knowledge_manager {
+                    if matches!(mgr.tab, KnowledgeTab::Web | KnowledgeTab::Jev) {
+                        mgr.narrow_preview_open = false;
+                    }
                     mgr.search_mode = true;
                 }
             }
@@ -229,12 +219,8 @@ impl App {
                 }
             }
             KeyCode::Enter => {
-                if cur_tab == KnowledgeTab::Jev {
-                    self.activate_selected_jev_field();
-                } else if cur_tab == KnowledgeTab::CodeMode {
+                if cur_tab == KnowledgeTab::CodeMode {
                     self.activate_selected_codemode_field();
-                } else if cur_tab == KnowledgeTab::Web {
-                    self.activate_selected_web_field();
                 } else if let Some(mgr) = &mut self.knowledge_manager {
                     mgr.narrow_preview_open = !mgr.narrow_preview_open;
                 }
@@ -248,7 +234,10 @@ impl App {
                 self.notify_kernel_tools_reloaded();
                 self.notify_kernel_memory_reloaded();
                 self.notify_kernel_web_reloaded();
-                self.toast("已重新扫描 Skills、Memory、Jev、Code Mode 与 Web 配置", false);
+                self.toast(
+                    "已重新扫描 Skills、Memory、Jev、Code Mode 与 Web 配置",
+                    false,
+                );
             }
             KeyCode::Char('y' | 'Y') => {
                 self.copy_selected_knowledge_path();
@@ -324,32 +313,11 @@ impl App {
                     self.toast(err, true);
                 }
             }
-            // Jev 专属快捷键：Space 翻转/编辑、Left/Right 步进微调、e 编辑、0 重置字段
-            KeyCode::Char(' ') if cur_tab == KnowledgeTab::Jev => {
-                self.activate_selected_jev_field();
-            }
-            KeyCode::Char('e' | 'E') if cur_tab == KnowledgeTab::Jev => {
-                if let Some(mgr) = &mut self.knowledge_manager
-                    && let Some(field) = mgr.selected_jev_field()
-                {
-                    mgr.jev.open_editor(field);
-                }
-            }
-            KeyCode::Left if cur_tab == KnowledgeTab::Jev => {
-                self.step_selected_jev_field(-1);
-            }
-            KeyCode::Right if cur_tab == KnowledgeTab::Jev => {
-                self.step_selected_jev_field(1);
-            }
-            KeyCode::Char('0') if cur_tab == KnowledgeTab::Jev => {
-                self.reset_selected_jev_field();
-            }
+
             other if cur_tab == KnowledgeTab::CodeMode => {
                 let _ = self.handle_codemode_tab_key(other);
             }
-            other if cur_tab == KnowledgeTab::Web => {
-                let _ = self.handle_web_tab_key(other);
-            }
+
             _ => {}
         }
     }
@@ -415,6 +383,34 @@ impl App {
             .iter()
             .find(|(rect, _)| rect_contains(*rect, col, row))
             .map(|(_, idx)| *idx);
+        // 【配置面板】【独占编辑】即使上帧的热区仍存在，也不能丢弃草稿或改变选中项
+        if self
+            .knowledge_manager
+            .as_ref()
+            .is_some_and(|m| m.config_draft().is_some())
+        {
+            use super::config_editor::Action;
+            let action = match action_hit {
+                Some(KnowledgeManagerAction::Config(
+                    a @ (Action::Save | Action::Cancel | Action::Pick(_)),
+                )) => Some(a),
+                _ => None,
+            };
+            match mouse.kind {
+                MouseEventKind::Down(MouseButton::Left) => {
+                    if let Some(a) = action {
+                        self.config_action(a);
+                    }
+                }
+                MouseEventKind::Moved => {
+                    self.hover = action.map_or(HoverTarget::None, |a| {
+                        HoverTarget::KnowledgeAction(KnowledgeManagerAction::Config(a))
+                    });
+                }
+                _ => return false,
+            }
+            return true;
+        }
         let on_preview_sb =
             hits.preview_scrollbar.width > 0 && rect_contains(hits.preview_scrollbar, col, row);
         let on_list_sb =
@@ -527,6 +523,11 @@ impl App {
                 if let Some(idx) = list_hit
                     && let Some(mgr) = &mut self.knowledge_manager
                 {
+                    if mgr.selected == idx && !mgr.search_mode && mgr.config_kind().is_some() {
+                        self.config_action(super::config_editor::Action::Activate);
+                        return true;
+                    }
+                    mgr.search_mode = false;
                     mgr.selected = idx;
                     mgr.ensure_selected_visible();
                     mgr.preview_scroll = 0;
@@ -632,38 +633,7 @@ impl App {
                     ed.focus_body = body;
                 }
             }
-            KnowledgeManagerAction::JevToggleOrEdit => {
-                self.activate_selected_jev_field();
-            }
-            KnowledgeManagerAction::JevStep { delta } => {
-                self.step_selected_jev_field(delta);
-            }
-            KnowledgeManagerAction::JevResetField => {
-                self.reset_selected_jev_field();
-            }
-            KnowledgeManagerAction::JevSaveEdit => {
-                let outcome = self.knowledge_manager.as_mut().map(|mgr| {
-                    let res = mgr.jev.commit_editor(mgr.models_path.as_ref());
-                    if res.is_ok() {
-                        mgr.invalidate_preview();
-                    }
-                    res
-                });
-                if let Some(res) = outcome {
-                    match res {
-                        Ok(msg) => {
-                            self.notify_kernel_jev_reloaded();
-                            self.toast(msg, false);
-                        }
-                        Err(err) => self.toast(err, true),
-                    }
-                }
-            }
-            KnowledgeManagerAction::JevCancelEdit => {
-                if let Some(mgr) = &mut self.knowledge_manager {
-                    mgr.jev.editor = None;
-                }
-            }
+            KnowledgeManagerAction::Config(action) => self.config_action(action),
             act @ (KnowledgeManagerAction::CodeModeToggleOrEdit
             | KnowledgeManagerAction::CodeModeStep { .. }
             | KnowledgeManagerAction::CodeModeResetField
@@ -671,13 +641,7 @@ impl App {
             | KnowledgeManagerAction::CodeModeCancelEdit) => {
                 let _ = self.handle_codemode_mouse_action(act);
             }
-            act @ (KnowledgeManagerAction::WebToggleOrEdit
-            | KnowledgeManagerAction::WebStep { .. }
-            | KnowledgeManagerAction::WebResetField
-            | KnowledgeManagerAction::WebSaveEdit
-            | KnowledgeManagerAction::WebCancelEdit) => {
-                let _ = self.handle_web_mouse_action(act);
-            }
+
             KnowledgeManagerAction::CopyPath => {
                 self.copy_selected_knowledge_path();
             }

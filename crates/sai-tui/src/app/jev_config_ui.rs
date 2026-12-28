@@ -1,24 +1,21 @@
-//! 【知识与能力管理】【Jev System One 交互配置状态机与键盘编辑处理】承载 `[Jev]` 标签页的
-//! 配置加载、脱敏预览构建、内联字段编辑器、持久化落盘与内置内核热重载同步。
+//! 【配置面板】【Jev 配置】负责加载、脱敏预览、校验和持久化。
 
 use std::path::PathBuf;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use super::config_draft::Draft;
 use serde_json::json;
 
-use crate::input::InputEditor;
 use crate::kernel::config_store::{read_models_file, save_jev_config};
 use crate::kernel::jev::JevConfig;
 use crate::kernel::jev::config::{JEV_DEFAULT_MODEL, JEV_OFFICIAL_ENDPOINT};
 
-use super::App;
+pub use super::jev_config_fields::JevSettingField;
 use super::jev_config_fields::mask_api_key_for_preview_styled;
-pub use super::jev_config_fields::{JevFieldKind, JevSettingField};
 
 /// 单个 Jev 字段的内联编辑表单状态。
 pub struct JevFieldEditorState {
     pub field: JevSettingField,
-    pub input: InputEditor,
+    pub draft: Draft,
 }
 
 /// `[Jev]` 标签页的独立状态子模块（挂在 `KnowledgeManagerState` 上）。
@@ -55,9 +52,8 @@ impl JevConfigPanelState {
 
     /// 打开指定字段的内联编辑表单。
     pub fn open_editor(&mut self, field: JevSettingField) {
-        let mut input = InputEditor::new();
-        input.insert_str(&field.raw_edit_text(&self.config));
-        self.editor = Some(JevFieldEditorState { field, input });
+        let draft = Draft::new(field.kind(), field.raw_edit_text(&self.config), Vec::new());
+        self.editor = Some(JevFieldEditorState { field, draft });
     }
 
     /// 校验并持久化当前内联编辑框内容到 `agent.json`。
@@ -66,9 +62,8 @@ impl JevConfigPanelState {
             return Err("当前未处于字段编辑态".into());
         };
         let field = ed.field;
-        let text = ed.input.text().to_string();
         let mut next = self.config.clone();
-        field.apply_text(&mut next, &text)?;
+        field.apply_text(&mut next, ed.draft.input.text())?;
         self.persist_config(models_path, next)?;
         self.editor = None;
         Ok(format!(
@@ -234,145 +229,9 @@ impl JevConfigPanelState {
         models_path: Option<&PathBuf>,
         next: JevConfig,
     ) -> Result<(), String> {
-        if let Some(path) = models_path {
-            save_jev_config(path, &next).map_err(|e| format!("保存 Jev 配置失败: {e}"))?;
-        }
+        let path = models_path.ok_or("无法定位 models.json 配置路径")?;
+        save_jev_config(path, &next).map_err(|e| format!("保存 Jev 配置失败: {e}"))?;
         self.config = next;
         Ok(())
-    }
-}
-
-impl App {
-    /// 激活当前选中的 Jev 配置项：布尔开关直接翻转并落盘，其余字段打开内联编辑框。
-    pub(super) fn activate_selected_jev_field(&mut self) {
-        let Some(field) = self
-            .knowledge_manager
-            .as_ref()
-            .and_then(|m| m.selected_jev_field())
-        else {
-            return;
-        };
-        if field.kind() == JevFieldKind::Bool {
-            self.step_selected_jev_field(1);
-        } else if let Some(mgr) = &mut self.knowledge_manager {
-            mgr.jev.open_editor(field);
-        }
-    }
-
-    /// 对当前选中的 Jev 布尔或数值字段执行步进微调、写盘持久化并通知内置内核热重载。
-    pub(super) fn step_selected_jev_field(&mut self, delta: i32) {
-        let outcome = self.knowledge_manager.as_mut().and_then(|mgr| {
-            let field = mgr.selected_jev_field()?;
-            let res = mgr.jev.step_field(mgr.models_path.as_ref(), field, delta);
-            if res.is_ok() {
-                mgr.invalidate_preview();
-            }
-            Some(res)
-        });
-        if let Some(res) = outcome {
-            match res {
-                Ok(msg) => {
-                    self.notify_kernel_jev_reloaded();
-                    self.toast(msg, false);
-                }
-                Err(err) => self.toast(err, true),
-            }
-        }
-    }
-
-    /// 将当前选中的 Jev 配置项重置为系统默认值、落盘并通知内核热重载。
-    pub(super) fn reset_selected_jev_field(&mut self) {
-        let outcome = self.knowledge_manager.as_mut().and_then(|mgr| {
-            let field = mgr.selected_jev_field()?;
-            let res = mgr.jev.reset_field(mgr.models_path.as_ref(), field);
-            if res.is_ok() {
-                mgr.invalidate_preview();
-            }
-            Some(res)
-        });
-        if let Some(res) = outcome {
-            match res {
-                Ok(msg) => {
-                    self.notify_kernel_jev_reloaded();
-                    self.toast(msg, false);
-                }
-                Err(err) => self.toast(err, true),
-            }
-        }
-    }
-
-    /// 处理 Jev 字段内联编辑框按键（单行 Enter / 多行 Ctrl+S 校验并保存，Esc 取消）。
-    pub(super) fn handle_jev_editor_key(&mut self, key: KeyEvent) {
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let alt = key.modifiers.contains(KeyModifiers::ALT);
-        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
-        let is_multiline = self
-            .knowledge_manager
-            .as_ref()
-            .and_then(|m| m.jev.editor.as_ref())
-            .is_some_and(|e| e.field.kind() == JevFieldKind::Multiline);
-
-        if (ctrl && matches!(key.code, KeyCode::Char('s' | 'S')))
-            || (!is_multiline && key.code == KeyCode::Enter)
-        {
-            let outcome = self.knowledge_manager.as_mut().map(|mgr| {
-                let res = mgr.jev.commit_editor(mgr.models_path.as_ref());
-                if res.is_ok() {
-                    mgr.invalidate_preview();
-                }
-                res
-            });
-            if let Some(res) = outcome {
-                match res {
-                    Ok(msg) => {
-                        self.notify_kernel_jev_reloaded();
-                        self.toast(msg, false);
-                    }
-                    Err(err) => self.toast(err, true),
-                }
-            }
-            return;
-        }
-        if key.code == KeyCode::Esc {
-            if let Some(mgr) = &mut self.knowledge_manager {
-                mgr.jev.editor = None;
-            }
-            return;
-        }
-
-        let Some(ed) = self
-            .knowledge_manager
-            .as_mut()
-            .and_then(|m| m.jev.editor.as_mut())
-        else {
-            return;
-        };
-        let target = &mut ed.input;
-        match key.code {
-            KeyCode::Enter if is_multiline => target.insert_char('\n'),
-            KeyCode::Backspace => {
-                let _ = target.backspace();
-            }
-            KeyCode::Delete => {
-                let _ = target.delete();
-            }
-            KeyCode::Left => target.move_left(),
-            KeyCode::Right => target.move_right(),
-            KeyCode::Home => target.move_to_start(),
-            KeyCode::End => target.move_to_end(),
-            KeyCode::Up if is_multiline => {
-                let _ = target.move_up(60);
-            }
-            KeyCode::Down if is_multiline => {
-                let _ = target.move_down(60);
-            }
-            KeyCode::Char('a') if ctrl => target.move_to_start(),
-            KeyCode::Char('e') if ctrl => target.move_to_end(),
-            KeyCode::Char('u') if ctrl => target.clear(),
-            KeyCode::Char(c) if !ctrl && !alt && (!shift || !c.is_control()) => {
-                target.insert_char(c);
-            }
-            _ => {}
-        }
     }
 }

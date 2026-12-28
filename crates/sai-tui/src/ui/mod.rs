@@ -10,6 +10,8 @@ pub(crate) mod child_tabs;
 mod codemode_config_panel;
 #[cfg(test)]
 mod compaction_preview_tests;
+mod config_actions;
+mod config_fields;
 mod connect_modal;
 mod connect_modal_catalog;
 mod connect_modal_form;

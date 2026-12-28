@@ -14,6 +14,25 @@ const CLIP_TIMEOUT: Duration = Duration::from_millis(2000);
 /// 剪贴板单次读取字节上限（20MB），超过后立即截断，防止超大位图引发瞬时内存暴涨。
 const MAX_CLIP_BYTES: usize = 20 * 1024 * 1024;
 
+/// 【配置面板】【读取纯文本】仅请求桌面剪贴板中的文字，不解码图片或解析文件路径；无参数，失败返回 None。
+pub(crate) fn read_text() -> Option<String> {
+    let bytes = if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()) {
+        run_with_timeout("wl-paste", &["--no-newline", "--type", "text"])
+    } else {
+        None
+    };
+    let bytes = bytes.or_else(|| {
+        if std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty()) {
+            run_with_timeout(
+                "xclip",
+                &["-selection", "clipboard", "-t", "UTF8_STRING", "-o"],
+            )
+        } else {
+            None
+        }
+    })?;
+    String::from_utf8(bytes).ok()
+}
 /// 读取 Linux（Wayland / X11）系统剪贴板中的图片、图片文件或文本。
 ///
 /// 参数:

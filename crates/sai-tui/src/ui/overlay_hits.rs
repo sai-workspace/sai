@@ -235,16 +235,8 @@ pub enum KnowledgeManagerAction {
     CancelDeleteMemory,
     /// 点击聚焦内联记忆表单的名称栏或正文栏
     FocusEditorField { body: bool },
-    /// Jev 标签页：翻转布尔开关或打开文本字段编辑器
-    JevToggleOrEdit,
-    /// Jev 标签页：数值步进微调
-    JevStep { delta: i32 },
-    /// Jev 标签页：将当前选中项恢复为默认值
-    JevResetField,
-    /// Jev 字段编辑器保存
-    JevSaveEdit,
-    /// Jev 字段编辑器取消
-    JevCancelEdit,
+    /// Jev 与 Web 共用的浏览、编辑、保存和取消操作
+    Config(crate::app::config_editor::Action),
     /// CodeMode 标签页：循环模式、切换开关或打开编辑框
     CodeModeToggleOrEdit,
     /// CodeMode 标签页：步进切换模式或微调毫秒值
@@ -255,16 +247,7 @@ pub enum KnowledgeManagerAction {
     CodeModeSaveEdit,
     /// CodeMode 字段编辑器取消
     CodeModeCancelEdit,
-    /// Web 标签页：循环供应商/枚举、切换布尔开关或打开文本编辑框
-    WebToggleOrEdit,
-    /// Web 标签页：步进切换供应商/枚举或微调数值
-    WebStep { delta: i32 },
-    /// Web 标签页：将当前选中项恢复为默认值
-    WebResetField,
-    /// Web 字段编辑器保存
-    WebSaveEdit,
-    /// Web 字段编辑器取消
-    WebCancelEdit,
+
     /// 复制当前选中项路径
     CopyPath,
     /// 刷新磁盘技能与记忆清单
@@ -276,6 +259,9 @@ pub enum KnowledgeManagerAction {
 /// `/skills` 与 `/memory` 全屏离屏管理视图的单帧鼠标热区与滚动布局元数据。
 #[derive(Default, Debug, Clone)]
 pub struct KnowledgeManagerHits {
+    /// 配置编辑器本帧实际折行宽度和窄屏详情状态
+    pub config_width: u16,
+    pub narrow_config: bool,
     /// 顶栏标签、筛选芯片、暴露档与操作按钮热区
     pub actions: Vec<(Rect, KnowledgeManagerAction)>,
     /// 左侧列表区域（用于滚轮分栏滚动）

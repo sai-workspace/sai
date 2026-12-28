@@ -19,8 +19,8 @@ use crate::ui::prompt_viewer::{RenderedPromptDoc, render_markdown_document};
 
 use super::codemode_config_ui::{CodeModeConfigPanelState, CodeModeSettingField};
 use super::jev_config_ui::{JevConfigPanelState, JevSettingField};
-use super::web_config_ui::{WebConfigPanelState, WebSettingField};
 pub use super::memory_manager_ops::MemoryScopeFilter;
+use super::web_config_ui::{WebConfigPanelState, WebSettingField};
 
 /// 全屏离屏知识与能力管理视图顶部标签页。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -39,7 +39,13 @@ pub enum KnowledgeTab {
 
 impl KnowledgeTab {
     /// 返回全部标签页顺序（用于顶栏渲染与快捷键切换）。
-    pub const ALL: [Self; 5] = [Self::Skills, Self::Memory, Self::Jev, Self::CodeMode, Self::Web];
+    pub const ALL: [Self; 5] = [
+        Self::Skills,
+        Self::Memory,
+        Self::Jev,
+        Self::CodeMode,
+        Self::Web,
+    ];
 
     /// 返回标签页标题。
     pub const fn label(self) -> &'static str {
@@ -418,10 +424,7 @@ impl KnowledgeManagerState {
     }
 
     /// 返回当前选中的 Web 配置字段。
-    pub fn selected_web_field(
-        &self,
-        lang: crate::i18n::UiLang,
-    ) -> Option<WebSettingField> {
+    pub fn selected_web_field(&self, lang: crate::i18n::UiLang) -> Option<WebSettingField> {
         let fields = self.web.filtered_fields(&self.search_query, lang);
         fields.get(self.selected).copied()
     }
@@ -503,7 +506,7 @@ impl KnowledgeManagerState {
 
     /// 切换标签页并重置临时编辑/确认态与滚动偏移。
     pub fn switch_tab(&mut self, tab: KnowledgeTab) {
-        if self.tab == tab {
+        if self.tab == tab || self.config_draft().is_some() {
             return;
         }
         self.tab = tab;
@@ -515,6 +518,7 @@ impl KnowledgeManagerState {
         self.narrow_preview_open = false;
         self.editor = None;
         self.jev.editor = None;
+        self.web.editor = None;
         self.codemode.editor = None;
         self.confirm_delete = None;
         self.cached_key = None;

@@ -21,20 +21,18 @@ use super::codemode_config_panel::{
     codemode_header_stats, codemode_tab_badge, draw_codemode_field_editor_pane,
     render_codemode_list_row,
 };
-use super::jev_config_panel::{draw_jev_field_editor_pane, render_jev_list_row};
+use super::jev_config_panel::render_jev_list_row;
 use super::knowledge_manager_detail::{draw_memory_editor_pane, draw_preview_pane};
 use super::knowledge_manager_footer::draw_footer_row;
 use super::memory_manager_bar::{
     memory_header_stats, push_memory_controls_chips, render_memory_list_row,
 };
-use super::web_config_panel::{
-    draw_web_field_editor_pane, render_web_list_row, web_header_stats, web_tab_badge,
-};
 use super::overlay_hits::{KnowledgeManagerAction, KnowledgeManagerHits};
 use super::pulse_line::draw_scrollbar_styled;
+use super::web_config_panel::{render_web_list_row, web_header_stats, web_tab_badge};
 
 /// 宽屏双栏与窄屏单栏切换断点（列数 >= 88 启用双栏并行视图）。
-const WIDE_SPLIT_MIN_COLS: u16 = 88;
+pub(crate) const WIDE_SPLIT_MIN_COLS: u16 = 88;
 
 /// 计算右侧预览区纯文本可用列宽（供渲染前预热 Markdown 渲染缓存与绘制严格对齐）。
 ///
@@ -132,10 +130,9 @@ pub fn draw(
 
     // 5. 宽屏双栏 / 窄屏单栏主体
     let is_wide = full.width >= WIDE_SPLIT_MIN_COLS;
-    let has_active_editor = mgr.editor.is_some()
-        || mgr.jev.editor.is_some()
-        || mgr.codemode.editor.is_some()
-        || mgr.web.editor.is_some();
+    hits.narrow_config = !is_wide;
+    let has_active_editor =
+        mgr.editor.is_some() || mgr.config_draft().is_some() || mgr.codemode.editor.is_some();
     let (left_area, right_area) =
         split_body_panes(full, mgr.narrow_preview_open || has_active_editor);
     let mut image_placements = Vec::new();
@@ -152,68 +149,15 @@ pub fn draw(
                 Rect::new(div_x, left_area.y, 1, left_area.height),
             );
         }
-        if let Some(ed) = &mgr.editor {
-            if let Some(c) =
-                draw_memory_editor_pane(frame, right_area, ed, hover, &mut hits.actions, lang)
-            {
-                cursor_pos = Some(c);
-            }
-        } else if let Some(jed) = &mgr.jev.editor {
-            if let Some(c) =
-                draw_jev_field_editor_pane(frame, right_area, jed, hover, &mut hits.actions, lang)
-            {
-                cursor_pos = Some(c);
-            }
-        } else if let Some(ced) = &mgr.codemode.editor {
-            if let Some(c) = draw_codemode_field_editor_pane(
-                frame,
-                right_area,
-                ced,
-                hover,
-                &mut hits.actions,
-                lang,
-            ) {
-                cursor_pos = Some(c);
-            }
-        } else if let Some(wed) = &mgr.web.editor {
-            if let Some(c) = draw_web_field_editor_pane(
-                frame,
-                right_area,
-                wed,
-                hover,
-                &mut hits.actions,
-                lang,
-            ) {
-                cursor_pos = Some(c);
-            }
-        } else {
-            image_placements = draw_preview_pane(frame, right_area, mgr, hover, &mut hits, lang);
-        }
-    } else if let Some(ed) = &mgr.editor {
-        if let Some(c) =
-            draw_memory_editor_pane(frame, right_area, ed, hover, &mut hits.actions, lang)
-        {
-            cursor_pos = Some(c);
-        }
-    } else if let Some(jed) = &mgr.jev.editor {
-        if let Some(c) =
-            draw_jev_field_editor_pane(frame, right_area, jed, hover, &mut hits.actions, lang)
-        {
-            cursor_pos = Some(c);
-        }
-    } else if let Some(ced) = &mgr.codemode.editor {
-        if let Some(c) =
-            draw_codemode_field_editor_pane(frame, right_area, ced, hover, &mut hits.actions, lang)
-        {
-            cursor_pos = Some(c);
-        }
-    } else if let Some(wed) = &mgr.web.editor {
-        if let Some(c) =
-            draw_web_field_editor_pane(frame, right_area, wed, hover, &mut hits.actions, lang)
-        {
-            cursor_pos = Some(c);
-        }
-    } else if mgr.narrow_preview_open {
+    }
+    if let Some(ed) = &mgr.editor {
+        cursor_pos = draw_memory_editor_pane(frame, right_area, ed, hover, &mut hits.actions, lang);
+    } else if mgr.config_draft().is_some() {
+        cursor_pos = super::config_fields::editor(frame, right_area, mgr, hover, &mut hits, lang);
+    } else if let Some(ed) = &mgr.codemode.editor {
+        cursor_pos =
+            draw_codemode_field_editor_pane(frame, right_area, ed, hover, &mut hits.actions, lang);
+    } else if is_wide || mgr.narrow_preview_open {
         image_placements = draw_preview_pane(frame, right_area, mgr, hover, &mut hits, lang);
     } else {
         draw_list_pane(frame, left_area, mgr, hover, &mut hits, lang);
@@ -246,14 +190,11 @@ fn draw_header_row(
     let mut spans: Vec<Span<'static>> = Vec::new();
     let mut cur_x = area.x;
 
-    let title = t(lang, " SAI · 管理 ", " SAI · Manager ");
-    spans.push(Span::styled(title, theme::accent_bold()));
-    cur_x = cur_x.saturating_add(UnicodeWidthStr::width(title) as u16);
-
-    for tab in KnowledgeTab::ALL {
+    // 【配置面板】【适配页签】先测量所有标签，再决定是否省略统计、标题或非当前页签
+    let labels = KnowledgeTab::ALL.map(|tab| {
         let label = match tab {
-            KnowledgeTab::Skills => format!(" {} ({}) ", tab.label(), mgr.skills.len()),
-            KnowledgeTab::Memory => format!(" {} ({}) ", tab.label(), mgr.memories.len()),
+            KnowledgeTab::Skills => format!(" Skills ({}) ", mgr.skills.len()),
+            KnowledgeTab::Memory => format!(" Memory ({}) ", mgr.memories.len()),
             KnowledgeTab::Jev => {
                 let badge = match (mgr.jev.config.routing.enabled, mgr.jev.config.audit.enabled) {
                     (true, true) => t(lang, "路由+审计", "Route+Audit"),
@@ -261,18 +202,37 @@ fn draw_header_row(
                     (false, true) => t(lang, "审计", "Audit"),
                     (false, false) => t(lang, "关闭", "Off"),
                 };
-                format!(" {} ({badge}) ", tab.label())
+                format!(" Jev ({badge}) ")
             }
-            KnowledgeTab::CodeMode => {
-                format!(
-                    " {} ({}) ",
-                    tab.label(),
-                    codemode_tab_badge(mgr.codemode.config.mode, lang)
-                )
-            }
-            KnowledgeTab::Web => {
-                format!(" {} ({}) ", tab.label(), web_tab_badge(&mgr.web.config, lang))
-            }
+            KnowledgeTab::CodeMode => format!(
+                " CodeMode ({}) ",
+                codemode_tab_badge(mgr.codemode.config.mode, lang)
+            ),
+            KnowledgeTab::Web => format!(" Web ({}) ", web_tab_badge(&mgr.web.config, lang)),
+        };
+        (tab, label)
+    });
+    let budget = usize::from(area.width);
+    let full_width = labels.iter().map(|(_, l)| l.width() + 1).sum::<usize>();
+    let short_width = KnowledgeTab::ALL
+        .iter()
+        .map(|tab| tab.label().width() + 3)
+        .sum::<usize>();
+    let compact = budget < full_width;
+    let active_only = budget < short_width;
+    let title = t(lang, " SAI · 管理 ", " SAI · Manager ");
+    if !active_only && budget >= title.width() + if compact { short_width } else { full_width } {
+        spans.push(Span::styled(title, theme::accent_bold()));
+        cur_x += title.width() as u16;
+    }
+    for (tab, label) in labels {
+        if active_only && mgr.tab != tab {
+            continue;
+        }
+        let label = if compact {
+            format!(" {} ", tab.label())
+        } else {
+            label
         };
         let w = UnicodeWidthStr::width(label.as_str()) as u16;
         let active = mgr.tab == tab;
@@ -290,7 +250,7 @@ fn draw_header_row(
         } else {
             theme::dim()
         };
-        if cur_x.saturating_add(w) <= area.right() {
+        if cur_x.saturating_add(w) <= area.right() && mgr.config_draft().is_none() {
             actions.push((
                 Rect::new(cur_x, area.y, w, 1),
                 KnowledgeManagerAction::SelectTab(tab),
@@ -455,75 +415,23 @@ fn draw_controls_row(
         KnowledgeTab::Memory => {
             push_memory_controls_chips(area, mgr, hover, &mut spans, &mut cur_x, actions, lang);
         }
-        KnowledgeTab::Jev | KnowledgeTab::CodeMode => {
-            let is_cm = mgr.tab == KnowledgeTab::CodeMode;
-            let btns = if is_cm {
-                [
-                    (
-                        t(lang, "[切换/编辑 Space]", "[Toggle/Edit Space]"),
-                        KnowledgeManagerAction::CodeModeToggleOrEdit,
-                    ),
-                    (
-                        t(lang, "[← 上一项/减小]", "[← Prev/Dec]"),
-                        KnowledgeManagerAction::CodeModeStep { delta: -1 },
-                    ),
-                    (
-                        t(lang, "[→ 下一项/增大]", "[→ Next/Inc]"),
-                        KnowledgeManagerAction::CodeModeStep { delta: 1 },
-                    ),
-                    (
-                        t(lang, "[重置项 0]", "[Reset 0]"),
-                        KnowledgeManagerAction::CodeModeResetField,
-                    ),
-                ]
-            } else {
-                [
-                    (
-                        t(lang, "[切换/编辑 Space]", "[Toggle/Edit Space]"),
-                        KnowledgeManagerAction::JevToggleOrEdit,
-                    ),
-                    (
-                        t(lang, "[← 减小]", "[← Dec]"),
-                        KnowledgeManagerAction::JevStep { delta: -1 },
-                    ),
-                    (
-                        t(lang, "[→ 增大]", "[→ Inc]"),
-                        KnowledgeManagerAction::JevStep { delta: 1 },
-                    ),
-                    (
-                        t(lang, "[重置项 0]", "[Reset 0]"),
-                        KnowledgeManagerAction::JevResetField,
-                    ),
-                ]
-            };
-            for (label, act) in btns {
-                let w = UnicodeWidthStr::width(label) as u16;
-                if cur_x.saturating_add(w + 16) > area.right() {
-                    break;
-                }
-                actions.push((Rect::new(cur_x, area.y, w, 1), act));
-                spans.push(Span::styled(label, chip_style(false, hover, act)));
-                spans.push(Span::raw(" "));
-                cur_x = cur_x.saturating_add(w + 1);
-            }
-        }
-        KnowledgeTab::Web => {
+        KnowledgeTab::CodeMode => {
             let btns = [
                 (
                     t(lang, "[切换/编辑 Space]", "[Toggle/Edit Space]"),
-                    KnowledgeManagerAction::WebToggleOrEdit,
+                    KnowledgeManagerAction::CodeModeToggleOrEdit,
                 ),
                 (
-                    t(lang, "[← 上一个/减小]", "[← Prev/Dec]"),
-                    KnowledgeManagerAction::WebStep { delta: -1 },
+                    t(lang, "[← 上一项/减小]", "[← Prev/Dec]"),
+                    KnowledgeManagerAction::CodeModeStep { delta: -1 },
                 ),
                 (
-                    t(lang, "[→ 下一个/增大]", "[→ Next/Inc]"),
-                    KnowledgeManagerAction::WebStep { delta: 1 },
+                    t(lang, "[→ 下一项/增大]", "[→ Next/Inc]"),
+                    KnowledgeManagerAction::CodeModeStep { delta: 1 },
                 ),
                 (
                     t(lang, "[重置项 0]", "[Reset 0]"),
-                    KnowledgeManagerAction::WebResetField,
+                    KnowledgeManagerAction::CodeModeResetField,
                 ),
             ];
             for (label, act) in btns {
@@ -536,6 +444,10 @@ fn draw_controls_row(
                 spans.push(Span::raw(" "));
                 cur_x = cur_x.saturating_add(w + 1);
             }
+        }
+        KnowledgeTab::Jev | KnowledgeTab::Web => {
+            super::config_actions::draw(frame, area, mgr, hover, actions, lang);
+            return None;
         }
     }
 

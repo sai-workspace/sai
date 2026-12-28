@@ -492,9 +492,11 @@ impl App {
             viewer.scroll = viewer.scroll.min(viewer.max_scroll);
         }
         if let Some(mgr) = &mut self.knowledge_manager {
-            mgr.list_visible_rows = hits.overlay.knowledge_manager.list_visible_rows.max(1);
-            mgr.list_max_scroll = hits.overlay.knowledge_manager.list_max_scroll;
-            mgr.list_scroll = mgr.list_scroll.min(mgr.list_max_scroll);
+            if hits.overlay.knowledge_manager.list_visible_rows > 0 {
+                mgr.list_visible_rows = hits.overlay.knowledge_manager.list_visible_rows.max(1);
+                mgr.list_max_scroll = hits.overlay.knowledge_manager.list_max_scroll;
+                mgr.list_scroll = mgr.list_scroll.min(mgr.list_max_scroll);
+            }
             mgr.preview_visible_rows = hits.overlay.knowledge_manager.preview_visible_rows.max(1);
             mgr.preview_max_scroll = hits.overlay.knowledge_manager.preview_max_scroll;
             mgr.preview_scroll = mgr.preview_scroll.min(mgr.preview_max_scroll);

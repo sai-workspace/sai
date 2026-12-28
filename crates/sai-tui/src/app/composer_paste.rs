@@ -22,7 +22,12 @@ impl App {
         // 1. 浮层与子标签独占粘贴，不能把内容交给被遮挡的终端或草稿
         self.windows_paste.reset();
         if self.prompt_viewer.is_some()
-            || self.knowledge_manager.is_some()
+            || self.knowledge_manager.as_mut().is_some_and(|mgr| {
+                if let Some(draft) = mgr.config_draft_mut() {
+                    draft.paste(&text);
+                }
+                true
+            })
             || self.tree_viewer.is_some()
             || self.wechat.login_overlay.is_some()
             || self.handle_connect_paste(&text)
