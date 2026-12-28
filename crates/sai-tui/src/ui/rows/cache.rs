@@ -16,9 +16,12 @@ mod budget;
 mod footprint;
 #[cfg(test)]
 mod tests;
+mod user_preview;
 
 use budget::Budget;
 
+const USER_CACHE_BUDGET: usize = 2 * 1024 * 1024;
+const USER_CACHE_MAX: usize = 2048;
 const MD_CACHE_BUDGET: usize = 16 * 1024 * 1024;
 const DIFF_CACHE_BUDGET: usize = 8 * 1024 * 1024;
 const MD_CACHE_MAX: usize = 512;
@@ -48,9 +51,9 @@ struct CachedReadFile {
     lines: Option<Arc<Vec<String>>>,
 }
 
-/// 思考正文折行缓存项：保留单行文本以及软折行无损复制元信息。
+/// 用户与思考正文折行缓存项：保留单行文本以及软折行无损复制元信息。
 #[derive(Debug, Clone)]
-pub struct WrappedThoughtLine {
+pub struct WrappedLine {
     pub text: String,
     pub join_previous: bool,
     pub wrap_core_width: u16,
@@ -62,7 +65,7 @@ pub struct WrappedThoughtLine {
 struct ThoughtWindow {
     limit: usize,
     omitted: usize,
-    lines: Vec<WrappedThoughtLine>,
+    lines: Vec<WrappedLine>,
 }
 
 impl ThoughtWindow {
@@ -90,7 +93,7 @@ impl ThoughtWindow {
             .into_iter()
             .map(|line| {
                 let (wrap_core_width, wrap_trailing_ws) = line.copy_tail();
-                WrappedThoughtLine {
+                WrappedLine {
                     text: line.text.to_owned(),
                     join_previous: line.join_previous,
                     wrap_core_width,
@@ -113,6 +116,7 @@ pub struct MdCache {
     source_modes: HashMap<(u64, u64), HashSet<usize>>,
     clock: u64,
     entries: Budget<(u64, u64), MdRenderResult>,
+    users: Budget<(u64, u64), user_preview::UserPreview>,
     thoughts: HashMap<ThoughtCacheKey, CachedEntry<ThoughtWindow>>,
     diffs: Budget<(u64, usize), diff::ComputedDiff>,
     read_files: HashMap<String, CachedReadFile>,
@@ -127,6 +131,11 @@ impl MdCache {
             source_modes: HashMap::new(),
             clock: 0,
             entries: Budget::new(MD_CACHE_MAX, MD_CACHE_BUDGET, footprint::markdown),
+            users: Budget::new(
+                USER_CACHE_MAX,
+                USER_CACHE_BUDGET,
+                user_preview::UserPreview::bytes,
+            ),
             thoughts: HashMap::new(),
             diffs: Budget::new(DIFF_CACHE_MAX, DIFF_CACHE_BUDGET, footprint::diff),
             read_files: HashMap::new(),
@@ -182,6 +191,7 @@ impl MdCache {
 
     /// 【渲染缓存】【正文遍历】无参数，标记 Markdown 和差异缓存的新一帧起点，无返回值。
     pub(super) fn begin_frame(&mut self) {
+        self.users.begin_frame();
         self.entries.begin_frame();
         self.diffs.begin_frame();
     }
@@ -298,7 +308,7 @@ impl MdCache {
         trimmed: &str,
         inner_w: usize,
         limit: usize,
-    ) -> (usize, &[WrappedThoughtLine]) {
+    ) -> (usize, &[WrappedLine]) {
         let key = ThoughtCacheKey {
             entry_id,
             width: u16::try_from(inner_w).unwrap_or(u16::MAX),

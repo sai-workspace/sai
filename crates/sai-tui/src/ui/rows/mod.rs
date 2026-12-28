@@ -342,6 +342,7 @@ pub fn build_body(
                     .effective_limit(USER_TEXT_FOLD_LIMIT),
                 width,
                 tool_labels,
+                cache,
                 &mut rows,
                 &mut inline_images,
             ),

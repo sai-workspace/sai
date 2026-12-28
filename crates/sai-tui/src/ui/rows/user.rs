@@ -2,8 +2,8 @@
 
 use ratatui::text::Span;
 
+use super::MdCache;
 use super::{BodyImageBlock, RenderRow, RowAction, RowCopyMeta, ToolLabelStyle, fold, user_image};
-use crate::linebreak;
 use crate::theme;
 use crate::transcript::{Entry, FoldSection};
 
@@ -26,13 +26,15 @@ fn wrap_user_bar_row(mut row: RenderRow, bar: &Span<'static>) -> RenderRow {
     row
 }
 
-/// 【终端界面】【用户消息】按 width、text_limit 和 tool_labels 绘制 entry 及 images，将正文与预览写入 out 和 inline_images。
+/// 【终端界面】【用户消息】按 width、text_limit、tool_labels 绘制 entry 与 images，复用 cache，将正文与预览写入 out 和 inline_images，无返回值。
+#[allow(clippy::too_many_arguments)]
 pub(super) fn build_user(
     entry: &Entry,
     images: &[crate::transcript::ImageChip],
     text_limit: usize,
     width: u16,
     tool_labels: ToolLabelStyle,
+    cache: &mut MdCache,
     out: &mut Vec<RenderRow>,
     inline_images: &mut Vec<BodyImageBlock>,
 ) {
@@ -65,18 +67,15 @@ pub(super) fn build_user(
         .as_deref()
         .unwrap_or_else(|| entry.text.trim_matches('\n'));
 
-    // 1. 【终端界面】【折叠文本】统计所有视觉行，只为当前展开范围生成样式与交互信息
-    let clean_display = crate::sanitize::sanitize_multiline_cow(display_text, 4);
-    let mut total_text_rows = 0usize;
-    for raw_line in clean_display.split('\n') {
-        linebreak::wrap_plain(raw_line, inner_w, |line| {
-            total_text_rows += 1;
-            if total_text_rows > text_limit {
-                return;
-            }
-            let (wrap_core_width, wrap_trailing_ws) = line.copy_tail();
+    // 1. 【终端界面】【用户折行】从缓存读取预览和省略行数，仍按当前主题与图片绘制
+    let total_text_rows = cache.visit_user_lines(
+        entry.id,
+        display_text,
+        inner_w,
+        text_limit,
+        |text, join_previous, wrap_core_width, wrap_trailing_ws| {
             let (styled_spans, line_buttons, line_links) =
-                user_image::style_user_image_chips(line.text, images, chip_style, 2);
+                user_image::style_user_image_chips(text, images, chip_style, 2);
             let mut spans = Vec::with_capacity(1 + styled_spans.len());
             spans.push(bar.clone());
             spans.extend(styled_spans);
@@ -88,13 +87,13 @@ pub(super) fn build_user(
                 action: RowAction::None,
                 copy_meta: RowCopyMeta::wrapped(
                     2,
-                    line.join_previous,
+                    join_previous,
                     wrap_core_width,
                     wrap_trailing_ws,
                 ),
             });
-        });
-    }
+        },
+    );
 
     let omitted = total_text_rows.saturating_sub(text_limit);
 
