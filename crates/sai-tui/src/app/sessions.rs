@@ -9,7 +9,7 @@ use crate::input::InputEditor;
 use crate::transcript::Transcript;
 use crate::ui::rows::MdCache;
 
-use super::session_slot::{SessionLiveStatus, SessionSlot};
+use super::session_slot::{SessionLiveStatus, SessionSlot, SlotTranscript};
 use super::{App, ElicitationState, InFlightPrompt, QueuedMessage};
 
 impl App {
@@ -73,6 +73,22 @@ impl App {
             .any(|slot| slot.live_status() == SessionLiveStatus::Running)
     }
 
+    /// 【并行会话】【停泊判断】返回当前会话能否压缩正文，仅允许无待办任务的普通空闲会话。
+    fn can_pack_transcript(&self) -> bool {
+        self.active_worker.is_none()
+            && self.active_bot.is_none()
+            && self.active_worktree.is_none()
+            && self.current_goal.is_none()
+            && self.pending_resume.is_none()
+            && self.shell.is_none()
+            && self.queued_messages.is_empty()
+            && self.in_flight_prompts.is_empty()
+            && matches!(
+                self.current_session_live_status(),
+                SessionLiveStatus::ActiveIdle { .. }
+            )
+    }
+
     /// 【并行会话】【停泊前台会话】将当前前台会话完整保存进 `parallel_sessions` 并清空前台槽位。
     ///
     /// 参数:
@@ -99,11 +115,6 @@ impl App {
             return;
         }
         let sid = self.transcript.session_id.clone().unwrap_or_default();
-        let backend_id = std::mem::take(&mut self.active_backend_id);
-        let worker = self.active_worker.take();
-        let worktree = self.active_worktree.take();
-        let active_bot = self.active_bot.take();
-        let fresh_subagents = self.subagents.fresh_with_same_root();
         let mut fresh_transcript = Transcript::new();
         fresh_transcript.default_thought_display = if self.thought_compact {
             crate::transcript::ThoughtDisplay::Collapsed
@@ -111,6 +122,18 @@ impl App {
             crate::transcript::ThoughtDisplay::Preview
         };
         fresh_transcript.default_plan_expanded = !self.todos_compact;
+        let can_pack = self.can_pack_transcript();
+        let previous = std::mem::replace(&mut self.transcript, fresh_transcript);
+        let transcript = if can_pack {
+            SlotTranscript::idle(previous)
+        } else {
+            previous.into()
+        };
+        let backend_id = std::mem::take(&mut self.active_backend_id);
+        let worker = self.active_worker.take();
+        let worktree = self.active_worktree.take();
+        let active_bot = self.active_bot.take();
+        let fresh_subagents = self.subagents.fresh_with_same_root();
         let slot = SessionSlot {
             session_id: sid,
             backend_id,
@@ -118,7 +141,7 @@ impl App {
             worktree,
             active_bot,
             cwd: self.cwd.clone(),
-            transcript: std::mem::replace(&mut self.transcript, fresh_transcript),
+            transcript,
             editor: std::mem::replace(&mut self.editor, InputEditor::new()),
             shell: self.shell.take(),
             pending_images: std::mem::take(&mut self.pending_images),
@@ -150,7 +173,7 @@ impl App {
         self.parallel_sessions.insert(slot_key, slot);
     }
 
-    /// 【并行会话】【恢复前台会话】将后台 `SessionSlot` 零延迟还原到前台，并清理帧缓存与选区。
+    /// 【并行会话】【恢复前台会话】将后台 `SessionSlot` 还原到前台，并清理帧缓存与选区。
     pub(super) fn restore_session_slot(&mut self, slot: SessionSlot) {
         let title = slot.display_title();
         let is_worker = slot.worker.is_some();
@@ -159,7 +182,7 @@ impl App {
         self.active_worktree = slot.worktree;
         self.active_bot = slot.active_bot;
         self.cwd = slot.cwd;
-        self.transcript = slot.transcript;
+        self.transcript = slot.transcript.into_transcript();
         self.editor = slot.editor;
         self.shell = slot.shell;
         self.pending_images = slot.pending_images;

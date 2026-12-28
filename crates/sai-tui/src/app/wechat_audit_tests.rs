@@ -66,7 +66,7 @@ fn make_bg_slot(
         worktree: None,
         active_bot: None,
         cwd: "/repo".into(),
-        transcript,
+        transcript: transcript.into(),
         editor: InputEditor::new(),
         shell: None,
         pending_images: Vec::new(),

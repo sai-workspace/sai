@@ -305,7 +305,12 @@ impl App {
             active_exec.push(key);
         }
         for (key, slot) in &self.parallel_sessions {
-            if slot.backend_id == 0 && has_active_command_tool(&slot.transcript) {
+            if slot.backend_id == 0
+                && slot
+                    .transcript
+                    .for_tool_status()
+                    .is_some_and(has_active_command_tool)
+            {
                 active_exec.push(key.clone());
             }
         }

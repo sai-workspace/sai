@@ -86,7 +86,7 @@ pub(super) fn insert_test_worker(
         worktree: None,
         active_bot: None,
         cwd: "/tmp/worker-proj".into(),
-        transcript,
+        transcript: transcript.into(),
         editor: InputEditor::new(),
         shell: None,
         pending_images: Vec::new(),

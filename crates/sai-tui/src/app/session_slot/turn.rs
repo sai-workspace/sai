@@ -58,6 +58,14 @@ pub(in crate::app) fn last_turn_assistant_text(transcript: &Transcript) -> Optio
     None
 }
 
+/// 【并行会话】【工具状态】按 status 判断工具是否尚未结束，供停泊、父会话识别与状态查询共用。
+pub(in crate::app) fn tool_is_active(status: &str) -> bool {
+    !matches!(
+        status.trim().to_ascii_lowercase().as_str(),
+        "completed" | "failed" | "error" | "cancelled" | "canceled" | "done" | "succeeded"
+    )
+}
+
 /// 判断目标会话当前是否存在正在执行的命令行/Shell 类工具调用（用于反推 `agy-tui worker` 创建者）。
 ///
 /// 参数:
@@ -73,12 +81,7 @@ pub(in crate::app) fn has_active_command_tool(transcript: &Transcript) -> bool {
         else {
             return false;
         };
-        let st = status.trim().to_ascii_lowercase();
-        let active = !matches!(
-            st.as_str(),
-            "completed" | "failed" | "error" | "cancelled" | "canceled" | "done" | "succeeded"
-        );
-        if !active {
+        if !tool_is_active(status) {
             return false;
         }
         let k = kind.trim().to_ascii_lowercase();

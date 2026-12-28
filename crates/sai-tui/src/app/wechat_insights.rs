@@ -13,6 +13,7 @@ use crate::wechat::insights::{
 };
 use crate::wechat::ipc::project_name_from_cwd;
 
+use super::session_slot::tool_is_active;
 use super::wechat_commands::WechatReplyTarget;
 use super::{App, SessionLiveStatus};
 
@@ -278,6 +279,11 @@ impl App {
         // 2. 遍历全部后台并行槽位（含普通并行会话与后台 Workers）
         for slot in self.parallel_sessions.values() {
             let live = slot.live_status();
+            let running_tool = || {
+                slot.transcript
+                    .for_tool_status()
+                    .and_then(|t| find_running_tool_label(&t.entries))
+            };
             let (label, status, elapsed_secs, action) = if let Some(w) = &slot.worker {
                 let role_suffix = w
                     .role
@@ -295,10 +301,7 @@ impl App {
                     .turn_started_at
                     .map(|t| t.elapsed().as_secs())
                     .or_else(|| w.last_duration_ms.map(|ms| ms / 1000));
-                let act = w
-                    .current_action
-                    .clone()
-                    .or_else(|| find_running_tool_label(&slot.transcript.entries));
+                let act = w.current_action.clone().or_else(running_tool);
                 (format!("Worker [{}{role_suffix}]", w.name), st, dur, act)
             } else {
                 let dur = matches!(
@@ -306,7 +309,7 @@ impl App {
                     SessionLiveStatus::Running | SessionLiveStatus::WaitingInput
                 )
                 .then(|| slot.last_activity_at.elapsed().as_secs());
-                let act = find_running_tool_label(&slot.transcript.entries);
+                let act = running_tool();
                 (
                     format!("会话「{}」", slot.display_title()),
                     live.badge_label().to_string(),
@@ -347,12 +350,7 @@ fn find_running_tool_label(entries: &[Entry]) -> Option<String> {
             ..
         } = &entry.kind
         {
-            let st = status.trim().to_ascii_lowercase();
-            let is_terminal = matches!(
-                st.as_str(),
-                "completed" | "done" | "succeeded" | "failed" | "error" | "cancelled" | "canceled"
-            );
-            if !is_terminal {
+            if tool_is_active(status) {
                 let text = if title.trim().is_empty() {
                     name.trim()
                 } else {

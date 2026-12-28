@@ -97,7 +97,7 @@ impl App {
                     slot.backend_id,
                     slot.is_generating(),
                     slot.connecting,
-                    slot.transcript.title.clone(),
+                    slot.transcript.title().map(str::to_owned),
                 )
             } else {
                 return send_err(format!("未找到目标会话: {}", params.target_session), reply);

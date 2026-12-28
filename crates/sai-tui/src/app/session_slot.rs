@@ -1,8 +1,15 @@
 //! 【并行会话】【单会话槽位状态】封装停泊在后台的单个并行会话状态（时间线、输入框草稿、
 //! 挂起权限/提问、在途 Prompt 与待发队列），支持后台独立推进流式更新与计时收尾。
 
+mod archive;
+mod transcript;
+#[cfg(test)]
+mod transcript_tests;
 mod turn;
-pub(super) use turn::{async_turn_idle_limit, has_active_command_tool, last_turn_assistant_text};
+pub(super) use transcript::SlotTranscript;
+pub(super) use turn::{
+    async_turn_idle_limit, has_active_command_tool, last_turn_assistant_text, tool_is_active,
+};
 
 use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
@@ -10,7 +17,7 @@ use std::time::{Duration, Instant};
 use crate::acp::{ConfigOption, ModeInfo, PermissionRequest, SessionUpdate, TurnUsage};
 use crate::background::BackgroundTracker;
 use crate::input::InputEditor;
-use crate::transcript::{Transcript, short_id};
+use crate::transcript::short_id;
 use crate::worker::WorkerPermissionPolicy;
 use crate::worker::worktree::WorktreeHandle;
 
@@ -190,7 +197,7 @@ pub struct SessionSlot {
     /// 若该槽位绑定常驻 Personal Bot，保留其 `(bot_id, bot_name)` 身份
     pub active_bot: Option<(String, String)>,
     pub cwd: String,
-    pub transcript: Transcript,
+    pub transcript: SlotTranscript,
     pub editor: InputEditor,
     pub(super) shell: Option<super::shell::Shell>,
     pub pending_images: Vec<PendingImage>,
@@ -265,8 +272,7 @@ impl SessionSlot {
             return w.name.clone();
         }
         self.transcript
-            .title
-            .as_deref()
+            .title()
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned)

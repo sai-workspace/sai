@@ -299,7 +299,7 @@ impl App {
                         session_id: slot.session_id.clone(),
                         backend: acp_label,
                         cwd: slot.cwd.clone(),
-                        title: slot.transcript.title.clone().unwrap_or_default(),
+                        title: slot.transcript.title().unwrap_or_default().to_owned(),
                         running: slot.is_generating(),
                         activity: activity.into(),
                         pending_decisions: usize::from(slot.permission.is_some())
@@ -535,7 +535,7 @@ impl App {
             worktree: worktree_handle,
             active_bot: None,
             cwd: effective_cwd,
-            transcript,
+            transcript: transcript.into(),
             editor: InputEditor::new(),
             shell: None,
             pending_images: Vec::new(),
