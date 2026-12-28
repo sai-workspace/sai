@@ -64,6 +64,33 @@ fn index_reuses_unchanged_files_and_tracks_changes() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// 【会话存储】【链接版本】列表排序与版本校验都需以实际会话文件为准，链接不变时仍需识别目标更新。
+#[cfg(unix)]
+#[test]
+fn summary_reuses_linked_history_until_target_changes() {
+    let dir = std::env::temp_dir().join(format!("sai-link-{:x}", rand::random::<u64>()));
+    let store = JsonlSessionStore::new(dir.clone());
+    let mut tree = sample(3);
+    let path = store.create(&tree).unwrap();
+    let target = dir.join("target");
+    std::fs::rename(&path, &target).unwrap();
+    std::fs::File::open(&target)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    assert_eq!(store.list(None)[0].title, "last manual");
+    assert_eq!(store.list(None)[0].title, "last manual");
+    assert_eq!(store.index.lock().unwrap().scans, 1);
+    let rename = tree.append(SessionEntryKind::SessionInfo {
+        title: "updated".into(),
+        source: Some(SessionTitleSource::Manual),
+    });
+    store.append(&target, &rename).unwrap();
+    assert_eq!(store.list(None)[0].title, "updated");
+    assert_eq!(store.index.lock().unwrap().scans, 2);
+    std::fs::remove_dir_all(dir).unwrap();
+}
 /// 【会话存储】【验证恢复边界】比较各版本、空白行、损坏记录及不完整末尾的摘要与完整解码结果。
 #[test]
 fn streamed_summary_honors_journal_boundaries() {

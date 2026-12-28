@@ -214,7 +214,8 @@ impl JsonlSessionStore {
                 if path.extension().and_then(|s| s.to_str()) != Some("jsonl") {
                     continue;
                 }
-                let modified = entry
+                // 1. 【会话管理】【排序历史】与摘要索引统一使用目标文件时间，避免符号链接持续失效
+                let modified = path
                     .metadata()
                     .and_then(|m| m.modified())
                     .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
