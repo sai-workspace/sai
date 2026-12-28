@@ -115,6 +115,7 @@ pub struct MdCache {
     focus: Option<(u64, usize)>,
     source_modes: HashMap<(u64, u64), HashSet<usize>>,
     clock: u64,
+    pub(super) resume: Option<super::resume::Resume>,
     entries: Budget<(u64, u64), MdRenderResult>,
     users: Budget<(u64, u64), user_preview::UserPreview>,
     thoughts: HashMap<ThoughtCacheKey, CachedEntry<ThoughtWindow>>,
@@ -130,6 +131,7 @@ impl MdCache {
             focus: None,
             source_modes: HashMap::new(),
             clock: 0,
+            resume: None,
             entries: Budget::new(MD_CACHE_MAX, MD_CACHE_BUDGET, footprint::markdown),
             users: Budget::new(
                 USER_CACHE_MAX,

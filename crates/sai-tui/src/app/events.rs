@@ -103,6 +103,9 @@ impl App {
                 self.restore_model = !is_load && self.preferred_model.is_some();
                 if is_load {
                     self.transcript.collapse_completed_turns();
+                    if self.primary_host.is_builtin {
+                        self.md_cache.request_resume(&self.transcript);
+                    }
                     self.subagents.on_session_loaded(Some(&session_id));
                     let msg = if crate::i18n::is_en(self.tool_labels) {
                         format!("Resumed session #{}", short_id(&session_id))

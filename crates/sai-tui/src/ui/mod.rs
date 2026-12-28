@@ -28,6 +28,9 @@ pub mod footer_hits;
 pub mod format;
 mod goal_modal;
 pub mod home;
+mod home_logo;
+#[cfg(test)]
+mod home_logo_tests;
 mod input_box;
 #[cfg(test)]
 mod input_box_tests;
@@ -52,14 +55,11 @@ pub mod overlay_hits;
 mod overlay_resume;
 mod permission_drawer;
 #[cfg(test)]
-mod home_logo_tests;
-#[cfg(test)]
 mod preview_tests;
 mod prompt_config_modal;
 pub mod prompt_viewer;
 mod prompt_viewer_doc;
 mod pulse_line;
-mod web_config_panel;
 #[cfg(test)]
 mod render_audit_tests;
 pub mod rows;
@@ -68,7 +68,6 @@ mod search_highlight;
 pub mod selection;
 #[cfg(test)]
 mod selection_tests;
-mod home_logo;
 mod shell;
 pub mod sidebar;
 mod sidebar_bots;
@@ -82,6 +81,7 @@ mod sidebar_header_tests;
 mod sidebar_resize_tests;
 mod sidebar_telemetry;
 mod sidebar_width;
+mod web_config_panel;
 pub(crate) use sidebar_width::{clamp_sidebar_width, sidebar_width};
 mod sidebar_workers;
 pub mod sticky_fold;
@@ -131,7 +131,7 @@ pub fn input_text_width(box_w: u16) -> u16 {
 use input_box::{InputBoxLayout, draw_composer};
 use overlay_clear::ClearOverlay;
 use pulse_line::{draw_pulse_line, draw_scrollbar};
-use rows::{MdCache, build_body};
+use rows::MdCache;
 use selection::{OffscreenRows, ScreenSnapshot, Viewport, apply_selection_highlight};
 use sidebar::{SidebarData, SidebarHits};
 
@@ -284,17 +284,9 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
         transcript.session_id.as_deref(),
         child.and_then(|tab| tab.worker_id.as_deref()),
     );
-    let mut built = build_body(
-        transcript,
-        if child.is_some() { &[] } else { view.subagents },
-        text_room,
-        child.map_or(view.busy, |t| t.busy),
-        elapsed_ms,
-        view.tool_labels,
-        cache,
-    );
-    let total_rows = built.rows.len();
     let base_visible = usize::from(body_bottom.saturating_sub(body_top));
+    let mut built = rows::resume::build_view(view, text_room, base_visible, elapsed_ms, cache);
+    let total_rows = built.rows.len();
     let sticky_body_top = main_area.y.saturating_add(3);
     let sticky_visible = usize::from(body_bottom.saturating_sub(sticky_body_top));
     let sticky_max_scroll = total_rows.saturating_sub(sticky_visible);

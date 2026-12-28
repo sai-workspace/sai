@@ -25,6 +25,7 @@ mod question;
 mod question_tests;
 mod read_group;
 mod read_preview;
+pub(super) mod resume;
 mod search;
 mod search_parse;
 mod search_render;
@@ -97,6 +98,7 @@ pub struct BuiltBody {
     pub sticky_folds: Vec<StickyFoldSpan>,
 }
 
+/// 【终端界面】【完整时间线】用 subagents、visible_width、busy、elapsed_ms、tool_labels 和 cache 返回 transcript 的全部排版。
 pub fn build_body(
     transcript: &Transcript,
     subagents: &[crate::subagent::Agent],
@@ -105,6 +107,30 @@ pub fn build_body(
     elapsed_ms: u64,
     tool_labels: ToolLabelStyle,
     cache: &mut MdCache,
+) -> BuiltBody {
+    build_from(
+        transcript,
+        subagents,
+        visible_width,
+        busy,
+        elapsed_ms,
+        tool_labels,
+        cache,
+        0,
+    )
+}
+
+/// 【终端界面】【回合排版】从 transcript 的 first 回合边界开始，按 subagents、visible_width、busy、elapsed_ms、tool_labels 和 cache 返回正文与命中信息。
+#[allow(clippy::too_many_arguments)]
+fn build_from(
+    transcript: &Transcript,
+    subagents: &[crate::subagent::Agent],
+    visible_width: u16,
+    busy: bool,
+    elapsed_ms: u64,
+    tool_labels: ToolLabelStyle,
+    cache: &mut MdCache,
+    first: usize,
 ) -> BuiltBody {
     cache.begin_frame();
     let width = visible_width.max(16);
@@ -118,7 +144,7 @@ pub fn build_body(
 
     let turn_folds = turn_fold::TurnFoldLookup::from_transcript(transcript);
     let entries = &transcript.entries;
-    let mut idx = 0usize;
+    let mut idx = first;
     let mut previous_kind = None;
     while idx < entries.len() {
         let mut skip_gap = false;

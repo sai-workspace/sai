@@ -68,11 +68,6 @@ mod prefs;
 mod prefs_commands;
 mod preview;
 pub mod prompt_config_modal;
-pub mod web_commands;
-#[cfg(test)]
-mod web_config_tests;
-pub mod web_config_fields;
-pub mod web_config_ui;
 mod prompt_config_state;
 #[cfg(test)]
 mod prompt_config_tests;
@@ -83,6 +78,7 @@ mod queue;
 mod quit;
 mod reload;
 mod render;
+mod replay;
 mod search_input;
 #[cfg(test)]
 mod search_tests;
@@ -102,15 +98,20 @@ mod term_events;
 mod title_commands;
 pub mod tree_viewer;
 mod tree_viewer_fold;
+#[cfg(test)]
+mod tree_viewer_fold_tests;
 mod tree_viewer_input;
 #[cfg(test)]
 mod tree_viewer_tests;
 #[cfg(test)]
-mod tree_viewer_fold_tests;
+mod usage_event_tests;
 pub mod usage_modal;
 pub mod usage_stats;
+pub mod web_commands;
+pub mod web_config_fields;
 #[cfg(test)]
-mod usage_event_tests;
+mod web_config_tests;
+pub mod web_config_ui;
 mod wechat;
 mod wechat_audit;
 #[cfg(test)]

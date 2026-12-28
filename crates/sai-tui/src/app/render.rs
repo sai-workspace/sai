@@ -135,9 +135,16 @@ impl App {
             None
         };
         let shell_visible = self.visible_shell().is_some();
+        // 【终端启动】【回放中间帧】回放未完成时保持启动界面可输入，不对每批不完整的历史重复排版
+        let pending = self
+            .replaying_history()
+            .then(crate::transcript::Transcript::new);
         let view = ViewState {
             child_tabs: &self.child_tabs,
-            transcript: child.map_or(&self.transcript, |tab| tab.transcript.as_ref()),
+            transcript: child.map_or_else(
+                || pending.as_ref().unwrap_or(&self.transcript),
+                |tab| tab.transcript.as_ref(),
+            ),
             editor: child.map_or(&self.editor, |tab| &tab.editor),
             shell: self.shell.as_ref().filter(|_| shell_visible),
             cwd: child.map_or(&self.cwd, |tab| &tab.controls.cwd),

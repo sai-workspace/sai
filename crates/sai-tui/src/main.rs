@@ -432,11 +432,8 @@ async fn run_loop(
             dirty = true;
         }
 
-        // 先非阻塞清空全部已到的 ACP、接入向导、微信与 Worker 控制事件
-        while let Ok((epoch, ev)) = event_rx.try_recv() {
-            app.handle_primary_acp_event(epoch, ev);
-            dirty = true;
-        }
+        // 【终端启动】【分批回放】按序处理主会话，历史回放达到本批上限后给输入和其他事件处理机会
+        dirty |= app.drain_primary_events(event_rx);
         while let Ok(ev) = connect_rx.try_recv() {
             app.handle_connect_event(ev);
             dirty = true;
@@ -529,7 +526,7 @@ async fn run_loop(
                         matches!(ev, Event::Key(k) if k.kind != KeyEventKind::Release)
                     });
                     let has_more_keys = has_more_in_batch || !term_input.rx.is_empty();
-                    if dirty && app.needs_selection_frame(&batch[i]) {
+                    if app.md_cache.finish_before_input(&batch[i]) || (dirty && app.needs_selection_frame(&batch[i])) {
                         draw_frame(terminal, app, &mut image_presenter)?;
                     }
                     if app.handle_terminal_event(&batch[i], has_more_keys) {
@@ -539,12 +536,11 @@ async fn run_loop(
             }
             maybe_acp = event_rx.recv() => {
                 if let Some((epoch, ev)) = maybe_acp {
-                    app.handle_primary_acp_event(epoch, ev);
-                    dirty = true;
-                    while let Ok((next_epoch, next_ev)) = event_rx.try_recv() {
-                        app.handle_primary_acp_event(next_epoch, next_ev);
-                    }
+                    dirty |= app.apply_primary_event(epoch, ev);
                 }
+            }
+            () = tokio::task::yield_now(), if app.md_cache.warming_history() => {
+                dirty |= app.md_cache.warm_history(&app.transcript);
             }
             maybe_connect = connect_rx.recv() => {
                 if let Some(ev) = maybe_connect {
