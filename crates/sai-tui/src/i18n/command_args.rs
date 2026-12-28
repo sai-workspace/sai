@@ -307,6 +307,25 @@ const JEV_ARGS: &[SlashArgSpec] = &[
     ),
 ];
 
+const WEB_ARGS: &[SlashArgSpec] = &[
+    SlashArgSpec::leaf("ui", "打开 Web 网络搜索配置视图", "Open web search config UI"),
+    SlashArgSpec::leaf(
+        "status",
+        "查看默认搜索/抓取供应商与密钥状态",
+        "Show provider and key status",
+    ),
+    SlashArgSpec::takes_arg(
+        "provider",
+        "切换默认搜索供应商（如 deepseek / keenable）",
+        "Switch default search provider",
+    ),
+    SlashArgSpec::takes_arg(
+        "fetch",
+        "切换默认抓取供应商（如 deepseek / keenable / direct_http）",
+        "Switch default fetch provider",
+    ),
+];
+
 const MODE_ARGS: &[SlashArgSpec] = &[
     SlashArgSpec::leaf(
         "default",
@@ -542,6 +561,7 @@ pub fn canonical_command_name(cmd_lower: &str) -> &str {
         "sysprompt" => "system-prompt",
         "memories" => "memory",
         "code-mode" => "codemode",
+        "websearch" | "web-search" => "web",
         "wx" => "wechat",
         "todo" | "tasks" => "todos",
         "thinking" => "thought",
@@ -573,6 +593,7 @@ pub fn command_subcommands(cmd: &str) -> &'static [SlashArgSpec] {
         "skills" => SKILLS_ARGS,
         "memory" => MEMORY_ARGS,
         "jev" => JEV_ARGS,
+        "web" => WEB_ARGS,
         "mode" => MODE_ARGS,
         "yolo" => YOLO_ARGS,
         "plan" => PLAN_ARGS,
@@ -653,7 +674,7 @@ pub fn command_category_badge(cmd: &str, lang: UiLang) -> Option<&'static str> {
         "worker" | "goal" | "skills" | "memory" | "bg-tools" => t(lang, "任务", "agent"),
         "context" | "system-prompt" | "image" | "theme" | "lang" | "thought" | "todos" | "bg"
         | "sidebar" | "width" | "overview" | "copy" => t(lang, "视图", "view"),
-        "acp-config" | "prompt-config" | "jev" | "wechat" | "mouse" | "usage" | "stats"
+        "acp-config" | "prompt-config" | "jev" | "web" | "wechat" | "mouse" | "usage" | "stats"
         | "status" | "help" | "quit" => t(lang, "系统", "system"),
         _ => return None,
     };
@@ -684,6 +705,7 @@ pub const ALL_SUBCOMMAND_OWNERS: &[&str] = &[
     "skills",
     "memory",
     "jev",
+    "web",
     "mode",
     "yolo",
     "plan",

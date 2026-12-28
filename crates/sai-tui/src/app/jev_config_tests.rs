@@ -243,6 +243,11 @@ fn tui_jev_dual_mode_interactive_editing_masking_validation_and_reload_signal() 
     app.handle_key(key(KeyCode::Tab));
     assert_eq!(
         app.knowledge_manager.as_ref().map(|m| m.tab),
+        Some(KnowledgeTab::Web)
+    );
+    app.handle_key(key(KeyCode::Tab));
+    assert_eq!(
+        app.knowledge_manager.as_ref().map(|m| m.tab),
         Some(KnowledgeTab::Skills)
     );
     app.handle_key(key(KeyCode::Esc));

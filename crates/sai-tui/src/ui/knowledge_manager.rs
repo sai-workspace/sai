@@ -13,7 +13,6 @@ use crate::app::knowledge_manager::{
     KnowledgeManagerState, KnowledgeTab, SkillFilter, SkillRowItem,
 };
 use crate::kernel::tools::skill_policy::SkillExposure;
-use crate::linebreak;
 use crate::term_image::ImagePlacement;
 use crate::theme;
 
@@ -24,8 +23,12 @@ use super::codemode_config_panel::{
 };
 use super::jev_config_panel::{draw_jev_field_editor_pane, render_jev_list_row};
 use super::knowledge_manager_detail::{draw_memory_editor_pane, draw_preview_pane};
+use super::knowledge_manager_footer::draw_footer_row;
 use super::memory_manager_bar::{
     memory_header_stats, push_memory_controls_chips, render_memory_list_row,
+};
+use super::web_config_panel::{
+    draw_web_field_editor_pane, render_web_list_row, web_header_stats, web_tab_badge,
 };
 use super::overlay_hits::{KnowledgeManagerAction, KnowledgeManagerHits};
 use super::pulse_line::draw_scrollbar_styled;
@@ -129,8 +132,10 @@ pub fn draw(
 
     // 5. 宽屏双栏 / 窄屏单栏主体
     let is_wide = full.width >= WIDE_SPLIT_MIN_COLS;
-    let has_active_editor =
-        mgr.editor.is_some() || mgr.jev.editor.is_some() || mgr.codemode.editor.is_some();
+    let has_active_editor = mgr.editor.is_some()
+        || mgr.jev.editor.is_some()
+        || mgr.codemode.editor.is_some()
+        || mgr.web.editor.is_some();
     let (left_area, right_area) =
         split_body_panes(full, mgr.narrow_preview_open || has_active_editor);
     let mut image_placements = Vec::new();
@@ -170,6 +175,17 @@ pub fn draw(
             ) {
                 cursor_pos = Some(c);
             }
+        } else if let Some(wed) = &mgr.web.editor {
+            if let Some(c) = draw_web_field_editor_pane(
+                frame,
+                right_area,
+                wed,
+                hover,
+                &mut hits.actions,
+                lang,
+            ) {
+                cursor_pos = Some(c);
+            }
         } else {
             image_placements = draw_preview_pane(frame, right_area, mgr, hover, &mut hits, lang);
         }
@@ -188,6 +204,12 @@ pub fn draw(
     } else if let Some(ced) = &mgr.codemode.editor {
         if let Some(c) =
             draw_codemode_field_editor_pane(frame, right_area, ced, hover, &mut hits.actions, lang)
+        {
+            cursor_pos = Some(c);
+        }
+    } else if let Some(wed) = &mgr.web.editor {
+        if let Some(c) =
+            draw_web_field_editor_pane(frame, right_area, wed, hover, &mut hits.actions, lang)
         {
             cursor_pos = Some(c);
         }
@@ -247,6 +269,9 @@ fn draw_header_row(
                     tab.label(),
                     codemode_tab_badge(mgr.codemode.config.mode, lang)
                 )
+            }
+            KnowledgeTab::Web => {
+                format!(" {} ({}) ", tab.label(), web_tab_badge(&mgr.web.config, lang))
             }
         };
         let w = UnicodeWidthStr::width(label.as_str()) as u16;
@@ -319,6 +344,7 @@ fn draw_header_row(
             }
         }
         KnowledgeTab::CodeMode => codemode_header_stats(&mgr.codemode.config, lang),
+        KnowledgeTab::Web => web_header_stats(&mgr.web.config, lang),
     };
     let stats_w = UnicodeWidthStr::width(stats.as_str()) as u16 + 1;
     let used = cur_x.saturating_sub(area.x);
@@ -481,6 +507,36 @@ fn draw_controls_row(
                 cur_x = cur_x.saturating_add(w + 1);
             }
         }
+        KnowledgeTab::Web => {
+            let btns = [
+                (
+                    t(lang, "[切换/编辑 Space]", "[Toggle/Edit Space]"),
+                    KnowledgeManagerAction::WebToggleOrEdit,
+                ),
+                (
+                    t(lang, "[← 上一个/减小]", "[← Prev/Dec]"),
+                    KnowledgeManagerAction::WebStep { delta: -1 },
+                ),
+                (
+                    t(lang, "[→ 下一个/增大]", "[→ Next/Inc]"),
+                    KnowledgeManagerAction::WebStep { delta: 1 },
+                ),
+                (
+                    t(lang, "[重置项 0]", "[Reset 0]"),
+                    KnowledgeManagerAction::WebResetField,
+                ),
+            ];
+            for (label, act) in btns {
+                let w = UnicodeWidthStr::width(label) as u16;
+                if cur_x.saturating_add(w + 16) > area.right() {
+                    break;
+                }
+                actions.push((Rect::new(cur_x, area.y, w, 1), act));
+                spans.push(Span::styled(label, chip_style(false, hover, act)));
+                spans.push(Span::raw(" "));
+                cur_x = cur_x.saturating_add(w + 1);
+            }
+        }
     }
 
     if !mgr.search_query.is_empty() {
@@ -563,6 +619,11 @@ fn draw_list_pane(
                 "  （无匹配的 Code Mode 配置项）",
                 "  (No matching Code Mode settings)",
             ),
+            KnowledgeTab::Web => t(
+                lang,
+                "  （无匹配的 Web 网络搜索配置项）",
+                "  (No matching web search settings)",
+            ),
         };
         frame.render_widget(Paragraph::new(Line::styled(empty_msg, theme::dim())), area);
         return;
@@ -620,6 +681,22 @@ fn draw_list_pane(
                 rows.push(render_codemode_list_row(
                     field,
                     &mgr.codemode.config,
+                    selected,
+                    text_w,
+                    lang,
+                ));
+            }
+        }
+        KnowledgeTab::Web => {
+            let fields = mgr.web.filtered_fields(&mgr.search_query, lang);
+            for (vis_idx, &field) in fields.iter().enumerate().skip(scroll).take(visible) {
+                let selected = vis_idx == mgr.selected;
+                let row_y = area.y.saturating_add((vis_idx - scroll) as u16);
+                hits.list_items
+                    .push((Rect::new(area.x, row_y, area.width, 1), vis_idx));
+                rows.push(render_web_list_row(
+                    field,
+                    &mgr.web.config,
                     selected,
                     text_w,
                     lang,
@@ -691,151 +768,7 @@ fn render_skill_list_row(
     ])
 }
 
-fn draw_footer_row(
-    frame: &mut Frame,
-    area: Rect,
-    mgr: &KnowledgeManagerState,
-    hover: &HoverTarget,
-    toast: Option<(&str, bool)>,
-    actions: &mut Vec<(Rect, KnowledgeManagerAction)>,
-    lang: crate::i18n::UiLang,
-) {
-    use crate::i18n::{is_en, t};
-    // 1. 内联删除二次确认条具有最高优先级
-    if let Some((scope, target)) = &mgr.confirm_delete {
-        let scope_lbl = if is_en(lang) {
-            scope.label_en()
-        } else {
-            scope.label_zh()
-        };
-        let prefix = if is_en(lang) {
-            format!(" Delete [{scope_lbl}] memory `{target}`? ")
-        } else {
-            format!(" 确认删除[{scope_lbl}]记忆 `{target}` ？ ")
-        };
-        let mut cur_x = area.x;
-        let mut spans = vec![Span::styled(
-            prefix.clone(),
-            theme::warn().add_modifier(Modifier::BOLD),
-        )];
-        cur_x = cur_x.saturating_add(UnicodeWidthStr::width(prefix.as_str()) as u16);
-        for (lbl, act) in [
-            (
-                t(lang, "[Enter/Y 确认删除]", "[Enter/Y Delete]"),
-                KnowledgeManagerAction::ConfirmDeleteMemory,
-            ),
-            (
-                t(lang, "[Esc/N 取消]", "[Esc/N Cancel]"),
-                KnowledgeManagerAction::CancelDeleteMemory,
-            ),
-        ] {
-            let w = UnicodeWidthStr::width(lbl) as u16;
-            if cur_x.saturating_add(w) <= area.right() {
-                actions.push((Rect::new(cur_x, area.y, w, 1), act));
-            }
-            spans.push(Span::styled(lbl, chip_style(false, hover, act)));
-            spans.push(Span::raw(" "));
-            cur_x = cur_x.saturating_add(w + 1);
-        }
-        frame.render_widget(Paragraph::new(Line::from(spans)), area);
-        return;
-    }
-
-    // 2. 短暂 Toast 反馈
-    if let Some((msg, is_err)) = toast {
-        let style = if is_err {
-            theme::error()
-        } else {
-            theme::good()
-        };
-        let clipped = linebreak::clip(msg, area.width.saturating_sub(2));
-        frame.render_widget(
-            Paragraph::new(Line::styled(format!(" {clipped}"), style)),
-            area,
-        );
-        return;
-    }
-
-    // 3. 常规快捷键提示
-    let hint = if mgr.editor.is_some() {
-        t(
-            lang,
-            " Tab 切字段 · Ctrl+T 切项目/全局 · Ctrl+S 保存记忆 · Esc 取消返回 ",
-            " Tab Field · Ctrl+T Scope · Ctrl+S Save · Esc Cancel ",
-        )
-    } else if mgr.jev.editor.is_some() || mgr.codemode.editor.is_some() {
-        t(
-            lang,
-            " Enter/Ctrl+S 校验并保存 · Esc 取消返回 ",
-            " Enter/Ctrl+S Save · Esc Cancel ",
-        )
-    } else {
-        match mgr.tab {
-            KnowledgeTab::Skills => t(
-                lang,
-                " ↑↓ 选择 · Space/1-4 切暴露档 · 0 重置 · b/x 切内置/外部默认 · / 筛选 · j/k 滚预览 · Tab 切标签 · q/Esc 返回 ",
-                " ↑↓ Select · Space/1-4 Exposure · 0 Reset · b/x Defaults · / Filter · j/k Scroll · Tab Tabs · q/Esc Back ",
-            ),
-            KnowledgeTab::Memory => t(
-                lang,
-                " ↑↓ 选择 · 1/2/3 切作用域 · n 新建 · e 编辑 · d 删除 · a 自动提炼 · / 检索 · y 复制路径 · Tab 切标签 · q/Esc 返回 ",
-                " ↑↓ Select · 1/2/3 Scope · n New · e Edit · d Delete · a Distill · / Search · y Copy Path · Tab Tabs · q/Esc Back ",
-            ),
-            KnowledgeTab::Jev | KnowledgeTab::CodeMode => t(
-                lang,
-                " ↑↓ 选择 · Space/Enter 切换或编辑 · ←→ 步进微调 · 0 恢复默认 · / 筛选 · j/k 滚预览 · Tab 切标签 · q/Esc 返回 ",
-                " ↑↓ Select · Space/Enter Edit · ←→ Step · 0 Reset · / Filter · j/k Scroll · Tab Tabs · q/Esc Back ",
-            ),
-        }
-    };
-    let clipped = linebreak::clip(hint, area.width);
-    frame.render_widget(Paragraph::new(Line::styled(clipped, theme::dim())), area);
-}
-
-pub(super) fn chip_style(
-    active: bool,
-    hover: &HoverTarget,
-    action: KnowledgeManagerAction,
-) -> Style {
-    let p = theme::palette();
-    let hovered = matches!(hover, HoverTarget::KnowledgeAction(a) if *a == action);
-    if active {
-        Style::new()
-            .fg(p.background)
-            .bg(p.accent)
-            .add_modifier(Modifier::BOLD)
-    } else if hovered {
-        theme::accent_bold()
-    } else {
-        theme::dim()
-    }
-}
-
-fn exposure_style(exp: SkillExposure) -> Style {
-    match exp {
-        SkillExposure::Index => theme::good(),
-        SkillExposure::NameOnly => theme::accent(),
-        SkillExposure::JevRoute => theme::warn(),
-        SkillExposure::Hidden => theme::dim(),
-    }
-}
-
-pub(super) fn clip_head(s: &str, max_chars: usize) -> String {
-    if s.chars().count() <= max_chars {
-        s.to_string()
-    } else {
-        let head: String = s.chars().take(max_chars.saturating_sub(1)).collect();
-        format!("{head}…")
-    }
-}
-
-pub(super) fn clip_tail(s: &str, max_chars: usize) -> String {
-    let count = s.chars().count();
-    if count <= max_chars {
-        s.to_string()
-    } else {
-        let skip = count.saturating_sub(max_chars.saturating_sub(1));
-        let tail: String = s.chars().skip(skip).collect();
-        format!("…{tail}")
-    }
-}
+#[allow(unused_imports)]
+pub(super) use super::knowledge_manager_common::{
+    chip_style, clip_head, clip_tail, exposure_style,
+};

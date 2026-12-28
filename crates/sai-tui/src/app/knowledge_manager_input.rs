@@ -70,6 +70,14 @@ impl App {
             self.handle_codemode_editor_key(key);
             return;
         }
+        if self
+            .knowledge_manager
+            .as_ref()
+            .is_some_and(|m| m.web.editor.is_some())
+        {
+            self.handle_web_editor_key(key);
+            return;
+        }
 
         // 3. 【终端搜索】【知识列表】输入时允许上下浏览匹配项，回车保留筛选，Esc 清空
         if let Some(mgr) = &mut self.knowledge_manager
@@ -225,6 +233,8 @@ impl App {
                     self.activate_selected_jev_field();
                 } else if cur_tab == KnowledgeTab::CodeMode {
                     self.activate_selected_codemode_field();
+                } else if cur_tab == KnowledgeTab::Web {
+                    self.activate_selected_web_field();
                 } else if let Some(mgr) = &mut self.knowledge_manager {
                     mgr.narrow_preview_open = !mgr.narrow_preview_open;
                 }
@@ -237,7 +247,8 @@ impl App {
                 self.notify_kernel_jev_reloaded();
                 self.notify_kernel_tools_reloaded();
                 self.notify_kernel_memory_reloaded();
-                self.toast("已重新扫描 Skills、Memory、Jev 与 Code Mode 配置", false);
+                self.notify_kernel_web_reloaded();
+                self.toast("已重新扫描 Skills、Memory、Jev、Code Mode 与 Web 配置", false);
             }
             KeyCode::Char('y' | 'Y') => {
                 self.copy_selected_knowledge_path();
@@ -336,6 +347,9 @@ impl App {
             other if cur_tab == KnowledgeTab::CodeMode => {
                 let _ = self.handle_codemode_tab_key(other);
             }
+            other if cur_tab == KnowledgeTab::Web => {
+                let _ = self.handle_web_tab_key(other);
+            }
             _ => {}
         }
     }
@@ -369,7 +383,7 @@ impl App {
                 .selected_memory()
                 .map(|m| m.summary.path.display().to_string())
                 .unwrap_or_else(|| mgr.memories_dir.display().to_string()),
-            KnowledgeTab::Jev | KnowledgeTab::CodeMode => mgr
+            KnowledgeTab::Jev | KnowledgeTab::CodeMode | KnowledgeTab::Web => mgr
                 .models_path
                 .as_ref()
                 .map(|p| p.display().to_string())
@@ -657,6 +671,13 @@ impl App {
             | KnowledgeManagerAction::CodeModeCancelEdit) => {
                 let _ = self.handle_codemode_mouse_action(act);
             }
+            act @ (KnowledgeManagerAction::WebToggleOrEdit
+            | KnowledgeManagerAction::WebStep { .. }
+            | KnowledgeManagerAction::WebResetField
+            | KnowledgeManagerAction::WebSaveEdit
+            | KnowledgeManagerAction::WebCancelEdit) => {
+                let _ = self.handle_web_mouse_action(act);
+            }
             KnowledgeManagerAction::CopyPath => {
                 self.copy_selected_knowledge_path();
             }
@@ -668,7 +689,8 @@ impl App {
                 self.notify_kernel_jev_reloaded();
                 self.notify_kernel_tools_reloaded();
                 self.notify_kernel_memory_reloaded();
-                self.toast("已刷新 Skills、Memory、Jev 与 Code Mode 配置", false);
+                self.notify_kernel_web_reloaded();
+                self.toast("已刷新 Skills、Memory、Jev、Code Mode 与 Web 配置", false);
             }
             KnowledgeManagerAction::Close => {
                 self.knowledge_manager = None;

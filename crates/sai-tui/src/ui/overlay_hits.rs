@@ -255,6 +255,16 @@ pub enum KnowledgeManagerAction {
     CodeModeSaveEdit,
     /// CodeMode 字段编辑器取消
     CodeModeCancelEdit,
+    /// Web 标签页：循环供应商/枚举、切换布尔开关或打开文本编辑框
+    WebToggleOrEdit,
+    /// Web 标签页：步进切换供应商/枚举或微调数值
+    WebStep { delta: i32 },
+    /// Web 标签页：将当前选中项恢复为默认值
+    WebResetField,
+    /// Web 字段编辑器保存
+    WebSaveEdit,
+    /// Web 字段编辑器取消
+    WebCancelEdit,
     /// 复制当前选中项路径
     CopyPath,
     /// 刷新磁盘技能与记忆清单

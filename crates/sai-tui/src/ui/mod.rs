@@ -35,7 +35,9 @@ mod input_box_tests;
 mod interaction_tests;
 mod jev_config_panel;
 pub mod knowledge_manager;
+mod knowledge_manager_common;
 mod knowledge_manager_detail;
+mod knowledge_manager_footer;
 mod memory_manager_bar;
 pub(crate) mod message_overview;
 #[cfg(test)]
@@ -57,6 +59,7 @@ mod prompt_config_modal;
 pub mod prompt_viewer;
 mod prompt_viewer_doc;
 mod pulse_line;
+mod web_config_panel;
 #[cfg(test)]
 mod render_audit_tests;
 pub mod rows;

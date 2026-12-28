@@ -68,6 +68,11 @@ mod prefs;
 mod prefs_commands;
 mod preview;
 pub mod prompt_config_modal;
+pub mod web_commands;
+#[cfg(test)]
+mod web_config_tests;
+pub mod web_config_fields;
+pub mod web_config_ui;
 mod prompt_config_state;
 #[cfg(test)]
 mod prompt_config_tests;

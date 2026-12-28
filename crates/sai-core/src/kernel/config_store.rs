@@ -30,6 +30,7 @@ use super::jev::JevConfig;
 use super::session::memory_distill_config::MemoryDistillConfig;
 use super::tools::exposure::ToolPolicyConfig;
 use super::tools::skill_policy::SkillPolicyConfig;
+use super::tools::web::WebConfig;
 
 /// 供 `/connect` 预设列表展示的已配置供应商摘要。
 #[derive(Debug, Clone)]
@@ -568,5 +569,42 @@ pub fn save_memory_distill_config(
     doc.memory = (!normalized.is_default()).then(|| normalized.clone());
     update.save()?;
     Ok(normalized)
+}
+
+/// 【网络搜索】【加载共享网络搜索与抓取配置】按 models.json 定位共享配置组并读取 agent.json -> web。
+///
+/// 参数:
+/// - path: 可选显式 models.json 路径；为空时自动定位 sai-agent/models.json
+///
+/// 返回:
+/// - 读取到的 WebConfig；文件缺失或未配置时返回默认值
+pub fn load_web_config(path: Option<&Path>) -> WebConfig {
+    let resolved = path
+        .map(Path::to_path_buf)
+        .or_else(crate::paths::kernel_models_path);
+    let Some(file_path) = resolved else {
+        return WebConfig::default();
+    };
+    read_models_file(&file_path)
+        .and_then(|doc| doc.web)
+        .unwrap_or_default()
+}
+
+/// 【网络搜索】【持久化网络搜索与抓取配置】校验超时区间后增量写回共享配置组（agent.json -> web），
+/// 完整保留既有供应商、模型与其余配置段；恢复全默认时自动清理 web 键。
+///
+/// 参数:
+/// - path: 用于定位同目录配置的 models.json 路径
+/// - web: 待持久化的 WebConfig
+///
+/// 返回:
+/// - 写盘成功返回规范化后的 WebConfig
+pub fn save_web_config(path: &Path, web: &WebConfig) -> Result<WebConfig> {
+    web.validate().map_err(|msg| anyhow::anyhow!(msg))?;
+    let mut update = ConfigUpdate::open(path)?;
+    let doc = &mut update.config;
+    doc.web = (*web != WebConfig::default()).then(|| web.clone());
+    update.save()?;
+    Ok(web.clone())
 }
 

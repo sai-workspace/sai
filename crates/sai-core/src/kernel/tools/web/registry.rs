@@ -11,10 +11,12 @@ use tokio::sync::watch;
 use crate::kernel::agent::runtime_config::SharedRuntimeConfig;
 
 use super::config::{
-    DEEPSEEK_PROVIDER_ID, DIRECT_HTTP_PROVIDER_ID, WebConfig, WebProviderEntry, WebProviderKind,
+    DEEPSEEK_PROVIDER_ID, DIRECT_HTTP_PROVIDER_ID, KEENABLE_PROVIDER_ID, WebConfig,
+    WebProviderEntry, WebProviderKind,
 };
 use super::deepseek::DeepSeekWebProvider;
 use super::direct_http::DirectHttpFetchProvider;
+use super::keenable::KeenableWebProvider;
 use super::provider::{
     WebErrorKind, WebFetchProvider, WebFetchRequest, WebFetchResponse, WebProviderError,
     WebProviderFactory, WebSearchProvider, WebSearchRequest, WebSearchResponse,
@@ -85,6 +87,7 @@ impl WebProviderRegistry {
 
         // 2. 遍历用户配置的所有供应商条目，按协议类型或自定义工厂动态实例化
         let mut saw_deepseek = false;
+        let mut saw_keenable = false;
         for (id, entry) in &config.providers {
             if !entry.enabled {
                 continue;
@@ -106,6 +109,23 @@ impl WebProviderRegistry {
                         entry.base_url.as_deref(),
                         api_key,
                         entry.headers.clone(),
+                        timeout,
+                    ));
+                    reg.register_search_provider(provider.clone());
+                    reg.register_fetch_provider(provider);
+                }
+                WebProviderKind::Keenable => {
+                    if id == KEENABLE_PROVIDER_ID {
+                        saw_keenable = true;
+                    }
+                    if !entry.enabled {
+                        continue;
+                    }
+                    let api_key = resolve_keenable_api_key(Some(entry));
+                    let provider = Arc::new(KeenableWebProvider::from_entry(
+                        id.clone(),
+                        entry,
+                        api_key,
                         timeout,
                     ));
                     reg.register_search_provider(provider.clone());
@@ -145,6 +165,24 @@ impl WebProviderRegistry {
                 None,
                 api_key,
                 Default::default(),
+                default_timeout,
+            ));
+            reg.register_search_provider(provider.clone());
+            reg.register_fetch_provider(provider);
+        }
+
+        // 4. 若用户未显式声明 `keenable`，默认注册内置适配器（支持 KEENABLE_API_KEY 或免密钥模式）
+        if !saw_keenable
+            && !config
+                .providers
+                .get(KEENABLE_PROVIDER_ID)
+                .is_some_and(|e| !e.enabled)
+        {
+            let api_key = resolve_keenable_api_key(None);
+            let provider = Arc::new(KeenableWebProvider::new(
+                KEENABLE_PROVIDER_ID,
+                None,
+                api_key,
                 default_timeout,
             ));
             reg.register_search_provider(provider.clone());
@@ -476,6 +514,18 @@ impl WebRuntime {
         }
         reg
     }
+}
+
+/// 按优先级解析 Keenable 密钥：`web.providers.keenable.apiKey` > 环境变量 `KEENABLE_API_KEY`。
+/// 返回 `None` 时适配器自动切换免密钥 `/public` 端点。
+fn resolve_keenable_api_key(entry: Option<&WebProviderEntry>) -> Option<String> {
+    if let Some(key) = entry.and_then(WebProviderEntry::resolve_api_key) {
+        return Some(key);
+    }
+    std::env::var("KEENABLE_API_KEY")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 /// 按优先级解析 DeepSeek Search/Fetch 密钥：

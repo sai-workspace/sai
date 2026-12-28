@@ -5,16 +5,18 @@
 pub mod config;
 pub mod deepseek;
 pub mod direct_http;
+pub mod keenable;
 pub mod provider;
 pub mod registry;
 pub mod tools;
 pub mod url_guard;
 
 pub use config::{
-    DEEPSEEK_PROVIDER_ID, DEFAULT_DEEPSEEK_WEB_BASE_URL, DIRECT_HTTP_PROVIDER_ID, WebConfig,
-    WebProviderEntry, WebProviderKind,
+    DEEPSEEK_PROVIDER_ID, DEFAULT_DEEPSEEK_WEB_BASE_URL, DEFAULT_KEENABLE_WEB_BASE_URL,
+    DIRECT_HTTP_PROVIDER_ID, KEENABLE_PROVIDER_ID, WebConfig, WebProviderEntry, WebProviderKind,
 };
 pub use deepseek::DeepSeekWebProvider;
+pub use keenable::{KeenableProviderConfig, KeenableWebProvider};
 pub use direct_http::DirectHttpFetchProvider;
 pub use provider::{
     BuiltWebProvider, WebErrorKind, WebFetchProvider, WebFetchRequest, WebFetchResponse,

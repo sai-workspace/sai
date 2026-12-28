@@ -9,8 +9,14 @@ use serde_json::Value;
 /// DeepSeek 官方默认接口基址。
 pub const DEFAULT_DEEPSEEK_WEB_BASE_URL: &str = "https://api.deepseek.com";
 
+/// Keenable 官方默认接口基址。
+pub const DEFAULT_KEENABLE_WEB_BASE_URL: &str = "https://api.keenable.ai";
+
 /// 内置 DeepSeek 供应商默认注册 ID。
 pub const DEEPSEEK_PROVIDER_ID: &str = "deepseek";
+
+/// 内置 Keenable 供应商默认注册 ID。
+pub const KEENABLE_PROVIDER_ID: &str = "keenable";
 
 /// 内置直连 HTTP 抓取供应商默认注册 ID。
 pub const DIRECT_HTTP_PROVIDER_ID: &str = "direct_http";
@@ -28,6 +34,8 @@ pub const MAX_WEB_TIMEOUT_SECS: u64 = 120;
 pub enum WebProviderKind {
     /// DeepSeek 官方 `/v1/tools/search` 与 `/v1/tools/fetch`
     Deepseek,
+    /// Keenable 独立索引搜索与网页抓取（`/v1/search` & `/v1/fetch`）
+    Keenable,
     /// 内置零凭据 SSRF 安全直连 HTTP 抓取
     DirectHttp,
     /// 通过 `WebProviderFactory` 挂载的第三方或自定义协议类型
@@ -40,6 +48,7 @@ impl WebProviderKind {
     pub fn as_str(&self) -> &str {
         match self {
             Self::Deepseek => DEEPSEEK_PROVIDER_ID,
+            Self::Keenable => KEENABLE_PROVIDER_ID,
             Self::DirectHttp => DIRECT_HTTP_PROVIDER_ID,
             Self::Custom(other) => other.as_str(),
         }
@@ -105,6 +114,7 @@ impl WebProviderEntry {
         }
         match id.trim().to_ascii_lowercase().as_str() {
             "deepseek" => WebProviderKind::Deepseek,
+            "keenable" => WebProviderKind::Keenable,
             "direct_http" | "direct-http" | "http" => WebProviderKind::DirectHttp,
             other => WebProviderKind::Custom(other.to_string()),
         }
@@ -180,6 +190,59 @@ impl WebConfig {
             MAX_WEB_TIMEOUT_SECS
         } else {
             self.timeout_secs
+        }
+    }
+
+    /// 返回可供 `web_search` 选择的全部搜索供应商 ID（内置与已配置自定义项，保持稳定顺序）。
+    pub fn available_search_providers(&self) -> Vec<String> {
+        let mut ids = vec![
+            DEEPSEEK_PROVIDER_ID.to_string(),
+            KEENABLE_PROVIDER_ID.to_string(),
+        ];
+        for (id, entry) in &self.providers {
+            if !entry.enabled {
+                continue;
+            }
+            if matches!(entry.effective_kind(id), WebProviderKind::DirectHttp) {
+                continue;
+            }
+            if !ids.iter().any(|existing| existing == id) {
+                ids.push(id.clone());
+            }
+        }
+        ids
+    }
+
+    /// 返回可供 `web_fetch` 选择的全部抓取供应商 ID（含内置 `direct_http`）。
+    pub fn available_fetch_providers(&self) -> Vec<String> {
+        let mut ids = vec![
+            DEEPSEEK_PROVIDER_ID.to_string(),
+            KEENABLE_PROVIDER_ID.to_string(),
+            DIRECT_HTTP_PROVIDER_ID.to_string(),
+        ];
+        for (id, entry) in &self.providers {
+            if !entry.enabled {
+                continue;
+            }
+            if !ids.iter().any(|existing| existing == id) {
+                ids.push(id.clone());
+            }
+        }
+        ids
+    }
+
+    /// 读取指定供应商配置条目；不存在时返回默认空条目。
+    pub fn provider_entry(&self, id: &str) -> WebProviderEntry {
+        self.providers.get(id).cloned().unwrap_or_default()
+    }
+
+    /// 写入指定供应商配置条目（空默认条目会被移除，保持配置精简）。
+    pub fn set_provider_entry(&mut self, id: impl Into<String>, entry: WebProviderEntry) {
+        let id = id.into();
+        if entry == WebProviderEntry::default() {
+            self.providers.remove(&id);
+        } else {
+            self.providers.insert(id, entry);
         }
     }
 

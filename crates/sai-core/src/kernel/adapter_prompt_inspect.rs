@@ -256,6 +256,11 @@ pub(super) fn apply_runtime_reload_option(
             let _ = runtime.config.reload_from_disk(false);
             true
         }
+        "__reload_web__" => {
+            // 7. `/web` 更新 `agent.json -> web` 后原地热同步网络搜索供应商与密钥配置
+            let _ = runtime.config.reload_from_disk(false);
+            true
+        }
         _ => false,
     }
 }

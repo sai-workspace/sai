@@ -19,6 +19,7 @@ use crate::ui::prompt_viewer::{RenderedPromptDoc, render_markdown_document};
 
 use super::codemode_config_ui::{CodeModeConfigPanelState, CodeModeSettingField};
 use super::jev_config_ui::{JevConfigPanelState, JevSettingField};
+use super::web_config_ui::{WebConfigPanelState, WebSettingField};
 pub use super::memory_manager_ops::MemoryScopeFilter;
 
 /// 全屏离屏知识与能力管理视图顶部标签页。
@@ -32,11 +33,13 @@ pub enum KnowledgeTab {
     Jev,
     /// Code Mode 持久 QuickJS 沙箱暴露模式与默认等待配置
     CodeMode,
+    /// Web 网络搜索与网页抓取多供应商、密钥与扩展配置
+    Web,
 }
 
 impl KnowledgeTab {
     /// 返回全部标签页顺序（用于顶栏渲染与快捷键切换）。
-    pub const ALL: [Self; 4] = [Self::Skills, Self::Memory, Self::Jev, Self::CodeMode];
+    pub const ALL: [Self; 5] = [Self::Skills, Self::Memory, Self::Jev, Self::CodeMode, Self::Web];
 
     /// 返回标签页标题。
     pub const fn label(self) -> &'static str {
@@ -45,6 +48,7 @@ impl KnowledgeTab {
             Self::Memory => "Memory",
             Self::Jev => "Jev",
             Self::CodeMode => "CodeMode",
+            Self::Web => "Web",
         }
     }
 
@@ -54,7 +58,8 @@ impl KnowledgeTab {
             Self::Skills => Self::Memory,
             Self::Memory => Self::Jev,
             Self::Jev => Self::CodeMode,
-            Self::CodeMode => Self::Skills,
+            Self::CodeMode => Self::Web,
+            Self::Web => Self::Skills,
         }
     }
 
@@ -65,6 +70,7 @@ impl KnowledgeTab {
             Self::Memory => Self::Skills,
             Self::Jev => Self::Memory,
             Self::CodeMode => Self::Jev,
+            Self::Web => Self::CodeMode,
         }
     }
 }
@@ -195,6 +201,8 @@ pub struct KnowledgeManagerState {
     pub jev: JevConfigPanelState,
     /// Code Mode 持久 JS 沙箱配置面板状态与字段内联编辑表单
     pub codemode: CodeModeConfigPanelState,
+    /// Web 网络搜索配置面板状态与字段内联编辑表单
+    pub web: WebConfigPanelState,
     /// 待二次确认删除的记忆（作用域 + 名称，内联横条，禁止原生对话框）
     pub confirm_delete: Option<(MemoryScope, String)>,
     /// 右侧预览区渲染缓存（仅在选中项、列宽、主题、图形协议、语言或内容修订号变化时重算）
@@ -256,6 +264,7 @@ impl KnowledgeManagerState {
             editor: None,
             jev: JevConfigPanelState::default(),
             codemode: CodeModeConfigPanelState::default(),
+            web: WebConfigPanelState::default(),
             confirm_delete: None,
             cached_doc: RenderedPromptDoc::default(),
             lang: crate::i18n::UiLang::Zh,
@@ -328,6 +337,7 @@ impl KnowledgeManagerState {
         // 3.5 重新加载 Jev System One 与 Code Mode 工具暴露配置
         self.jev.reload_from(self.models_path.as_ref());
         self.codemode.reload_from(self.models_path.as_ref());
+        self.web.reload_from(self.models_path.as_ref());
 
         // 4. 恢复同名选中项或安全钳制下标，并失效预览缓存
         self.doc_revision = self.doc_revision.wrapping_add(1);
@@ -385,6 +395,10 @@ impl KnowledgeManagerState {
                 .codemode
                 .filtered_fields(&self.search_query, self.lang)
                 .len(),
+            KnowledgeTab::Web => self
+                .web
+                .filtered_fields(&self.search_query, self.lang)
+                .len(),
         }
     }
 
@@ -400,6 +414,15 @@ impl KnowledgeManagerState {
         lang: crate::i18n::UiLang,
     ) -> Option<CodeModeSettingField> {
         let fields = self.codemode.filtered_fields(&self.search_query, lang);
+        fields.get(self.selected).copied()
+    }
+
+    /// 返回当前选中的 Web 配置字段。
+    pub fn selected_web_field(
+        &self,
+        lang: crate::i18n::UiLang,
+    ) -> Option<WebSettingField> {
+        let fields = self.web.filtered_fields(&self.search_query, lang);
         fields.get(self.selected).copied()
     }
 
@@ -434,6 +457,9 @@ impl KnowledgeManagerState {
             KnowledgeTab::CodeMode => self
                 .selected_codemode_field(self.lang)
                 .map(|f| f.json_path().to_string()),
+            KnowledgeTab::Web => self
+                .selected_web_field(self.lang)
+                .map(|f| f.json_path().to_string()),
         }
     }
 
@@ -455,6 +481,11 @@ impl KnowledgeManagerState {
                 .position(|f| f.json_path().eq_ignore_ascii_case(name)),
             KnowledgeTab::CodeMode => self
                 .codemode
+                .filtered_fields(&self.search_query, self.lang)
+                .iter()
+                .position(|f| f.json_path().eq_ignore_ascii_case(name)),
+            KnowledgeTab::Web => self
+                .web
                 .filtered_fields(&self.search_query, self.lang)
                 .iter()
                 .position(|f| f.json_path().eq_ignore_ascii_case(name)),
@@ -581,6 +612,9 @@ impl KnowledgeManagerState {
             KnowledgeTab::CodeMode => self
                 .codemode
                 .build_preview_markdown_styled(self.selected_codemode_field(self.lang), self.lang),
+            KnowledgeTab::Web => self
+                .web
+                .build_preview_markdown_styled(self.selected_web_field(self.lang), self.lang),
         }
     }
 

@@ -23,7 +23,7 @@ use crate::kernel::tools::web::{
     BuiltWebProvider, DEEPSEEK_PROVIDER_ID, DirectHttpFetchProvider, WebConfig, WebFetchTool,
     WebProviderEntry, WebProviderError, WebProviderFactory, WebProviderKind, WebProviderRegistry,
     WebRuntime, WebSearchItem, WebSearchProvider, WebSearchRequest, WebSearchResponse,
-    WebSearchTool,
+    WebSearchTool, KeenableWebProvider, WebFetchRequest,
 };
 use crate::kernel::tools::{BoxFuture, KernelTool, ToolContext, ToolRegistry};
 
@@ -513,3 +513,170 @@ fn models_json_reuses_deepseek_key_and_exposes_web_namespace_in_code_mode() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+
+#[tokio::test]
+async fn keenable_search_fetch_protocol_keyless_public_and_config_roundtrip() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        for _ in 0..3 {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let (first, head, body) = read_http_request(&mut stream).await;
+            let lower_head = head.to_ascii_lowercase();
+            let parsed: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+            let ok_body = if first.starts_with("POST /v1/search ") {
+                assert!(
+                    lower_head.contains("x-api-key: keen-test-key"),
+                    "missing X-API-Key header: {head}"
+                );
+                assert_eq!(parsed["max_results"], 2);
+                assert_eq!(parsed["site"], "docs.rs");
+                assert_eq!(parsed["exclude_domains"][0], "spam.example");
+                assert_eq!(parsed["published_after"], "2026-01-01");
+                assert_eq!(parsed["mode"], "realtime");
+                assert_eq!(parsed["snippet_max_length"], 300);
+                assert_eq!(parsed["disable_cards"], true);
+                assert_eq!(parsed["moderation"], "moderate");
+                assert_eq!(parsed["objective"], "Keanble docs lookup");
+                serde_json::to_string(&json!({
+                    "query": "rust async",
+                    "mode": "realtime",
+                    "results": [
+                        {
+                            "title": "Rust Async",
+                            "url": "https://docs.rs/tokio/latest/tokio/",
+                            "snippet": "Async runtime docs",
+                            "published_at": "2026-05-01T00:00:00Z"
+                        }
+                    ]
+                }))
+                .unwrap()
+            } else if first.starts_with("POST /v1/fetch ") {
+                assert!(lower_head.contains("x-api-key: keen-test-key"));
+                assert_eq!(
+                    parsed["urls"][0],
+                    "https://docs.rs/tokio/latest/tokio/"
+                );
+                assert_eq!(parsed["content"]["max_chars"], 1200);
+                serde_json::to_string(&json!({
+                    "results": [
+                        {
+                            "url": "https://docs.rs/tokio/latest/tokio/",
+                            "title": "Tokio Docs",
+                            "content": "# Tokio\nAsync runtime",
+                            "truncated": false
+                        }
+                    ]
+                }))
+                .unwrap()
+            } else if first.starts_with("POST /v1/search/public ") {
+                assert!(
+                    lower_head.contains("x-keenable-title: sai"),
+                    "missing keyless title header: {head}"
+                );
+                assert!(!lower_head.contains("x-api-key:"));
+                serde_json::to_string(&json!({
+                    "query": "keyless search",
+                    "mode": "pro",
+                    "results": [
+                        { "title": "Keyless", "url": "https://example.com/", "snippet": "ok" }
+                    ]
+                }))
+                .unwrap()
+            } else {
+                panic!("unexpected request: {first}");
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ok_body}",
+                ok_body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let mut extra = BTreeMap::new();
+    extra.insert("mode".into(), json!("realtime"));
+    extra.insert("snippetMaxLength".into(), json!(300));
+    extra.insert("disableCards".into(), json!(true));
+    extra.insert("moderation".into(), json!("moderate"));
+    let mut cfg = WebConfig {
+        search_provider: "keenable".into(),
+        fetch_provider: "keenable".into(),
+        ..WebConfig::default()
+    };
+    cfg.providers.insert(
+        "keenable".into(),
+        WebProviderEntry {
+            base_url: Some(format!("http://{addr}")),
+            api_key: Some("keen-test-key".into()),
+            extra,
+            ..WebProviderEntry::default()
+        },
+    );
+    let registry = WebProviderRegistry::from_config(cfg.clone(), None, BTreeMap::new());
+    let req = WebSearchRequest {
+        query: "rust async".into(),
+        count: 2,
+        ori_question: Some("Keanble docs lookup".into()),
+        localization: None,
+        need_content: false,
+        include_domains: vec!["https://docs.rs/".into()],
+        exclude_domains: vec!["spam.example".into()],
+        languages: vec![],
+        after: Some("2026-01-01".into()),
+        before: None,
+        extra: BTreeMap::new(),
+    };
+    let (tx, rx) = watch::channel(false);
+    let _keep_tx = tx;
+    let routed = registry.search(&req, Some("keenable"), rx).await.unwrap();
+    assert_eq!(routed.response.provider, "keenable");
+    assert_eq!(routed.response.results[0].title, "Rust Async");
+    assert_eq!(routed.response.results[0].site_name.as_deref(), Some("docs.rs"));
+    assert_eq!(
+        routed.response.results[0].published_at.as_deref(),
+        Some("2026-05-01T00:00:00Z")
+    );
+
+    let fetch_req = WebFetchRequest {
+        url: "https://docs.rs/tokio/latest/tokio/".into(),
+        max_chars: 1200,
+    };
+    let (_tx2, rx2) = watch::channel(false);
+    let fetched = registry.fetch(&fetch_req, Some("keenable"), rx2).await.unwrap();
+    assert_eq!(fetched.response.title, "Tokio Docs");
+    assert!(fetched.response.content.contains("Async runtime"));
+    assert!(!fetched.response.truncated);
+
+    // 无密钥直连构造器自动走 /v1/search/public 并携带 X-Keenable-Title
+    let keyless = KeenableWebProvider::new(
+        "keenable_pub",
+        Some(&format!("http://{addr}")),
+        None,
+        Duration::from_secs(10),
+    );
+    let (_tx3, rx3) = watch::channel(false);
+    let keyless_resp = keyless.search(&req, rx3).await.unwrap();
+    assert_eq!(keyless_resp.provider, "keenable_pub");
+    assert_eq!(keyless_resp.results[0].title, "Keyless");
+    server.await.unwrap();
+
+    // 配置加载与持久化往返保留 Keenable 密钥和扩展参数
+    let dir = std::env::temp_dir().join(format!(
+        "sai-web-config-roundtrip-{}-{}",
+        std::process::id(),
+        rand::random::<u32>()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("models.json");
+    let saved = crate::kernel::config_store::save_web_config(&path, &cfg).unwrap();
+    assert_eq!(saved.search_provider, "keenable");
+    let loaded = crate::kernel::config_store::load_web_config(Some(&path));
+    assert_eq!(loaded.providers["keenable"].api_key.as_deref(), Some("keen-test-key"));
+    assert_eq!(loaded.providers["keenable"].extra["mode"], json!("realtime"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+

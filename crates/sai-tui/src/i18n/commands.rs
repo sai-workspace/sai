@@ -87,6 +87,10 @@ pub const LOCAL_COMMANDS_ZH: &[(&str, &str)] = &[
         "打开 Code Mode 持久 JS 沙箱配置视图或切换模式 (/codemode [ui|status|off|on|only])",
     ),
     (
+        "web",
+        "打开 Web 网络搜索配置视图或执行子命令 (/web [ui|status|provider <id>|fetch <id>])",
+    ),
+    (
         "perm",
         "切换执行权限模式 (default/accept-edits/yolo/plan，兼容 /mode)",
     ),
@@ -224,6 +228,10 @@ pub const LOCAL_COMMANDS_EN: &[(&str, &str)] = &[
     (
         "codemode",
         "Open Code Mode JS sandbox config panel or switch mode (/codemode [ui|status|off|on|only])",
+    ),
+    (
+        "web",
+        "Open web search provider config panel (/web [ui|status|provider <id>|fetch <id>])",
     ),
     (
         "perm",

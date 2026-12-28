@@ -22,6 +22,7 @@ use crate::theme;
 use super::HoverTarget;
 use super::codemode_config_panel::draw_codemode_field_action_bar;
 use super::jev_config_panel::draw_jev_field_action_bar;
+use super::web_config_panel::draw_web_field_action_bar;
 use super::knowledge_manager::{chip_style, clip_tail};
 use super::overlay_hits::{KnowledgeManagerAction, KnowledgeManagerHits};
 use super::prompt_viewer_doc::md_line_to_ratatui_line;
@@ -212,6 +213,41 @@ pub(super) fn draw_preview_pane(
                             "未选中 Code Mode 配置项",
                             "No Code Mode setting selected",
                         ),
+                        theme::dim(),
+                    )),
+                    meta_row_1,
+                );
+            }
+        }
+        KnowledgeTab::Web => {
+            if let Some(field) = mgr.selected_web_field(lang) {
+                frame.render_widget(
+                    Paragraph::new(Line::from(vec![
+                        Span::styled(
+                            field.label_styled(lang).to_string(),
+                            theme::text().add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(format!("  [{}]  ", field.json_path()), theme::dim()),
+                        Span::styled(
+                            field.short_value_styled(&mgr.web.config, lang),
+                            theme::accent(),
+                        ),
+                    ])),
+                    meta_row_1,
+                );
+                draw_web_field_action_bar(
+                    frame,
+                    meta_row_2,
+                    field,
+                    &mgr.web.config,
+                    hover,
+                    &mut hits.actions,
+                    lang,
+                );
+            } else {
+                frame.render_widget(
+                    Paragraph::new(Line::styled(
+                        t(lang, "未选中 Web 配置项", "No web setting selected"),
                         theme::dim(),
                     )),
                     meta_row_1,
