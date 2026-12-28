@@ -10,6 +10,7 @@ mod effective;
 pub mod jsonl_store;
 pub mod memory_distill;
 pub mod memory_distill_config;
+mod metadata;
 pub mod microcompact;
 mod model_context;
 pub mod projection;

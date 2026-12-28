@@ -3,7 +3,7 @@
 use super::{SessionEntry, SessionHeader, SessionTree};
 use anyhow::{Context, Result, ensure};
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 /// 【会话存储】【版本保护】读取并校验会话格式版本。
@@ -26,32 +26,49 @@ pub(crate) mod version {
     }
 }
 
-/// 【会话存储】【日志恢复】从 bytes 读取完整记录，旧版允许末行未换行，返回会话树及完整前缀字节数。
-pub(super) fn decode(bytes: &[u8]) -> Result<(SessionTree, usize)> {
-    let mut lines = bytes.split_inclusive(|b| *b == b'\n');
-    let first = lines
-        .find(|line| !line.iter().all(u8::is_ascii_whitespace))
-        .context("会话文件为空")?;
-    let header: SessionHeader = serde_json::from_slice(first).context("解析会话头失败")?;
-    ensure!(header.record_type == "session", "非法会话头类型");
-    let mut entries: Vec<SessionEntry> = Vec::new();
-    let mut end = bytes.len();
-    for line in lines {
-        if line.iter().all(u8::is_ascii_whitespace) {
-            continue;
+/// 【会话存储】【流式解码】逐行读取 reader，将有效记录交给 visit，返回文件头与可恢复前缀字节数。
+pub(super) fn scan(
+    mut reader: impl BufRead,
+    mut visit: impl FnMut(SessionEntry),
+) -> Result<(SessionHeader, usize)> {
+    // 1. 【会话存储】【校验头部】跳过空白行，保留原始字节偏移供尾部修复使用
+    let mut line = Vec::new();
+    let mut end = 0;
+    let header: SessionHeader = loop {
+        line.clear();
+        let size = reader.read_until(b'\n', &mut line)?;
+        ensure!(size != 0, "会话文件为空");
+        end += size;
+        if !line.iter().all(u8::is_ascii_whitespace) {
+            break serde_json::from_slice(&line).context("解析会话头失败")?;
         }
-        let done = line.ends_with(b"\n");
-        let entry = match serde_json::from_slice::<SessionEntry>(line) {
-            Ok(entry) => entry,
-            _ if !done => {
-                end -= line.len();
-                break;
+    };
+    ensure!(header.record_type == "session", "非法会话头类型");
+
+    // 2. 【会话存储】【解析记录】兼容旧版坏行与未换行的有效末行，拒绝新版损坏的完整记录
+    loop {
+        line.clear();
+        let size = reader.read_until(b'\n', &mut line)?;
+        if size == 0 {
+            break;
+        }
+        if !line.iter().all(u8::is_ascii_whitespace) {
+            match serde_json::from_slice(&line) {
+                Ok(entry) => visit(entry),
+                Err(_) if !line.ends_with(b"\n") => break,
+                Err(_) if header.version < 4 => {}
+                Err(_) => anyhow::bail!("会话含不可识别的完整记录，拒绝跳过"),
             }
-            Err(_) if header.version < 4 => continue,
-            _ => anyhow::bail!("会话含不可识别的完整记录，拒绝跳过"),
-        };
-        entries.push(entry);
+        }
+        end += size;
     }
+    Ok((header, end))
+}
+
+/// 【会话存储】【恢复会话】读取 reader 的完整记录，返回会话树和可恢复前缀字节数。
+pub(super) fn decode(reader: impl BufRead) -> Result<(SessionTree, usize)> {
+    let mut entries = Vec::new();
+    let (header, end) = scan(reader, |entry| entries.push(entry))?;
     Ok((SessionTree::from_parts(header, entries), end))
 }
 
@@ -68,7 +85,7 @@ fn repair(file: &mut File) -> Result<()> {
     file.rewind()?;
     let mut bytes = vec![];
     file.read_to_end(&mut bytes)?;
-    let (_, end) = decode(&bytes)?;
+    let (_, end) = decode(bytes.as_slice())?;
     if end < bytes.len() {
         file.set_len(end as u64)?;
     }
@@ -128,7 +145,7 @@ pub(super) fn append(
         file.rewind()?;
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)?;
-        let (disk, _) = decode(&bytes)?;
+        let (disk, _) = decode(bytes.as_slice())?;
         ensure!(disk.header.id == before.header.id, "会话 ID 已变化");
         if let Some(prev) = disk.entries.iter().find(|e| e.id == entry.id) {
             ensure!(

@@ -1,12 +1,17 @@
 //! 【内置内核】【JSONL 会话持久化】按工作目录编码分桶存放树状 JSONL v3 会话文件，
 //! 支持追加落盘、按 ID 恢复与按最近修改时间排序列出历史会话。
 
+mod index;
 pub(crate) mod journal;
 mod lookup;
+mod summary;
+#[cfg(test)]
+mod summary_tests;
 
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, anyhow};
 
@@ -18,6 +23,7 @@ use super::{SessionEntry, SessionHeader, SessionTree};
 #[derive(Debug, Clone)]
 pub struct JsonlSessionStore {
     root: PathBuf,
+    index: Arc<Mutex<index::SummaryIndex>>,
 }
 
 impl JsonlSessionStore {
@@ -26,7 +32,10 @@ impl JsonlSessionStore {
     /// 参数:
     /// - `root`: 会话文件存放根目录
     pub fn new(root: PathBuf) -> Self {
-        Self { root }
+        Self {
+            root,
+            index: Default::default(),
+        }
     }
 
     /// 【内置内核】【新建会话文件】创建目录并写入 JSONL 首行 `SessionHeader` 及初始节点。
@@ -144,25 +153,11 @@ impl JsonlSessionStore {
     /// 返回:
     /// - 会话摘要列表
     pub fn list(&self, cwd_filter: Option<&str>) -> Vec<SessionSummary> {
-        self.history_files(cwd_filter)
-            .into_iter()
-            .filter_map(|(modified, path)| {
-                let tree = read_jsonl_tree(&path).ok()?;
-                if cwd_filter.is_some_and(|cwd| !cwd.trim().is_empty() && cwd != tree.header.cwd)
-                    || !tree.has_substantive_content()
-                {
-                    return None;
-                }
-                Some(SessionSummary {
-                    title: tree.derived_title(),
-                    session_id: tree.header.id,
-                    cwd: tree.header.cwd,
-                    updated_at: modified.to_rfc3339(),
-                    backend: "builtin".to_owned(),
-                    parent_session_id: tree.header.parent_session,
-                })
-            })
-            .collect()
+        let files = self.history_files(cwd_filter);
+        self.index
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .list(files, cwd_filter)
     }
 
     /// 【会话管理】【继续主会话】返回 cwd 下最近的有效主会话，忽略子会话、草稿和不可读记录。
@@ -304,9 +299,9 @@ fn session_header(path: &Path) -> Option<SessionHeader> {
 
 /// 从磁盘完整解析单个 JSONL v3 会话文件。
 pub fn read_jsonl_tree(path: &Path) -> Result<SessionTree> {
-    let bytes =
-        std::fs::read(path).with_context(|| format!("读取会话文件失败 {}", path.display()))?;
-    journal::decode(&bytes).map(|(tree, _)| tree)
+    let file = std::fs::File::open(path)
+        .with_context(|| format!("读取会话文件失败 {}", path.display()))?;
+    journal::decode(BufReader::new(file)).map(|(tree, _)| tree)
 }
 
 /// 将工作目录路径稳定编码为跨平台安全目录名（参考 pi `--path--` 风格）。

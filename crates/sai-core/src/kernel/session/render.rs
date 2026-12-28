@@ -360,35 +360,7 @@ impl SessionTree {
     /// 返回:
     /// - 包含实质对话或目标内容返回 `true`，否则返回 `false`
     pub fn has_substantive_content(&self) -> bool {
-        self.entries.iter().any(|entry| match &entry.kind {
-            SessionEntryKind::Message { message } => match message {
-                LlmMessage::User { content, .. } => {
-                    if entry.background_notice().is_some() {
-                        return false;
-                    }
-                    let has_image = content
-                        .iter()
-                        .any(|b| matches!(b, ContentBlock::Image { .. }));
-                    if has_image {
-                        return true;
-                    }
-                    let text = content
-                        .iter()
-                        .filter_map(|b| match b {
-                            ContentBlock::Text { text } => Some(text.as_str()),
-                            _ => None,
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    !text.trim().is_empty() && !is_internal_context_message(&text)
-                }
-                LlmMessage::Assistant(_) | LlmMessage::ToolResult { .. } => true,
-            },
-            SessionEntryKind::Compaction { .. }
-            | SessionEntryKind::GoalSnapshot { goal: Some(_) } => true,
-            SessionEntryKind::SessionInfo { title, .. } if !title.trim().is_empty() => true,
-            _ => false,
-        })
+        self.entries.iter().any(SessionEntry::is_substantive)
     }
 
     /// 判断会话树是否已经存在用户手动命名或确认重起的标题（`Manual`）。
@@ -428,64 +400,18 @@ impl SessionTree {
     /// 返回:
     /// - 命中非空标题返回 `Some(String)`，否则返回 `None`
     pub fn explicit_title(&self) -> Option<String> {
-        for entry in self.entries.iter().rev() {
-            if let SessionEntryKind::SessionInfo {
-                title,
-                source: Some(SessionTitleSource::Manual),
-            } = &entry.kind
-                && !title.trim().is_empty()
-            {
-                return Some(title.trim().to_string());
-            }
-        }
-        for entry in self.entries.iter().rev() {
-            if let SessionEntryKind::SessionInfo {
-                title,
-                source: Some(SessionTitleSource::Auto),
-            } = &entry.kind
-                && !title.trim().is_empty()
-            {
-                return Some(title.trim().to_string());
-            }
-        }
-        for entry in self.entries.iter().rev() {
-            if let SessionEntryKind::SessionInfo { title, .. } = &entry.kind
-                && !title.trim().is_empty()
-            {
-                return Some(title.trim().to_string());
-            }
-        }
-        None
+        self.entries
+            .iter()
+            .filter_map(SessionEntry::title_candidate)
+            .max_by_key(|(rank, _)| *rank)
+            .map(|(_, title)| title.to_owned())
     }
 
     /// 提取用于会话列表展示的首选标题（优先级：手动标题 > 模型自动标题 > 兜底占位 > 首条真实用户消息摘要）。
     pub fn derived_title(&self) -> String {
-        if let Some(explicit) = self.explicit_title() {
-            return explicit;
-        }
-        for entry in &self.entries {
-            if let SessionEntryKind::Message {
-                message: LlmMessage::User { content, .. },
-            } = &entry.kind
-            {
-                if entry.background_notice().is_some() {
-                    continue;
-                }
-                for b in content {
-                    if let ContentBlock::Text { text } = b {
-                        if is_internal_context_message(text) {
-                            continue;
-                        }
-                        let clean = strip_internal_user_prefix(text);
-                        let fallback = super::title::build_fallback_title(clean);
-                        if !fallback.is_empty() {
-                            return fallback;
-                        }
-                    }
-                }
-            }
-        }
-        String::new()
+        self.explicit_title()
+            .or_else(|| self.entries.iter().find_map(SessionEntry::fallback_title))
+            .unwrap_or_default()
     }
 }
 
