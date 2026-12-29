@@ -65,7 +65,7 @@ pub(super) fn render_tree_row(
     spans.push(Span::styled(marker, marker_style));
     used += marker.width();
 
-    let badge = format!("[{}]", node.kind.badge());
+    let badge = format!("[{}]", node.badge());
     spans.push(Span::styled(badge.clone(), kind_style));
     used += badge.width();
 

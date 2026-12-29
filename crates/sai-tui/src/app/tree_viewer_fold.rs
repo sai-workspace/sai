@@ -409,7 +409,7 @@ pub fn tool_group_preview_markdown(nodes: &[SessionTreeNode], group: &TreeToolGr
         };
         md.push_str(&format!(
             "- [{}] `{}` {}\n",
-            node.kind.badge(),
+            node.badge(),
             node.short_id,
             node.summary
         ));

@@ -299,6 +299,21 @@ async fn builtin_kernel_emits_jev_tui_events_and_navigates_tree_with_branch_repl
     };
     assert!(snap2.branch_count >= 2, "expected >=2 branches: {snap2:?}");
 
+    // 【会话树】【分支标签】在真实快照上核对列表、搜索和仅用户视图
+    let mut app = App::new(None, ws.to_string_lossy().into_owned(), None, false, false);
+    app.connecting = false;
+    app.transcript.session_id = Some(sid.clone());
+    app.open_session_tree_viewer(snap2);
+    let screen = super::render_text(&mut app, 128, 36);
+    assert_eq!(screen.matches("[起点]").count(), 1, "{screen}");
+    assert_eq!(screen.matches("[终点]").count(), 2, "{screen}");
+    let tree = app.tree_viewer.as_mut().unwrap();
+    tree.search_query = "终点".into();
+    tree.rebuild_visible_rows(None);
+    assert_eq!(tree.visible_rows.len(), 2);
+    tree.set_filter(super::TreeFilterMode::UsersOnly);
+    assert!(tree.visible_rows.is_empty());
+
     backend.send(AcpCommand::NavigateSessionTree {
         session_id: sid,
         target_id: branch1_leaf_id,
@@ -314,9 +329,6 @@ async fn builtin_kernel_emits_jev_tui_events_and_navigates_tree_with_branch_repl
         }
     };
 
-    let mut app = App::new(None, ws.to_string_lossy().into_owned(), None, false, false);
-    app.connecting = false;
-    app.transcript.session_id = Some(nav2.session_id.clone());
     app.apply_session_tree_navigated(nav2);
     let joined: String = app
         .transcript

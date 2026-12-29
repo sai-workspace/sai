@@ -91,9 +91,9 @@ pub(super) fn build_session_tree_snapshot(guard: &BuiltinSession) -> SessionTree
         has_tool_calls: false,
         timestamp: tree.header.timestamp.clone(),
         summary: if session_title.is_empty() {
-            "会话起点（空根）".into()
+            "空白会话".into()
         } else {
-            format!("会话起点 · {session_title}")
+            session_title.clone()
         },
         detail_markdown: root_detail,
         user_text: None,
@@ -491,7 +491,7 @@ fn describe_entry(
                     .ttft_ms
                     .map_or_else(|| "N/A".into(), |ms| format!("{ms} ms")),
             );
-            (SessionTreeNodeKind::Root, line, detail, None)
+            (SessionTreeNodeKind::TurnMetrics, line, detail, None)
         }
         SessionEntryKind::ModelChange { provider, model_id } => {
             let line = format!("切换模型 -> {provider}/{model_id}");
@@ -627,87 +627,4 @@ fn is_visible_user_entry(entry: &SessionEntry) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::kernel::ai::{AssistantMessage, LlmUsage, StopReason, WireApi};
-
-    fn user_msg(text: &str) -> SessionEntryKind {
-        SessionEntryKind::Message {
-            message: LlmMessage::User {
-                content: vec![ContentBlock::Text {
-                    text: text.to_owned(),
-                }],
-                timestamp: 0,
-            },
-        }
-    }
-
-    fn asst_msg(text: &str) -> SessionEntryKind {
-        SessionEntryKind::Message {
-            message: LlmMessage::Assistant(AssistantMessage {
-                content: vec![ContentBlock::Text {
-                    text: text.to_owned(),
-                }],
-                api: WireApi::OpenAiCompletions,
-                provider: "test".into(),
-                model: "test-model".into(),
-                usage: LlmUsage::default(),
-                stop_reason: StopReason::Stop,
-                error_message: None,
-                timestamp: 0,
-            }),
-        }
-    }
-
-    #[test]
-    fn resolves_before_user_turn_parent_and_forks_sibling_branch_cleanly() {
-        let mut tree = SessionTree::new("/tmp/test-tree".into(), None);
-        let _u0 = tree.append(user_msg("第一轮问题"));
-        let a0 = tree.append(asst_msg("第一轮答复"));
-        // 模拟运行期注入的隐藏上下文消息，父指针解析应透明跳过它
-        let _ctx = tree.append(user_msg(
-            "<runtime-context kind=\"delta\">cwd=/tmp</runtime-context>",
-        ));
-        let u1 = tree.append(user_msg("第二轮旧问题"));
-        let a1 = tree.append(asst_msg("第二轮旧答复"));
-        let _u2 = tree.append(user_msg("第三轮问题"));
-
-        assert_eq!(
-            resolve_navigation_target(&tree, "__before_user_turn__:0").unwrap(),
-            "root"
-        );
-        assert_eq!(
-            resolve_navigation_target(&tree, "__before_user_turn__:1").unwrap(),
-            a0.id
-        );
-        assert_eq!(
-            resolve_navigation_target(&tree, "__before_user_turn__:2").unwrap(),
-            a1.id
-        );
-        assert!(resolve_navigation_target(&tree, "__before_user_turn__:3").is_err());
-
-        // 切换到第 2 轮父节点并发送改写后的新消息，形成与旧分支并列的兄弟分支
-        let parent = resolve_navigation_target(&tree, "__before_user_turn__:1").unwrap();
-        let _leaf = tree.navigate_to(&parent).unwrap();
-        let u1_edited = tree.append(user_msg("第二轮改写后的新问题"));
-        assert_eq!(u1_edited.parent_id.as_deref(), Some(a0.id.as_str()));
-        assert_ne!(u1_edited.id, u1.id);
-        let active_texts: Vec<String> = tree
-            .path_to_leaf()
-            .into_iter()
-            .filter_map(|e| match &e.kind {
-                SessionEntryKind::Message {
-                    message: LlmMessage::User { content, .. },
-                } => content.first().and_then(|b| match b {
-                    ContentBlock::Text { text } => Some(text.clone()),
-                    _ => None,
-                }),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            active_texts,
-            vec!["第一轮问题".to_owned(), "第二轮改写后的新问题".to_owned()]
-        );
-    }
-}
+mod tests;

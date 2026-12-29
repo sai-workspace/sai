@@ -12,6 +12,8 @@ pub enum SessionTreeNodeKind {
     User,
     /// 助手回复或工具调用节点
     Assistant,
+    /// 回合结束时写入的统计记录，可作为新一轮对话的父节点
+    TurnMetrics,
     /// 工具执行结果节点
     ToolResult,
     /// 上下文压缩检查点（L2 全量/增量或 L4 Snip）
@@ -33,6 +35,7 @@ impl SessionTreeNodeKind {
             Self::Root => "起点",
             Self::User => "用户",
             Self::Assistant => "助手",
+            Self::TurnMetrics => "统计",
             Self::ToolResult => "工具",
             Self::Compaction => "压缩",
             Self::MicroCompact => "微压",
@@ -77,6 +80,16 @@ pub struct SessionTreeNode {
     pub on_active_path: bool,
     /// 在全量可见树中的直接子节点数（大于 1 表示存在分支分叉点）
     pub child_count: usize,
+}
+
+impl SessionTreeNode {
+    /// 【会话树】【节点标签】根据当前节点及其完整子节点数返回列表、预览与搜索共用的标签。
+    pub const fn badge(&self) -> &'static str {
+        match self.kind {
+            SessionTreeNodeKind::TurnMetrics if self.child_count == 0 => "终点",
+            kind => kind.badge(),
+        }
+    }
 }
 
 /// 当前内置会话的完整树状分支只读快照（供 `/tree` 交互视图渲染与跳转）。

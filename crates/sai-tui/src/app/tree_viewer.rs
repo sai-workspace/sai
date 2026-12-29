@@ -127,7 +127,7 @@ impl TreeViewerState {
                     &node.summary,
                     &node.id,
                     &node.short_id,
-                    node.kind.badge(),
+                    node.badge(),
                     &node.detail_markdown,
                 ]
             })
