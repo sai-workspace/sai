@@ -69,6 +69,7 @@ pub mod test_override {
 ///
 /// 返回:
 /// - 非 Windows 平台返回 `true`，Windows 平台返回 `false`
+#[cfg_attr(windows, allow(dead_code))]
 pub const fn supports_active_vt_probe(is_windows: bool) -> bool {
     !is_windows
 }

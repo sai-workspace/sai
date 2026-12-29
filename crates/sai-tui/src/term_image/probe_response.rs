@@ -121,11 +121,13 @@ impl ProbeResponse {
     }
 
     /// 【终端启动】【应答前缀】无参数，返回是否已确认图像前缀，没有待定片段时返回空值。
+    #[cfg(not(windows))]
     pub(super) fn pending_prefix(&self) -> Option<bool> {
         (!self.text.is_empty()).then(|| self.text.starts_with(KITTY_PREFIX))
     }
 
     /// 【终端启动】【释放输入】将已经确定与控制序列无关的事件按原始顺序移入 out，无返回值。
+    #[cfg(not(windows))]
     pub(super) fn drain_ready(&mut self, out: &mut Vec<Event>) {
         if self.pending.is_empty() {
             out.extend(self.input.drain(..).flatten());
