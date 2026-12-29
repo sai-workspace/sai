@@ -59,6 +59,7 @@ pub(super) fn draw_select_models(
         ]
     } else {
         &[
+            (t(lang, "A 全选 · ", "A All · "), None),
             (t(lang, "Space 勾选 · ", "Space Toggle · "), None),
             (t(lang, "D 默认 · ", "D Default · "), None),
             (
@@ -66,7 +67,11 @@ pub(super) fn draw_select_models(
                 Some(OverlayFooterAction::EditRequest),
             ),
             (
-                t(lang, "Enter 保存", "Enter Save"),
+                if checked == 0 && !filtered.is_empty() {
+                    t(lang, "Enter 保存当前", "Enter Save current")
+                } else {
+                    t(lang, "Enter 保存", "Enter Save")
+                },
                 Some(OverlayFooterAction::Confirm),
             ),
             (" · ", None),
@@ -97,7 +102,7 @@ pub(super) fn draw_select_models(
         lang,
         |index, focused| {
             let model = &models[filtered[index]];
-            let default = default_model_id.as_ref() == Some(&model.id);
+            let default = model.selected && default_model_id.as_ref() == Some(&model.id);
             (model_line(model, default, focused, inner.width, lang), true)
         },
     );

@@ -1,4 +1,6 @@
-//! 【模型选择】【目录合并】优先展示已配置模型，按服务商独立更新可选模型。
+//! 【模型选择】【目录合并】按已保存的模型范围显示，未指定模型的供应商独立更新目录。
+
+mod selection;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -13,15 +15,22 @@ use crate::kernel::discovery::{
 use crate::ui::overlay::{PickerItem, PickerKind, PickerState};
 
 use super::{App, ConnectEvent, model_cache};
+use selection::Selection;
 
 #[derive(Default)]
 pub(super) struct ModelDirectory {
+    selection: Selection,
     keys: HashMap<String, String>,
     models: HashMap<String, Vec<DiscoveredModel>>,
     pending: HashSet<String>,
 }
 
 impl ModelDirectory {
+    /// 【模型选择】【停止补充】移除 provider 的刷新关联，忽略旧连接的迟到结果，保留向导的独立缓存。
+    pub(super) fn stop_discovery(&mut self, provider: &str) {
+        self.keys.retain(|id, _| !id.eq_ignore_ascii_case(provider));
+    }
+
     /// 【模型接入】【恢复目录】按 key 读取内存或 dir 中非空缓存，返回可供表单修改的副本。
     pub(super) fn cached_models(
         &self,
@@ -58,6 +67,9 @@ fn model_items(option: &ConfigOption, directory: Option<&ModelDirectory>) -> Vec
     let mut items = Vec::new();
     let mut known = HashSet::new();
     for choice in &option.options {
+        if directory.is_some_and(|d| !d.selection.allows(&choice.value)) {
+            continue;
+        }
         let provider = choice
             .value
             .split_once('/')
@@ -158,17 +170,19 @@ impl App {
         self.picker = Some(picker);
     }
 
-    /// 【模型选择】【异步刷新】根据后端选项 option 确定待更新的供应商，复用进行中的请求，无返回值。
+    /// 【模型选择】【异步刷新】根据后端选项 option 和磁盘配置确定待更新的供应商，复用进行中的请求，无返回值。
     fn refresh_model_directory(&mut self, option: &ConfigOption) {
         let dir = self.model_cache_dir();
         self.model_directory.keys.clear();
-        let Some(tx) = self.connect_tx.clone() else {
-            return;
-        };
         let Some(path) = self.connect_models_path() else {
+            self.model_directory.selection = Selection::default();
             return;
         };
         let config = read_models_file(&path).unwrap_or_default();
+        self.model_directory.selection = Selection::from_config(&path, &config);
+        let Some(tx) = self.connect_tx.clone() else {
+            return;
+        };
         let visible: HashSet<_> = option
             .options
             .iter()
@@ -177,11 +191,16 @@ impl App {
 
         // 1. 【模型选择】【恢复缓存】只读取当前连接的历史结果，内存命中后不再读取磁盘
         let state = &mut self.model_directory;
+        let mut current = HashSet::new();
         for (id, target) in provider_targets(&config) {
             if !visible.contains(id.as_str()) && !config.providers.contains_key(&id) {
                 continue;
             }
             let key = model_cache::cache_key(&target);
+            current.insert(key.clone());
+            if !state.selection.discovers(&id) {
+                continue;
+            }
             state.keys.insert(id, key.clone());
             if !state.models.contains_key(&key)
                 && let Some(dir) = &dir
@@ -200,9 +219,8 @@ impl App {
                 });
             }
         }
-        state
-            .models
-            .retain(|k, _| state.keys.values().any(|v| v == k));
+        // 【模型接入】【复用缓存】已勾选供应商的完整目录仅供 /connect 再次编辑时使用
+        state.models.retain(|key, _| current.contains(key));
     }
 
     /// 【模型选择】【应用刷新】用 key 校验连接并替换成功返回的 models，保留筛选与光标，无返回值。
@@ -248,6 +266,22 @@ impl App {
             .iter()
             .filter(|c| c.id == "model" || c.category == "model")
             .any(|c| c.options.iter().any(|o| o.value == id));
+        if self.uses_provider_directory()
+            && let Some(path) = self.connect_models_path()
+        {
+            let config = read_models_file(&path).unwrap_or_default();
+            if !Selection::from_config(&path, &config).allows(id) {
+                self.toast(
+                    t(
+                        self.tool_labels,
+                        "模型配置已变更，请重新打开 /model",
+                        "Model settings changed. Reopen /model.",
+                    ),
+                    true,
+                );
+                return false;
+            }
+        }
         if !self.uses_provider_directory() || configured {
             self.set_config_option("model", id);
             return true;
@@ -278,6 +312,10 @@ impl App {
             .connect_models_path()
             .ok_or_else(|| anyhow::anyhow!("missing config path"))?;
         let mut update = ConfigUpdate::open(&path)?;
+        anyhow::ensure!(
+            Selection::from_config(&path, &update.config).discovers(provider),
+            "model selection changed"
+        );
         let target = provider_targets(&update.config)
             .remove(provider)
             .ok_or_else(|| anyhow::anyhow!("unknown provider"))?;

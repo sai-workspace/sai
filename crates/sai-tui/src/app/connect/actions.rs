@@ -58,6 +58,34 @@ impl App {
         self.trigger_connect_fetch();
     }
 
+    /// 【供应商接入】【刷新会话】通知同一内核的会话重新读取配置，include_active 决定是否包含前台，无返回值。
+    pub(super) fn reload_connected_sessions(&self, include_active: bool) {
+        let Some(client) = self
+            .client
+            .as_ref()
+            .filter(|_| self.primary_host.is_builtin)
+        else {
+            return;
+        };
+        let foreground = self
+            .transcript
+            .session_id
+            .as_ref()
+            .filter(|_| include_active && self.active_backend_id == 0);
+        let background = self
+            .parallel_sessions
+            .values()
+            .filter(|slot| slot.backend_id == 0)
+            .map(|slot| &slot.session_id);
+        for sid in foreground.into_iter().chain(background) {
+            client.send(AcpCommand::SetConfigOption {
+                session_id: sid.clone(),
+                config_id: "__reload_models__".into(),
+                value: String::new(),
+            });
+        }
+    }
+
     /// 【供应商接入】【删除已配置供应商】从 `models.json` 删除目标供应商并刷新列表与内核目录。
     pub(super) fn execute_delete_provider(&mut self, provider_id: &str) {
         let lang = self.tool_labels;
@@ -74,17 +102,9 @@ impl App {
         };
         match delete_provider(&path, provider_id) {
             Ok(true) => {
-                // 1. 刷新内置内核模型注册表，避免已删除供应商残留在 `/model` 列表
-                if self.primary_host.is_builtin
-                    && let (Some(client), Some(sid)) =
-                        (self.client.as_ref(), self.transcript.session_id.clone())
-                {
-                    client.send(AcpCommand::SetConfigOption {
-                        session_id: sid,
-                        config_id: "__reload_models__".into(),
-                        value: String::new(),
-                    });
-                }
+                // 1. 【供应商接入】【同步删除】停止旧目录刷新，通知前后台内置会话更新选项
+                self.model_directory.stop_discovery(provider_id);
+                self.reload_connected_sessions(true);
                 let locals = self
                     .connect_modal
                     .as_ref()
@@ -467,6 +487,8 @@ impl App {
             origin_form.as_deref().map(|form| &form.requests),
         ) {
             Ok(_) => {
+                self.model_directory.stop_discovery(&provider_id);
+                self.reload_connected_sessions(false);
                 self.apply_connected_models(&provider_id, &default_model_id, chosen.len());
             }
             Err(err) => {

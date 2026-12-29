@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use super::{
-    ConnectModalState, ConnectStep, EditFormState, ProbeSuccessKind, apply_existing_model_selection,
+    ConnectModalState, ConnectStep, EditFormState, ProbeSuccessKind, apply_model_selection,
 };
 use crate::app::{model_cache, model_picker::ModelDirectory};
 use crate::kernel::discovery::DiscoveredProviderResult;
@@ -39,9 +39,8 @@ impl ConnectModalState {
         pending: Option<u64>,
         path: Option<&Path>,
     ) {
-        if form.is_existing {
-            apply_existing_model_selection(path, &found.provider_id, &mut found.models);
-        }
+        let saved_path = path.filter(|_| form.is_existing);
+        apply_model_selection(saved_path, &found.provider_id, &mut found.models);
         let probe_kind = match pending {
             Some(id) => ProbeSuccessKind::Cached {
                 request_id: Some(id),
@@ -115,9 +114,8 @@ impl ConnectModalState {
         if let Some(form) = origin_form.as_deref() {
             directory.remember_connected(&found, api_key, &form.requests.provider);
         }
-        if origin_form.as_ref().is_some_and(|f| f.is_existing) {
-            apply_existing_model_selection(path, provider_id, &mut found.models);
-        }
+        let saved_path = path.filter(|_| origin_form.as_ref().is_some_and(|f| f.is_existing));
+        apply_model_selection(saved_path, provider_id, &mut found.models);
         let focused = before
             .get(*selected_row)
             .and_then(|&i| models.get(i))

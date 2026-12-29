@@ -466,23 +466,24 @@ impl App {
     }
 }
 
-/// 当编辑已保存供应商并重新拉取模型列表时，将用户先前启用的模型恢复为勾选态并前置排序。
-fn apply_existing_model_selection(
+/// 【供应商接入】【恢复勾选】按 models_path 和 provider_id 恢复已保存的模型，未保存时清除多选列表的预选项，无返回值。
+fn apply_model_selection(
     models_path: Option<&std::path::Path>,
     provider_id: &str,
     models: &mut [DiscoveredModel],
 ) {
-    let saved = list_configured_provider_models(models_path, provider_id);
+    let saved = models_path
+        .map(|path| list_configured_provider_models(Some(path), provider_id))
+        .unwrap_or_default();
     if saved.is_empty() {
+        if models.len() > 1 {
+            for model in models {
+                model.selected = false;
+            }
+        }
         return;
     }
     let saved_set: HashSet<String> = saved.into_iter().map(|s| s.to_ascii_lowercase()).collect();
-    let any_overlap = models
-        .iter()
-        .any(|m| saved_set.contains(&m.id.to_ascii_lowercase()));
-    if !any_overlap {
-        return;
-    }
     for m in models.iter_mut() {
         m.selected = saved_set.contains(&m.id.to_ascii_lowercase());
     }

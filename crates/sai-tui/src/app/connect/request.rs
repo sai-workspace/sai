@@ -3,7 +3,6 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::{App, ConnectModalState, ConnectRow, ConnectStep, FormSlot, input::wrap_step};
-use crate::acp::AcpCommand;
 use crate::i18n::{UiLang, is_en, t};
 use crate::input::InputEditor;
 use crate::kernel::ai::{RequestConfig, RequestField};
@@ -230,27 +229,7 @@ impl App {
                     match save_request_config(path, &panel.provider, model, config) {
                         Ok(()) => {
                             // 2. 【模型请求】【热重载】同一内核中的会话分别刷新自己的模型，跳过独立 Worker
-                            if self.primary_host.is_builtin
-                                && let Some(client) = &self.client
-                            {
-                                let foreground = self
-                                    .transcript
-                                    .session_id
-                                    .as_ref()
-                                    .filter(|_| self.active_backend_id == 0);
-                                let background = self
-                                    .parallel_sessions
-                                    .values()
-                                    .filter(|slot| slot.backend_id == 0)
-                                    .map(|slot| &slot.session_id);
-                                for sid in foreground.into_iter().chain(background) {
-                                    client.send(AcpCommand::SetConfigOption {
-                                        session_id: sid.clone(),
-                                        config_id: "__reload_models__".into(),
-                                        value: String::new(),
-                                    });
-                                }
-                            }
+                            self.reload_connected_sessions(true);
                             self.connect_modal = None;
                             self.toast(t(lang, "请求配置已保存", "Request settings saved"), false);
                             return;

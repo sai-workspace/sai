@@ -74,6 +74,8 @@ fn render(picker: &PickerState, w: u16, h: u16) -> (String, Vec<usize>) {
     (out, indices)
 }
 
+mod selection;
+
 /// 【模型选择】【居中滚动】无参数，验证打开、导航及筛选时选中行的位置和点击索引，无返回值。
 #[test]
 fn model_picker_centers_focus_and_clamps_at_edges() {
@@ -162,7 +164,7 @@ fn groups_only_visible_models_and_keeps_selection() {
     assert!(filtered.contains("Other model") && !filtered.contains("relay"));
 }
 
-/// 【模型选择】【缓存刷新】无参数，验证首次发现、关闭重开、后台更新、失败回退和确认保存，无返回值。
+/// 【模型选择】【缓存刷新】无参数，验证只有凭据且未指定模型时的自动发现、离线回退和确认保存，无返回值。
 #[tokio::test]
 async fn refresh_reuses_cache_preserves_focus_and_saves_only_confirmed_model() {
     let root = std::env::temp_dir().join(format!("sai-model-picker-{:x}", rand::random::<u64>()));
@@ -172,7 +174,7 @@ async fn refresh_reuses_cache_preserves_focus_and_saves_only_confirmed_model() {
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
     let config = serde_json::json!({"providers":{"relay":{
         "apiKey":"private-probe-key","baseUrl":url,"api":"openai-completions",
-        "models":[{"id":"old","name":"Custom","contextLimit":9000}]
+        "models":[]
     }}});
     fs::write(&path, config.to_string()).unwrap();
     let (mut app, mut rx) = setup(&path, &[("relay/old", "Custom")]);
@@ -279,10 +281,9 @@ async fn refresh_reuses_cache_preserves_focus_and_saves_only_confirmed_model() {
     );
     let saved = read_models_file(&path).unwrap();
     let models = &saved.providers["relay"].models;
-    assert_eq!(models.len(), 2);
-    assert_eq!(models[0].context_limit, Some(9000));
-    assert_eq!(models[1].id, "vendor/new");
-    assert_eq!(models[1].context_window, Some(333000));
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0].id, "vendor/new");
+    assert_eq!(models[0].context_window, Some(333000));
     let mut target = provider_targets(&saved).remove("relay").unwrap();
     target.base_url.push_str("/other");
     assert_ne!(key, model_cache::cache_key(&target));
