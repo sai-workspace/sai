@@ -34,9 +34,12 @@ impl Fixture {
 
     /// 【个人助手】【模拟申请】接收命令，返回成功写入的申请编号。
     fn request(&self, cmd: &str) -> String {
-        let result =
-            self.guard
-                .preflight_at(&self.root, "bot_demo", &BashTool, &json!({"command":cmd}));
+        let result = self.guard.preflight_at(
+            &self.root,
+            "bot_demo",
+            &BashTool::default(),
+            &json!({"command":cmd}),
+        );
         let BotPreflightOutcome::QueuedToInbox { item_id, .. } = result else {
             panic!("{result:?}")
         };

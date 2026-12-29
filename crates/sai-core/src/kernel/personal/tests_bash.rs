@@ -34,7 +34,7 @@ impl Project {
         self.guard.preflight_at(
             &self.root.join("work"),
             "bot_local",
-            &BashTool,
+            &BashTool::default(),
             &json!({"command":command}),
         )
     }

@@ -433,6 +433,7 @@ fn compaction_fixture(
         ThinkingLevel::Off,
         ExecutionMode::Default,
         &tools,
+        crate::kernel::tools::shell::ShellSpec::resolve(None),
         ToolPolicyConfig::default(),
         Default::default(),
         false,

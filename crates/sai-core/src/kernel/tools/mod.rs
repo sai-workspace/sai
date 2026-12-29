@@ -439,7 +439,7 @@ impl ToolRegistry {
         reg.register(Arc::new(write::WriteTool));
         reg.register(Arc::new(edit::EditTool));
         reg.register(Arc::new(apply_patch::ApplyPatchTool));
-        reg.register(Arc::new(bash::BashTool));
+        reg.register(Arc::new(bash::BashTool::default()));
         reg.register(Arc::new(manage_task::ManageTaskTool));
         reg.register(Arc::new(search::GrepTool));
         reg.register(Arc::new(search::FindTool));
@@ -473,6 +473,13 @@ impl ToolRegistry {
         // 4. 原生并行/异构 Worker 编排工具（默认 Deferred，不占初始前缀 Token）
         reg.register(Arc::new(worker::WorkerTool));
         reg
+    }
+
+    /// 【Shell】【绑定会话】为当前路由快照绑定 shell，返回与其他会话互相独立的工具注册表。
+    pub(crate) fn with_shell(&self, shell: &shell::ShellSpec) -> Self {
+        let mut scoped = self.clone();
+        scoped.register(Arc::new(bash::BashTool::new(shell.clone())));
+        scoped
     }
 
     /// 注册单个工具实例（同名覆盖并保持注册顺序）。

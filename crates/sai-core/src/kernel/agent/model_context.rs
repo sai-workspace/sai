@@ -10,6 +10,25 @@ use crate::kernel::personal::BotRunProfile;
 use crate::kernel::session::{SessionEntry, SessionEntryKind};
 
 impl BuiltinSession {
+    /// 【Shell】【同步解释器】在请求前按 runtime 最新快照更新命令工具，不影响已发出的调用。
+    pub(crate) fn sync_agent_shell(&mut self, runtime: &LoopRuntime) {
+        let current = runtime.config.agent_shell();
+        if current != self.agent_shell {
+            self.agent_shell = current;
+            self.rebuild_tool_router(&runtime.tools);
+        }
+    }
+
+    /// 【Shell】【运行时提示】返回当前路由对应的语法说明和动态工具清单。
+    pub(crate) fn tool_guides(&self) -> RuntimeToolGuides {
+        RuntimeToolGuides {
+            shell_guidance: self.agent_shell.guidance(),
+            history_recall_exposed: self.has_exposed_history_recall_tools(),
+            goal_tools_exposed: self.has_exposed_goal_tools(),
+            code_mode_catalog: self.tool_router.code_mode_catalog_snapshot().clone(),
+        }
+    }
+
     /// 【内置内核】【记录输入】追加 message 并返回待写盘记录。
     pub(crate) fn append_input(
         &mut self,
@@ -30,11 +49,7 @@ impl BuiltinSession {
             .frozen_system_prompt
             .clone()
             .expect("frozen system prompt initialized");
-        let guides = RuntimeToolGuides {
-            history_recall_exposed: self.has_exposed_history_recall_tools(),
-            goal_tools_exposed: self.has_exposed_goal_tools(),
-            code_mode_catalog: self.tool_router.code_mode_catalog_snapshot().clone(),
-        };
+        let guides = self.tool_guides();
         if let Some(message) = diff_runtime_context_message_with_options(
             &mut self.runtime_context,
             &frozen,

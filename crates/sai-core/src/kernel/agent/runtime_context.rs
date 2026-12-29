@@ -13,7 +13,7 @@ use crate::kernel::tools::skill_policy::SkillPolicyConfig;
 
 use super::hooks::ExecutionMode;
 use super::prompt::{
-    GOAL_TOOLS_GUIDELINE, HISTORY_RECALL_GUIDELINE, build_static_system_prompt_with_base,
+    GOAL_TOOLS_GUIDELINE, HISTORY_RECALL_GUIDELINE, build_prompt_with_shell,
     format_skills_xml_with_policy, load_configured_instruction_file,
     normalize_base_prompt_override,
 };
@@ -88,6 +88,8 @@ pub struct FrozenSystemPrompt {
 /// 当前上下文窗口已下发给模型的运行期状态基线（用于每步 O(1) 差异比对）。
 #[derive(Debug, Clone, Default)]
 pub struct RuntimeContextBaseline {
+    /// 【Shell】【增量提示】当前窗口最后一次向模型说明的命令语法
+    pub shell_guidance: String,
     /// 当前活跃窗口是否已下发过初始运行期环境基线
     pub initialized: bool,
     /// 模型当前已知的执行模式
@@ -111,6 +113,8 @@ pub struct RuntimeContextBaseline {
 /// 运行期动态工具使用指引的当前曝光态（用于在不破坏冻结前缀的前提下按需通过 `<runtime-context>` 补充说明）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RuntimeToolGuides {
+    /// 【Shell】【命令语法】与工具快照一起更新的解释器说明
+    pub shell_guidance: String,
     /// 当前会话是否已向模型暴露上下文压缩回查工具（`history_search`/`history_read`）
     pub history_recall_exposed: bool,
     /// 当前会话是否已向模型暴露 Goal 工具（`get_goal`/`create_goal`/`update_goal`）
@@ -124,6 +128,7 @@ pub struct RuntimeToolGuides {
 /// 参数:
 /// - `cwd`: 当前会话工作目录
 /// - `tool_names`: 静态顶层工具名称列表
+/// - `shell`: 命令工具当前绑定的解释器
 /// - `instruction_file`: 可选显式配置的单个指令文件路径
 /// - `skill_policy`: 生效的技能 4 态暴露策略配置
 /// - `jev_routing_enabled`: 当前会话是否启用 Jev 语义路由
@@ -133,6 +138,7 @@ pub struct RuntimeToolGuides {
 pub fn capture_frozen_system_prompt_with_options(
     cwd: &str,
     tool_names: &[&str],
+    shell: &crate::kernel::tools::shell::ShellSpec,
     base_prompt_override: Option<&str>,
     instruction_file: Option<&Path>,
     skill_policy: &SkillPolicyConfig,
@@ -155,7 +161,7 @@ pub fn capture_frozen_system_prompt_with_options(
     let skills_hash = (!skills_xml.is_empty()).then(|| stable_fingerprint(&skills_xml));
 
     // 4. 组装不含 date 与 ExecutionMode 的纯静态系统提示词
-    let text = build_static_system_prompt_with_base(
+    let text = build_prompt_with_shell(
         cwd,
         tool_names,
         normalized_base.as_deref(),
@@ -163,6 +169,7 @@ pub fn capture_frozen_system_prompt_with_options(
             .as_ref()
             .map(|(p, c)| (p.as_path(), c.as_str())),
         &skills_xml,
+        shell,
     );
 
     FrozenSystemPrompt {
@@ -245,6 +252,11 @@ pub fn diff_runtime_context_message_with_options(
         baseline.goal_tools_announced = frozen.text.contains(GOAL_TOOLS_GUIDELINE);
 
         let mut parts = vec![format!("Local date: {today}")];
+        // 【Shell】【会话恢复】历史增量可能已覆盖冻结时的程序，恢复后重新声明当前语法
+        if check_disk_changes || !frozen.text.contains(&tool_guides.shell_guidance) {
+            parts.push(shell_update(&tool_guides.shell_guidance));
+        }
+        baseline.shell_guidance = tool_guides.shell_guidance;
         if let Some(mode_note) = format_mode_instruction(mode, false) {
             parts.push(mode_note.to_string());
         }
@@ -283,6 +295,10 @@ pub fn diff_runtime_context_message_with_options(
 
     // 2. 增量模式：仅在执行模式、本地日期、动态工具首次注入或磁盘指令/Skills/开头提示词确实变化时生成尾部更新片段
     let mut updates: Vec<String> = Vec::new();
+    if baseline.shell_guidance != tool_guides.shell_guidance {
+        baseline.shell_guidance = tool_guides.shell_guidance;
+        updates.push(shell_update(&baseline.shell_guidance));
+    }
     if mode != baseline.mode {
         baseline.mode = mode;
         if let Some(mode_note) = format_mode_instruction(mode, true) {
@@ -333,6 +349,11 @@ pub fn diff_runtime_context_message_with_options(
         updates.join("\n\n")
     );
     Some(wrap_runtime_context_user_message(body))
+}
+
+/// 【Shell】【增量提示】根据最新说明 guidance 返回覆盖历史命令语法的运行期消息。
+fn shell_update(guidance: &str) -> String {
+    format!("This shell selection supersedes earlier shell instructions. {guidance}")
 }
 
 /// 探测自定义开头提示词、磁盘显式指令文件与静态可见 Skills 清单变更，仅在指纹变化时追加增量文本并推进基线。

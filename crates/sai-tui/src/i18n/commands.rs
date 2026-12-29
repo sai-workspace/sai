@@ -91,6 +91,10 @@ pub const LOCAL_COMMANDS_ZH: &[(&str, &str)] = &[
         "打开 Code Mode 持久 JS 沙箱配置视图或切换模式 (/codemode [ui|status|off|on|only])",
     ),
     (
+        "shell",
+        "查看或设置内置 Agent 与 Ctrl+/ 的 Shell (/shell [agent|terminal] [程序名或路径|default])",
+    ),
+    (
         "web",
         "打开 Web 网络搜索配置视图或执行子命令 (/web [ui|status|provider <id>|fetch <id>])",
     ),
@@ -236,6 +240,10 @@ pub const LOCAL_COMMANDS_EN: &[(&str, &str)] = &[
     (
         "codemode",
         "Open Code Mode JS sandbox config panel or switch mode (/codemode [ui|status|off|on|only])",
+    ),
+    (
+        "shell",
+        "View or set the built-in agent and Ctrl+/ shells (/shell [agent|terminal] [program or path|default])",
     ),
     (
         "web",

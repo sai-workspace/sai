@@ -184,6 +184,10 @@ impl App {
             "memory" | "memories" => self.handle_memory_command(arg),
             "jev" => self.handle_jev_command(arg),
             "codemode" | "code-mode" => self.handle_codemode_command(arg),
+            "shell" => {
+                self.handle_shell_command(arg);
+                true
+            }
             "web" | "websearch" | "web-search" => self.handle_web_command(arg),
             "perm" | "mode" => {
                 self.handle_mode_command(arg);

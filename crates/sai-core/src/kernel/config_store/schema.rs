@@ -12,6 +12,7 @@ use crate::kernel::jev::JevConfig;
 use crate::kernel::session::memory_distill_config::MemoryDistillConfig;
 use crate::kernel::session::title_config::SessionTitleConfig;
 use crate::kernel::tools::exposure::ToolPolicyConfig;
+use crate::kernel::tools::shell::ShellConfig;
 use crate::kernel::tools::skill_policy::SkillPolicyConfig;
 use crate::kernel::tools::web::WebConfig;
 
@@ -65,6 +66,9 @@ pub struct ModelsFile {
     /// 可选工具暴露策略与 Code Mode 配置
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tools: Option<ToolPolicyConfig>,
+    /// 【共享配置】【Shell 选择】独立指定内置命令工具和 Ctrl+/ 终端的可执行程序
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell: Option<ShellConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent: Option<SubagentConfig>,
     /// 可选技能暴露与 Jev 路由策略配置（控制内置/外部及单技能的 index/name_only/jev_route/hidden）

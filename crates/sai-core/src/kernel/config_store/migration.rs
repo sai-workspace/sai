@@ -14,6 +14,7 @@ const AGENT_KEYS: &[&str] = &[
     "base_prompt",
     "jev",
     "tools",
+    "shell",
     "subagent",
     "skills",
     "title",

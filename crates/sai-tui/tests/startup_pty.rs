@@ -4,6 +4,7 @@
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -17,8 +18,8 @@ struct Terminal {
 }
 
 impl Terminal {
-    /// 【终端启动】【创建会话】无参数，返回连接到独立伪终端的内置客户端与输出缓冲区。
-    fn open() -> Self {
+    /// 【终端启动】【创建会话】可选脚本 shell 作为子进程的 SHELL，返回独立伪终端和输出缓冲区。
+    fn open(shell: Option<&str>) -> Self {
         let root = std::env::temp_dir().join(format!("sai-startup-{:x}", rand::random::<u64>()));
         fs::create_dir(&root).unwrap();
         let size = libc::winsize {
@@ -59,6 +60,12 @@ impl Terminal {
             .stdin(slave.try_clone().unwrap())
             .stdout(slave)
             .stderr(Stdio::null());
+        if let Some(script) = shell {
+            let path = root.join("user shell");
+            fs::write(&path, script).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+            command.env("SHELL", path);
+        }
         // 2. 【终端启动】【控制终端】子进程只调用系统函数，以标准输入作为控制终端
         unsafe {
             command.pre_exec(|| {
@@ -119,7 +126,7 @@ impl Drop for Terminal {
 /// 【终端启动】【探测与输入】无参数，验证没有终端应答时可绘制和输入，迟到的图形应答不污染正文，无返回值。
 #[test]
 fn silent_terminal_accepts_input_and_filters_late_graphics_reply() {
-    let mut tty = Terminal::open();
+    let mut tty = Terminal::open(None);
     let deadline = Instant::now() + Duration::from_millis(1200);
     tty.until(b"\x1b[?2026l", deadline);
     assert!(!tty.contains(b"\x1b[?u\x1b[c"));
@@ -133,4 +140,20 @@ fn silent_terminal_accepts_input_and_filters_late_graphics_reply() {
         .unwrap();
     tty.until(b"latertext", deadline);
     assert!(!tty.contains(b"314159265;OK"));
+}
+
+/// 【终端启动】【默认 Shell】向真实客户端发送 Ctrl+/，确认使用当前用户的程序并能交互执行命令。
+#[test]
+fn ctrl_slash_uses_current_shell_by_default() {
+    let mut tty = Terminal::open(Some(
+        "#!/bin/sh\necho SAI_SHELL_FROM_ENV\nexec /bin/sh -i\n",
+    ));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    tty.until(b"\x1b[?2026l", deadline);
+    tty.master.write_all(b"\x1f").unwrap();
+    tty.until(b"SAI_SHELL_FROM_ENV", deadline);
+    tty.master
+        .write_all(b"printf 'SHELL_TEST_%s\\n' DONE\r")
+        .unwrap();
+    tty.until(b"SHELL_TEST_DONE", deadline);
 }

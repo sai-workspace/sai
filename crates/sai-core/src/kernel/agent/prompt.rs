@@ -1,4 +1,4 @@
-//! 【内置内核】【系统提示词组装】集成平台 Shell 引导（Windows PowerShell / POSIX）、
+//! 【内置内核】【系统提示词组装】集成当前命令解释器的使用说明、
 //! 按显式配置注入的单个指令文件以及 `SKILL.md` 索引。
 //! 为保护前缀 KV 缓存，静态系统提示词不包含易变本地日期与动态执行模式，
 //! 二者由 `runtime_context` 以追加式 `<runtime-context>` 增量消息下发。
@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::completion::{SkillEntry, discover_kernel_skills};
-use crate::kernel::tools::shell::prompt_shell_label;
+use crate::kernel::tools::shell::ShellSpec;
 use crate::kernel::tools::skill_policy::{SkillExposure, SkillPolicyConfig};
 
 use super::hooks::ExecutionMode;
@@ -184,6 +184,25 @@ pub fn build_static_system_prompt_with_base(
     instruction_file_content: Option<(&Path, &str)>,
     skills_xml: &str,
 ) -> String {
+    build_prompt_with_shell(
+        cwd,
+        tool_names,
+        base_prompt_override,
+        instruction_file_content,
+        skills_xml,
+        &ShellSpec::resolve(None),
+    )
+}
+
+/// 【Shell】【组装提示】结合 cwd、工具名、用户开头、指令文件、技能清单和命令解释器 shell 返回固定前缀。
+pub(super) fn build_prompt_with_shell(
+    cwd: &str,
+    tool_names: &[&str],
+    base_prompt_override: Option<&str>,
+    instruction_file_content: Option<(&Path, &str)>,
+    skills_xml: &str,
+    shell: &ShellSpec,
+) -> String {
     let mut sections: Vec<String> = Vec::new();
 
     // 1. 开头核心角色与准则（支持用户自定义覆写），后接动态启用的工具与稳定运行环境
@@ -194,16 +213,8 @@ pub fn build_static_system_prompt_with_base(
         tool_names.join(", ")
     };
     let os_name = std::env::consts::OS;
-    let shell_label = prompt_shell_label();
-    let shell_guideline = if cfg!(windows) {
-        "- The `bash` tool runs non-interactive PowerShell directly on Windows (pwsh/powershell, cmd only as last fallback). \
-         Write PowerShell syntax directly without prefixing `pwsh`, `powershell -Command`, or `cmd /c`; quote paths with spaces and avoid POSIX-only syntax like `ls -la`, `grep -n`, `sed`, `awk`, or bash heredocs. \
-         Never hand-roll background jobs via `Start-Job` / `Start-Process` or poll with `Start-Sleep`; use `bash`'s `background` / `is_daemon` / `wait_seconds` parameters and `manage_task` instead.\n"
-    } else {
-        ""
-    };
-
-    let mut extra_guidelines = String::new();
+    let shell_label = shell.label();
+    let mut extra_guidelines = format!("- {}\n", shell.guidance());
     if tool_names.contains(&"apply_patch") {
         extra_guidelines.push_str(
             "- Use `apply_patch` for atomic multi-file structured patches (Add/Update/Delete/Move) when updating multiple files together.\n",
@@ -234,12 +245,8 @@ pub fn build_static_system_prompt_with_base(
         extra_guidelines.push_str(&format!("- {GOAL_TOOLS_GUIDELINE}\n"));
     }
 
-    let mut runtime_tail = format!("Available tools: {tools_line}.\n");
-    if !shell_guideline.is_empty() || !extra_guidelines.is_empty() {
-        runtime_tail.push_str("Tool guidelines:\n");
-        runtime_tail.push_str(shell_guideline);
-        runtime_tail.push_str(&extra_guidelines);
-    }
+    let mut runtime_tail =
+        format!("Available tools: {tools_line}.\nTool guidelines:\n{extra_guidelines}");
     runtime_tail.push_str(&format!(
         "Environment: os={os_name}, shell={shell_label}, cwd={cwd}"
     ));

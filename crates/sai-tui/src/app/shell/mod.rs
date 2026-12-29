@@ -1,5 +1,6 @@
 //! 【本地终端】【输入模式】为每个会话保留独立的交互式 Shell，不改写对话草稿与消息队列。
 
+mod commands;
 mod keys;
 mod process;
 #[cfg(test)]
@@ -70,7 +71,8 @@ impl App {
         }
         let area = self.last_hits.input_area;
         let cols = if area.width > 5 { area.width - 4 } else { 80 };
-        match Shell::start(Path::new(&self.cwd), cols, 8) {
+        let config = self.shell_config();
+        match Shell::start(Path::new(&self.cwd), cols, 8, &config) {
             Ok(shell) => self.shell = Some(shell),
             Err(err) => {
                 let msg = t(self.tool_labels, "无法启动 Shell", "Could not start shell");

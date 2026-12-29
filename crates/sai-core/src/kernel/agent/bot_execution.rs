@@ -77,7 +77,10 @@ pub(super) async fn execute(
         if ctx.background_tasks.is_none() {
             return ToolOutput::err_text("后台管理器未就绪，未启动命令");
         }
-        return crate::kernel::tools::bash::BashTool::run(call_id, args, ctx, isolated_shell).await;
+        if isolated_shell {
+            return crate::kernel::tools::bash::BashTool::run_isolated(call_id, args, ctx).await;
+        }
+        return tool.execute(call_id, args, ctx).await;
     }
     // 2. 工具交互时保持输入通道畅通，切换话题不会默认批准任何操作
     let limit = Duration::from_secs(if name == "ask_user" { 300 } else { 30 });
@@ -198,7 +201,7 @@ mod tests {
         let result = tokio::time::timeout(
             Duration::from_secs(2),
             execute(
-                &BashTool,
+                &BashTool::default(),
                 "long",
                 json!({"command":"sleep 10","timeout":30,"wait_seconds":10}),
                 ctx,

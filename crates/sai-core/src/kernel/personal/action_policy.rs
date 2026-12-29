@@ -335,11 +335,14 @@ mod tests {
             PolicyDecision::RequireApproval { .. }
         ));
         assert!(matches!(
-            check(&BashTool, json!({"command":"git push origin main"})),
+            check(
+                &BashTool::default(),
+                json!({"command":"git push origin main"})
+            ),
             PolicyDecision::RequireApproval { .. }
         ));
         assert_eq!(
-            check(&BashTool, json!({"command":"pwd; ls"})),
+            check(&BashTool::default(), json!({"command":"pwd; ls"})),
             PolicyDecision::Allow
         );
         // 2. 相同 Bot 的后台任务不得继承交互式自动编辑，也不能停在输入表单
@@ -360,7 +363,7 @@ mod tests {
             PolicyDecision::RequireApproval { .. }
         ));
         assert!(matches!(
-            assess(&BashTool, json!({"command":"pwd"})),
+            assess(&BashTool::default(), json!({"command":"pwd"})),
             PolicyDecision::RequireApproval { .. }
         ));
         assert!(matches!(

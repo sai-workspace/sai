@@ -13,6 +13,8 @@ use alacritty_terminal::term::{Config, Osc52, RenderableContent, TermMode};
 use alacritty_terminal::{Term, tty};
 use tokio::sync::Notify;
 
+use crate::kernel::tools::shell::ShellConfig;
+
 #[derive(Default)]
 struct Signals {
     redraw: Notify,
@@ -97,13 +99,18 @@ pub(crate) struct Shell {
 }
 
 impl Shell {
-    /// 【本地终端】【创建进程】在会话目录 cwd 启动默认 Shell，返回终端实例或启动错误。
-    pub(super) fn start(cwd: &Path, cols: u16, rows: u16) -> io::Result<Self> {
+    /// 【本地终端】【创建进程】在 cwd 按 config 启动 cols 列、rows 行的终端，返回实例或启动错误。
+    pub(super) fn start(
+        cwd: &Path,
+        cols: u16,
+        rows: u16,
+        config: &ShellConfig,
+    ) -> io::Result<Self> {
         // 1. 终端库遇到无效目录会沿用宿主目录，提前检查以免命令落在其他工作区
         if !std::fs::metadata(cwd)?.is_dir() {
             return Err(io::ErrorKind::NotADirectory.into());
         }
-        let options = tty::Options {
+        let mut options = tty::Options {
             working_directory: Some(cwd.to_owned()),
             env: [
                 ("TERM".into(), "xterm-256color".into()),
@@ -112,10 +119,9 @@ impl Shell {
                 ("ENV".into(), "/dev/null".into()),
             ]
             .into(),
-            #[cfg(all(test, unix))]
-            shell: Some(tty::Shell::new("/bin/sh".into(), vec!["-i".into()])),
             ..Default::default()
         };
+        configure_shell(&mut options, config)?;
         let size = Size::new(cols, rows);
         let pty = tty::new(&options, size.0, 0)?;
 
@@ -208,4 +214,42 @@ impl Drop for Shell {
     fn drop(&mut self) {
         self.signals.send(Msg::Shutdown);
     }
+}
+
+/// 【本地终端】【交互参数】将 config 选定的程序写入 options，程序缺失时返回启动错误。
+fn configure_shell(options: &mut tty::Options, config: &ShellConfig) -> io::Result<()> {
+    // 1. 【本地终端】【系统登录】macOS 缺省沿用终端库的 login 启动流程
+    #[cfg(all(test, unix))]
+    if config.terminal.is_none() {
+        options.shell = Some(tty::Shell::new("/bin/sh".into(), vec!["-i".into()]));
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    if config.terminal.is_none() {
+        return Ok(());
+    }
+    let spec = config.terminal_shell();
+    if !spec.available() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            spec.program.to_string_lossy().into_owned(),
+        ));
+    }
+    if spec.is_git_bash() {
+        options.env.insert("CHERE_INVOKING".into(), "1".into());
+    }
+    let program = spec.program.to_string_lossy().into_owned();
+    // 2. 【本地终端】【路径转义】ConPTY 仅转义参数，带空格的程序路径必须单独加引号
+    #[cfg(windows)]
+    let program = {
+        options.escape_args = true;
+        format!("\"{program}\"")
+    };
+    let args = spec
+        .args
+        .into_iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    options.shell = Some(tty::Shell::new(program, args));
+    Ok(())
 }

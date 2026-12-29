@@ -19,6 +19,7 @@ use super::jev::JevConfig;
 use super::session::memory_distill_config::MemoryDistillConfig;
 use super::session::title_config::SessionTitleConfig;
 use super::tools::exposure::ToolPolicyConfig;
+use super::tools::shell::ShellSpec;
 use super::tools::skill_policy::SkillPolicyConfig;
 use super::tools::web::WebConfig;
 
@@ -33,6 +34,7 @@ pub struct ModelRegistry {
     base_prompt: Option<String>,
     jev: JevConfig,
     tool_policy: ToolPolicyConfig,
+    pub(crate) agent_shell: ShellSpec,
     skill_policy: SkillPolicyConfig,
     session_title: SessionTitleConfig,
     memory_distill: MemoryDistillConfig,
@@ -67,6 +69,7 @@ impl ModelRegistry {
         let mut file_base_prompt: Option<String> = None;
         let mut file_jev = JevConfig::default();
         let mut file_tool_policy = ToolPolicyConfig::default();
+        let mut shell = None;
         let mut file_skill_policy = SkillPolicyConfig::default();
         let mut file_session_title = SessionTitleConfig::default();
         let mut file_memory_distill = MemoryDistillConfig::default();
@@ -76,6 +79,7 @@ impl ModelRegistry {
         if let Some(parsed) = config {
             file_default_provider = parsed.default_provider;
             file_default_model = parsed.default_model;
+            shell = parsed.shell;
             file_instruction_file = parsed
                 .instruction_file
                 .map(|s| s.trim().to_string())
@@ -143,6 +147,7 @@ impl ModelRegistry {
             base_prompt: file_base_prompt,
             jev: file_jev,
             tool_policy: file_tool_policy,
+            agent_shell: shell.unwrap_or_default().agent_shell(),
             skill_policy: file_skill_policy,
             session_title: file_session_title,
             memory_distill: file_memory_distill,

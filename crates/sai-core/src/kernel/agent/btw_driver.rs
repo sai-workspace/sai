@@ -65,6 +65,7 @@ pub fn spawn_btw_request(
                 capture_frozen_system_prompt_with_options(
                     &guard.cwd,
                     &direct_names,
+                    &guard.agent_shell,
                     base_prompt.as_deref(),
                     instr_path.as_deref(),
                     &guard.skill_policy,

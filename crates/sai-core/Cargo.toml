@@ -38,4 +38,10 @@ urlencoding = "2.1"
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
+json5 = "1"
+winsplit = "0.1"
 windows-sys = { version = "0.59", features = ["Win32_Globalization", "Win32_System_Console"] }
+
+[dev-dependencies]
+json5 = "1"
+winsplit = "0.1"

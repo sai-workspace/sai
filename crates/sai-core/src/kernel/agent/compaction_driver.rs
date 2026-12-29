@@ -51,6 +51,7 @@ pub fn idle_microcompact_threshold(retention: CacheRetention) -> Duration {
 /// 返回:
 /// - 若本次调用新捕获并落盘快照返回 `true`，若沿用已有快照返回 `false`
 pub fn ensure_frozen_system_prompt(guard: &mut BuiltinSession, runtime: &LoopRuntime) -> bool {
+    guard.sync_agent_shell(runtime);
     if guard.frozen_system_prompt.is_some() {
         return false;
     }
@@ -60,6 +61,7 @@ pub fn ensure_frozen_system_prompt(guard: &mut BuiltinSession, runtime: &LoopRun
     let mut frozen = capture_frozen_system_prompt_with_options(
         &guard.cwd,
         &direct_names,
+        &guard.agent_shell,
         base_prompt.as_deref(),
         instr_path.as_deref(),
         &guard.skill_policy,

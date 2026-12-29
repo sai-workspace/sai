@@ -1,5 +1,5 @@
-//! 【内置内核】【Bash 工具】以独立进程组运行 Shell 命令（Windows 原生优先 PowerShell UTF-8
-//! 无闪窗执行，Unix `setsid` 进程组隔离），支持 100ms 节流实时输出、尾部滚动落盘日志（无 4MB 丢尾）、
+//! 【内置内核】【Bash 工具】以独立进程组运行 Shell 命令（Windows 隐藏窗口，
+//! Unix `setsid` 进程组隔离），支持 100ms 节流实时输出、尾部滚动落盘日志（无 4MB 丢尾）、
 //! 显式后台 / 守护进程托管、长命令自动转后台以及超时/取消强杀整棵进程树。
 
 use std::process::Stdio;
@@ -10,9 +10,7 @@ use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
 
 use super::background::AdoptRunningCommand;
-use super::shell::{
-    StreamOutputDecoder, build_shell_command, decode_shell_output, kill_process_tree,
-};
+use super::shell::{ShellSpec, StreamOutputDecoder, decode_shell_output, kill_process_tree};
 use super::truncate::{DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, RollingOutputCapture};
 use super::{BoxFuture, KernelTool, ToolContext, ToolOutput, ToolRisk};
 
@@ -26,8 +24,17 @@ const DEFAULT_DAEMON_OBSERVE_SECS: f64 = 1.5;
 /// 非守护后台任务的默认安全硬超时（1 小时），防止失控死循环无限驻留。
 const DEFAULT_BG_MAX_TIMEOUT_SECS: f64 = 3600.0;
 
-/// 内置 Shell 命令执行工具。
-pub struct BashTool;
+/// 【Shell】【命令工具】将解释器绑定到工具快照，避免切换配置影响已提交的命令。
+pub struct BashTool {
+    shell: ShellSpec,
+}
+
+impl Default for BashTool {
+    /// 【Shell】【默认工具】返回使用平台默认程序的独立命令工具。
+    fn default() -> Self {
+        Self::new(ShellSpec::resolve(None))
+    }
+}
 
 impl KernelTool for BashTool {
     fn name(&self) -> &'static str {
@@ -35,22 +42,16 @@ impl KernelTool for BashTool {
     }
 
     fn description(&self) -> &'static str {
-        #[cfg(windows)]
-        {
-            "Execute a shell command in the current working directory. This host is Windows: the command field is already executed directly as non-interactive PowerShell (pwsh first, then Windows PowerShell, with cmd only as a last fallback). Write the PowerShell script directly; do not prefix it with pwsh/powershell, -Command, -File, or cmd /c, and do not create temporary .ps1 files for one-off queries. Quote Windows paths; prefer Get-ChildItem, Get-Content, Select-String, Get-Location, Get-Command, and $env:NAME instead of POSIX-only flags like ls -la, grep -n, sed, awk, export, or bash heredocs. Captures stdout/stderr with rolling disk spill (no tail loss), streams output, truncates returned tail to last 2000 lines or 50KB. For long builds/tests or servers/watchers, set `background: true` (or `is_daemon: true` for long-lived servers) or `wait_seconds` instead of `Start-Job`/`Start-Process` or polling with `Start-Sleep`; commands without explicit `timeout` automatically move to the background after `wait_seconds` (default 120s) and notify on completion. Use `manage_task` to inspect, wait, or stop background tasks."
-        }
-        #[cfg(not(windows))]
-        {
-            "Execute a shell command in the current working directory using the configured POSIX shell. Captures stdout and stderr with rolling disk spill (no tail loss), streams incremental output, and truncates returned tail to the last 2000 lines or 50KB. For long builds/tests or servers/watchers, set `background: true` (or `is_daemon: true` for long-lived servers) or `wait_seconds` instead of `nohup ... &` or `sleep` polling; commands without explicit `timeout` automatically move to the background after `wait_seconds` (default 120s) and notify on completion. Use `manage_task` to inspect, wait, or stop background tasks."
-        }
+        "Execute a command in the current working directory. Captures stdout and stderr with rolling disk spill, streams incremental output, and returns up to the last 2000 lines or 50KB. For long builds or tests use `background: true` or `wait_seconds`. For servers and watchers use `is_daemon: true`. Commands without `timeout` automatically move to the background after `wait_seconds` (default 120s) and notify on completion. Use `manage_task` to inspect, wait for, or stop background tasks. Avoid shell background jobs and polling."
+    }
+
+    /// 【Shell】【工具说明】返回直接调用与 Code Mode 共用的命令语法和任务管理说明。
+    fn resolved_description(&self) -> std::borrow::Cow<'_, str> {
+        format!("{} {}", self.shell.guidance(), self.description()).into()
     }
 
     fn parameters(&self) -> Value {
-        let cmd_desc = if cfg!(windows) {
-            "PowerShell script or command to execute directly (do not wrap with pwsh/powershell/cmd)"
-        } else {
-            "Shell command to execute"
-        };
+        let cmd_desc = format!("Script to execute directly in `{}`", self.shell.label());
         json!({
             "type": "object",
             "properties": {
@@ -84,17 +85,7 @@ impl KernelTool for BashTool {
     }
 
     fn title_for_args(&self, args: &Value) -> String {
-        let cmd = args["command"].as_str().unwrap_or("").trim();
-        let single_line: String = cmd.split_whitespace().collect::<Vec<_>>().join(" ");
-        if single_line.is_empty() {
-            "bash".into()
-        } else {
-            let mut out: String = single_line.chars().take(72).collect();
-            if single_line.chars().count() > 72 {
-                out.push('…');
-            }
-            out
-        }
+        command_title(args)
     }
 
     fn execute<'a>(
@@ -103,17 +94,31 @@ impl KernelTool for BashTool {
         args: Value,
         ctx: ToolContext,
     ) -> BoxFuture<'a, ToolOutput> {
-        Self::run(call_id, args, ctx, false)
+        Self::run(call_id, args, ctx, Some(self.shell.clone()))
     }
 }
 
 impl BashTool {
-    /// 【个人助手】【执行命令】接收调用编号、参数、工具环境与隔离标记，返回可移交后台的执行结果。
-    pub(crate) fn run(
+    /// 【Shell】【配置工具】接收解释器快照 shell，返回绑定该程序的工具实例。
+    pub fn new(shell: ShellSpec) -> Self {
+        Self { shell }
+    }
+
+    /// 【个人助手】【隔离执行】接收调用编号、参数与工具环境，返回仅在隔离副本内执行的结果。
+    pub(crate) fn run_isolated(
         call_id: &str,
         args: Value,
         ctx: ToolContext,
-        isolated: bool,
+    ) -> BoxFuture<'static, ToolOutput> {
+        Self::run(call_id, args, ctx, None)
+    }
+
+    /// 【Shell】【执行命令】接收调用编号、参数、工具环境和解释器，未传解释器时只允许隔离执行。
+    fn run(
+        call_id: &str,
+        args: Value,
+        ctx: ToolContext,
+        shell: Option<ShellSpec>,
     ) -> BoxFuture<'static, ToolOutput> {
         let call_id_owned = call_id.to_string();
         Box::pin(async move {
@@ -140,15 +145,24 @@ impl BashTool {
             let is_daemon = args["is_daemon"].as_bool().unwrap_or(false);
             let explicit_bg = is_daemon || args["background"].as_bool().unwrap_or(false);
 
-            // 1. 按当前平台构造脱离控制终端的 Shell 子进程（Windows 优先 pwsh/powershell + UTF-8 + 隐藏窗口）
-            let mut cmd = if isolated {
+            // 1. 【Shell】【创建子进程】只使用已绑定的命令解释器，隔离任务不继承宿主 Shell 和环境
+            let mut cmd = if let Some(shell) = shell {
+                if !shell.available() {
+                    return ToolOutput::err_text(format!(
+                        "找不到可执行的 Shell 程序 {}",
+                        shell.program.to_string_lossy()
+                    ));
+                }
+                let mut command = shell.command(command_str);
+                command.envs(ctx.extra_env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+                if shell.is_git_bash() {
+                    command.env("CHERE_INVOKING", "1");
+                }
+                command
+            } else {
                 let Some(command) = super::bot_shell::isolated(&args, &ctx.cwd) else {
                     return ToolOutput::err_text("无法创建隔离工作区，未执行命令");
                 };
-                command
-            } else {
-                let mut command = build_shell_command(command_str);
-                command.envs(ctx.extra_env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
                 command
             };
             cmd.current_dir(&ctx.cwd)
@@ -300,7 +314,7 @@ impl BashTool {
                         .saturating_sub(elapsed)
                         .max(Duration::from_secs(1))
                 });
-                let title = BashTool.title_for_args(&args);
+                let title = command_title(&args);
                 let adopted = mgr.adopt_shell(
                     AdoptRunningCommand {
                         session_id: ctx.session_id.clone(),
@@ -424,6 +438,21 @@ impl BashTool {
                 ToolOutput::ok_text(output_text)
             }
         })
+    }
+}
+
+/// 【Shell】【命令标题】根据 args 中的命令原文返回单行预览。
+fn command_title(args: &Value) -> String {
+    let cmd = args["command"].as_str().unwrap_or("").trim();
+    let single_line: String = cmd.split_whitespace().collect::<Vec<_>>().join(" ");
+    if single_line.is_empty() {
+        "bash".into()
+    } else {
+        let mut out: String = single_line.chars().take(72).collect();
+        if single_line.chars().count() > 72 {
+            out.push('…');
+        }
+        out
     }
 }
 

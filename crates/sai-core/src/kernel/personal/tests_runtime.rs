@@ -89,7 +89,7 @@ fn guard_queues_unattended_approvals_to_inbox_and_redacts_tool_output() {
     );
 
     // 1. 后台无人值守执行不可逆 git push 应写入 Needs You 收件箱而非静默放行
-    let bash = BashTool;
+    let bash = BashTool::default();
     let outcome = guard.preflight_tool(
         "sess-bg-1",
         &bash,

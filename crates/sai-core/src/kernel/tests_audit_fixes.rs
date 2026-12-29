@@ -226,7 +226,7 @@ async fn p1_01_manage_task_terminal_stop_wait_list_never_deadlocks_and_wait_seco
     let ctx = make_ctx(ws, Some(mgr.clone()));
 
     // 1. 启动短后台命令（等待 0.3s 后自动退出），先验证 wait_seconds 精准截断等待
-    let start_long = BashTool
+    let start_long = BashTool::default()
         .execute(
             "b-1",
             json!({

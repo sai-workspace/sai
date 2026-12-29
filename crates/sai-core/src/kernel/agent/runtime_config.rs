@@ -129,6 +129,11 @@ impl SharedRuntimeConfig {
         &self.launch
     }
 
+    /// 【Shell】【配置快照】返回最近一次成功加载的命令解释器，供新会话和配置重载使用。
+    pub(crate) fn agent_shell(&self) -> crate::kernel::tools::shell::ShellSpec {
+        self.with_registry(|reg| reg.agent_shell.clone())
+    }
+
     /// 以只读闭包访问当前 `ModelRegistry`。
     pub fn with_registry<R>(&self, f: impl FnOnce(&ModelRegistry) -> R) -> R {
         let guard = self

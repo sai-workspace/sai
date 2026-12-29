@@ -249,13 +249,19 @@ async fn bash_background_and_manage_task_lifecycle_on_native_shell() {
     let mut ctx = make_tool_ctx(dir.clone());
     ctx.background_tasks = Some(mgr.clone());
 
-    // 1. 显式后台运行原生 Shell 命令（Windows 走 PowerShell，Unix 走 POSIX）
+    // 1. 【Shell】【后台任务】固定脚本对应的解释器，避免用户的终端配置影响生命周期测试
+    let shell = crate::kernel::tools::shell::ShellSpec::resolve(Some(if cfg!(windows) {
+        "powershell.exe"
+    } else {
+        "/bin/sh"
+    }));
+    let tool = BashTool::new(shell);
     let bg_cmd = if cfg!(windows) {
         "Write-Output 'BOOT_OK'; Start-Sleep -Milliseconds 600; Write-Output 'BG_DONE_MARKER'"
     } else {
         "echo BOOT_OK; sleep 0.6; echo BG_DONE_MARKER"
     };
-    let out = BashTool
+    let out = tool
         .execute(
             "call_bg_1",
             json!({
@@ -329,7 +335,7 @@ async fn bash_background_and_manage_task_lifecycle_on_native_shell() {
     } else {
         "echo DAEMON_UP; sleep 30"
     };
-    let d_out = BashTool
+    let d_out = tool
         .execute(
             "call_bg_2",
             json!({

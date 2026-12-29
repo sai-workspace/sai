@@ -119,6 +119,68 @@ mod pty {
         app.handle_terminal_event(&Event::Key(KeyCode::Enter.into()), false);
     }
 
+    /// 【本地终端】【独立设置】通过斜杠命令切换程序并在真实伪终端检查启动、进程复用、退出和重置。
+    #[tokio::test]
+    async fn custom_shell_preserves_open_terminal_until_exit() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("sai-shell-{:x}", rand::random::<u64>()));
+        fs::create_dir_all(&dir).unwrap();
+        let mut app = app_at(dir.to_str().unwrap());
+        app.primary_host.builtin_launch.models_path = Some(dir.join("models.json"));
+        let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        let launcher = dir.join("test shell");
+        fs::write(
+            &launcher,
+            "#!/bin/sh\nexport SAI_PTY_TAG=custom\nexec /bin/sh -i\n",
+        )
+        .unwrap();
+        fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(dir.join("agent.json"), r#"{"basePrompt":"keep"}"#).unwrap();
+
+        // 1. 【本地终端】【自定义路径】含空格的路径应作为同一程序传递，错误输入不应覆盖已保存的值
+        app.submit_text("/shell agent /bin/sh".into());
+        app.submit_text(format!("/shell terminal {}", launcher.display()));
+        app.submit_text("/shell terminal /missing/not-a-program".into());
+        assert!(app.toast.as_ref().is_some_and(|(_, error, _)| *error));
+        let config = app.shell_config();
+        assert_eq!(config.agent.as_deref(), Some("/bin/sh"));
+        assert_eq!(config.terminal.as_deref(), launcher.to_str());
+        app.submit_text("/shell status".into());
+        assert!(app.queued_messages.is_empty());
+        app.handle_key(ctrl('/'));
+        command(&mut app, "printf 'start-%s\\n' \"$SAI_PTY_TAG\"");
+        output(&mut app, &mut term, "start-custom").await;
+
+        // 2. 【本地终端】【进程保留】切换配置不能中断后台保留的旧终端，退出后才启用新配置
+        app.handle_key(ctrl('/'));
+        app.submit_text("/shell terminal /bin/sh".into());
+        app.submit_text("/shell agent default".into());
+        assert_eq!(app.shell_config().agent, None);
+        assert_eq!(app.shell_config().terminal.as_deref(), Some("/bin/sh"));
+        app.handle_key(ctrl('/'));
+        command(&mut app, "printf 'keep-%s\\n' \"$SAI_PTY_TAG\"");
+        output(&mut app, &mut term, "keep-custom").await;
+        command(&mut app, "exit");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !app.reap_shell() {
+                app.wait_for_shell(Instant::now()).await;
+            }
+        })
+        .await
+        .unwrap();
+        app.handle_key(ctrl('/'));
+        command(&mut app, "printf 'new-%s\\n' \"${SAI_PTY_TAG-unset}\"");
+        output(&mut app, &mut term, "new-unset").await;
+        app.handle_key(ctrl('/'));
+        app.submit_text("/shell terminal default".into());
+        let raw: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.join("agent.json")).unwrap()).unwrap();
+        assert_eq!(raw, json!({"basePrompt":"keep"}));
+        drop(app);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     /// 【本地终端】【输入隔离】验证首页切换、补全、附件、历史、队列、光标与重复按键，无参数和返回值。
     #[tokio::test]
     async fn home_keeps_composer_state_and_commands_out_of_chat() {

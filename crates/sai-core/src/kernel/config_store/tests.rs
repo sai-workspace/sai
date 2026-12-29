@@ -42,6 +42,7 @@ fn migration_preserves_raw_values_and_is_idempotent() {
             "providers":{"example":{"apiKey":"$EXAMPLE_KEY","custom":123,"models":[{"id":"test"}]}},
             "instruction_file":"~/rules.md", "base_prompt":"example prompt",
             "tools":{"mode":"code_mode","extra":true}, "skills":{}, "jev":{},
+            "shell":{"agent":"git-bash","terminal":"pwsh"},
             "title":{"autoEnabled":false}, "memory":{"autoDistillOnCompaction":false},
             "web":{"timeoutSecs":20},
             "acp":{"default_backend":"codex","backends":[{"id":"codex","env":{"CODEX_PATH":"/usr/bin/codex","INITIAL_AGENT_MODE":"default"}}]}
@@ -66,6 +67,7 @@ fn migration_preserves_raw_values_and_is_idempotent() {
             "instruction_file",
             "base_prompt",
             "tools",
+            "shell",
             "skills",
             "jev",
             "title",
@@ -154,6 +156,7 @@ fn invalid_settings_block_writes_and_report_the_source() {
             (path, r#"{"providers":[]}"#),
             (&agent, "{"),
             (&agent, r#"{"web":{"timeoutSecs":999999}}"#),
+            (&agent, r#"{"shell":{"terminal":42}}"#),
             (&acp, r#"{"backends":[{"id":"builtin"}]}"#),
             (&acp, r#"{"acp":{"defaultBackend":"codex"}}"#),
         ] {

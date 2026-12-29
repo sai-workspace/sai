@@ -514,6 +514,20 @@ const COPY_ARGS: &[SlashArgSpec] = &[SlashArgSpec::leaf(
     "Copy full conversation markdown",
 )];
 
+const SHELL_ARGS: &[SlashArgSpec] = &[
+    SlashArgSpec::leaf("status", "查看两项 Shell 设置", "Show both shell settings"),
+    SlashArgSpec::takes_arg(
+        "agent",
+        "内置 Agent 的 Shell 或 default",
+        "Built-in agent shell or default",
+    ),
+    SlashArgSpec::takes_arg(
+        "terminal",
+        "Ctrl+/ 的 Shell 或 default",
+        "Ctrl+/ shell or default",
+    ),
+];
+
 const CODEMODE_ARGS: &[SlashArgSpec] = &[
     SlashArgSpec::leaf(
         "ui",
@@ -609,6 +623,7 @@ pub fn command_subcommands(cmd: &str) -> &'static [SlashArgSpec] {
         "width" => WIDTH_ARGS,
         "copy" => COPY_ARGS,
         "codemode" => CODEMODE_ARGS,
+        "shell" => SHELL_ARGS,
         "usage" => USAGE_ARGS,
         "title" => TITLE_ARGS,
         "rename" => RENAME_ARGS,
@@ -675,7 +690,7 @@ pub fn command_category_badge(cmd: &str, lang: UiLang) -> Option<&'static str> {
         "context" | "system-prompt" | "image" | "theme" | "lang" | "thought" | "todos" | "bg"
         | "sidebar" | "width" | "overview" | "copy" => t(lang, "视图", "view"),
         "acp-config" | "prompt-config" | "jev" | "web" | "wechat" | "mouse" | "usage" | "stats"
-        | "status" | "help" | "quit" | "export-request" => t(lang, "系统", "system"),
+        | "status" | "help" | "quit" | "export-request" | "shell" => t(lang, "系统", "system"),
         _ => return None,
     };
     Some(label)
@@ -717,6 +732,7 @@ pub const ALL_SUBCOMMAND_OWNERS: &[&str] = &[
     "wechat",
     "copy",
     "codemode",
+    "shell",
     "usage",
     "title",
     "rename",

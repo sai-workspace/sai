@@ -166,6 +166,7 @@ fn decode(
     config.base_prompt = settings.base_prompt;
     config.jev = settings.jev;
     config.tools = settings.tools;
+    config.shell = settings.shell;
     config.subagent = settings.subagent;
     config.skills = settings.skills;
     config.title = settings.title;

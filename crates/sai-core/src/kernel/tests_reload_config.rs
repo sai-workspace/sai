@@ -21,6 +21,10 @@ use crate::kernel::ai::{
 use crate::kernel::tools::BoxFuture;
 use crate::kernel::{BuiltinBackend, BuiltinLaunchConfig};
 
+#[cfg(unix)]
+#[path = "tests_reload_shell.rs"]
+mod shell;
+
 fn temp_ws(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "sai-reload-cfg-test-{tag}-{}-{}",

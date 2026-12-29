@@ -11,7 +11,7 @@ use super::agent::BuiltinSession;
 use super::agent::loop_runner::LoopRuntime;
 use super::agent::prompt::load_configured_instruction_file;
 use super::agent::runtime_context::{
-    RuntimeContextBaseline, RuntimeToolGuides, capture_frozen_system_prompt_with_options,
+    RuntimeContextBaseline, capture_frozen_system_prompt_with_options,
     diff_runtime_context_message_with_options, is_internal_context_message,
 };
 use super::agent::title_driver::format_title_config_summary;
@@ -50,6 +50,7 @@ pub(super) fn build_system_prompt_snapshot(
             capture_frozen_system_prompt_with_options(
                 &session.cwd,
                 &direct_names,
+                &session.agent_shell,
                 base_prompt.as_deref(),
                 instr_path.as_deref(),
                 &session.skill_policy,
@@ -62,11 +63,7 @@ pub(super) fn build_system_prompt_snapshot(
     let mut runtime_contexts = collect_branch_internal_contexts(session);
     if runtime_contexts.is_empty() && !frozen {
         let mut preview_baseline = RuntimeContextBaseline::default();
-        let tool_guides = RuntimeToolGuides {
-            history_recall_exposed: session.has_exposed_history_recall_tools(),
-            goal_tools_exposed: session.has_exposed_goal_tools(),
-            code_mode_catalog: session.tool_router.code_mode_catalog_snapshot().clone(),
-        };
+        let tool_guides = session.tool_guides();
         if let Some(msg) = diff_runtime_context_message_with_options(
             &mut preview_baseline,
             &frozen_prompt,
@@ -215,6 +212,14 @@ pub(super) fn apply_runtime_reload_option(
     runtime: &LoopRuntime,
 ) -> bool {
     match config_id {
+        "__reload_shell__" => {
+            if let Err(err) = runtime.config.reload_from_disk(false) {
+                let _ = runtime.event_tx.send(AcpEvent::Error(err));
+            } else {
+                session.sync_agent_shell(runtime);
+            }
+            true
+        }
         "__reload_skills__" => {
             // 1. `/skills` 更新 `models.json` 后原地热刷新技能暴露策略，不改动激活模型
             let _ = runtime.config.reload_from_disk(false);

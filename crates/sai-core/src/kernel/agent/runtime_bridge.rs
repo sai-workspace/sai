@@ -313,6 +313,7 @@ impl KernelRuntimeBridge for SessionRuntimeBridge {
                 guard.jev_audit_enabled = next_state.jev_config.audit.enabled;
                 guard.tool_policy = next_state.tool_policy.clone();
                 guard.skill_policy = next_state.skill_policy.clone();
+                guard.agent_shell = next_state.registry.agent_shell.clone();
                 guard.rebuild_tool_router(&self.runtime.tools);
                 guard.pending_disk_context_refresh = true;
 

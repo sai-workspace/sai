@@ -41,6 +41,7 @@ use crate::kernel::tools::exposure::{
 };
 use crate::kernel::tools::history::SessionHistoryHandle;
 use crate::kernel::tools::router::ToolRouter;
+use crate::kernel::tools::shell::ShellSpec;
 use crate::kernel::tools::skill_policy::SkillPolicyConfig;
 
 use hooks::ExecutionMode;
@@ -195,6 +196,8 @@ pub struct BuiltinSession {
     pub tool_visibility: SessionToolVisibility,
     /// 当前会话冻结生效的 6 态工具路由器（不可变快照，仅在用户主动切换模式时重建）
     pub tool_router: Arc<ToolRouter>,
+    /// 【Shell】【会话配置】工具定义、命令执行和模型提示使用同一份解释器快照
+    pub(crate) agent_shell: ShellSpec,
     /// 当前会话生效的工具暴露面与 Code Mode 策略配置
     pub tool_policy: ToolPolicyConfig,
     /// 绑定 Personal Bot 前的基础工具策略快照（解绑 Bot 时原样恢复）
@@ -247,6 +250,7 @@ impl BuiltinSession {
             thinking,
             mode,
             &default_tools,
+            ShellSpec::resolve(None),
             ToolPolicyConfig::default(),
             SkillPolicyConfig::default(),
             false,
@@ -265,6 +269,7 @@ impl BuiltinSession {
         thinking: ThinkingLevel,
         mode: ExecutionMode,
         tools: &ToolRegistry,
+        agent_shell: ShellSpec,
         tool_policy: ToolPolicyConfig,
         skill_policy: SkillPolicyConfig,
         jev_routing_enabled: bool,
@@ -278,7 +283,7 @@ impl BuiltinSession {
         let has_goal = tree.current_goal().is_some();
         let auto_title_attempted = tree.has_ai_or_manual_title();
         let tool_router = Arc::new(ToolRouter::build_with_gates(
-            tools,
+            &tools.with_shell(&agent_shell),
             &tool_policy,
             jev_routing_enabled,
             DynamicToolGates {
@@ -307,6 +312,7 @@ impl BuiltinSession {
             runtime_context: RuntimeContextBaseline::default(),
             tool_visibility,
             tool_router,
+            agent_shell,
             tool_policy,
             base_tool_policy: None,
             skill_policy,
@@ -329,12 +335,11 @@ impl BuiltinSession {
     /// （供 `/codemode`、`/jev`、`reload_config`、首轮压缩与 Goal 启停后使用）。
     pub fn rebuild_tool_router(&mut self, tools: &ToolRegistry) {
         // 【个人助手】【工具绑定】只扩展本会话快照，共享注册表和下派的子代理保持原样
-        let mut scoped;
-        let tools = if let Some(guard) = self.bot_guard.as_ref()
+        let mut scoped = tools.with_shell(&self.agent_shell);
+        if let Some(guard) = self.bot_guard.as_ref()
             && self.active_bot_id.as_ref() == Some(&guard.bot_id)
             && let Some(store) = guard.bot_store.as_ref()
         {
-            scoped = tools.clone();
             scoped.register(Arc::new(crate::kernel::tools::bot_self::BotSelfTool {
                 store: store.clone(),
                 id: guard.bot_id.clone(),
@@ -347,12 +352,9 @@ impl BuiltinSession {
                 mode: guard.policy.mode,
                 secrets: guard.secrets.clone(),
             }));
-            &scoped
-        } else {
-            tools
-        };
+        }
         self.tool_router = Arc::new(ToolRouter::build_with_gates(
-            tools,
+            &scoped,
             &self.tool_policy,
             self.jev_routing_enabled,
             DynamicToolGates {
