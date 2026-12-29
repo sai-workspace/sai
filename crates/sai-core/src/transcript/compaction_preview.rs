@@ -114,6 +114,20 @@ impl Transcript {
         }
     }
 
+    /// 【上下文压缩】【追加记录】将 text 作为独立压缩结果写入时间线，非空正文可展开，无返回值。
+    pub fn push_compaction_result(&mut self, text: String) {
+        self.finish_open_thoughts();
+        let id = self.alloc_id();
+        if !text.is_empty() {
+            self.compaction_folds.insert(id, CompactionFold::Pending);
+        }
+        self.entries.push(Entry {
+            id,
+            text,
+            kind: EntryKind::ContextCompacted,
+        });
+    }
+
     /// 【上下文压缩】【记录分割线】无参数，合并相邻空标记，记住候选对应的位置，无返回值。
     pub fn push_context_compaction(&mut self) {
         let active = self.compaction_preview.text.is_some();
@@ -121,13 +135,7 @@ impl Transcript {
             matches!(entry.kind, EntryKind::ContextCompacted) && (!active || entry.text.is_empty())
         });
         if !reuse {
-            self.finish_open_thoughts();
-            let id = self.alloc_id();
-            self.entries.push(Entry {
-                id,
-                text: String::new(),
-                kind: EntryKind::ContextCompacted,
-            });
+            self.push_compaction_result(String::new());
         }
         if active {
             self.compaction_preview.boundary = self.entries.len().checked_sub(1);

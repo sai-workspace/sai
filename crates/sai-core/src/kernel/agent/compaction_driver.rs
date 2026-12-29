@@ -406,10 +406,19 @@ pub async fn commit_microcompact(
     apply_microcompact(runtime, &mut guard, session_id, plan);
 }
 
-/// 【上下文压缩】【通知客户端】通过 runtime 按提交顺序发送 session_id 的分割线和最新用量，无返回值。
-fn publish_compaction(runtime: &LoopRuntime, session_id: &str, used: u64, size: u64) {
+/// 【上下文压缩】【通知客户端】通过 runtime 向 session_id 发送已提交记录 entry 和用量 used、窗口 size，无返回值。
+fn publish_compaction(
+    runtime: &LoopRuntime,
+    session_id: &str,
+    entry: &SessionEntryKind,
+    used: u64,
+    size: u64,
+) {
+    // 【上下文压缩】【实时提交】模型摘要由带编号的候选或手动回执接管，避免重复发送正文
+    let details = runtime.config.launch().compaction_reports
+        && !matches!(entry, SessionEntryKind::Compaction { is_snip: false, .. });
     for update in [
-        SessionUpdate::ContextCompacted,
+        entry.compaction_update(details),
         SessionUpdate::Usage { used, size },
     ] {
         let _ = runtime.event_tx.send(AcpEvent::Update {
@@ -452,6 +461,7 @@ fn apply_microcompact(
     publish_compaction(
         runtime,
         session_id,
+        &entry.kind,
         new_est,
         guard.model.effective_context_window(),
     );
@@ -553,6 +563,7 @@ pub async fn commit_compaction_output(
         publish_compaction(
             runtime,
             session_id,
+            &entry.kind,
             new_est,
             guard.model.effective_context_window(),
         );

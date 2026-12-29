@@ -6,6 +6,7 @@ pub mod audit;
 mod background;
 pub mod compaction;
 pub mod compaction_prompt;
+mod compaction_report;
 mod effective;
 pub mod jsonl_store;
 pub mod memory_distill;

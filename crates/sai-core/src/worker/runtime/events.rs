@@ -343,7 +343,9 @@ impl WorkerActorState {
                 w.transcript.append_tool_argument_delta(&call_id, &chunk);
             }
             SessionUpdate::Plan(items) => w.transcript.update_plan(items),
-            SessionUpdate::ContextCompacted => w.transcript.push_context_compaction(),
+            SessionUpdate::ContextCompacted | SessionUpdate::CompactionReport(_) => {
+                w.transcript.push_context_compaction();
+            }
             SessionUpdate::GoalTurnStarted {
                 round,
                 objective,

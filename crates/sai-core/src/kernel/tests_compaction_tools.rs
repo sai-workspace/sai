@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
 
-use crate::acp::{AcpCommand, AcpEvent, CompactionProgress, SessionUpdate};
+use crate::acp::{AcpCommand, AcpEvent, CompactionProgress, CompactionReport, SessionUpdate};
 use crate::kernel::adapter_host::AdapterHost;
 use crate::kernel::agent::BuiltinSession;
 use crate::kernel::agent::compaction_driver::{
@@ -400,6 +400,12 @@ async fn e2e_hides_history_tools_before_compact_and_auto_injects_after_first_com
     });
     let at = boundaries.next().expect("压缩后重载应恢复分割线");
     assert!(boundaries.next().is_none());
+    let detailed = tree.replay_updates_with_compaction(true);
+    assert_eq!(replay.len(), detailed.len());
+    assert!(matches!(
+        &detailed[at], SessionUpdate::CompactionReport(CompactionReport::Summary(text))
+        if text == summary_body.split("\n## 4.").next().unwrap()
+    ));
     assert!(
         replay[..at].iter().any(
             |item| matches!(item, SessionUpdate::AgentMessageChunk(text) if text == "turn 2 ok")
@@ -453,6 +459,7 @@ fn compaction_fixture(
         compaction: CompactionSettings::default(),
         config: SharedRuntimeConfig::new(BuiltinLaunchConfig {
             ephemeral: true,
+            compaction_reports: true,
             ..Default::default()
         }),
         jev_evaluator: None,
@@ -607,15 +614,22 @@ async fn microcompact_commit_also_auto_injects_history_recall_tools() {
     );
     assert!(ev_rx.try_recv().is_err());
 
-    // 2. 【上下文压缩】【微压缩】空计划跳过，实际提交时先发布分割线再刷新用量
+    // 2. 【上下文压缩】【微压缩】空计划跳过，实际提交时先发布统计再刷新用量
     let mut empty = plan.clone();
     empty.folded_tool_results.clear();
     commit_microcompact(&runtime, &session, sid, empty).await;
     assert!(ev_rx.try_recv().is_err());
     commit_microcompact(&runtime, &session, sid, plan).await;
-    assert!(
-        matches!(ev_rx.try_recv(), Ok(AcpEvent::Update { session_id, update: SessionUpdate::ContextCompacted }) if session_id == *sid)
-    );
+    let expected = CompactionReport::Micro {
+        folded_tools: 1,
+        image_entries: 0,
+        tokens_saved: 500,
+    };
+    assert!(matches!(
+        ev_rx.try_recv(), Ok(AcpEvent::Update {
+            session_id, update: SessionUpdate::CompactionReport(report),
+        }) if session_id == *sid && report == expected
+    ));
     assert!(matches!(
         ev_rx.try_recv(),
         Ok(AcpEvent::Update {
@@ -624,7 +638,17 @@ async fn microcompact_commit_also_auto_injects_history_recall_tools() {
         })
     ));
 
-    // 3. 【上下文压缩】【过期快照】原分支已变化，拒绝提交后不得额外插入分割线
+    // 3. 【上下文压缩】【微压缩回放】折叠统计应能从内核恢复，不应包含原始工具输出
+    let replay = session
+        .lock()
+        .await
+        .tree
+        .replay_updates_with_compaction(true);
+    assert!(matches!(
+        replay.last(), Some(SessionUpdate::CompactionReport(report)) if *report == expected
+    ));
+
+    // 4. 【上下文压缩】【过期快照】原分支已变化，拒绝提交后不得额外插入分割线
     cancel.send(false).unwrap();
     assert!(
         commit_compaction_output(&runtime, &session, sid, &snapshot, output, 0, &flag)
@@ -654,4 +678,43 @@ async fn microcompact_commit_also_auto_injects_history_recall_tools() {
         guard.tool_router.get("history_read").map(|e| e.exposure),
         Some(ToolExposure::Deferred)
     );
+}
+
+/// 【上下文压缩】【紧急裁剪】验证实时与历史结果均只携带裁剪前用量，无参数和返回值。
+#[tokio::test]
+async fn compaction_snip_reports_usage_without_internal_notes() {
+    let snapshot = SessionTree::new("/repo".into(), None);
+    let sid = &snapshot.header.id;
+    let (runtime, session, mut events) = compaction_fixture(snapshot.clone(), vec![]);
+    let (_cancel, flag) = watch::channel(false);
+    let output = CompactionOutput {
+        summary: "内部任务与工具证据".into(),
+        first_kept_entry_id: None,
+        tokens_before: 8200,
+        read_files: Vec::new(),
+        modified_files: Vec::new(),
+        incremental: false,
+        archived_from_id: None,
+        archived_to_id: None,
+        is_snip: true,
+        audit_pinned_count: 0,
+    };
+    assert!(
+        commit_compaction_output(&runtime, &session, sid, &snapshot, output, 0, &flag)
+            .await
+            .is_some()
+    );
+    let expected = CompactionReport::Snip {
+        tokens_before: 8200,
+    };
+    assert!(matches!(
+        events.try_recv(), Ok(AcpEvent::Update {
+            session_id, update: SessionUpdate::CompactionReport(report),
+        }) if session_id == *sid && report == expected
+    ));
+    let guard = session.lock().await;
+    assert!(matches!(
+        guard.tree.replay_updates_with_compaction(true).last(),
+        Some(SessionUpdate::CompactionReport(report)) if *report == expected
+    ));
 }

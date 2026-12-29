@@ -244,7 +244,9 @@ pub async fn run_builtin_kernel_with_clients(
                             guard.model.clone(),
                             guard.thinking,
                             guard.mode.as_str().to_string(),
-                            guard.tree.replay_updates(),
+                            guard.tree.replay_updates_with_compaction(
+                                runtime.config.launch().compaction_reports,
+                            ),
                         )
                     };
                     for update in updates {
@@ -287,7 +289,8 @@ pub async fn run_builtin_kernel_with_clients(
                         let (model, thinking) = runtime.config.with_registry(|reg| {
                             reg.restore_selection(&prior, launch, override_start)
                         });
-                        let updates = tree.replay_updates();
+                        let updates =
+                            tree.replay_updates_with_compaction(launch.compaction_reports);
                         let est_used = tree.estimate_context_tokens();
                         let jev_cfg = runtime.jev_config();
                         let sess = Arc::new(AsyncMutex::new(BuiltinSession::with_runtime_policy(

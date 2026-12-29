@@ -412,6 +412,20 @@ pub enum CompactionProgress {
     Finished,
 }
 
+/// 【上下文压缩】【已提交结果】供主动请求详情的本地时间线使用，不含未提交草稿或原始工具结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CompactionReport {
+    Summary(String),
+    Micro {
+        folded_tools: usize,
+        image_entries: usize,
+        tokens_saved: u64,
+    },
+    Snip {
+        tokens_before: u64,
+    },
+}
+
 #[derive(Debug, Clone)]
 pub enum SessionUpdate {
     UserMessageChunk {
@@ -466,6 +480,8 @@ pub enum SessionUpdate {
     SessionTitle(String),
     /// 当前分支已提交上下文压缩，实时通知与历史回放共用同一标记。
     ContextCompacted,
+    /// 替代空标记的本地结果，回放不重发实时预览。
+    CompactionReport(CompactionReport),
     /// 仅内置会话实时发送；id 区分重试与迟到的结束通知。
     CompactionProgress {
         id: u64,

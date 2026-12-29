@@ -60,6 +60,11 @@ impl SessionTree {
 
     /// 将当前激活路径还原为一组 `SessionUpdate`，用于 `LoadSession` 时在 TUI 重建对话时间线。
     pub fn replay_updates(&self) -> Vec<SessionUpdate> {
+        self.replay_updates_with_compaction(false)
+    }
+
+    /// 【上下文压缩】【历史回放】按 details 选择压缩详情或空标记，返回当前分支的时间线更新。
+    pub fn replay_updates_with_compaction(&self, details: bool) -> Vec<SessionUpdate> {
         let mut updates = Vec::new();
         if let Some(title) = self.explicit_title() {
             updates.push(SessionUpdate::SessionTitle(title));
@@ -103,7 +108,7 @@ impl SessionTree {
                 entry.kind,
                 SessionEntryKind::Compaction { .. } | SessionEntryKind::MicroCompact { .. }
             ) {
-                updates.push(SessionUpdate::ContextCompacted);
+                updates.push(entry.kind.compaction_update(details));
                 continue;
             }
             if let SessionEntryKind::TurnMetrics { metrics } = &entry.kind {

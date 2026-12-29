@@ -5,12 +5,13 @@ use std::sync::Arc;
 
 use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::acp::{AcpCommand, AcpEvent, CompactionProgress, SessionUpdate};
+use crate::acp::{AcpCommand, AcpEvent, CompactionProgress, CompactionReport, SessionUpdate};
 
 use super::adapter_prompt_inspect::build_user_llm_message;
 use super::ai::{
     LlmClient, LlmContext, ModelSpec, StopReason, StreamDelta, StreamFuture, StreamOptions,
 };
+use super::session::compaction_prompt::compile_v2_checkpoint;
 use super::session::jsonl_store::JsonlSessionStore;
 use super::session::{SessionEntryKind, SessionTree};
 use super::tests_e2e_helpers::{recv_event, temp_workspace};
@@ -216,6 +217,120 @@ impl Drop for Session {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
     }
+}
+
+/// 【上下文压缩】【回放配置】核对 updates 只有一条压缩结果，且只在 details 开启时提供正文，无返回值。
+fn check_compaction_replay(updates: &[SessionUpdate], details: bool) {
+    let mut reports = updates.iter().filter(|update| {
+        matches!(
+            update,
+            SessionUpdate::ContextCompacted
+                | SessionUpdate::CompactionReport(_)
+                | SessionUpdate::CompactionProgress { .. }
+        )
+    });
+    if details {
+        assert!(
+            matches!(reports.next(), Some(SessionUpdate::CompactionReport(
+            CompactionReport::Summary(body)
+        )) if body == "构建通过")
+        );
+    } else {
+        assert!(matches!(
+            reports.next(),
+            Some(SessionUpdate::ContextCompacted)
+        ));
+    }
+    assert!(reports.next().is_none());
+}
+
+/// 【上下文压缩】【会话加载】验证磁盘、内存和树导航遵循相同的详情开关，无参数和返回值。
+#[tokio::test]
+async fn compaction_reports_follow_launch_config_on_load_and_navigation() {
+    let dir = temp_workspace("compaction-replay");
+    let cwd = dir.to_string_lossy().into_owned();
+    let sessions = dir.join("sessions");
+    for details in [false, true] {
+        // 1. 【上下文压缩】【隔离记录】只在临时目录创建有原话和工具证据的检查点
+        let mut tree = SessionTree::new(cwd.clone(), None);
+        let session_id = tree.header.id.clone();
+        let boundary = tree.append(SessionEntryKind::Compaction {
+            summary: compile_v2_checkpoint(
+                "构建通过",
+                &[("u".into(), "用户原话".into())],
+                &["工具记录".into()],
+                None,
+                &[],
+                true,
+            ),
+            first_kept_entry_id: None,
+            tokens_before: 2000,
+            read_files: Vec::new(),
+            modified_files: Vec::new(),
+            incremental: false,
+            archived_from_id: None,
+            archived_to_id: None,
+            is_snip: false,
+        });
+        JsonlSessionStore::new(sessions.clone())
+            .create(&tree)
+            .unwrap();
+        let (tx, mut events) = mpsc::unbounded_channel();
+        let backend = BuiltinBackend::spawn_with_clients(
+            cwd.clone(),
+            Vec::new(),
+            BuiltinLaunchConfig {
+                sessions_dir: Some(sessions.clone()),
+                memories_dir: Some(dir.join("memories")),
+                personal_root: Some(dir.join("personal")),
+                compaction_reports: details,
+                ..Default::default()
+            },
+            Arc::new(RecordingMockLlm::new(Vec::new())),
+            None,
+            tx,
+        );
+        // 2. 【上下文压缩】【重复加载】第一次从磁盘恢复，第二次使用已加载的内存会话
+        for _ in 0..2 {
+            backend.send(AcpCommand::LoadSession {
+                session_id: session_id.clone(),
+                cwd: cwd.clone(),
+            });
+            let mut updates = Vec::new();
+            loop {
+                match recv_event(&mut events).await {
+                    AcpEvent::Update {
+                        update: SessionUpdate::AvailableCommands(_),
+                        ..
+                    } => break,
+                    AcpEvent::Update { update, .. } => updates.push(update),
+                    AcpEvent::Error(reason) => panic!("{reason}"),
+                    _ => {}
+                }
+            }
+            check_compaction_replay(&updates, details);
+        }
+        // 3. 【上下文压缩】【导航回放】经根节点切回压缩记录，避免旧分支的内容残留
+        for target in ["root", boundary.id.as_str()] {
+            backend.send(AcpCommand::NavigateSessionTree {
+                session_id: session_id.clone(),
+                target_id: target.into(),
+            });
+            let AcpEvent::SessionTreeNavigated(nav) = recv_event(&mut events).await else {
+                panic!("缺少导航回放事件");
+            };
+            if target == "root" {
+                assert!(!nav.updates.iter().any(|update| matches!(
+                    update,
+                    SessionUpdate::ContextCompacted | SessionUpdate::CompactionReport(_)
+                )));
+            } else {
+                check_compaction_replay(&nav.updates, details);
+            }
+        }
+        backend.shutdown().await;
+    }
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// 验证响应结束前已收到正文，重试替换候选，成功后按原顺序提交检查点和回执。

@@ -184,7 +184,9 @@ pub(super) fn navigate_session_tree_in_place(
     guard.runtime_context.initialized = false;
 
     // 3. 计算新分支上下文占用、配置选项快照与完整时间线回放序列
-    let updates = guard.tree.replay_updates();
+    let updates = guard
+        .tree
+        .replay_updates_with_compaction(runtime.config.launch().compaction_reports);
     let fixed_prefix = current_fixed_prefix_tokens(guard, runtime);
     let used_tokens = if guard.tree.leaf_id.is_none() {
         0

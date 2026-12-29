@@ -92,7 +92,7 @@ pub enum EntryKind {
     Notice {
         is_error: bool,
     },
-    /// 【上下文压缩】【分割线】实时自动压缩可在 text 中附带摘要正文，历史回放只保留标记。
+    /// 【上下文压缩】【压缩记录】text 可携带已提交的摘要或整理结果，空标记只表示分界。
     ContextCompacted,
     /// 长程目标（Goal）自动续跑回合起点标记（作为独立回合边界，不被折叠吞并）。
     GoalTurn {
