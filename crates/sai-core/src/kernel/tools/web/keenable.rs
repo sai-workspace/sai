@@ -64,8 +64,10 @@ impl Default for KeenableProviderConfig {
 impl KeenableProviderConfig {
     /// 从持久化供应商条目解析 Keenable 配置（支持 camelCase 与 snake_case 扩展参数）。
     pub fn from_entry(entry: Option<&WebProviderEntry>, api_key: Option<String>) -> Self {
-        let mut cfg = Self::default();
-        cfg.api_key = api_key;
+        let mut cfg = Self {
+            api_key,
+            ..Self::default()
+        };
         let Some(entry) = entry else {
             return cfg;
         };
@@ -730,8 +732,7 @@ fn extra_f64(extra: &std::collections::BTreeMap<String, Value>, keys: &[&str]) -
 fn extra_bool(extra: &std::collections::BTreeMap<String, Value>, keys: &[&str]) -> Option<bool> {
     keys.iter().find_map(|k| {
         extra.get(*k).and_then(|v| {
-            v.as_bool()
-                .or_else(|| v.as_str().and_then(|s| parse_bool_str(s)))
+            v.as_bool().or_else(|| v.as_str().and_then(parse_bool_str))
         })
     })
 }
