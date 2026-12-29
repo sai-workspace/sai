@@ -14,11 +14,16 @@ use crate::theme;
 use crate::transcript::{FoldSection, Transcript};
 
 use super::fold::{self, ActionBarOptions};
-use super::tool_meta::push_detail_lines;
+use super::tool_meta::{clip_highlighted, push_detail_lines};
 use super::{RenderRow, RowAction, RowCopyMeta, ToolLabelStyle};
 
 /// `exec` 脚本正文首次展开时的默认最大视觉行数。
 const EXEC_SCRIPT_INITIAL_LINES: usize = 12;
+
+/// 【正文渲染】【脚本高亮】无参数，为标题和正文分别创建独立的 JavaScript 高亮器，避免共享跨行注释状态。
+fn js_highlighter() -> markdown::code::Highlighter {
+    markdown::code::Highlighter::new(markdown::code::find_language("javascript"))
+}
 
 /// 【正文渲染】【构建 Code Mode 工具卡片】渲染 `exec` / `wait` 工具头、展开态 JS 脚本代码与 Cell 输出。
 ///
@@ -119,10 +124,15 @@ pub(super) fn build_code_mode_tool(
         header_spans.push(Span::styled(verb_clipped, verb_style));
         header_spans.push(Span::styled(" · ", theme::faint()));
         let brief_room = summary_room.saturating_sub(verb_w + 3).max(4);
-        header_spans.push(Span::styled(
-            linebreak::clip(&brief, u16::try_from(brief_room).unwrap_or(u16::MAX)),
-            theme::md_code(),
-        ));
+        // 【正文渲染】【脚本预览】仅着色脚本首行，等待中的 Cell 编号和普通工具标题保留原色
+        if parsed_script.is_some() {
+            header_spans.extend(clip_highlighted(js_highlighter().line(&brief), brief_room));
+        } else {
+            header_spans.push(Span::styled(
+                linebreak::clip(&brief, u16::try_from(brief_room).unwrap_or(u16::MAX)),
+                theme::md_code(),
+            ));
+        }
     }
     if !badge_text.is_empty() {
         let badge_style = if is_terminate {
@@ -359,7 +369,7 @@ fn push_js_script_lines(
     out: &mut Vec<RenderRow>,
 ) {
     let clean = sanitize::sanitize_multiline(script, 4);
-    let mut hl = markdown::code::Highlighter::new(markdown::code::find_language("javascript"));
+    let mut hl = js_highlighter();
     let body_w = inner_w.saturating_sub(2).max(8);
     let mut rendered: Vec<(Vec<Span<'static>>, RowCopyMeta)> = Vec::new();
     for raw_line in clean.lines() {
@@ -404,181 +414,4 @@ fn push_js_script_lines(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::theme::{self, ThemePreset};
-    use serde_json::json;
-
-    /// 【正文渲染】【Code Mode 配色】无参数，验证 exec 头部动词、右侧命令片段、元徽标、pragma 行与失败输出使用主题语义色，无返回值。
-    #[test]
-    fn colors_exec_header_pragma_and_error_output() {
-        theme::init(ThemePreset::MiyuLavender, true);
-        let mut tr = Transcript::new();
-        let input = json!({ "code": "const a = 1;", "yield_time_ms": 5000 });
-        let output = "cell-1\nScript completed\nWall time 10ms";
-        let id = tr.upsert_tool(
-            "cm1".into(),
-            Some("exec".into()),
-            Some("exec".into()),
-            Some("code_mode".into()),
-            Some("completed".into()),
-            Some(input.clone()),
-            Some(output.into()),
-            Vec::new(),
-        );
-        let mut rows = Vec::new();
-        build_code_mode_tool(
-            id,
-            &tr,
-            "exec",
-            "exec",
-            "code_mode",
-            "completed",
-            Some(&input),
-            output,
-            true,
-            80,
-            false,
-            0,
-            ToolLabelStyle::Zh,
-            &mut rows,
-        );
-        let header = &rows[0];
-        assert_eq!(header.spans[0].style, theme::good());
-        let verb = header
-            .spans
-            .iter()
-            .find(|s| s.style == theme::code_keyword().add_modifier(Modifier::BOLD))
-            .expect("exec verb should use code keyword bold style");
-        assert!(!verb.content.trim().is_empty());
-        let command = header
-            .spans
-            .iter()
-            .find(|s| s.content.contains("const a = 1;"))
-            .expect("exec command snippet");
-        assert_eq!(command.style, theme::md_code());
-        let badge = header
-            .spans
-            .iter()
-            .find(|s| s.content.contains("JS"))
-            .expect("JS meta badge");
-        assert_eq!(badge.style, theme::accent());
-        let pragma = rows
-            .iter()
-            .find(|r| r.spans.iter().any(|s| s.content.as_ref() == "@exec"))
-            .expect("pragma row");
-        let pragma_head = pragma
-            .spans
-            .iter()
-            .find(|s| s.content.as_ref() == "@exec")
-            .expect("pragma head");
-        assert_eq!(pragma_head.style, theme::code_macro());
-
-        let fail_input = json!({ "code": "throw new Error('boom');" });
-        let fid = tr.upsert_tool(
-            "cm2".into(),
-            Some("exec".into()),
-            Some("exec".into()),
-            Some("code_mode".into()),
-            Some("failed".into()),
-            Some(fail_input.clone()),
-            Some("boom".into()),
-            Vec::new(),
-        );
-        rows.clear();
-        build_code_mode_tool(
-            fid,
-            &tr,
-            "exec",
-            "exec",
-            "code_mode",
-            "failed",
-            Some(&fail_input),
-            "boom",
-            true,
-            80,
-            false,
-            0,
-            ToolLabelStyle::Zh,
-            &mut rows,
-        );
-        let failed_header = &rows[0];
-        assert_eq!(failed_header.spans[0].style, theme::error());
-        let failed_verb = failed_header
-            .spans
-            .iter()
-            .find(|s| s.content.as_ref() != "✕ " && s.style == theme::error())
-            .expect("failed verb should use error style");
-        assert!(!failed_verb.content.trim().is_empty());
-        let failed_command = failed_header
-            .spans
-            .iter()
-            .find(|s| s.content.contains("throw new Error('boom');"))
-            .expect("failed exec command snippet");
-        assert_eq!(failed_command.style, theme::md_code());
-        let output_span = rows
-            .iter()
-            .flat_map(|r| r.spans.iter())
-            .find(|s| s.content.as_ref() == "boom")
-            .expect("error output span");
-        assert_eq!(output_span.style, theme::error());
-    }
-
-    /// 【正文渲染】【Code Mode 配色】无参数，验证 wait 终止卡动词与徽标使用告警色且参数行首段使用强调色，无返回值。
-    #[test]
-    fn colors_terminate_wait_header_and_params() {
-        theme::init(ThemePreset::MiyuLavender, true);
-        let mut tr = Transcript::new();
-        let input = json!({ "cell_id": "cell-9", "terminate": true });
-        let id = tr.upsert_tool(
-            "cm3".into(),
-            Some("wait".into()),
-            Some("wait".into()),
-            Some("code_mode".into()),
-            Some("completed".into()),
-            Some(input.clone()),
-            Some("terminated".into()),
-            Vec::new(),
-        );
-        let mut rows = Vec::new();
-        build_code_mode_tool(
-            id,
-            &tr,
-            "wait",
-            "wait",
-            "code_mode",
-            "completed",
-            Some(&input),
-            "terminated",
-            true,
-            80,
-            false,
-            0,
-            ToolLabelStyle::Zh,
-            &mut rows,
-        );
-        let header = &rows[0];
-        let verb = header
-            .spans
-            .iter()
-            .find(|s| s.style == theme::warn().add_modifier(Modifier::BOLD))
-            .expect("terminate verb should use warn bold style");
-        assert!(verb.content.contains("Cell"));
-        let badge = header
-            .spans
-            .iter()
-            .find(|s| s.content.contains("已终止"))
-            .expect("terminated badge");
-        assert_eq!(badge.style, theme::warn());
-        let meta = rows
-            .iter()
-            .find(|r| r.spans.iter().any(|s| s.content.as_ref() == "cell=cell-9"))
-            .expect("wait params row");
-        let head = meta
-            .spans
-            .iter()
-            .find(|s| s.content.as_ref() == "cell=cell-9")
-            .expect("wait param head");
-        assert_eq!(head.style, theme::accent());
-    }
-}
+mod tests;

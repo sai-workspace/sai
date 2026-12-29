@@ -1,4 +1,4 @@
-//! Shell 命令语法高亮截断与通用工具明细行构建辅助。
+//! 工具标题的代码高亮与截断，以及工具明细行的绘制。
 
 use ratatui::style::Style;
 use ratatui::text::Span;
@@ -48,13 +48,24 @@ pub(super) fn extract_command_text(
     None
 }
 
-/// 将单行 Shell 命令按指定最大显示宽度截断并保留语法着色。
+/// 【正文渲染】【命令预览】清洗并高亮单行 Shell 命令 cmd，返回不超过 max_width 列的片段。
 pub(super) fn clip_highlighted_shell(cmd: &str, max_width: usize) -> Vec<Span<'static>> {
+    let clean = sanitize::sanitize_inline(cmd);
+    clip_highlighted(
+        markdown::code::highlight_shell_line(&clean, None),
+        max_width,
+    )
+}
+
+/// 【正文渲染】【代码预览】按终端列宽 max_width 裁剪已着色的 pieces，返回保留原色的标题片段。
+pub(super) fn clip_highlighted(
+    pieces: Vec<markdown::inline::Piece>,
+    max_width: usize,
+) -> Vec<Span<'static>> {
     if max_width == 0 {
         return Vec::new();
     }
-    let clean = sanitize::sanitize_inline(cmd);
-    let pieces = markdown::code::highlight_shell_line(&clean, None);
+    // 1. 【正文渲染】【代码预览】内容完整时直接移交各片段的文本
     let total_w: usize = pieces.iter().map(|p| p.text.width()).sum();
     if total_w <= max_width {
         return pieces
@@ -62,7 +73,8 @@ pub(super) fn clip_highlighted_shell(cmd: &str, max_width: usize) -> Vec<Span<'s
             .map(|p| Span::styled(p.text, p.style))
             .collect();
     }
-    let budget = max_width.saturating_sub(1);
+    // 2. 【正文渲染】【代码预览】为省略号留出一列，按字素边界截断最后一个可见片段
+    let budget = max_width - 1;
     let mut used = 0usize;
     let mut out = Vec::new();
     'outer: for p in pieces {
