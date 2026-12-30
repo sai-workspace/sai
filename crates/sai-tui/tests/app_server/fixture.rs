@@ -140,6 +140,8 @@ pub struct Session {
     pub id: String,
     pub handle: BackendHandle,
     pub history: Vec<String>,
+    pub persistent: bool,
+    pub goal: Option<sai_core::acp::ThreadGoal>,
     rx: mpsc::UnboundedReceiver<E>,
 }
 impl Session {
@@ -161,6 +163,8 @@ impl Session {
             handle,
             rx,
             history: vec![],
+            persistent: false,
+            goal: None,
         };
         assert!(matches!(result.next().await, E::Initialized { .. }));
         let cwd = std::env::current_dir()
@@ -180,6 +184,7 @@ impl Session {
                 E::SessionReady {
                     session_id,
                     is_load,
+                    config_options,
                     ..
                 } => {
                     assert_eq!(is_load, id.is_some());
@@ -187,8 +192,14 @@ impl Session {
                         assert_eq!(session_id, id);
                     }
                     result.id = session_id;
+                    result.persistent =
+                        sai_core::kernel::goal::persistent::enabled(&config_options);
                     return result;
                 }
+                E::Update {
+                    update: U::GoalUpdated(goal),
+                    ..
+                } => result.goal = goal,
                 E::Update {
                     update: U::UserMessageChunk { text, .. } | U::AgentMessageChunk(text),
                     ..

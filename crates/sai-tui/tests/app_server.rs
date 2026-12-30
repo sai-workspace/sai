@@ -2,6 +2,8 @@
 #![cfg(target_os = "linux")]
 #[path = "app_server/fixture.rs"]
 mod fixture;
+#[path = "app_server/goal.rs"]
+mod goal;
 #[path = "app_server/model.rs"]
 mod model;
 
