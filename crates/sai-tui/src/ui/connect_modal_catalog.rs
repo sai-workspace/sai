@@ -24,21 +24,33 @@ pub(super) fn draw_catalog_overlay(
     } else {
         t(lang, "更多供应商", "More Providers")
     };
+    let mut hints = Vec::new();
+    if !filtered.is_empty() {
+        if full.width >= 44 {
+            hints.push((t(lang, "Tab 浏览 · ", "Tab Browse · "), None));
+        }
+        hints.push((
+            t(lang, "F2 隐藏", "F2 Hide"),
+            Some(OverlayFooterAction::HideProvider),
+        ));
+        let separator = if full.width < 32 { "  " } else { " · " };
+        hints.push((separator, None));
+        let select = if full.width < 32 {
+            "Enter"
+        } else {
+            t(lang, "Enter 选择", "Enter Select")
+        };
+        hints.push((select, Some(OverlayFooterAction::Confirm)));
+        hints.push((separator, None));
+    }
+    hints.push(("Esc", Some(OverlayFooterAction::Close)));
     let (mut inner, mut hits) = panel(
         frame,
         full,
         filtered.len().clamp(1, 14) + 1,
         title,
         hover,
-        &[
-            (t(lang, "Tab 浏览 · ", "Tab Browse · "), None),
-            (
-                t(lang, "Enter 选择", "Enter Select"),
-                Some(OverlayFooterAction::Confirm),
-            ),
-            (" · ", None),
-            ("Esc", Some(OverlayFooterAction::Close)),
-        ],
+        &hints,
     );
     let cursor = search(
         frame,

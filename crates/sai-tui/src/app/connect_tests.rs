@@ -19,24 +19,7 @@ use crate::ui::overlay::PickerKind;
 
 use super::{App, ConnectEvent, ConnectRow, ConnectStep, FormSlot, ProbeSuccessKind};
 
-fn render_to_text(app: &mut App, width: u16, height: u16) -> String {
-    use unicode_width::UnicodeWidthStr;
-    let backend = TestBackend::new(width, height);
-    let mut terminal = Terminal::new(backend).expect("创建 TestBackend 失败");
-    terminal.draw(|f| app.render(f)).expect("渲染帧失败");
-    let buf = terminal.backend().buffer();
-    let mut out = String::new();
-    for y in 0..height {
-        let mut x = 0;
-        while x < width {
-            let sym = buf[(x, y)].symbol();
-            out.push_str(sym);
-            x += sym.width().max(1) as u16;
-        }
-        out.push('\n');
-    }
-    out
-}
+use super::connect::test_support::draw as render_to_text;
 
 /// 【模型接入】【缓存刷新】无参数，验证缓存首帧、过期请求、编辑保留和失败回退，无返回值。
 #[tokio::test]

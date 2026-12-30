@@ -2,7 +2,7 @@
 //! 打开即处于实时模糊搜索态，先以内置离线目录秒开，再异步融合 `models.dev` 全目录，
 //! 支持搜索时使用方向键或 Ctrl+J/K/N/P 移动选行，回车直入简洁连接表单。
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -17,7 +17,7 @@ pub struct CatalogOverlayState {
     pub loading_remote: bool,
     pub query: String,
     pub selected: usize,
-    pub configured_ids: HashSet<String>,
+    excluded: HashSet<String>,
 }
 
 /// 全目录浮层处理单次按键后的路由结果。
@@ -25,6 +25,7 @@ pub struct CatalogOverlayState {
 pub enum CatalogKeyOutcome {
     Stay,
     Close,
+    Hide(String),
     Picked(ConnectPreset),
 }
 
@@ -33,39 +34,53 @@ impl CatalogOverlayState {
     ///
     /// 参数:
     /// - `cached`: 已拉取缓存的完整目录，为空时使用离线基线
-    /// - `configured_ids`: 已配置供应商 ID 集合（小写）
+    /// - `excluded`: 已配置或已隐藏的供应商 ID 集合（小写）
     ///
     /// 返回:
     /// - 初始化后的 [`CatalogOverlayState`]
-    pub fn open(
-        cached: Option<Vec<CatalogProviderEntry>>,
-        configured_ids: HashSet<String>,
-    ) -> Self {
+    pub fn open(cached: Option<Vec<CatalogProviderEntry>>, excluded: HashSet<String>) -> Self {
         let (mut entries, loading_remote) = match cached {
             Some(list) => (list, false),
             None => (offline_provider_catalog(), true),
         };
-        entries.retain(|entry| !configured_ids.contains(&entry.id.to_ascii_lowercase()));
+        entries.retain(|entry| !excluded.contains(&entry.id.to_ascii_lowercase()));
         Self {
             entries,
             loading_remote,
             query: String::new(),
             selected: 0,
-            configured_ids,
+            excluded,
         }
     }
 
-    /// 远端 `models.dev` 全目录到达后热替换列表并保持当前高亮有效。
+    /// 【供应商接入】【隐藏目录项】按 hidden 移除已隐藏项，保留搜索词和后台加载状态，无返回值。
+    pub(super) fn exclude(&mut self, hidden: &BTreeSet<String>) {
+        self.excluded.extend(hidden.iter().cloned());
+        self.entries
+            .retain(|entry| !self.excluded.contains(&entry.id.to_ascii_lowercase()));
+        self.selected = self
+            .selected
+            .min(self.filtered_indices().len().saturating_sub(1));
+    }
+
+    /// 【供应商接入】【更新目录】将远端 entries 应用到当前搜索结果，保留焦点并排除隐藏项，无返回值。
     pub fn set_entries(&mut self, mut entries: Vec<CatalogProviderEntry>) {
-        entries.retain(|entry| !self.configured_ids.contains(&entry.id.to_ascii_lowercase()));
+        let active = self
+            .filtered_indices()
+            .get(self.selected)
+            .map(|&i| self.entries[i].id.clone());
+        entries.retain(|entry| !self.excluded.contains(&entry.id.to_ascii_lowercase()));
         self.entries = entries;
         self.loading_remote = false;
-        let len = self.filtered_indices().len();
-        if len == 0 {
-            self.selected = 0;
-        } else if self.selected >= len {
-            self.selected = len - 1;
-        }
+        let visible = self.filtered_indices();
+        self.selected = visible
+            .iter()
+            .position(|&i| {
+                active
+                    .as_ref()
+                    .is_some_and(|id| self.entries[i].id.eq_ignore_ascii_case(id))
+            })
+            .unwrap_or_else(|| self.selected.min(visible.len().saturating_sub(1)));
     }
 
     /// 返回按模糊匹配相关性排序的候选目录原始下标列表。
@@ -130,6 +145,10 @@ impl CatalogOverlayState {
                 self.selected = 0;
                 CatalogKeyOutcome::Stay
             }
+            KeyCode::F(2) => match filtered.get(self.selected) {
+                Some(&i) => CatalogKeyOutcome::Hide(self.entries[i].id.clone()),
+                None => CatalogKeyOutcome::Stay,
+            },
             KeyCode::Enter => match self.pick_at(self.selected) {
                 Some(preset) => CatalogKeyOutcome::Picked(preset),
                 None => CatalogKeyOutcome::Stay,

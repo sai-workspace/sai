@@ -1,34 +1,10 @@
 //! 【模型请求】【终端回归】从真实向导按键和鼠标验证保存、清空与请求隔离。
 
+use super::test_support::{draw, key};
 use super::*;
 use crate::i18n::UiLang;
 use crate::kernel::config_store::read_models_file;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use ratatui::{Terminal, backend::TestBackend};
-
-/// 【模型请求】【按键】将 code 作为普通按键发送给 app，无返回值。
-fn key(app: &mut App, code: KeyCode) {
-    app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
-}
-
-/// 【模型请求】【渲染】按宽度 width 和高度 height 绘制 app，返回可见文本并更新鼠标命中区域。
-fn draw(app: &mut App, width: u16, height: u16) -> String {
-    let mut term = Terminal::new(TestBackend::new(width, height)).unwrap();
-    term.draw(|frame| app.render(frame)).unwrap();
-    use unicode_width::UnicodeWidthStr;
-    let buffer = term.backend().buffer();
-    let mut out = String::new();
-    for y in 0..height {
-        let mut x = 0;
-        while x < width {
-            let symbol = buffer[(x, y)].symbol();
-            out.push_str(symbol);
-            x += symbol.width().max(1) as u16;
-        }
-        out.push('\n');
-    }
-    out
-}
 
 /// 【模型请求】【测试目录】无参数，返回配置隔离的应用和临时路径。
 fn fixture() -> (App, std::path::PathBuf) {

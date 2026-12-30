@@ -94,6 +94,8 @@ pub struct ConnectPreset {
 pub enum ConnectRow {
     Section(ConnectSection),
     Provider(ConnectPreset),
+    /// 仅用于恢复隐藏项，离线或本机服务停止时仍能按 ID 恢复
+    Hidden(String),
     /// 「更多供应商…」：展开可搜索的完整目录浮层
     MoreCatalog,
     /// 「自定义中转站 / OpenAI 兼容…」：进入完整自定义表单
@@ -105,6 +107,7 @@ impl ConnectRow {
     pub(super) fn same_entry(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Provider(a), Self::Provider(b)) => a.provider_id == b.provider_id,
+            (Self::Hidden(a), Self::Hidden(b)) => a == b,
             (Self::Custom, Self::Custom) | (Self::MoreCatalog, Self::MoreCatalog) => true,
             _ => false,
         }
@@ -290,8 +293,9 @@ pub enum ProbeSuccessKind {
 /// `/connect` 向导当前所处阶段。
 #[derive(Debug, Clone)]
 pub enum ConnectStep {
-    /// 第 1 步：分组浏览已配置、常用模板、本机服务，支持 `/` 筛选、`r` 快测、`d` 删除确认
+    /// 第 1 步：浏览或恢复供应商，支持搜索、快测、隐藏和删除确认
     ChoosePreset {
+        hidden_only: bool,
         rows: Vec<ConnectRow>,
         selected: usize,
         filter: String,
@@ -328,6 +332,7 @@ pub enum ConnectStep {
 
 /// 挂载在 `App` 上的 `/connect` 模态向导状态。
 pub struct ConnectModalState {
+    pub hidden: std::collections::BTreeSet<String>,
     pub request_panel: Option<RequestPanel>,
     pub step: ConnectStep,
     pub next_request_id: u64,
@@ -352,6 +357,7 @@ impl ConnectModalState {
             .filter_map(|(idx, row)| {
                 let matched = match row {
                     ConnectRow::Section(_) => false,
+                    ConnectRow::Hidden(id) => query.matches(&[id]),
                     ConnectRow::Provider(p) => {
                         query.matches(&[&p.label, &p.provider_id, &p.base_url])
                     }

@@ -6,7 +6,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use crate::ui::{HoverTarget, OverlayFooterAction};
 
 use super::input_form::cycle_protocol;
-use super::{ConnectRow, ConnectStep, EditFormState, FormSlot};
+use super::{ConnectStep, FormSlot};
 use crate::app::App;
 use crate::app::mouse::rect_contains;
 
@@ -54,6 +54,26 @@ impl App {
                 // 1. 底栏边框动作按钮（确认 / 返回关闭）
                 if let Some(action) = footer_hit {
                     match action {
+                        OverlayFooterAction::HideProvider => {
+                            let code = if matches!(
+                                self.connect_modal.as_ref().map(|m| &m.step),
+                                Some(ConnectStep::CatalogOverlay(_))
+                            ) {
+                                KeyCode::F(2)
+                            } else {
+                                KeyCode::Char('h')
+                            };
+                            self.handle_connect_key(KeyEvent::new(code, KeyModifiers::NONE));
+                        }
+                        OverlayFooterAction::HiddenProviders => self.handle_connect_key(
+                            KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE),
+                        ),
+                        OverlayFooterAction::DeleteProvider => self
+                            .handle_connect_key(KeyEvent::new(KeyCode::Delete, KeyModifiers::NONE)),
+                        OverlayFooterAction::Refresh => self.handle_connect_key(KeyEvent::new(
+                            KeyCode::Char('r'),
+                            KeyModifiers::NONE,
+                        )),
                         OverlayFooterAction::EditRequest => self.open_connect_request(),
                         OverlayFooterAction::RevealHeaders => self.handle_request_key(
                             KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL),
@@ -133,111 +153,36 @@ impl App {
         }
     }
 
+    /// 【供应商接入】【选择行】按可见下标 idx 选择供应商或勾选模型，返回是否需要重绘。
     fn click_connect_list_item(&mut self, idx: usize) -> bool {
-        let existing_ids: Vec<String> = self
-            .connect_configured_providers()
-            .into_iter()
-            .map(|p| p.id)
-            .collect();
-        let lang = self.tool_labels;
-
-        let kind = self.connect_modal.as_ref().map(|m| match &m.step {
-            ConnectStep::ChoosePreset { .. } => 0u8,
-            ConnectStep::CatalogOverlay(_) => 1,
-            ConnectStep::SelectModels { .. } => 2,
-            _ => 9,
-        });
-
-        match kind {
-            Some(0) => {
-                let filtered = self
-                    .connect_modal
-                    .as_ref()
-                    .map(super::ConnectModalState::filtered_preset_row_indices)
-                    .unwrap_or_default();
-                let target_row = self.connect_modal.as_mut().and_then(|modal| {
-                    let ConnectStep::ChoosePreset {
-                        rows,
-                        selected,
-                        filter,
-                        filtering,
-                        confirm_delete,
-                        ..
-                    } = &mut modal.step
-                    else {
-                        return None;
-                    };
-                    *filtering = false;
-                    *confirm_delete = None;
-                    *selected = idx;
-                    if filter.trim().is_empty() {
-                        rows.get(idx).cloned()
-                    } else {
-                        filtered.get(idx).and_then(|&ri| rows.get(ri)).cloned()
-                    }
-                });
-                match target_row {
-                    Some(ConnectRow::Provider(preset)) => {
-                        let form = EditFormState::from_preset(preset, existing_ids);
-                        if let Some(modal) = &mut self.connect_modal {
-                            modal.step = ConnectStep::EditForm(Box::new(form));
-                        }
-                    }
-                    Some(ConnectRow::MoreCatalog) => {
-                        self.open_connect_catalog_overlay();
-                    }
-                    Some(ConnectRow::Custom) => {
-                        let form = EditFormState::new_custom(existing_ids, lang);
-                        if let Some(modal) = &mut self.connect_modal {
-                            modal.step = ConnectStep::EditForm(Box::new(form));
-                        }
-                    }
-                    _ => {}
-                }
-                true
+        let Some(modal) = &mut self.connect_modal else {
+            return false;
+        };
+        match &mut modal.step {
+            ConnectStep::ChoosePreset {
+                selected,
+                filtering,
+                confirm_delete: None,
+                ..
+            } => {
+                *selected = idx;
+                *filtering = false;
             }
-            Some(1) => {
-                let picked = self.connect_modal.as_mut().and_then(|modal| {
-                    let ConnectStep::CatalogOverlay(overlay) = &mut modal.step else {
-                        return None;
-                    };
-                    overlay.selected = idx;
-                    overlay.pick_at(idx)
-                });
-                if let Some(preset) = picked {
-                    let form = EditFormState::from_preset(preset, existing_ids);
-                    if let Some(modal) = &mut self.connect_modal {
-                        modal.step = ConnectStep::EditForm(Box::new(form));
-                    }
-                }
-                true
+            ConnectStep::CatalogOverlay(overlay) => overlay.selected = idx,
+            ConnectStep::SelectModels {
+                selected_row,
+                filtering,
+                ..
+            } => {
+                *selected_row = idx;
+                *filtering = false;
+                self.handle_connect_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
+                return true;
             }
-            Some(2) => {
-                let filtered = self
-                    .connect_modal
-                    .as_ref()
-                    .map(|m| m.filtered_model_indices())
-                    .unwrap_or_default();
-                if let Some(modal) = &mut self.connect_modal
-                    && let ConnectStep::SelectModels {
-                        models,
-                        selected_row,
-                        filtering,
-                        ..
-                    } = &mut modal.step
-                {
-                    *filtering = false;
-                    *selected_row = idx;
-                    if let Some(&model_idx) = filtered.get(idx)
-                        && let Some(m) = models.get_mut(model_idx)
-                    {
-                        m.selected = !m.selected;
-                    }
-                }
-                true
-            }
-            _ => false,
+            _ => return false,
         }
+        self.handle_connect_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        true
     }
 
     fn click_connect_form_slot(&mut self, slot: FormSlot) -> bool {

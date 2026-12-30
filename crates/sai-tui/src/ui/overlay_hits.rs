@@ -27,6 +27,12 @@ pub enum OverlayFooterAction {
     ToggleResumeScope,
     /// 编辑供应商或单模型的请求配置（F4）
     EditRequest,
+    /// 在接入列表或完整目录中隐藏选中的供应商
+    HideProvider,
+    /// 切换已隐藏供应商列表
+    HiddenProviders,
+    /// 请求删除所选供应商的配置，等待确认
+    DeleteProvider,
     /// 切换请求头的遮罩
     RevealHeaders,
     /// 会话选择器中删除当前选中的历史会话（等效 `Delete` / `Ctrl+D`）

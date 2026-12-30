@@ -75,15 +75,7 @@ impl App {
         }
 
         if key.code == KeyCode::Esc {
-            let locals = self
-                .connect_modal
-                .as_ref()
-                .map(|m| m.local_services.clone())
-                .unwrap_or_default();
-            let next_step = self.build_choose_preset_step(&locals, false);
-            if let Some(modal) = &mut self.connect_modal {
-                modal.step = next_step;
-            }
+            self.return_to_presets();
             return;
         }
 

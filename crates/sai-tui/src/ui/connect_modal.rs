@@ -1,5 +1,7 @@
 //! 【供应商接入】【弹窗布局】统一边框、焦点、可见行与鼠标坐标，绘制供应商列表和探测状态。
 
+mod preset_actions;
+
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -220,6 +222,7 @@ fn draw_presets(
     lang: UiLang,
 ) -> View {
     let ConnectStep::ChoosePreset {
+        hidden_only,
         rows,
         selected,
         filter,
@@ -230,89 +233,46 @@ fn draw_presets(
     else {
         unreachable!()
     };
+    if let Some(id) = confirm_delete {
+        return preset_actions::confirm_delete(frame, full, id, hover, lang);
+    }
     let indices = modal.filtered_preset_row_indices();
-    let title = if *local_probing {
+    let title = if *hidden_only {
+        t(lang, "已隐藏的供应商", "Hidden Providers")
+    } else if *local_probing {
         t(lang, "接入模型供应商…", "Connect Provider…")
     } else {
         t(lang, "接入模型供应商", "Connect Provider")
     };
-    let saved = indices
-        .get(*selected)
-        .is_some_and(|&i| matches!(&rows[i], ConnectRow::Provider(p) if p.is_existing));
-    let hints: &[(&str, Option<OverlayFooterAction>)] = if confirm_delete.is_some() {
-        &[
-            (
-                t(lang, "Y/Enter 删除", "Y/Enter Delete"),
-                Some(OverlayFooterAction::Confirm),
-            ),
-            (" · ", None),
-            (
-                t(lang, "Esc 取消", "Esc Cancel"),
-                Some(OverlayFooterAction::Close),
-            ),
-        ]
-    } else {
-        &[
-            (
-                if saved && !filtering {
-                    t(lang, "R 测试 · D 删除 · ", "R Test · D Delete · ")
-                } else {
-                    ""
-                },
-                None,
-            ),
-            (t(lang, "Tab 浏览 · ", "Tab Next · "), None),
-            (t(lang, "Shift+↑↓ 分组 · ", "Shift+↑↓ Group · "), None),
-            if saved && !filtering {
-                (
-                    t(lang, "F4 请求 · ", "F4 Request · "),
-                    Some(OverlayFooterAction::EditRequest),
-                )
-            } else {
-                ("", None)
-            },
-            (
-                if *filtering {
-                    t(lang, "Enter 完成", "Enter Done")
-                } else {
-                    t(lang, "Enter 选择", "Enter")
-                },
-                Some(OverlayFooterAction::Confirm),
-            ),
-            (" · ", None),
-            ("Esc", Some(OverlayFooterAction::Close)),
-        ]
-    };
+    let active = indices.get(*selected).map(|&i| &rows[i]);
+    let mut hidden_label = t(lang, "V 已隐藏", "V Hidden").to_owned();
+    if !modal.hidden.is_empty() && full.width >= 44 {
+        hidden_label.push_str(&format!(" {}", modal.hidden.len()));
+    }
+    let hints = preset_actions::hints(
+        lang,
+        full.width,
+        active,
+        *filtering,
+        *hidden_only,
+        &hidden_label,
+    );
     let (mut inner, mut hits) = panel(
         frame,
         full,
         indices.len().clamp(1, 14) + 1,
         title,
         hover,
-        hints,
+        &hints,
     );
-    // 1. 【供应商接入】【删除确认】复用搜索行并暂停列表点击，避免误切换供应商
-    let cursor = if let Some(id) = confirm_delete {
-        if !inner.is_empty() {
-            let question = format!(" {} {id}?", t(lang, "确认删除", "Delete"));
-            frame.render_widget(
-                Paragraph::new(Line::styled(question, theme::error())),
-                Rect::new(inner.x, inner.y, inner.width, 1),
-            );
-            inner.height -= 1;
-            inner.y += 1;
-        }
-        None
-    } else {
-        search(
-            frame,
-            &mut inner,
-            filter,
-            *filtering,
-            t(lang, "搜索供应商", "Search providers"),
-        )
-    };
-    // 2. 【供应商接入】【绘制列表】标题只占显示行，命中索引对应筛选结果
+    let cursor = search(
+        frame,
+        &mut inner,
+        filter,
+        *filtering,
+        t(lang, "搜索供应商", "Search providers"),
+    );
+    // 【供应商接入】【绘制列表】标题只占显示行，命中索引对应筛选结果
     list(
         frame,
         inner,
@@ -343,13 +303,11 @@ fn draw_presets(
                     };
                     (p.label.as_str(), status)
                 }
+                ConnectRow::Hidden(id) => (id.as_str(), t(lang, "恢复", "Restore")),
                 ConnectRow::MoreCatalog => (t(lang, "更多供应商…", "More Providers…"), ""),
                 ConnectRow::Custom => (t(lang, "自定义供应商…", "Custom Provider…"), ""),
             };
-            (
-                provider_line(name, status, focused, inner.width),
-                confirm_delete.is_none(),
-            )
+            (provider_line(name, status, focused, inner.width), true)
         },
     );
     (hits, cursor)

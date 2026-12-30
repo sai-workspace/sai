@@ -20,7 +20,7 @@ use crate::app::{App, model_cache};
 impl App {
     /// 【供应商接入】【打开全目录浮层】切入「更多供应商…」搜索页并按需异步拉取 `models.dev` 全目录。
     pub(super) fn open_connect_catalog_overlay(&mut self) {
-        let configured_ids: HashSet<String> = self
+        let mut excluded: HashSet<String> = self
             .connect_configured_providers()
             .into_iter()
             .map(|p| p.id.to_ascii_lowercase())
@@ -30,7 +30,8 @@ impl App {
         };
         let cached = modal.catalog_cache.clone();
         let need_fetch = cached.is_none() && self.connect_tx.is_some() && !cfg!(test);
-        let mut overlay = CatalogOverlayState::open(cached, configured_ids);
+        excluded.extend(modal.hidden.iter().cloned());
+        let mut overlay = CatalogOverlayState::open(cached, excluded);
         if !need_fetch {
             overlay.loading_remote = false;
         }
@@ -44,17 +45,25 @@ impl App {
         }
     }
 
-    /// 【供应商接入】【快捷刷新已配置供应商】在第 1 步按 `r` 时直接发起该供应商的 `/models` 探测。
-    pub(super) fn quick_probe_preset(&mut self, preset: ConnectPreset) {
+    /// 【供应商接入】【打开表单】按 preset 填入所选供应商，缺省时新建自定义表单，无返回值。
+    pub(super) fn open_provider_form(&mut self, preset: Option<ConnectPreset>) {
         let existing_ids: Vec<String> = self
             .connect_configured_providers()
             .into_iter()
             .map(|p| p.id)
             .collect();
-        let form = EditFormState::from_preset(preset, existing_ids);
+        let form = match preset {
+            Some(preset) => EditFormState::from_preset(preset, existing_ids),
+            None => EditFormState::new_custom(existing_ids, self.tool_labels),
+        };
         if let Some(modal) = &mut self.connect_modal {
             modal.step = ConnectStep::EditForm(Box::new(form));
         }
+    }
+
+    /// 【供应商接入】【快速探测】按 preset 打开表单并直接探测模型，无返回值。
+    pub(super) fn quick_probe_preset(&mut self, preset: ConnectPreset) {
+        self.open_provider_form(Some(preset));
         self.trigger_connect_fetch();
     }
 
@@ -105,15 +114,7 @@ impl App {
                 // 1. 【供应商接入】【同步删除】停止旧目录刷新，通知前后台内置会话更新选项
                 self.model_directory.stop_discovery(provider_id);
                 self.reload_connected_sessions(true);
-                let locals = self
-                    .connect_modal
-                    .as_ref()
-                    .map(|m| m.local_services.clone())
-                    .unwrap_or_default();
-                let next_step = self.build_choose_preset_step(&locals, false);
-                if let Some(modal) = &mut self.connect_modal {
-                    modal.step = next_step;
-                }
+                self.refresh_preset_rows();
                 let msg = if is_en(lang) {
                     format!("Removed provider: {provider_id}")
                 } else {

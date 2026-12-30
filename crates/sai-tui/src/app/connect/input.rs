@@ -7,7 +7,7 @@ use crate::clipboard::{self, ClipboardContent};
 use crate::i18n::t;
 
 use super::catalog_overlay::CatalogKeyOutcome;
-use super::{ConnectModalState, ConnectRow, ConnectStep, EditFormState, FormSlot};
+use super::{ConnectModalState, ConnectRow, ConnectStep, FormSlot};
 use crate::app::App;
 
 impl App {
@@ -34,6 +34,10 @@ impl App {
             return true;
         }
         match &mut modal.step {
+            ConnectStep::ChoosePreset {
+                confirm_delete: Some(_),
+                ..
+            } => {}
             ConnectStep::ChoosePreset {
                 filter,
                 filtering,
@@ -178,59 +182,41 @@ impl App {
         }
     }
 
+    /// 【供应商接入】【处理按键】按 key 切换列表焦点、筛选或确认删除，无返回值。
     fn handle_choose_preset_key(&mut self, key: KeyEvent) {
-        let filtered = self
-            .connect_modal
-            .as_ref()
-            .map(ConnectModalState::filtered_preset_row_indices)
-            .unwrap_or_default();
-        let existing_ids: Vec<String> = self
-            .connect_configured_providers()
-            .into_iter()
-            .map(|p| p.id)
-            .collect();
-        let lang = self.tool_labels;
-
-        // 1. 若处于删除供应商确认态，仅消费 Y / Enter / N / Esc
-        let pending_delete = self.connect_modal.as_ref().and_then(|m| {
-            if let ConnectStep::ChoosePreset { confirm_delete, .. } = &m.step {
-                confirm_delete.clone()
-            } else {
-                None
-            }
-        });
-        if let Some(target_id) = pending_delete {
-            match key.code {
-                KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
-                    self.execute_delete_provider(&target_id);
-                }
-                KeyCode::Char('n' | 'N') | KeyCode::Esc => {
-                    if let Some(modal) = &mut self.connect_modal
-                        && let ConnectStep::ChoosePreset { confirm_delete, .. } = &mut modal.step
-                    {
-                        *confirm_delete = None;
-                    }
-                }
-                _ => {}
-            }
-            return;
-        }
-
         let Some(modal) = &mut self.connect_modal else {
             return;
         };
+        let filtered = modal.filtered_preset_row_indices();
         let ConnectStep::ChoosePreset {
             rows,
             selected,
             filter,
             filtering,
             confirm_delete,
+            hidden_only,
             ..
         } = &mut modal.step
         else {
             return;
         };
 
+        // 1. 【供应商接入】【隔离确认】确认页只响应明确的确认或取消键，关闭时立即停用旧按钮
+        let plain = (key.modifiers - KeyModifiers::SHIFT).is_empty();
+        if confirm_delete.is_some() {
+            let confirmed = match key.code {
+                KeyCode::Char('y' | 'Y') | KeyCode::Enter if plain => true,
+                KeyCode::Char('n' | 'N') | KeyCode::Esc if plain => false,
+                _ => return,
+            };
+            self.last_hits.overlay.connect_modal = Default::default();
+            if let Some(id) = confirm_delete.take()
+                && confirmed
+            {
+                self.execute_delete_provider(&id);
+            }
+            return;
+        }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         // 2. 【供应商接入】【列表导航】搜索与浏览共用可选行，空查询时也跳过标题
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
@@ -289,6 +275,8 @@ impl App {
                 if is_filtered {
                     filter.clear();
                     *selected = super::first_selectable_row(rows);
+                } else if *hidden_only {
+                    self.toggle_hidden_providers();
                 } else {
                     self.connect_modal = None;
                 }
@@ -298,6 +286,16 @@ impl App {
                 filter.clear();
                 *selected = super::first_selectable_row(rows);
             }
+            KeyCode::Char('v' | 'V') if plain => {
+                self.toggle_hidden_providers();
+            }
+            KeyCode::Char('h' | 'H') if plain => match active_row {
+                Some(ConnectRow::Provider(preset)) => {
+                    self.set_provider_hidden(&preset.provider_id, true)
+                }
+                Some(ConnectRow::Hidden(id)) => self.set_provider_hidden(&id, false),
+                _ => {}
+            },
             KeyCode::Char('r' | 'R') => {
                 if let Some(ConnectRow::Provider(preset)) = active_row
                     && (preset.is_existing || preset.is_local || preset.detected_env.is_some())
@@ -305,24 +303,25 @@ impl App {
                     self.quick_probe_preset(preset);
                 }
             }
-            KeyCode::Char('d' | 'D') | KeyCode::Delete => {
+            KeyCode::Char('d' | 'D') | KeyCode::Delete if plain => {
                 if let Some(ConnectRow::Provider(preset)) = active_row
                     && preset.is_existing
                 {
                     *confirm_delete = Some(preset.provider_id);
+                    // 【供应商接入】【隔离确认】重绘前不能把列表的“选择”点击解释为删除确认
+                    self.last_hits.overlay.connect_modal = Default::default();
                 }
             }
             KeyCode::Enter => match active_row {
+                Some(ConnectRow::Hidden(id)) => self.set_provider_hidden(&id, false),
                 Some(ConnectRow::Provider(preset)) => {
-                    let form = EditFormState::from_preset(preset, existing_ids);
-                    modal.step = ConnectStep::EditForm(Box::new(form));
+                    self.open_provider_form(Some(preset));
                 }
                 Some(ConnectRow::MoreCatalog) => {
                     self.open_connect_catalog_overlay();
                 }
                 Some(ConnectRow::Custom) => {
-                    let form = EditFormState::new_custom(existing_ids, lang);
-                    modal.step = ConnectStep::EditForm(Box::new(form));
+                    self.open_provider_form(None);
                 }
                 _ => {}
             },
@@ -337,28 +336,9 @@ impl App {
         };
         match outcome {
             CatalogKeyOutcome::Stay => {}
-            CatalogKeyOutcome::Close => {
-                let locals = self
-                    .connect_modal
-                    .as_ref()
-                    .map(|m| m.local_services.clone())
-                    .unwrap_or_default();
-                let next_step = self.build_choose_preset_step(&locals, false);
-                if let Some(modal) = &mut self.connect_modal {
-                    modal.step = next_step;
-                }
-            }
-            CatalogKeyOutcome::Picked(preset) => {
-                let existing_ids: Vec<String> = self
-                    .connect_configured_providers()
-                    .into_iter()
-                    .map(|p| p.id)
-                    .collect();
-                let form = EditFormState::from_preset(preset, existing_ids);
-                if let Some(modal) = &mut self.connect_modal {
-                    modal.step = ConnectStep::EditForm(Box::new(form));
-                }
-            }
+            CatalogKeyOutcome::Close => self.return_to_presets(),
+            CatalogKeyOutcome::Hide(id) => self.set_provider_hidden(&id, true),
+            CatalogKeyOutcome::Picked(preset) => self.open_provider_form(Some(preset)),
         }
     }
 

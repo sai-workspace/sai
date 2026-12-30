@@ -1,16 +1,16 @@
 //! 【后端偏好】【独立存储】按后端标识保存终端中明确选择的模型、模式和思考等级。
 
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Write};
+#[cfg(test)]
+use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 use crate::acp::{AcpCommand, ResolvedAcpSpec, normalize_backend_key};
 
-use super::{App, UserPrefs};
+use super::{App, UserPrefs, pref_store};
 
 #[derive(Clone, Default, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
@@ -47,13 +47,7 @@ pub(crate) fn backend_key(spec: &str, resolved: &ResolvedAcpSpec) -> String {
 
 /// 【后端偏好】【读取设置】解析 path 中的全部偏好，仅在文件不存在时返回空表。
 fn read_profiles(path: &Path) -> Result<Profiles> {
-    match fs::read(path) {
-        Ok(bytes) => {
-            serde_json::from_slice(&bytes).with_context(|| format!("解析 {} 失败", path.display()))
-        }
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(Profiles::default()),
-        Err(e) => Err(e.into()),
-    }
+    pref_store::read(path)
 }
 
 impl BackendPrefs {
@@ -78,40 +72,12 @@ impl BackendPrefs {
 
 /// 【后端偏好】【增量保存】锁定 path 后重新读取，只对 key 对应的字段执行 edit，返回写入结果。
 fn update_profile(path: &Path, key: &str, edit: impl FnOnce(&mut BackendPrefs)) -> Result<()> {
-    // 1. 【后端偏好】【合并修改】不同终端同时调整选项时保留其他设置
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    let lock = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(path.with_extension("lock"))?;
-    lock.lock()?;
-    let mut profiles = read_profiles(path)?;
-    let selected = profiles.entry(key.into()).or_default();
-    let before = selected.clone();
-    edit(selected);
-    if *selected == before {
-        return Ok(());
-    }
-
-    // 2. 【后端偏好】【原子保存】只在完整写入后替换原文件
-    let bytes = serde_json::to_vec_pretty(&profiles)?;
-    let tmp = path.with_file_name(format!(".backend-prefs-{:016x}.tmp", rand::random::<u64>()));
-    let mut options = OpenOptions::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.create_new(true).write(true).open(&tmp)?;
-    let result = file.write_all(&bytes).and_then(|()| file.sync_all());
-    drop(file);
-    if let Err(err) = result.and_then(|()| fs::rename(&tmp, path)) {
-        let _ = fs::remove_file(tmp);
-        return Err(err.into());
-    }
+    pref_store::update(path, |profiles: &mut Profiles| {
+        let selected = profiles.entry(key.into()).or_default();
+        let before = selected.clone();
+        edit(selected);
+        *selected != before
+    })?;
     Ok(())
 }
 

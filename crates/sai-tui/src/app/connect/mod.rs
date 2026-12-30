@@ -11,9 +11,14 @@ mod request;
 #[cfg(test)]
 mod request_tests;
 pub use request::{RequestEditor, RequestPanel};
+#[cfg(test)]
+pub(super) mod test_support;
 mod types;
+mod visibility;
+#[cfg(test)]
+mod visibility_tests;
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
 
 use tokio::sync::mpsc;
@@ -42,6 +47,7 @@ pub use types::{
 /// - `configured`: `models.json` 已保存供应商摘要
 /// - `locals`: 已探测到的本机推理服务列表
 /// - `active_provider`: 当前会话正在使用的供应商 ID（用于标注 `[当前]`）
+/// - `hidden`: 只影响接入向导的隐藏名单
 ///
 /// 返回:
 /// - 排序后的 `ConnectRow` 切片
@@ -50,17 +56,23 @@ pub fn build_connect_rows(
     configured: &[ConfiguredProviderSummary],
     locals: &[DetectedLocalService],
     active_provider: Option<&str>,
+    hidden: &BTreeSet<String>,
 ) -> Vec<ConnectRow> {
     let en = is_en(lang);
     let mut rows =
         Vec::with_capacity(configured.len() + featured_providers().len() + locals.len() + 8);
-    let configured_ids: HashSet<String> = configured
+    let excluded: HashSet<String> = configured
         .iter()
         .map(|s| s.id.to_ascii_lowercase())
+        .chain(hidden.iter().cloned())
         .collect();
 
-    // 1. 已配置供应商分组（置顶方便编辑、快测与删除）
-    if !configured.is_empty() {
+    // 1. 【供应商接入】【隐藏分组】跳过已隐藏的配置，不产生空标题
+    let mut configured = configured
+        .iter()
+        .filter(|p| !hidden.contains(&p.id.to_ascii_lowercase()))
+        .peekable();
+    if configured.peek().is_some() {
         rows.push(ConnectRow::Section(ConnectSection::Configured));
         for saved in configured {
             let is_active = active_provider.is_some_and(|cur| cur.eq_ignore_ascii_case(&saved.id));
@@ -86,7 +98,7 @@ pub fn build_connect_rows(
     // 2. 【供应商接入】【预设去重】已配置的供应商只在首组显示，避免空标题
     let mut featured = false;
     for spec in featured_providers() {
-        if configured_ids.contains(&spec.id.to_ascii_lowercase()) {
+        if excluded.contains(&spec.id.to_ascii_lowercase()) {
             continue;
         }
         if !featured {
@@ -115,7 +127,7 @@ pub fn build_connect_rows(
     // 3. 探测到的本机推理服务（无服务时不占行）
     let mut locals = locals
         .iter()
-        .filter(|svc| !configured_ids.contains(&svc.id.to_ascii_lowercase()))
+        .filter(|svc| !excluded.contains(&svc.id.to_ascii_lowercase()))
         .peekable();
     if locals.peek().is_some() {
         rows.push(ConnectRow::Section(ConnectSection::Local));
@@ -185,11 +197,12 @@ impl App {
         }
     }
 
-    /// 重建第 1 步分组供应商列表并自动定位首个可选行。
-    pub(super) fn build_choose_preset_step(
+    /// 【供应商接入】【创建列表】按本机服务 locals、探测状态 local_probing 和隐藏名单 hidden 构建首屏，返回列表步骤。
+    fn build_choose_preset_step(
         &self,
         locals: &[DetectedLocalService],
         local_probing: bool,
+        hidden: &BTreeSet<String>,
     ) -> ConnectStep {
         let configured = self.connect_configured_providers();
         let rows = build_connect_rows(
@@ -197,9 +210,11 @@ impl App {
             &configured,
             locals,
             active_model_provider_id(&self.config_options),
+            hidden,
         );
         let selected = first_selectable_row(&rows);
         ConnectStep::ChoosePreset {
+            hidden_only: false,
             rows,
             selected,
             filter: String::new(),
@@ -215,14 +230,14 @@ impl App {
         self.selection = None;
         self.dragging = false;
 
-        let existing_ids: Vec<String> = self
-            .connect_configured_providers()
-            .into_iter()
-            .map(|p| p.id)
-            .collect();
-
+        let hidden = self.load_hidden_providers();
         let trimmed = arg.trim();
         if !trimmed.is_empty() {
+            let existing_ids: Vec<_> = self
+                .connect_configured_providers()
+                .into_iter()
+                .map(|p| p.id)
+                .collect();
             let mut parts = trimmed.split_whitespace();
             let raw_url = parts.next().unwrap_or("");
             let raw_key = parts.next().unwrap_or("");
@@ -234,6 +249,7 @@ impl App {
             form.api_key = raw_key.to_string();
             form.focus = FormSlot::ApiKey;
             self.connect_modal = Some(ConnectModalState {
+                hidden,
                 step: ConnectStep::EditForm(Box::new(form)),
                 next_request_id: rand::random(),
                 local_services: Vec::new(),
@@ -247,8 +263,9 @@ impl App {
         }
 
         let can_probe_local = self.connect_tx.is_some() && !cfg!(test);
-        let step = self.build_choose_preset_step(&[], can_probe_local);
+        let step = self.build_choose_preset_step(&[], can_probe_local, &hidden);
         self.connect_modal = Some(ConnectModalState {
+            hidden,
             step,
             next_request_id: rand::random(),
             local_services: Vec::new(),
@@ -273,36 +290,19 @@ impl App {
         match ev {
             ConnectEvent::ModelsRefreshed { key, models } => self.apply_model_refresh(key, models),
             ConnectEvent::LocalDetected { services } => {
-                let configured_now = self.connect_configured_providers();
                 let Some(modal) = &mut self.connect_modal else {
                     return;
                 };
                 modal.local_services = services;
-                let visible = modal.filtered_preset_row_indices();
                 if let ConnectStep::ChoosePreset {
-                    rows,
-                    selected,
                     local_probing,
+                    hidden_only,
                     ..
                 } = &mut modal.step
                 {
                     *local_probing = false;
-                    let updated = build_connect_rows(
-                        lang,
-                        &configured_now,
-                        &modal.local_services,
-                        active_model_provider_id(&self.config_options),
-                    );
-                    // 【供应商接入】【恢复焦点】重建前后分别按筛选索引查找，避免本机探测改变选中项
-                    let previous = std::mem::replace(rows, updated);
-                    let active = visible.get(*selected).and_then(|&i| previous.get(i));
-                    let visible = modal.filtered_preset_row_indices();
-                    if let ConnectStep::ChoosePreset { rows, selected, .. } = &mut modal.step {
-                        *selected = visible
-                            .iter()
-                            .position(|&i| active.is_some_and(|r| r.same_entry(&rows[i])))
-                            .or_else(|| visible.iter().position(|&i| rows[i].selectable()))
-                            .unwrap_or(0);
+                    if !*hidden_only {
+                        self.refresh_preset_rows();
                     }
                 }
             }
