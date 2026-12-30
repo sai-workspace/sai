@@ -119,6 +119,63 @@ mod pty {
         app.handle_terminal_event(&Event::Key(KeyCode::Enter.into()), false);
     }
 
+    /// 【本地终端】【点击切换】向 app 的模式入口发送一次完整左键单击，检查热区文案 label，无返回值。
+    fn click_mode(app: &mut App, label: &str) {
+        use crossterm::event::MouseButton::Left;
+        let hit = app.last_hits.shell_toggle;
+        assert_eq!(
+            app.last_hits
+                .screen_snapshot
+                .slice_row_text(hit.y, hit.x, hit.right()),
+            label
+        );
+        for kind in [MouseEventKind::Down(Left), MouseEventKind::Up(Left)] {
+            app.handle_terminal_event(
+                &Event::Mouse(MouseEvent {
+                    kind,
+                    column: hit.right() - 1,
+                    row: hit.y,
+                    modifiers: KeyModifiers::NONE,
+                }),
+                false,
+            );
+        }
+    }
+
+    /// 【本地终端】【双向切换】无参数，验证首页和生成期间都能点击切换，保留进程、草稿和回合，无返回值。
+    #[tokio::test]
+    async fn shell_toggle_clicks_preserve_draft_and_reuse_process() {
+        let mut app = app_at("/tmp");
+        let mut term = Terminal::new(TestBackend::new(94, 28)).unwrap();
+        app.editor.set_text("未提交的草稿");
+        app.editor.move_left();
+        let cursor = app.editor.text_before_cursor().to_owned();
+        // 1. 【本地终端】【首页】仅在松开时切换，终端命令不写入对话
+        paint(&mut app, &mut term);
+        click_mode(&mut app, "Shell");
+        command(
+            &mut app,
+            "export SAI_CLICK_TEST=kept; printf 'ready-%s\\n' now",
+        );
+        output(&mut app, &mut term, "ready-now").await;
+        click_mode(&mut app, "对话");
+        assert!(app.visible_shell().is_none());
+        assert!(app.transcript.entries.is_empty());
+        assert_eq!(app.editor.text_before_cursor(), cursor);
+        // 2. 【本地终端】【生成中】切换后复用终端进程，不取消正在进行的对话
+        app.transcript.push_user("开始检查".into(), vec![]);
+        app.busy = true;
+        app.tool_labels = crate::i18n::UiLang::Semantic;
+        paint(&mut app, &mut term);
+        click_mode(&mut app, "Shell");
+        command(&mut app, "printf 'value-%s\\n' \"$SAI_CLICK_TEST\"");
+        output(&mut app, &mut term, "value-kept").await;
+        click_mode(&mut app, "Chat");
+        assert!(app.visible_shell().is_none() && app.busy);
+        assert_eq!(app.editor.text(), "未提交的草稿");
+        assert_eq!(app.editor.text_before_cursor(), cursor);
+    }
+
     /// 【本地终端】【独立设置】通过斜杠命令切换程序并在真实伪终端检查启动、进程复用、退出和重置。
     #[tokio::test]
     async fn custom_shell_preserves_open_terminal_until_exit() {

@@ -531,8 +531,10 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
 
     // 2. 流光运行状态行 / Toast / 可点击的「回到底部」按钮（与输入框内沿、底栏左右对齐）
     let mut bottom_button = Rect::default();
+    let mut shell_toggle = Rect::default();
     if pulse_y >= body_top && pulse_y < box_area.y {
-        let pulse_area = Rect::new(content_x + 1, pulse_y, content_w.saturating_sub(2), 1);
+        let mut pulse_area = Rect::new(content_x + 1, pulse_y, content_w.saturating_sub(2), 1);
+        shell_toggle = shell::draw_toggle(frame, &mut pulse_area, view, mask);
         bottom_button = draw_pulse_line(
             frame,
             pulse_area,
@@ -696,6 +698,7 @@ pub fn draw(frame: &mut Frame, view: &ViewState<'_>, cache: &mut MdCache) -> Fra
         right_gutter_scrub,
         sidebar_divider_col: (side_w > 0).then_some(side_area.x),
         bottom_button,
+        shell_toggle,
         todo_bar_toggle,
         sticky_prompt: sticky_hit,
         sticky_fold: sticky_fold_hit,

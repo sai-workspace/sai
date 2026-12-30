@@ -78,6 +78,7 @@ pub enum HoverTarget {
     KnowledgeAction(KnowledgeManagerAction),
     TreeAction(TreeViewerAction),
     BottomButton,
+    ShellToggle,
     FooterChip(FooterChip),
     UsageCell,
     BodyLink {
@@ -112,6 +113,8 @@ pub struct FrameHits {
     pub sidebar_divider_col: Option<u16>,
     /// 「↓ 回到底部」按钮点击热区
     pub bottom_button: Rect,
+    /// 【本地终端】【模式入口】当前帧可见的 Shell 或对话切换文字
+    pub shell_toggle: Rect,
     /// 底部停靠任务条点击展开/收起热区
     pub todo_bar_toggle: Rect,
     /// 主视图顶部黏性上条用户消息点击跳转热区

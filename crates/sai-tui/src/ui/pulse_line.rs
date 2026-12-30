@@ -14,50 +14,25 @@ use crate::theme;
 use super::{HoverTarget, ViewState, activity};
 use crate::transcript::TokenSpeedState;
 
-/// 【终端】【停止提示】在 width 内将估算速度 speed 放在 esc 左侧，优先保留后台快捷键 background 和回底按钮 bottom，返回右对齐行及宽度。
-fn stop_line(
-    width: u16,
-    speed: Option<Span<'static>>,
-    background: &'static str,
-    esc: &'static str,
-    bottom: Option<Span<'static>>,
-) -> (Line<'static>, u16) {
+#[cfg(test)]
+mod tests;
+
+/// 【终端】【生成提示】在剩余宽度 width 内优先保留后台提示 background，空间充足时附加速度 speed，返回右对齐行。
+fn busy_hints(width: u16, speed: Option<Span<'static>>, background: &'static str) -> Line<'static> {
     let mut spans = Vec::new();
-    let reserved = background.width() + esc.width() + bottom.as_ref().map_or(0, Span::width);
     if !background.is_empty() {
         spans.push(Span::styled(background, theme::faint()));
     }
+    let separator = if background.is_empty() { 0 } else { 3 };
     if let Some(rate) = speed
-        && rate.width() + reserved + 16 <= usize::from(width)
+        && rate.width() + background.width() + separator + 16 <= usize::from(width)
     {
-        spans.push(rate);
-        if !esc.is_empty() || bottom.is_some() {
+        if separator != 0 {
             spans.push(Span::styled(" · ", theme::faint()));
         }
+        spans.push(rate);
     }
-    spans.push(Span::styled(esc, theme::faint()));
-    spans.extend(bottom);
-    let line = Line::from(spans).right_aligned();
-    let used = line.width().min(usize::from(width)) as u16;
-    (line, used)
-}
-
-/// 【终端】【速度布局】验证宽屏展示速度，窄屏优先保留停止与回底入口，无参数和返回值。
-#[test]
-fn speed_fits_before_stop_without_moving_bottom_button() {
-    let build = |width| {
-        stop_line(
-            width,
-            Some(Span::styled("≈23.4 tok/s", theme::accent())),
-            "",
-            "Esc Stop · ",
-            Some(Span::raw("Bottom")),
-        )
-    };
-    let (wide, used) = build(80);
-    assert_eq!(wide.to_string(), "≈23.4 tok/s · Esc Stop · Bottom");
-    assert_eq!(wide.width(), usize::from(used));
-    assert_eq!(build(32).0.to_string(), "Esc Stop · Bottom");
+    Line::from(spans).right_aligned()
 }
 
 /// 【终端】【速度状态】根据实时或最近有效测速生成不同视觉状态的速度片段。
@@ -108,7 +83,7 @@ fn build_bottom_button_span(
 /// - 「回到底部」按钮的点击热区（未展示时为默认空 `Rect`）
 pub(super) fn draw_pulse_line(
     frame: &mut Frame,
-    area: Rect,
+    mut area: Rect,
     view: &ViewState<'_>,
     scrolled_up: bool,
 ) -> Rect {
@@ -153,6 +128,28 @@ pub(super) fn draw_pulse_line(
         return Rect::default();
     }
 
+    // 1. 【终端】【回到底部】在模式入口左侧分配独立热区，极窄窗口不绘制残缺的按钮
+    let mut btn_hit = Rect::default();
+    if scrolled_up {
+        let (mut label, style) = build_bottom_button_span(
+            lang,
+            matches!(view.hover, HoverTarget::BottomButton),
+            !view.busy && view.shell.is_none() && area.width >= 44,
+        );
+        if label.width() > usize::from(area.width) {
+            label = crate::i18n::t(lang, "回到底部", "Bottom").into();
+        }
+        let width = label.width() as u16;
+        if width <= area.width {
+            btn_hit = Rect::new(area.right() - width, area.y, width, 1);
+            frame.render_widget(Line::styled(label, style), btn_hit);
+            area.width = area.width.saturating_sub(width + 1);
+        }
+    }
+    if area.is_empty() {
+        return btn_hit;
+    }
+
     let active_agents = view
         .subagents
         .iter()
@@ -192,84 +189,19 @@ pub(super) fn draw_pulse_line(
         let anim_frame = activity::frame_at(view.started_at.elapsed());
         let label = activity::infer_work_status_styled(view.transcript, view.tool_labels);
 
-        let btn_hovered = matches!(view.hover, HoverTarget::BottomButton);
-        let (right_line, right_w, btn_hit) = if scrolled_up {
-            let (btn, btn_style) = build_bottom_button_span(lang, btn_hovered, false);
-            let btn_w = u16::try_from(btn.width()).unwrap_or(0).min(area.width);
-            let hit = Rect::new(area.right().saturating_sub(btn_w), area.y, btn_w, 1);
-            // 生成+上滚期间若触发 Toast，优先并排展示在按钮左侧；窄屏下优先保证按钮完整与热区对齐
-            if let Some((msg, is_err)) = view.toast {
-                let toast_avail = area.width.saturating_sub(btn_w.saturating_add(3));
-                if toast_avail >= 8 {
-                    let prefix = if is_err { "✕ " } else { "✓ " };
-                    let style = if is_err {
-                        theme::error()
-                    } else {
-                        theme::good()
-                    };
-                    let budget = (area.width / 2)
-                        .saturating_sub(btn_w + 3)
-                        .min(toast_avail)
-                        .max(8);
-                    let clipped = linebreak::clip(&format!("{prefix}{msg}"), budget);
-                    let rw = u16::try_from(clipped.width() + 3 + btn.width())
-                        .unwrap_or(0)
-                        .min(area.width);
-                    let line = Line::from(vec![
-                        Span::styled(clipped, style),
-                        Span::styled(" · ", theme::faint()),
-                        Span::styled(btn, btn_style),
-                    ])
-                    .right_aligned();
-                    (line, rw, hit)
-                } else {
-                    (Line::styled(btn, btn_style).right_aligned(), btn_w, hit)
-                }
-            } else {
-                let esc = if view.shell.is_some() {
-                    ""
-                } else {
-                    crate::i18n::t(lang, "Esc 中断 · ", "Esc Stop · ")
-                };
-                let combined_w = u16::try_from(esc.width() + btn.width()).unwrap_or(u16::MAX);
-                if combined_w <= area.width {
-                    let (line, rw) = stop_line(
-                        area.width,
-                        speed_span(view.transcript),
-                        "",
-                        esc,
-                        Some(Span::styled(btn, btn_style)),
-                    );
-                    (line, rw, hit)
-                } else {
-                    (Line::styled(btn, btn_style).right_aligned(), btn_w, hit)
-                }
-            }
-        } else if let Some((msg, is_err)) = view.toast {
+        // 2. 【终端】【生成状态】临时提示替代测速和后台快捷键，不覆盖模式入口与回底按钮
+        let right_line = if let Some((msg, is_err)) = view.toast {
             let max_toast_w = (area.width / 2).max(12).min(area.width);
-            let line = format_toast_line(msg, is_err, max_toast_w).right_aligned();
-            let rw = u16::try_from(line.width()).unwrap_or(0).min(area.width);
-            (line, rw, Rect::default())
+            format_toast_line(msg, is_err, max_toast_w).right_aligned()
         } else {
-            let background = if view.show_background_shortcut && area.width >= 56 {
-                crate::i18n::t(lang, "Alt+B 转后台 · ", "Alt+B Background · ")
+            let background = if !scrolled_up && view.show_background_shortcut && area.width >= 56 {
+                crate::i18n::t(lang, "Alt+B 转后台", "Alt+B Background")
             } else {
                 ""
             };
-            let esc = if view.shell.is_some() {
-                ""
-            } else {
-                crate::i18n::t(lang, "Esc 中断", "Esc Stop")
-            };
-            let (line, rw) = stop_line(
-                area.width,
-                speed_span(view.transcript),
-                background,
-                esc,
-                None,
-            );
-            (line, rw, Rect::default())
+            busy_hints(area.width, speed_span(view.transcript), background)
         };
+        let right_w = right_line.width().min(usize::from(area.width)) as u16;
 
         let left_w = area.width.saturating_sub(right_w.saturating_add(1));
         if left_w > 0 {
@@ -289,22 +221,7 @@ pub(super) fn draw_pulse_line(
         return btn_hit;
     }
 
-    let mut btn_hit = Rect::default();
-    let mut right_reserved = 0u16;
-    if scrolled_up {
-        let (label, style) = build_bottom_button_span(
-            lang,
-            matches!(view.hover, HoverTarget::BottomButton),
-            view.shell.is_none() && area.width >= 44,
-        );
-        let btn_w = u16::try_from(label.width()).unwrap_or(0).min(area.width);
-        let hint = Line::styled(label, style).right_aligned();
-        frame.render_widget(Paragraph::new(hint), area);
-        btn_hit = Rect::new(area.right().saturating_sub(btn_w), area.y, btn_w, 1);
-        right_reserved = btn_w.saturating_add(1);
-    }
-
-    let left_w = area.width.saturating_sub(right_reserved);
+    let left_w = area.width;
     if left_w > 0 {
         let left_area = Rect::new(area.x, area.y, left_w, 1);
         if let Some((msg, is_err)) = view.toast {

@@ -107,10 +107,15 @@ pub(super) fn draw(frame: &mut Frame, full: Rect, view: &ViewState<'_>) -> Frame
     let mut home_hits = HomeHits::default();
 
     // 2. 顶部标题与工作区信息栏
-    draw_header(frame, Rect::new(inner_x, top_y, inner_w, header_h), view);
+    let mask = super::zorder::OverlayMask::from_view(view);
+    let shell_toggle = draw_header(
+        frame,
+        Rect::new(inner_x, top_y, inner_w, header_h),
+        view,
+        mask,
+    );
 
     // 3. 中央圆角输入框（或权限/提问抽屉）；记录实际底部行避免下方元信息/快捷栏覆盖活动抽屉
-    let mask = super::zorder::OverlayMask::from_view(view);
     let mut overlay_hits = OverlayHits::default();
     let (mut input_layout, active_box_bottom) = if let Some((req, sel)) = view.permission {
         let max_dh = full.bottom().saturating_sub(box_y).clamp(1, 18);
@@ -238,6 +243,7 @@ pub(super) fn draw(frame: &mut Frame, full: Rect, view: &ViewState<'_>) -> Frame
 
     FrameHits {
         main_area: full,
+        shell_toggle,
         input_area: box_area,
         input_text_area: input_layout.text_area,
         input_scrollbar: input_layout.scrollbar,
@@ -255,10 +261,15 @@ pub(super) fn draw(frame: &mut Frame, full: Rect, view: &ViewState<'_>) -> Frame
     }
 }
 
-/// 绘制首页顶部品牌标识、会话启动状态与精简工作区路径行。
-fn draw_header(frame: &mut Frame, area: Rect, view: &ViewState<'_>) {
-    if area.height == 0 || area.width < 12 {
-        return;
+/// 【终端首页】【顶部信息】根据 view 与 mask 在 frame 的 area 内绘制品牌和工作区，返回输入模式入口热区。
+fn draw_header(
+    frame: &mut Frame,
+    area: Rect,
+    view: &ViewState<'_>,
+    mask: super::zorder::OverlayMask,
+) -> Rect {
+    if area.height < 2 || area.width < 12 {
+        return Rect::default();
     }
     let ver = format!(" v{}", env!("CARGO_PKG_VERSION"));
     let row0 = Rect::new(area.x, area.y, area.width, 1);
@@ -323,9 +334,9 @@ fn draw_header(frame: &mut Frame, area: Rect, view: &ViewState<'_>) {
     }
 
     // 2. 【终端首页】【会话信息】路径行在 Logo 布局下位于第 3 行，右侧优先显示账号等级、供应商或主题
-    if area.height >= 3 {
-        let meta_offset = if logo_fit { 2 } else { 1 };
-        let row1 = Rect::new(area.x, area.y + meta_offset, area.width, 1);
+    let mut row1 = Rect::new(area.x, area.bottom() - 1, area.width, 1);
+    let shell_toggle = super::shell::draw_toggle(frame, &mut row1, view, mask);
+    if area.height >= 3 && row1.width >= 12 {
         let right_meta = view
             .tier
             .filter(|t| !t.trim().is_empty())
@@ -336,7 +347,7 @@ fn draw_header(frame: &mut Frame, area: Rect, view: &ViewState<'_>) {
                 crate::i18n::ui_copy::home_theme_badge(lang, !theme::paint_bg(), &preset)
             });
         let right_w = right_meta.width();
-        let show_right = usize::from(area.width) >= right_w + 22;
+        let show_right = usize::from(row1.width) >= right_w + 22;
         let branch_label = view
             .git_branch
             .map(str::trim)
@@ -344,9 +355,9 @@ fn draw_header(frame: &mut Frame, area: Rect, view: &ViewState<'_>) {
             .map(|b| linebreak::clip(b, 20));
         let branch_w = branch_label.as_ref().map_or(0, |b| b.width() + 3);
         let base_room = if show_right {
-            usize::from(area.width).saturating_sub(right_w + 8)
+            usize::from(row1.width).saturating_sub(right_w + 8)
         } else {
-            usize::from(area.width).saturating_sub(5)
+            usize::from(row1.width).saturating_sub(5)
         };
         let show_branch = branch_w > 0 && base_room >= branch_w + 8;
         let path_room = if show_branch {
@@ -376,6 +387,7 @@ fn draw_header(frame: &mut Frame, area: Rect, view: &ViewState<'_>) {
             );
         }
     }
+    shell_toggle
 }
 
 /// 绘制输入框下方模型/思考等级/模式可点击控制条与输入键提示。

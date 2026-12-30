@@ -349,55 +349,6 @@ fn resume_picker_shows_current_dir_scope_timestamps_and_switches_to_all() {
 }
 
 #[test]
-fn busy_bottom_status_renders_sai_companion_and_status_label() {
-    theme::init(ThemePreset::MiyuLavender, true);
-    let mut app = App::new(None, r"D:\Code\agy-tui".into(), None, true, true);
-    app.busy = true;
-    app.transcript.turn_started =
-        Some(std::time::Instant::now() - std::time::Duration::from_secs(3));
-    app.transcript.append_thought("checking animation state");
-
-    let backend = TestBackend::new(120, 36);
-    let mut terminal = Terminal::new(backend).unwrap();
-    terminal.draw(|f| app.render(f)).unwrap();
-    let view = buffer_to_text(terminal.backend().buffer(), 120, 36);
-    assert!(
-        view.contains('‿'),
-        "busy bottom pulse line should render sai companion face:\n{view}"
-    );
-    assert!(
-        view.contains("思考中"),
-        "busy bottom pulse line should reflect active thinking status:\n{view}"
-    );
-    assert!(
-        view.contains("3s"),
-        "busy bottom pulse line should show calm integer seconds:\n{view}"
-    );
-    assert!(
-        view.contains("Esc 中断"),
-        "busy bottom pulse line should keep right-aligned Esc hint:\n{view}"
-    );
-    // 验证状态行紧贴输入框上方，且正文底部与底部固定任务栏/状态行之间留有 1 行空白分隔
-    let pulse_y = app.last_hits.input_area.y.saturating_sub(1);
-    let chrome_top = if app.last_hits.todo_bar_toggle.height > 0 {
-        app.last_hits.todo_bar_toggle.y
-    } else {
-        pulse_y
-    };
-    assert_eq!(
-        app.last_hits.body.bottom() + 1,
-        chrome_top,
-        "body bottom should keep 1 blank row above bottom todo bar / pulse line"
-    );
-    let lines: Vec<&str> = view.lines().collect();
-    let pulse_row = lines[usize::from(pulse_y)];
-    assert!(
-        pulse_row.contains("思考中") && pulse_row.contains("Esc 中断"),
-        "pulse line should sit directly above input box (row {pulse_y}): {pulse_row:?}"
-    );
-}
-
-#[test]
 fn hover_highlights_sidebar_items_without_affecting_body_fold_rows() {
     theme::init(ThemePreset::MiyuLavender, true);
     let mut app = App::new(None, r"D:\Code\agy-tui".into(), None, true, true);

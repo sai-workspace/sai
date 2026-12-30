@@ -19,14 +19,16 @@ use crate::i18n::t;
 pub(crate) use process::Shell;
 
 impl App {
+    /// 【本地终端】【可用范围】无参数，返回主会话是否持有输入区，供鼠标和快捷键共同判断。
+    fn shell_available(&self) -> bool {
+        self.child_tabs.active.is_none() && self.permission.is_none() && self.elicitation.is_none()
+    }
+
     /// 【本地终端】【显示状态】返回主输入区当前显示的 Shell，子标签与审批、提问抽屉优先，无参数。
     pub(super) fn visible_shell(&self) -> Option<&Shell> {
-        self.shell.as_ref().filter(|shell| {
-            shell.visible
-                && self.child_tabs.active.is_none()
-                && self.permission.is_none()
-                && self.elicitation.is_none()
-        })
+        self.shell
+            .as_ref()
+            .filter(|shell| shell.visible && self.shell_available())
     }
 
     /// 【本地终端】【刷新调度】根据上次刷新时间 last_draw 合并高频输出，收到前台终端更新后返回。
@@ -57,7 +59,12 @@ impl App {
     }
 
     /// 【本地终端】【切换模式】首次进入时以会话目录创建进程，再次进入时复用原进程，无参数和返回值。
-    fn toggle_shell(&mut self) {
+    pub(super) fn toggle_shell(&mut self) {
+        if !self.shell_available() {
+            return;
+        }
+        self.hover = crate::ui::HoverTarget::None;
+        self.last_hits.shell_toggle = Default::default();
         self.reset_input_scrollbar();
         self.selection = None;
         self.dragging = false;
@@ -83,10 +90,7 @@ impl App {
 
     /// 【本地终端】【按键分发】处理切换键和 Shell 输入 key，返回是否应终止后续聊天按键处理。
     pub(super) fn handle_shell_key(&mut self, key: KeyEvent) -> bool {
-        if self.child_tabs.active.is_some()
-            || self.permission.is_some()
-            || self.elicitation.is_some()
-        {
+        if !self.shell_available() {
             return false;
         }
         // 1. 仅首次按下触发切换，长按产生的重复事件也不能写入输入框

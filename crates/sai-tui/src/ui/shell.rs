@@ -10,9 +10,55 @@ use ratatui::widgets::{Block, BorderType, Borders};
 use unicode_width::UnicodeWidthStr;
 
 use super::input_box::{InputBoxLayout, draw_input_scrollbar};
+use super::zorder::OverlayMask;
+use super::{HoverTarget, ViewState};
 use crate::app::shell::Shell;
 use crate::i18n::{UiLang, t};
 use crate::theme;
+
+/// 【本地终端】【模式入口】在 frame 的状态行 row 右端绘制目标模式，按 view 和 mask 排除不可操作的场景。
+/// 返回文字实际占用的热区，并将 row 收窄至其余状态信息可用的范围。
+pub(super) fn draw_toggle(
+    frame: &mut Frame,
+    row: &mut Rect,
+    view: &ViewState<'_>,
+    mask: OverlayMask,
+) -> Rect {
+    if mask.has_blocking_modal
+        || view.permission.is_some()
+        || view.elicitation.is_some()
+        || view.child_tabs.active.is_some()
+        || view
+            .completion_menu
+            .is_some_and(|menu| menu.loading || !menu.items.is_empty())
+    {
+        return Rect::default();
+    }
+    // 1. 【本地终端】【对齐入口】按终端显示列计算宽度，右端位置不随生成、上滚和提示变化
+    let label = if view.shell.is_some() {
+        t(view.tool_labels, "对话", "Chat")
+    } else {
+        "Shell"
+    };
+    let width = label.width() as u16;
+    if row.width < width || row.is_empty() || row.bottom() >= frame.area().bottom() {
+        return Rect::default();
+    }
+    let hit = Rect::new(row.right() - width, row.y, width, 1);
+    row.width = row.width.saturating_sub(width + 2);
+    // 2. 【本地终端】【悬停反馈】仅文字可点击，分隔留白不参与命中
+    let style = if !view.terminal_focused {
+        theme::dim().add_modifier(Modifier::DIM)
+    } else if matches!(view.hover, HoverTarget::ShellToggle) {
+        theme::accent_bold()
+            .bg(theme::palette().row_focus_bg)
+            .add_modifier(Modifier::UNDERLINED)
+    } else {
+        theme::accent().add_modifier(Modifier::UNDERLINED)
+    };
+    frame.render_widget(Line::styled(label, style), hit);
+    hit
+}
 
 /// 【本地终端】【颜色映射】将 ANSI 颜色 value 转换为终端颜色，缺省色使用主题 fallback。
 fn color(value: AnsiColor, fallback: Color) -> Color {

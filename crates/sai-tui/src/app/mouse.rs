@@ -231,6 +231,9 @@ impl App {
         if rect_contains(self.last_hits.todo_bar_toggle, col, row) {
             return HoverTarget::TodoBarToggle;
         }
+        if rect_contains(self.last_hits.shell_toggle, col, row) {
+            return HoverTarget::ShellToggle;
+        }
         if rect_contains(self.last_hits.bottom_button, col, row) {
             return HoverTarget::BottomButton;
         }
@@ -429,6 +432,11 @@ impl App {
     }
 
     pub(super) fn handle_left_click(&mut self, col: u16, row: u16) {
+        // 【本地终端】【模式切换】单击松开时切换，拖动和浮层继续交由上层处理
+        if rect_contains(self.last_hits.shell_toggle, col, row) {
+            self.toggle_shell();
+            return;
+        }
         // 0.0 输入框顶部图片缩略图左键点击直接用系统看图器打开
         if self.open_composer_image_at(col, row) {
             return;
