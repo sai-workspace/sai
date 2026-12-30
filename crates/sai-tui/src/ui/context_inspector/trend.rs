@@ -196,9 +196,9 @@ pub(super) fn draw(frame: &mut Frame<'_>, area: Rect, v: &mut Inspector) {
     }
 
     // 3. 渲染盲文曲线
-    for row in 0..rows {
+    for (row, cells) in buf.iter().enumerate().take(rows) {
         let mut spans = Vec::with_capacity(cols);
-        for cell in &buf[row] {
+        for cell in cells {
             if *cell == 0 {
                 spans.push(Span::raw(" "));
             } else {

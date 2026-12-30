@@ -302,7 +302,7 @@ fn context_conversation_shows_user_and_final_reply_with_folded_process() {
     app.primary_host.is_builtin = false;
     let tr = &mut app.transcript;
     tr.push_user("请检查配置并运行测试".into(), vec![]);
-    tr.append_thought("先读取配置文件".into());
+    tr.append_thought("先读取配置文件");
     tr.upsert_tool(
         "fold-t1".into(),
         Some("read".into()),
@@ -313,7 +313,7 @@ fn context_conversation_shows_user_and_final_reply_with_folded_process() {
         Some("fn report() {}".into()),
         vec![],
     );
-    tr.append_assistant("中间回复：先看一下测试结果。".into());
+    tr.append_assistant("中间回复：先看一下测试结果。");
     tr.upsert_tool(
         "fold-t2".into(),
         Some("bash".into()),
@@ -324,7 +324,7 @@ fn context_conversation_shows_user_and_final_reply_with_folded_process() {
         Some("ok".into()),
         vec![],
     );
-    tr.append_assistant("最终答复：配置与测试均已通过。".into());
+    tr.append_assistant("最终答复：配置与测试均已通过。");
     app.submit_text("/context info".into());
     let v = app.context_inspector.as_ref().unwrap();
     let conversation: Vec<_> = v

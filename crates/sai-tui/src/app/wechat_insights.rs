@@ -349,16 +349,15 @@ fn find_running_tool_label(entries: &[Entry]) -> Option<String> {
             status,
             ..
         } = &entry.kind
+            && tool_is_active(status)
         {
-            if tool_is_active(status) {
-                let text = if title.trim().is_empty() {
-                    name.trim()
-                } else {
-                    title.trim()
-                };
-                if !text.is_empty() {
-                    return Some(text.to_string());
-                }
+            let text = if title.trim().is_empty() {
+                name.trim()
+            } else {
+                title.trim()
+            };
+            if !text.is_empty() {
+                return Some(text.to_string());
             }
         }
     }

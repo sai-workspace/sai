@@ -74,21 +74,22 @@ impl App {
 
     /// 【子会话】【待办刷新】收到权限卡或跨端回执时核对本地收件箱数量，返回值为空。
     pub(crate) fn refresh_review_count(&mut self) {
+        let pending = || {
+            InboxStore::default_store()
+                .list_pending_now(None)
+                .map(|items| items.len())
+                .unwrap_or(0)
+        };
         #[cfg(test)]
         let count = self
             .personal_live
             .test_scheduler
             .as_ref()
             .and_then(|s| s.inbox.list_pending(None, chrono::Utc::now()).ok())
-            .map(|items| items.len());
+            .map(|items| items.len())
+            .unwrap_or_else(pending);
         #[cfg(not(test))]
-        let count: Option<usize> = None;
-        let count = count.unwrap_or_else(|| {
-            InboxStore::default_store()
-                .list_pending_now(None)
-                .map(|items| items.len())
-                .unwrap_or(0)
-        });
+        let count = pending();
         self.personal_live.inbox_revision = self.personal_live.inbox_revision.wrapping_add(1);
         self.personal_live.pending_inbox_count = count;
         if let Some(hub) = self.personal_hub.as_mut() {

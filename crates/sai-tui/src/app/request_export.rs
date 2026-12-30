@@ -135,7 +135,7 @@ mod tests {
         app.editor.set_text("/export-request with spaces.json");
         app.handle_key(KeyCode::Enter.into());
         assert!(
-            matches!(rx.try_recv(), Ok(AcpCommand::ExportRequest { path: Some(path), .. }) if path == PathBuf::from("with spaces.json"))
+            matches!(rx.try_recv(), Ok(AcpCommand::ExportRequest { path: Some(path), .. }) if path == std::path::Path::new("with spaces.json"))
         );
         assert!(app.busy && app.queued_messages.is_empty());
         assert!(app.transcript.entries.is_empty() && rx.try_recv().is_err());
