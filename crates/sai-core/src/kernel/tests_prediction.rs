@@ -200,6 +200,16 @@ async fn prediction_follows_the_final_model_and_reloads_a_separate_model() {
         let text = serde_json::to_string(&contexts[idx].messages).unwrap();
         assert!(!text.contains("不可见") && !text.contains("defaultProvider"));
         assert!(text.contains(if idx == 2 { "完成一" } else { "完成二" }));
+        let payload = prediction_payload(&contexts[idx]);
+        if idx == 2 {
+            assert_eq!(payload["recent"], json!([]));
+        } else {
+            assert_eq!(payload["user"], "检查第 2 项");
+            assert_eq!(
+                payload["recent"],
+                json!([{"user":"检查第 1 项", "assistant":"完成一"}])
+            );
+        }
         let options = llm.seen_options.lock().unwrap();
         assert_eq!(options[idx].session_id, None);
         assert_eq!(options[idx].cache_retention, CacheRetention::None);
@@ -248,6 +258,35 @@ async fn prediction_skips_incomplete_turns() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// 【输入预测】【读取请求】从独立预测请求 context 解析对话字段，返回本地脚本模型收到的实际载荷。
+fn prediction_payload(context: &LlmContext) -> serde_json::Value {
+    let [super::ai::LlmMessage::User { content, .. }] = context.messages.as_slice() else {
+        panic!("预测应只有一条用户消息");
+    };
+    let [super::ai::ContentBlock::Text { text }] = content.as_slice() else {
+        panic!("预测应只包含文本");
+    };
+    serde_json::from_str(text).unwrap()
+}
+
+/// 【输入预测】【规划模式】无参数，验证只读规划不额外猜测用户的授权或执行决定，无返回值。
+#[tokio::test]
+async fn prediction_skips_plan_mode() {
+    let root = temp_workspace("prediction-plan");
+    let mut launch = setup(&root);
+    launch.default_mode = Some(super::agent::hooks::ExecutionMode::Plan);
+    let llm = Arc::new(ScriptedLlm::new(vec![ScriptedLlm::text_reply(
+        "方案完成，是否开始？",
+    )]));
+    let (backend, mut rx, sid) = start(launch, llm.clone()).await;
+    ask(&backend, &sid, 1);
+    while !matches!(recv_event(&mut rx).await, AcpEvent::PromptFinished { .. }) {}
+    tokio::task::yield_now().await;
+    backend.shutdown().await;
+    assert_eq!(llm.seen_contexts.lock().unwrap().len(), 1);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[derive(Default)]
 struct DelayedPrediction {
     started: Notify,
@@ -265,11 +304,10 @@ impl LlmClient for DelayedPrediction {
         _cancel: watch::Receiver<bool>,
     ) -> StreamFuture<'a> {
         Box::pin(async move {
-            if options.session_id.is_none()
-                && serde_json::to_string(&context.messages)
-                    .unwrap()
-                    .contains("第 1 项")
-            {
+            if options.session_id.is_some() {
+                return ScriptedLlm::text_reply("检查完成")(model, context, delta.as_ref());
+            }
+            if prediction_payload(context)["user"] == "检查第 1 项" {
                 let _guard = OnDrop(&self.dropped);
                 self.started.notify_one();
                 std::future::pending::<()>().await;
