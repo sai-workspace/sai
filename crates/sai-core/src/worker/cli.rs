@@ -552,6 +552,9 @@ fn render_response(resp: WorkerRpcResponse, as_json: bool) -> Result<()> {
 
 fn print_worker_row(w: &WorkerSummary) {
     let mut extras = Vec::new();
+    if let Some(progress) = &w.progress {
+        extras.push(format!("progress={progress}"));
+    }
     if let Some(r) = &w.role {
         extras.push(format!("role={r}"));
     }
@@ -602,6 +605,9 @@ fn print_worker_detail(w: &WorkerSummary) {
         w.cwd
     );
     let mut meta = Vec::new();
+    if let Some(progress) = &w.progress {
+        meta.push(format!("progress={progress}"));
+    }
     if let Some(r) = &w.role {
         meta.push(format!("role={r}"));
     }

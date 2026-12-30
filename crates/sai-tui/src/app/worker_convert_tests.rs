@@ -187,6 +187,7 @@ fn attach_req(session_id: &str, parent: &str) -> WorkerRpcRequest {
 fn call_rpc(app: &mut App, req: WorkerRpcRequest) -> WorkerRpcResponse {
     let (tx, mut rx) = oneshot::channel();
     app.handle_worker_control_call(WorkerControlCall {
+        guard: None,
         request: req,
         reply: tx,
     });
@@ -427,6 +428,7 @@ fn attach_foreground_busy_session_supports_wait_and_blocks_wait_with_prompt() {
     }
     let (tx, mut wait_rx) = oneshot::channel();
     app.handle_worker_control_call(WorkerControlCall {
+        guard: None,
         request: wait_req,
         reply: tx,
     });
@@ -546,6 +548,7 @@ fn detach_worker_preserves_backend_worktree_children_and_wakes_waiters() {
         .push(wait_tx);
     let (barrier_tx, mut barrier_rx) = oneshot::channel();
     app.handle_worker_control_call(WorkerControlCall {
+        guard: None,
         request: WorkerRpcRequest::Wait {
             targets: vec![w1_id.clone()],
             group: None,

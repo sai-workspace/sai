@@ -345,6 +345,7 @@ fn worker_wait_barrier_and_status_last_deduplicate_async_callbacks() {
     // 1. 发起 `worker wait --group g-wait` 屏障等待
     let (wait_tx, mut wait_rx) = oneshot::channel();
     app.handle_worker_control_call(WorkerControlCall {
+        guard: None,
         request: WorkerRpcRequest::Wait {
             targets: Vec::new(),
             group: Some("g-wait".into()),
@@ -406,6 +407,7 @@ fn worker_wait_barrier_and_status_last_deduplicate_async_callbacks() {
     ready_and_finish_worker(&mut app, bid3, &mut rx3, "ws-c", "结果 C");
     let (st_tx, mut st_rx) = oneshot::channel();
     app.handle_worker_control_call(WorkerControlCall {
+        guard: None,
         request: WorkerRpcRequest::Status {
             target: wid3,
             include_last: true,
@@ -567,6 +569,7 @@ fn readonly_scope_timeout_and_artifact_externalization_work_end_to_end() {
     // 4. 验证 backends 能力自省接口
     let (cap_tx, mut cap_rx) = oneshot::channel();
     app.handle_worker_control_call(WorkerControlCall {
+        guard: None,
         request: WorkerRpcRequest::Backends,
         reply: cap_tx,
     });

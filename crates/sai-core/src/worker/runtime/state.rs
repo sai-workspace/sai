@@ -236,6 +236,9 @@ impl ManagedWorker {
             oneshot: self.oneshot,
             depth: self.depth,
             turns_completed: self.turns_completed,
+            progress: crate::kernel::personal::coordinator::plan_progress(
+                &self.transcript.latest_plan,
+            ),
             role: self.role.clone(),
             group: self.group.clone(),
             scope: self.scope.clone(),

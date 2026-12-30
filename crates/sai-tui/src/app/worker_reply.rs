@@ -417,6 +417,7 @@ impl App {
             };
             return Some(build_summary_from_meta(
                 w,
+                &self.transcript.latest_plan,
                 self.active_worktree.as_ref(),
                 status,
                 self.model_label(),
@@ -434,6 +435,7 @@ impl App {
         };
         Some(build_summary_from_meta(
             w,
+            &slot.transcript.latest_plan,
             slot.worktree.as_ref(),
             status,
             slot.model_label(),
@@ -645,8 +647,10 @@ fn finalize_worker_meta(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_summary_from_meta(
     w: &super::session_slot::WorkerMeta,
+    plan: &[crate::acp::PlanItem],
     worktree: Option<&WorktreeHandle>,
     status: &str,
     model: String,
@@ -672,6 +676,7 @@ fn build_summary_from_meta(
         oneshot: w.oneshot,
         depth: w.depth,
         turns_completed: w.turns_completed,
+        progress: crate::kernel::personal::coordinator::plan_progress(plan),
         role: w.role.clone(),
         group: w.group.clone(),
         scope: w.scope.clone(),

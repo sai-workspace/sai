@@ -3,6 +3,7 @@
 
 pub mod artifacts;
 pub mod backends;
+pub mod bot_spawn;
 pub mod bridge;
 #[cfg(feature = "cli")]
 pub mod cli;
@@ -244,6 +245,8 @@ pub struct WorkerSummary {
     pub depth: usize,
     pub turns_completed: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
@@ -301,6 +304,8 @@ pub enum WorkerRpcResponse {
 
 /// 本地控制服务转发至 TUI 主循环的带回复通道调用项。
 pub struct WorkerControlCall {
+    /// 【个人助手】【可信授权】此字段只存在于进程内，不属于序列化的请求。
+    pub guard: Option<std::sync::Arc<crate::kernel::personal::BotExecutionGuard>>,
     pub request: WorkerRpcRequest,
     pub reply: oneshot::Sender<WorkerRpcResponse>,
 }

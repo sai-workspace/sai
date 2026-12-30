@@ -1,38 +1,61 @@
-//! 【Worker 编排】【TUI 宿主桥接】将内置内核原生 `worker` 工具的 RPC 调用路由至 TUI 主循环。
+//! 【Worker 编排】【TUI 宿主桥接】控制请求与可信授权分开传递，外部 RPC 无法构造后者。
 
-use tokio::sync::mpsc;
+#[cfg(test)]
+mod tests;
 
-use crate::worker::WorkerControlCall;
+use crate::kernel::personal::BotExecutionGuard;
+use crate::worker::{
+    WorkerControlCall, WorkerRpcRequest as Request, WorkerRpcResponse as Response,
+    bridge::WorkerBridgeFuture,
+};
+use std::sync::Arc;
+use tokio::sync::{mpsc, oneshot};
 
-/// 将 TUI 主循环的 `worker_call_tx` 通道适配为 `sai-core` 统一 [`sai_core::WorkerHostBridge`]。
 pub struct TuiWorkerBridge {
     pub tx: mpsc::UnboundedSender<WorkerControlCall>,
 }
 
-impl sai_core::WorkerHostBridge for TuiWorkerBridge {
-    fn dispatch<'a>(
-        &'a self,
-        request: sai_core::WorkerRpcRequest,
-    ) -> sai_core::worker::bridge::WorkerBridgeFuture<'a, sai_core::WorkerRpcResponse> {
-        let tx = self.tx.clone();
+impl TuiWorkerBridge {
+    /// 【个人助手】【终端分发】将请求和可选的内核授权交给主循环，返回本次调用的响应。
+    fn forward(
+        &self,
+        request: Request,
+        guard: Option<Arc<BotExecutionGuard>>,
+    ) -> WorkerBridgeFuture<'_, Response> {
         Box::pin(async move {
-            let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
-            if tx
+            let (reply, rx) = oneshot::channel();
+            if self
+                .tx
                 .send(WorkerControlCall {
                     request,
-                    reply: reply_tx,
+                    guard,
+                    reply,
                 })
                 .is_err()
             {
-                return sai_core::WorkerRpcResponse::Err {
+                return Response::Err {
                     message: "TUI Worker 控制通道已关闭".into(),
                 };
             }
-            reply_rx
-                .await
-                .unwrap_or_else(|_| sai_core::WorkerRpcResponse::Err {
-                    message: "TUI Worker 控制器未返回响应".into(),
-                })
+            rx.await.unwrap_or_else(|_| Response::Err {
+                message: "TUI Worker 控制器未返回响应".into(),
+            })
         })
+    }
+}
+
+impl sai_core::WorkerHostBridge for TuiWorkerBridge {
+    /// 【个人助手】【受限派发】携带父级守卫发起子代理请求，返回终端调度结果。
+    fn spawn_for_bot(
+        &self,
+        request: Request,
+        guard: Arc<BotExecutionGuard>,
+    ) -> WorkerBridgeFuture<'_, Response> {
+        self.forward(request, Some(guard))
+    }
+
+    /// 【子代理】【常规控制】转发普通请求，不附带 Bot 授权，返回宿主响应。
+    fn dispatch(&self, request: Request) -> WorkerBridgeFuture<'_, Response> {
+        self.forward(request, None)
     }
 }

@@ -423,6 +423,7 @@ fn daily_memory_flush_and_ledger_formatting_redact_secrets() {
             oneshot: false,
             depth: 1,
             turns_completed: 0,
+            progress: None,
             role: Some("coder".into()),
             group: None,
             scope: None,

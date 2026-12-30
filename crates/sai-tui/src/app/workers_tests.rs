@@ -136,7 +136,11 @@ fn parallel_limit_refuses_before_enqueue() {
             timeout_secs: None,
             wait: false,
         };
-        app.handle_worker_control_call(WorkerControlCall { request, reply });
+        app.handle_worker_control_call(WorkerControlCall {
+            guard: None,
+            request,
+            reply,
+        });
         rx.try_recv().unwrap()
     };
     assert!(
@@ -630,6 +634,7 @@ fn direct_user_takeover_in_worker_tab_attaches_recent_user_messages_to_parent_ca
     // 1. 父会话经 RPC Send 下发任务完成：不应误附带用户接管消息区块
     let (tx, _rx) = oneshot::channel();
     app.handle_worker_control_call(WorkerControlCall {
+        guard: None,
         request: WorkerRpcRequest::Send {
             target: wid,
             prompt: "按原计划实现接口".into(),

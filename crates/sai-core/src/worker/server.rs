@@ -120,6 +120,7 @@ async fn handle_connection(
                 let (reply_tx, reply_rx) = oneshot::channel();
                 if call_tx
                     .send(WorkerControlCall {
+                        guard: None,
                         request: env.request,
                         reply: reply_tx,
                     })

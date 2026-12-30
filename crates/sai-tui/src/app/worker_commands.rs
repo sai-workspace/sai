@@ -122,6 +122,7 @@ impl App {
         // 3. 【Worker 编排】【本地发送】复用非阻塞控制请求，不修改主会话正文
         let (reply, mut rx) = tokio::sync::oneshot::channel();
         self.handle_worker_control_call(WorkerControlCall {
+            guard: None,
             request: WorkerRpcRequest::Send {
                 target,
                 prompt,

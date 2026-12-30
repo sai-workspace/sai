@@ -3,19 +3,19 @@
 use super::actor::WorkerActorState;
 use super::state::{ManagedWorker, PendingWaiter};
 use crate::acp::{AcpEvent, resolve_acp_spec};
-use crate::kernel::personal::worker_quota::WorkerSlot;
 use crate::kernel::personal::{
-    BotPermissionMode, ENV_SAI_BOT_ID, ENV_SAI_WORKER_ID, ENV_SAI_WORKER_NAME,
-    build_worker_protocol_instruction, extract_bot_id_from_session_key,
+    ENV_SAI_BOT_ID, ENV_SAI_WORKER_ID, ENV_SAI_WORKER_NAME, build_worker_protocol_instruction,
+    extract_bot_id_from_session_key,
 };
 use crate::worker::artifacts::{WorkerTimelineEvent, append_timeline_event};
+use crate::worker::bot_spawn::BotSpawn;
 use crate::worker::bridge::SessionPermissions;
 use crate::worker::roles::{apply_role_prompt, resolve_role_preset};
 use crate::worker::worktree::{create_worktree_in_root, remove_worktree};
 use crate::worker::{
     ENV_CALLER_SESSION, ENV_WORKER_DEPTH, WorkerPermissionPolicy, WorkerRpcResponse,
 };
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
@@ -154,7 +154,7 @@ impl WorkerActorState {
                 Ask
             };
         }
-        if let Some(parent) = args.guard.as_ref() {
+        let slot = if let Some(parent) = args.guard.take() {
             let alive = self
                 .workers
                 .values()
@@ -162,61 +162,31 @@ impl WorkerActorState {
                     w.is_alive() && Some(&w.parent_session_id) == args.parent_session_id.as_ref()
                 })
                 .count();
-            if alive >= parent.max_concurrent_workers {
-                let _ = reply.send(WorkerRpcResponse::Err {
-                    message: "已达到当前 Bot 的并发上限".into(),
-                });
-                return;
-            }
-            // 【个人助手】【角色上限】先合并角色预设，再收紧权限，避免角色默认值覆盖父级限制
-            if !spec.is_builtin
-                && (parent.policy.mode != BotPermissionMode::FullAccess
-                    || args.acp.as_deref() != Some(spec.raw_cmd.as_str()))
-            {
-                let _ = reply.send(WorkerRpcResponse::Err {
-                    message: "该外部后端无法继承当前权限范围".into(),
-                });
-                return;
-            }
-            // 1. 【子会话】【权限边界】内核先执行继承的策略，剩余审批不能被通用 Auto 再次放行
-            if eff_permission == WorkerPermissionPolicy::Auto {
-                eff_permission = WorkerPermissionPolicy::Ask;
-            }
-            let readonly = parent.policy.mode == BotPermissionMode::ReadOnly
-                || eff_permission == WorkerPermissionPolicy::Readonly
-                || eff_mode.as_deref() == Some("plan");
-            if readonly && eff_worktree {
-                let _ = reply.send(WorkerRpcResponse::Err {
-                    message: "只读子代理不能新建工作树".into(),
-                });
-                return;
-            }
-            if spec.is_builtin {
-                let mode =
-                    inherited_mode(parent.policy.mode, readonly, requested, eff_mode.as_deref());
-                eff_mode = Some(
-                    crate::kernel::personal::map_bot_permission_to_execution_mode(mode)
-                        .as_str()
-                        .into(),
-                );
-                if mode == BotPermissionMode::ReadOnly
-                    && eff_permission != WorkerPermissionPolicy::Deny
-                {
-                    eff_permission = WorkerPermissionPolicy::Readonly;
+            match BotSpawn::reserve(
+                parent,
+                alive,
+                &spec,
+                args.acp.as_deref(),
+                args.permission,
+                role_policy,
+                args.readonly,
+                eff_mode.as_deref(),
+                eff_worktree,
+            ) {
+                Ok(reservation) => {
+                    eff_mode = Some(reservation.mode(spec.is_builtin).into());
+                    eff_permission = reservation.permission;
+                    Some(reservation)
                 }
-            } else {
-                eff_mode = Some(if readonly { "plan" } else { "default" }.into());
+                Err(error) => {
+                    let _ = reply.send(WorkerRpcResponse::Err {
+                        message: error.to_string(),
+                    });
+                    return;
+                }
             }
-        }
-        // 【个人助手】【预留配额】只有后端启动成功才计入当天派发次数
-        let slot = match args.guard.as_deref().map(WorkerSlot::reserve).transpose() {
-            Ok(slot) => slot,
-            Err(error) => {
-                let _ = reply.send(WorkerRpcResponse::Err {
-                    message: format!("无法预留子代理名额：{error}"),
-                });
-                return;
-            }
+        } else {
+            None
         };
         let worktree = if eff_worktree {
             match create_worktree_in_root(
@@ -251,53 +221,27 @@ impl WorkerActorState {
             .unwrap_or_default();
         child_launch.worker_bridge = Some(Arc::clone(&self.self_bridge));
         child_launch.worker_depth = next_depth;
-        if let Some(parent) = args.guard.take() {
-            let mut inherited = (*parent).clone();
-            inherited.policy.mode = inherited_mode(
-                parent.policy.mode,
-                eff_mode.as_deref() == Some("plan"),
-                requested,
-                eff_mode.as_deref(),
-            );
-            // 【个人助手】【子代理范围】工作树属于当前子代理，禁止继承宿主的外发渠道和继续派生权限
-            let mut root = PathBuf::from(&run_cwd);
-            if let Some(scope) = &args.scope {
-                let Ok(relative) = Path::new(scope).strip_prefix(&args.cwd) else {
-                    if let Some(wt) = worktree {
-                        remove_worktree(&wt);
+        if let Some(reservation) = &slot {
+            match reservation.apply(
+                &mut child_launch,
+                &args.cwd,
+                args.scope.as_deref(),
+                worktree.as_ref(),
+            ) {
+                Ok(root) => {
+                    run_cwd = root;
+                    args.scope = Some(run_cwd.clone());
+                }
+                Err(err) => {
+                    if let Some(tree) = worktree {
+                        remove_worktree(&tree);
                     }
                     let _ = reply.send(WorkerRpcResponse::Err {
-                        message: "子代理范围无效".into(),
+                        message: err.to_string(),
                     });
                     return;
-                };
-                root.push(relative);
-            }
-            // 1. 【子会话】【范围校验】用同一规范路径比较根目录与子目录，避免系统路径别名影响判断
-            let base = crate::paths::canonicalize_clean(Path::new(&run_cwd));
-            let target = crate::paths::canonicalize_clean(&root);
-            let Some(root) = base.ok().zip(target.ok()).and_then(|(base, target)| {
-                (target.is_dir() && target.starts_with(base)).then_some(target)
-            }) else {
-                if let Some(wt) = worktree {
-                    remove_worktree(&wt);
                 }
-                let _ = reply.send(WorkerRpcResponse::Err {
-                    message: "子代理工作目录无效".into(),
-                });
-                return;
-            };
-            run_cwd = root.to_string_lossy().into_owned();
-            args.scope = Some(run_cwd.clone());
-            inherited.workspaces = vec![root];
-            inherited.policy.grants.clear();
-            inherited.task_key.clear();
-            // 2. 【子会话】【所有者委托】只继承本次交办来源，不继承档案管理权和临时审批
-            inherited.bot_store = None;
-            child_launch.worker_guard = Some(Arc::new(inherited));
-            child_launch.default_bot_id = None;
-            child_launch.worker_bridge = None;
-            child_launch.im_runtime = None;
+            }
         }
         if let Some(m) = &eff_model {
             child_launch.model = Some(m.clone());
@@ -472,67 +416,4 @@ pub(super) struct SpawnArgs {
     pub(super) wait: bool,
     pub(super) parent_session_id: Option<String>,
     pub(super) caller_depth: usize,
-}
-
-/// 【子会话】【权限继承】按父级 parent、只读约束 readonly、显式策略 requested 和模式 mode 返回有效权限
-fn inherited_mode(
-    parent: BotPermissionMode,
-    readonly: bool,
-    requested: Option<WorkerPermissionPolicy>,
-    mode: Option<&str>,
-) -> BotPermissionMode {
-    use crate::kernel::agent::hooks::ExecutionMode;
-    use BotPermissionMode::*;
-    let mode = mode.and_then(ExecutionMode::parse);
-    if readonly
-        || parent == ReadOnly
-        || mode == Some(ExecutionMode::Plan)
-        || matches!(
-            requested,
-            Some(WorkerPermissionPolicy::Readonly | WorkerPermissionPolicy::Deny)
-        )
-    {
-        return ReadOnly;
-    }
-    if parent == Ask
-        || requested == Some(WorkerPermissionPolicy::Ask)
-        || mode == Some(ExecutionMode::Default)
-    {
-        return Ask;
-    }
-    if parent == AcceptEdits || mode == Some(ExecutionMode::AcceptEdits) {
-        return AcceptEdits;
-    }
-    FullAccess
-}
-
-#[cfg(test)]
-mod inheritance_tests {
-    use super::*;
-    /// 【子会话】【权限回归】验证默认继承、手动收紧及禁止向上越权
-    #[test]
-    fn child_never_exceeds_parent() {
-        use BotPermissionMode::*;
-        for parent in [ReadOnly, Ask, AcceptEdits, FullAccess] {
-            assert_eq!(inherited_mode(parent, false, None, None), parent);
-            assert_eq!(
-                inherited_mode(
-                    parent,
-                    false,
-                    Some(WorkerPermissionPolicy::Auto),
-                    Some("yolo")
-                ),
-                parent
-            );
-            assert_eq!(inherited_mode(parent, true, None, None), ReadOnly);
-        }
-        assert_eq!(
-            inherited_mode(FullAccess, false, Some(WorkerPermissionPolicy::Ask), None),
-            Ask
-        );
-        assert_eq!(
-            inherited_mode(FullAccess, false, None, Some("accept-edits")),
-            AcceptEdits
-        );
-    }
 }

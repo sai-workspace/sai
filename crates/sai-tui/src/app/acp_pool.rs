@@ -219,6 +219,7 @@ impl WorkerManager {
         program: String,
         args: Vec<String>,
         configured_env: Vec<(String, String)>,
+        allow_control: bool,
         acp_label: String,
         acp_cmd: String,
         cwd: String,
@@ -229,7 +230,11 @@ impl WorkerManager {
         self.next_backend_id = self.next_backend_id.saturating_add(1);
 
         let (raw_tx, mut raw_rx) = mpsc::unbounded_channel::<AcpEvent>();
-        let env = merge_acp_env(self.build_worker_env(&slot_key, depth), &configured_env);
+        let env = if allow_control {
+            merge_acp_env(self.build_worker_env(&slot_key, depth), &configured_env)
+        } else {
+            configured_env
+        };
         let client = BackendHandle::spawn_external_with_env(program, args, cwd, env, raw_tx)?;
 
         if let Some(agg_tx) = self.event_tx.clone() {
@@ -263,14 +268,18 @@ impl WorkerManager {
         cwd: String,
         slot_key: String,
         parent_session_id: Option<String>,
+        mut launch: BuiltinLaunchConfig,
         depth: usize,
     ) -> Result<u64> {
         let backend_id = self.next_backend_id;
         self.next_backend_id = self.next_backend_id.saturating_add(1);
 
         let (raw_tx, mut raw_rx) = mpsc::unbounded_channel::<AcpEvent>();
-        let env = self.build_worker_env(&slot_key, depth);
-        let mut launch = self.builtin_launch.clone();
+        let env = if launch.worker_guard.is_some() {
+            Vec::new()
+        } else {
+            self.build_worker_env(&slot_key, depth)
+        };
         launch.ephemeral = true;
         launch.input_predictions = false;
         launch.worker_depth = depth;

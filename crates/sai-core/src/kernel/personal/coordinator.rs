@@ -9,6 +9,33 @@ use crate::worker::{LiveSessionBrief, WorkerSummary};
 use super::bot_store::{BotConfig, BotProfile, BotRoleMode};
 use super::secrets::redact_secrets;
 
+/// 【子代理】【进度摘要】按计划列表返回脱敏的当前步骤，无计划时不产生通知或额外模型请求。
+pub fn plan_progress(items: &[crate::acp::PlanItem]) -> Option<String> {
+    if items.is_empty() {
+        return None;
+    }
+    let done = items.iter().filter(|i| i.status == "completed").count();
+    let current = items
+        .iter()
+        .find(|i| i.status == "in_progress")
+        .map(|i| i.content.as_str())
+        .unwrap_or_default();
+    let clean = redact_secrets(current)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    Some(
+        format!(
+            "{}/{} {}",
+            done,
+            items.len(),
+            clean.chars().take(160).collect::<String>()
+        )
+        .trim()
+        .to_owned(),
+    )
+}
+
 /// 协调器模式下 Bot 主会话默认自禁工具集合（保留快速 Bash，写盘操作优先委派给 Worker）。
 pub const COORDINATOR_DEFAULT_SELF_DENY: &[&str] = &["shell", "write", "edit", "apply_patch"];
 
@@ -138,13 +165,18 @@ pub fn format_active_workers_ledger(
         out.push_str("Active workers:\n");
         for w in workers.iter().take(16) {
             let role = w.role.as_deref().unwrap_or("general");
+            let progress = w
+                .progress
+                .as_ref()
+                .map(|s| format!(" progress={s}"))
+                .unwrap_or_default();
             let wt = w
                 .worktree_branch
                 .as_deref()
                 .map(|b| format!(" branch={b}"))
                 .unwrap_or_default();
             out.push_str(&format!(
-                "- {} ({}) status={} acp={} role={} turns={} cwd={}{}\n",
+                "- {} ({}) status={} acp={} role={} turns={} cwd={}{}{progress}\n",
                 w.worker_id, w.name, w.status, w.acp, role, w.turns_completed, w.cwd, wt
             ));
         }
