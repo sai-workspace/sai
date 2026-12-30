@@ -7,10 +7,10 @@ use serde_json::json;
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
+use super::AcpEvent;
 use super::PendingKind;
 use super::incoming::handle_incoming;
 use super::quota;
-use super::AcpEvent;
 
 /// 【ACP 协议】【session/list 兼容】后端返回 Method not found 时降级为空会话列表且不抛出连接错误。
 #[tokio::test]
@@ -54,13 +54,8 @@ async fn list_sessions_method_not_found_degrades_to_empty_list() {
     )
     .await;
 
-    let event = event_rx
-        .try_recv()
-        .expect("expected SessionsListed event");
+    let event = event_rx.try_recv().expect("expected SessionsListed event");
     assert!(matches!(event, AcpEvent::SessionsListed(ref list) if list.is_empty()));
-    assert!(
-        event_rx.try_recv().is_err(),
-        "unexpected extra ACP event"
-    );
+    assert!(event_rx.try_recv().is_err(), "unexpected extra ACP event");
     assert!(pending.is_empty(), "pending request should be cleared");
 }

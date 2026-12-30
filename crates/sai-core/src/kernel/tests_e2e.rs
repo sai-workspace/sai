@@ -631,7 +631,11 @@ async fn builtin_kernel_emits_request_usage_for_each_model_request() {
                 usage,
                 ..
             } => {
-                assert_eq!(request_usages.len(), 2, "每个模型请求都应产生一条即时用量事件");
+                assert_eq!(
+                    request_usages.len(),
+                    2,
+                    "每个模型请求都应产生一条即时用量事件"
+                );
                 assert_eq!(request_usages[0].input_tokens, 100);
                 assert_eq!(request_usages[0].output_tokens, 10);
                 assert_eq!(request_usages[0].cached_read_tokens, 300);

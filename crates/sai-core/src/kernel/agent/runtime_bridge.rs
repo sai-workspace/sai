@@ -365,8 +365,6 @@ impl KernelRuntimeBridge for SessionRuntimeBridge {
             )
         })
     }
-
-
 }
 
 /// 单个 Code Mode Cell 内部的嵌套工具并发分发器（持独立 `nested_exec_gate` 杜绝与外层读锁自死锁）。

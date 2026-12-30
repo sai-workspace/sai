@@ -38,13 +38,69 @@ fn tree_viewer_default_folds_multi_round_tool_calls_and_expands_for_jump() {
         child_count: 0,
     };
     let nodes = vec![
-        make_node("root", "root", None, SessionTreeNodeKind::Root, false, "会话起点", false),
-        make_node("u1", "u1", Some("root"), SessionTreeNodeKind::User, false, "第一轮提问", false),
-        make_node("a1", "a1", Some("u1"), SessionTreeNodeKind::Assistant, true, "思考后调用工具", false),
-        make_node("t1", "t1", Some("a1"), SessionTreeNodeKind::ToolResult, false, "grep (成功)", false),
-        make_node("a2", "a2", Some("t1"), SessionTreeNodeKind::Assistant, true, "继续调用工具", false),
-        make_node("t2", "t2", Some("a2"), SessionTreeNodeKind::ToolResult, false, "read_file (成功)", false),
-        make_node("a-final", "a-final", Some("t2"), SessionTreeNodeKind::Assistant, false, "最终答复完成", true),
+        make_node(
+            "root",
+            "root",
+            None,
+            SessionTreeNodeKind::Root,
+            false,
+            "会话起点",
+            false,
+        ),
+        make_node(
+            "u1",
+            "u1",
+            Some("root"),
+            SessionTreeNodeKind::User,
+            false,
+            "第一轮提问",
+            false,
+        ),
+        make_node(
+            "a1",
+            "a1",
+            Some("u1"),
+            SessionTreeNodeKind::Assistant,
+            true,
+            "思考后调用工具",
+            false,
+        ),
+        make_node(
+            "t1",
+            "t1",
+            Some("a1"),
+            SessionTreeNodeKind::ToolResult,
+            false,
+            "grep (成功)",
+            false,
+        ),
+        make_node(
+            "a2",
+            "a2",
+            Some("t1"),
+            SessionTreeNodeKind::Assistant,
+            true,
+            "继续调用工具",
+            false,
+        ),
+        make_node(
+            "t2",
+            "t2",
+            Some("a2"),
+            SessionTreeNodeKind::ToolResult,
+            false,
+            "read_file (成功)",
+            false,
+        ),
+        make_node(
+            "a-final",
+            "a-final",
+            Some("t2"),
+            SessionTreeNodeKind::Assistant,
+            false,
+            "最终答复完成",
+            true,
+        ),
     ];
     app.handle_acp_event(AcpEvent::SessionTreeSnapshot(SessionTreeSnapshot {
         session_id: "sess-tree-fold".into(),
@@ -103,15 +159,15 @@ fn tree_viewer_default_folds_multi_round_tool_calls_and_expands_for_jump() {
         let t1_idx = tv
             .visible_rows
             .iter()
-            .position(|row| {
-                tv.visible_node_for_row(row)
-                    .is_some_and(|n| n.id == "t1")
-            })
+            .position(|row| tv.visible_node_for_row(row).is_some_and(|n| n.id == "t1"))
             .unwrap();
         app.tree_viewer.as_mut().unwrap().select_index(t1_idx);
     }
     app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    match rx.try_recv().expect("expanded tool node should be jumpable") {
+    match rx
+        .try_recv()
+        .expect("expanded tool node should be jumpable")
+    {
         AcpCommand::NavigateSessionTree {
             session_id,
             target_id,

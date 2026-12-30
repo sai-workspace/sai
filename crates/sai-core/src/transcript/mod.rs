@@ -9,8 +9,8 @@ use crate::acp::{PlanItem, ToolDiff, ToolImage, TurnMetrics, TurnUsage};
 
 mod changes;
 mod compaction_preview;
-mod fold;
 mod context_history;
+mod fold;
 mod format;
 mod live_rate;
 mod metrics;
@@ -19,14 +19,14 @@ mod question;
 pub mod tool_labels;
 #[cfg(test)]
 mod tool_labels_tests;
-#[cfg(test)]
-mod usage_tests;
 mod tool_labels_ui;
 mod tool_merge;
 mod turn_fold;
+#[cfg(test)]
+mod usage_tests;
 mod user;
-pub use context_history::{ContextHistoryPoint, MAX_CONTEXT_HISTORY_POINTS};
 pub use changes::{FileChangeKind, FileChangeSummary};
+pub use context_history::{ContextHistoryPoint, MAX_CONTEXT_HISTORY_POINTS};
 pub use fold::{FoldReveal, FoldSection, ThoughtDisplay};
 pub use format::{format_duration, format_short, short_id};
 pub use live_rate::TokenSpeedState;

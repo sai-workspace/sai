@@ -158,10 +158,7 @@ fn summarize_tool_group(nodes: &[SessionTreeNode], indices: &[usize]) -> String 
             .strip_prefix("调用工具:")
             .or_else(|| raw.strip_prefix("调用工具："))
         {
-            rest.split([',', '，'])
-                .next()
-                .map(str::trim)
-                .unwrap_or("")
+            rest.split([',', '，']).next().map(str::trim).unwrap_or("")
         } else if node.kind == SessionTreeNodeKind::ToolResult {
             raw.split_whitespace()
                 .next()
@@ -268,10 +265,7 @@ fn flatten_fold_items(
             (format!("{prefix}{conn}"), next)
         };
         match item {
-            FoldItem::Primary {
-                node_idx,
-                children,
-            } => {
+            FoldItem::Primary { node_idx, children } => {
                 out.push(VisibleTreeRow {
                     node_idx: *node_idx,
                     tree_prefix: row_prefix,

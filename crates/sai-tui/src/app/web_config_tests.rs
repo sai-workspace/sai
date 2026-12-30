@@ -132,7 +132,10 @@ fn tui_web_panel_edits_keenable_provider_key_and_reloads_kernel() {
     let mut narrow = Terminal::new(TestBackend::new(72, 24)).unwrap();
     narrow.draw(|f| app.render(f)).unwrap();
     assert_eq!(
-        read_models_file(&models_path).unwrap().default_provider.as_deref(),
+        read_models_file(&models_path)
+            .unwrap()
+            .default_provider
+            .as_deref(),
         Some("anthropic")
     );
 

@@ -1,8 +1,6 @@
 //! 【会话管理】【请求顺序】为图文输入绑定本轮路由提示，主请求、摘要及旁路提问重放同一消息顺序。
 
-use super::projection::{
-    ProjectedBranchEntry, is_internal_user_message, project_branch_entries,
-};
+use super::projection::{ProjectedBranchEntry, is_internal_user_message, project_branch_entries};
 use super::{SessionEntry, SessionEntryKind as Kind, SessionTree};
 use crate::kernel::ai::{ContentBlock, LlmMessage};
 
@@ -81,7 +79,10 @@ impl SessionTree {
 fn image_prompt_follows_routing_hints_but_not_later_questions() {
     use crate::kernel::ai::{AssistantMessage, LlmUsage, StopReason};
     fn user_msg(text: &str) -> LlmMessage {
-        LlmMessage::User { content: vec![ContentBlock::Text { text: text.into() }], timestamp: 1 }
+        LlmMessage::User {
+            content: vec![ContentBlock::Text { text: text.into() }],
+            timestamp: 1,
+        }
     }
     fn asst_msg(content: Vec<ContentBlock>, stop_reason: StopReason) -> LlmMessage {
         LlmMessage::Assistant(AssistantMessage {
@@ -106,7 +107,9 @@ fn image_prompt_follows_routing_hints_but_not_later_questions() {
     let delta = user_msg("<runtime-context>catalog</runtime-context>");
     for _enabled in [false, true] {
         let mut tree = SessionTree::new("/tmp".into(), None);
-        tree.append(Kind::Message { message: image.clone() });
+        tree.append(Kind::Message {
+            message: image.clone(),
+        });
         tree.append_context_hint(route.clone(), true);
         tree.append_context_hint(delta.clone(), true);
         let first = tree.model_messages();
@@ -123,7 +126,9 @@ fn image_prompt_follows_routing_hints_but_not_later_questions() {
                 StopReason::Stop,
             ),
         });
-        tree.append(Kind::Message { message: user_msg("follow") });
+        tree.append(Kind::Message {
+            message: user_msg("follow"),
+        });
         tree.append_context_hint(delta.clone(), true);
         assert!(tree.model_messages().starts_with(&first));
         assert_eq!(tree.model_messages().last(), Some(&delta));
@@ -138,7 +143,9 @@ fn image_prompt_follows_routing_hints_but_not_later_questions() {
         );
     }
     let mut ordinary = SessionTree::new("/tmp".into(), None);
-    ordinary.append(Kind::Message { message: image.clone() });
+    ordinary.append(Kind::Message {
+        message: image.clone(),
+    });
     ordinary.append_context_hint(route.clone(), false);
     assert_eq!(ordinary.model_messages(), vec![image, route]);
 }

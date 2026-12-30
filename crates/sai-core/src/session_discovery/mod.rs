@@ -535,7 +535,10 @@ mod tests {
             builtin_file
         );
         assert!(!builtin_file.exists());
-        assert_eq!(delete_session("codex", "cdx-1", &roots).unwrap(), codex_file);
+        assert_eq!(
+            delete_session("codex", "cdx-1", &roots).unwrap(),
+            codex_file
+        );
         assert!(!codex_file.exists());
         assert_eq!(
             delete_session("claude", "cld-1", &roots).unwrap(),

@@ -235,7 +235,11 @@ impl App {
                     self.save_display_pref(|prefs| prefs.paint_bg = target_paint_bg);
                     self.save_prefs();
                     let msg = if target_paint_bg {
-                        t(lang, "已关闭透明背景，使用主题底色", "Opaque theme background enabled")
+                        t(
+                            lang,
+                            "已关闭透明背景，使用主题底色",
+                            "Opaque theme background enabled",
+                        )
                     } else {
                         t(
                             lang,

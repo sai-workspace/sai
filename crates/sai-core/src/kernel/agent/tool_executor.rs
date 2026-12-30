@@ -236,13 +236,7 @@ pub(super) async fn execute_tool_batch(
     // 4. 【内置内核】【批次结算】按原调用顺序落盘全部工具结果
     let (completion, tool_outcomes) = {
         let mut guard = session.lock().await;
-        commit::finish(
-            runtime,
-            &mut guard,
-            session_id,
-            assistant_entry_id,
-            results,
-        )?
+        commit::finish(runtime, &mut guard, session_id, assistant_entry_id, results)?
     };
 
     // 5. 释放会话锁后按序执行 Goal 工具级增量入账与预算截断 steering 注入（遵循锁序避免死锁）

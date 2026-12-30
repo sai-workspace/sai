@@ -1,6 +1,8 @@
 //! 【内置内核】【工具结算】按原调用顺序落盘全部工具回执，并决定模型是否续答。
 
-use super::{BatchCompletion, BuiltinSession, LoopRuntime, ToolSlotResult, persist_entry_best_effort};
+use super::{
+    BatchCompletion, BuiltinSession, LoopRuntime, ToolSlotResult, persist_entry_best_effort,
+};
 use crate::kernel::ai::LlmMessage;
 
 /// 【内置内核】【回合结算】落盘 tool results，返回终止标志和各工具执行情况。

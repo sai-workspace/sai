@@ -613,7 +613,11 @@ fn draw_node_action_bar(
                 hover,
                 theme::accent_bold(),
             )];
-            let hint = t(lang, "  展开后可选择节点跳转或分叉", "  Expand to jump or fork");
+            let hint = t(
+                lang,
+                "  展开后可选择节点跳转或分叉",
+                "  Expand to jump or fork",
+            );
             if tw + hint.width() as u16 <= area.width {
                 spans.push(Span::raw("  "));
                 spans.push(Span::styled(hint, theme::dim()));

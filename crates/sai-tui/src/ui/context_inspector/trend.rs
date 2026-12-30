@@ -165,7 +165,8 @@ pub(super) fn draw(frame: &mut Frame<'_>, area: Rect, v: &mut Inspector) {
     let dot_h = rows * 4;
     let y_for = |used: u64| -> usize {
         let ratio = (used as f64 / top as f64).clamp(0.0, 1.0);
-        (((1.0 - ratio) * (dot_h.saturating_sub(1)) as f64).round() as usize).min(dot_h.saturating_sub(1))
+        (((1.0 - ratio) * (dot_h.saturating_sub(1)) as f64).round() as usize)
+            .min(dot_h.saturating_sub(1))
     };
     let x_for = |index: usize| -> usize {
         if points.len() <= 1 {
@@ -257,8 +258,7 @@ pub(super) fn draw(frame: &mut Frame<'_>, area: Rect, v: &mut Inspector) {
         let index = if points.len() <= 1 {
             0
         } else {
-            ((col as f64 / (cols.saturating_sub(1).max(1)) as f64)
-                * (points.len() - 1) as f64)
+            ((col as f64 / (cols.saturating_sub(1).max(1)) as f64) * (points.len() - 1) as f64)
                 .round() as usize
         };
         v.layout.targets.push((

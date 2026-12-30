@@ -287,12 +287,18 @@ fn document_divider_replaces_double_gap_and_reveals_controls_on_hover() {
         .expect("assistant body row");
     assert_eq!(body_idx, fold_idx + 2, "{idle}");
     let divider = lines[fold_idx + 1];
-    assert!(!divider.is_empty() && divider.chars().all(|ch| ch == '─'), "{idle}");
+    assert!(
+        !divider.is_empty() && divider.chars().all(|ch| ch == '─'),
+        "{idle}"
+    );
 
     let doc_row = app.last_hits.previews[0].visible.start;
     let hovered = hover(&mut app, &mut term, doc_row);
     let hovered_line = hovered.lines().nth(fold_idx + 1).expect("hovered divider");
-    assert!(hovered_line.starts_with("Preview Source Copy source ─"), "{hovered}");
+    assert!(
+        hovered_line.starts_with("Preview Source Copy source ─"),
+        "{hovered}"
+    );
 }
 
 /// 【终端】【会话隔离】不同会话复用消息编号时不共享模式，切回原会话恢复原模式。

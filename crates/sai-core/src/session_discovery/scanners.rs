@@ -585,9 +585,8 @@ pub(super) fn delete_agy_session(agy_root: &Path, session_id: &str) -> Result<Pa
                 .with_context(|| format!("写入 AGY 临时索引失败 {}", temp.display()))?;
             if let Err(err) = std::fs::rename(&temp, &history_path) {
                 let _ = std::fs::remove_file(&temp);
-                return Err(err).with_context(|| {
-                    format!("替换 AGY 历史索引失败 {}", history_path.display())
-                });
+                return Err(err)
+                    .with_context(|| format!("替换 AGY 历史索引失败 {}", history_path.display()));
             }
             if removed_path.is_none() {
                 removed_path = Some(history_path);

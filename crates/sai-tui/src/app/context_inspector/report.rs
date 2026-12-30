@@ -167,7 +167,11 @@ impl Report {
                 summary.push(format!("{} {}", t(lang, "思考", "Thought"), counts[0]));
             }
             if counts[1] > 0 {
-                summary.push(format!("{} {}", t(lang, "工具调用", "Tool calls"), counts[1]));
+                summary.push(format!(
+                    "{} {}",
+                    t(lang, "工具调用", "Tool calls"),
+                    counts[1]
+                ));
             }
             if counts[2] > 0 {
                 summary.push(format!(
@@ -268,11 +272,7 @@ impl Report {
                     }
                     process_counts[0] += 1;
                     process_parts.push((
-                        format!(
-                            "[{}]\n{}",
-                            t(lang, "思考", "Thought"),
-                            entry.text.trim()
-                        ),
+                        format!("[{}]\n{}", t(lang, "思考", "Thought"), entry.text.trim()),
                         estimate(&entry.text),
                     ));
                 }
@@ -297,8 +297,9 @@ impl Report {
                         .map(|args| estimate(&args.to_string()))
                         .unwrap_or(0);
                     let call_text = match raw_input {
-                        Some(args) => serde_json::to_string_pretty(args)
-                            .unwrap_or_else(|_| args.to_string()),
+                        Some(args) => {
+                            serde_json::to_string_pretty(args).unwrap_or_else(|_| args.to_string())
+                        }
                         None => caption.clone(),
                     };
                     process_parts.push((

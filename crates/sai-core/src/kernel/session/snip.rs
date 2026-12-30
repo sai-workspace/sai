@@ -350,8 +350,7 @@ pub fn archived_range_metadata(
     let mut last_id: Option<String> = None;
     let mut count = 0usize;
     for e in entries {
-        if !matches!(e.kind, SessionEntryKind::Message { .. })
-        {
+        if !matches!(e.kind, SessionEntryKind::Message { .. }) {
             continue;
         }
         // 【上下文压缩】【归档定位】有效摘要参与切分，历史工具需要可直接定位的原始节点

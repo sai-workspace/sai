@@ -572,10 +572,7 @@ async fn microcompact_commit_also_auto_injects_history_recall_tools() {
         let guard = session.lock().await;
         assert!(!guard.has_compacted);
         assert_eq!(
-            guard
-                .tool_router
-                .get("history_search")
-                .map(|e| e.exposure),
+            guard.tool_router.get("history_search").map(|e| e.exposure),
             Some(ToolExposure::Deferred)
         );
     }
@@ -668,10 +665,7 @@ async fn microcompact_commit_also_auto_injects_history_recall_tools() {
     );
     assert!(guard.has_compacted);
     assert_eq!(
-        guard
-            .tool_router
-            .get("history_search")
-            .map(|e| e.exposure),
+        guard.tool_router.get("history_search").map(|e| e.exposure),
         Some(ToolExposure::Deferred)
     );
     assert_eq!(

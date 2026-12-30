@@ -710,9 +710,11 @@ fn steer_ending_with_interim_assistant_prose_still_collapses_pre_steer_segment()
         Some("fn lib() {}".into()),
         Vec::new(),
     );
-    app.transcript.append_assistant("先看到了一半，准备继续确认。");
+    app.transcript
+        .append_assistant("先看到了一半，准备继续确认。");
     let interim_id = app.transcript.entries.last().unwrap().id;
-    app.transcript.push_steer_user("顺便检查测试".into(), Vec::new());
+    app.transcript
+        .push_steer_user("顺便检查测试".into(), Vec::new());
     let steer_user_id = app.transcript.entries.last().unwrap().id;
 
     // 2. 插话后继续执行工具并给出最终答复，随后闭合整个回合
@@ -736,7 +738,11 @@ fn steer_ending_with_interim_assistant_prose_still_collapses_pre_steer_segment()
     assert!(app.transcript.is_turn_fold_collapsed(steer_user_id));
     assert!(app.transcript.is_turn_fold_collapsed(final_id));
     let view = render_text(&mut app, 120, 40);
-    assert!(view.contains("先分析一下") && view.contains("顺便检查测试") && view.contains("最终结论：全部检查通过。"));
+    assert!(
+        view.contains("先分析一下")
+            && view.contains("顺便检查测试")
+            && view.contains("最终结论：全部检查通过。")
+    );
     assert!(
         !view.contains("先看到了一半") && !view.contains("src/lib.rs"),
         "steer 前的中间回复与工具过程都必须收起:

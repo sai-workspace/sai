@@ -485,7 +485,7 @@ mod tests {
                 DynamicToolGates {
                     has_compacted: false,
                     has_goal: true,
-                    },
+                },
             ),
             ToolExposure::Direct
         );

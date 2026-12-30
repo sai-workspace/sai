@@ -241,10 +241,7 @@ pub fn export_current_theme(raw_name: &str) -> Result<PathBuf, String> {
             if let Some(ct) = state.custom_themes.iter().find(|t| t.id == *cid) {
                 (ct.base_preset.id().to_string(), ct.palette)
             } else {
-                (
-                    ThemePreset::MiyuLavender.id().to_string(),
-                    state.palette,
-                )
+                (ThemePreset::MiyuLavender.id().to_string(), state.palette)
             }
         }
     });

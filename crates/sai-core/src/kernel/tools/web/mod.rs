@@ -16,8 +16,8 @@ pub use config::{
     DIRECT_HTTP_PROVIDER_ID, KEENABLE_PROVIDER_ID, WebConfig, WebProviderEntry, WebProviderKind,
 };
 pub use deepseek::DeepSeekWebProvider;
-pub use keenable::{KeenableProviderConfig, KeenableWebProvider};
 pub use direct_http::DirectHttpFetchProvider;
+pub use keenable::{KeenableProviderConfig, KeenableWebProvider};
 pub use provider::{
     BuiltWebProvider, WebErrorKind, WebFetchProvider, WebFetchRequest, WebFetchResponse,
     WebProviderError, WebProviderFactory, WebSearchItem, WebSearchProvider, WebSearchRequest,

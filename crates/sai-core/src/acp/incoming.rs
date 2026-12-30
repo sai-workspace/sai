@@ -108,10 +108,7 @@ pub(super) async fn handle_incoming(
                             auth_id,
                             PendingKind::Authenticate {
                                 agent_name: agent_name.to_string(),
-                                agent_version: info["version"]
-                                    .as_str()
-                                    .unwrap_or("")
-                                    .to_string(),
+                                agent_version: info["version"].as_str().unwrap_or("").to_string(),
                             },
                         );
                         return;

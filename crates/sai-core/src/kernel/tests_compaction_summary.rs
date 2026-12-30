@@ -187,7 +187,9 @@ async fn incremental_retry_keeps_prior_checkpoint_and_original_file_list() {
         raw_arguments: None,
     });
     append_message(&mut tree, LlmMessage::Assistant(msg));
-    append_message(&mut tree, LlmMessage::ToolResult {
+    append_message(
+        &mut tree,
+        LlmMessage::ToolResult {
             tool_call_id: "read1".into(),
             tool_name: "read".into(),
             content: vec![ContentBlock::Text {
@@ -195,7 +197,8 @@ async fn incremental_retry_keeps_prior_checkpoint_and_original_file_list() {
             }],
             is_error: false,
             timestamp: 2,
-    });
+        },
+    );
     append_message(&mut tree, user_msg("Next"));
     let llm = Mock::new(vec![
         Mock::text_reply(&"too long ".repeat(4_000)),
@@ -220,7 +223,11 @@ async fn incremental_retry_keeps_prior_checkpoint_and_original_file_list() {
 async fn compaction_checkpoint_preserves_active_goal_and_todo_state() {
     use crate::acp::{PlanItem, ThreadGoal, ThreadGoalStatus};
 
-    let tree = history("请保留目标与待办状态", &"working ".repeat(1_200), "RETAINED_TAIL");
+    let tree = history(
+        "请保留目标与待办状态",
+        &"working ".repeat(1_200),
+        "RETAINED_TAIL",
+    );
     let goal = ThreadGoal {
         goal_id: "goal-preserve".into(),
         objective: "完成上下文压缩状态保留".into(),
@@ -300,7 +307,10 @@ fn emergency_snip_preserves_active_goal_and_todo_state() {
     let mut tree = SessionTree::new("/tmp".into(), None);
     append_message(
         &mut tree,
-        user_msg(&format!("重构认证模块并跑通测试：{}", "详情说明 ".repeat(800))),
+        user_msg(&format!(
+            "重构认证模块并跑通测试：{}",
+            "详情说明 ".repeat(800)
+        )),
     );
     let mut plan_call = Mock::text_reply("updating plan");
     plan_call.stop_reason = StopReason::ToolUse;
@@ -342,8 +352,8 @@ fn emergency_snip_preserves_active_goal_and_todo_state() {
         wake_at: None,
         wake_reason: None,
     };
-    let snip = build_emergency_snip_compaction(&tree, Some(&goal), 100)
-        .expect("snip checkpoint succeeds");
+    let snip =
+        build_emergency_snip_compaction(&tree, Some(&goal), 100).expect("snip checkpoint succeeds");
     assert!(snip.is_snip);
     assert!(snip.summary.contains("status=\"paused\""));
     assert!(snip.summary.contains("重构认证模块并保证全套测试通过"));

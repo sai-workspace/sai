@@ -116,7 +116,6 @@ pub(super) fn render_tree_row(
     Line::from(spans)
 }
 
-
 pub(super) fn render_tool_group_row(
     nodes: &[SessionTreeNode],
     group: &TreeToolGroup,
@@ -131,12 +130,14 @@ pub(super) fn render_tool_group_row(
     } else {
         Style::new()
     };
-    let active_leaf = group.node_indices.iter().any(|&idx| {
-        nodes.get(idx).is_some_and(|node| node.is_active_leaf)
-    });
-    let on_active_path = group.node_indices.iter().any(|&idx| {
-        nodes.get(idx).is_some_and(|node| node.on_active_path)
-    });
+    let active_leaf = group
+        .node_indices
+        .iter()
+        .any(|&idx| nodes.get(idx).is_some_and(|node| node.is_active_leaf));
+    let on_active_path = group
+        .node_indices
+        .iter()
+        .any(|&idx| nodes.get(idx).is_some_and(|node| node.on_active_path));
     let marker_style = if active_leaf {
         theme::good().patch(row_bg).add_modifier(Modifier::BOLD)
     } else if on_active_path {
@@ -179,10 +180,7 @@ pub(super) fn render_tool_group_row(
     } else {
         format!("[工具×{}]", group.node_indices.len())
     };
-    spans.push(Span::styled(
-        badge.clone(),
-        theme::warn().patch(row_bg),
-    ));
+    spans.push(Span::styled(badge.clone(), theme::warn().patch(row_bg)));
     used += badge.width();
 
     let mut tail_spans: Vec<Span<'static>> = Vec::new();

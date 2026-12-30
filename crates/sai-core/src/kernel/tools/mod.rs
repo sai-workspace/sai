@@ -233,7 +233,6 @@ pub trait KernelRuntimeBridge: Send + Sync {
 
     /// 校验并热重载磁盘配置（`models.json`、`prefs.json`、`worker-roles.json`、主题与会话路由）。
     fn reload_config<'a>(&'a self, args: Value) -> BoxFuture<'a, ToolOutput>;
-
 }
 
 /// 运行中用户实时插话（`Ctrl+S` / `steer`）监听句柄，用于让阻塞中的前台工具及时让出控制权。

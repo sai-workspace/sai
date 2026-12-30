@@ -71,7 +71,12 @@ impl KeenableProviderConfig {
         let Some(entry) = entry else {
             return cfg;
         };
-        if let Some(base) = entry.base_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(base) = entry
+            .base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             cfg.base_url = base.trim_end_matches('/').to_string();
         }
         let extra = &entry.extra;
@@ -96,8 +101,10 @@ impl KeenableProviderConfig {
         if let Some(title) = extra_str(extra, &["appTitle", "app_title"]) {
             cfg.app_title = title;
         }
-        if let Some(age) = extra_f64(extra, &["fetchMaxAgeHours", "fetch_max_age_hours", "maxAgeHours"])
-            && age > 0.0
+        if let Some(age) = extra_f64(
+            extra,
+            &["fetchMaxAgeHours", "fetch_max_age_hours", "maxAgeHours"],
+        ) && age > 0.0
         {
             cfg.fetch_max_age_hours = Some(age);
         }
@@ -333,7 +340,11 @@ impl WebSearchProvider for KeenableWebProvider {
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .map(|s| s.chars().take(MAX_KEENABLE_OBJECTIVE_CHARS).collect::<String>());
+                .map(|s| {
+                    s.chars()
+                        .take(MAX_KEENABLE_OBJECTIVE_CHARS)
+                        .collect::<String>()
+                });
             let body = KeenableSearchBody {
                 query: composed.query.clone(),
                 max_results: req.count.clamp(1, MAX_KEENABLE_RESULT_COUNT),
@@ -348,9 +359,8 @@ impl WebSearchProvider for KeenableWebProvider {
                 objective,
             };
             let endpoint = self.endpoint("/v1/search", "/v1/search/public");
-            let payload: KeenableSearchPayload = self
-                .post_json(&endpoint, &body, cancel, true)
-                .await?;
+            let payload: KeenableSearchPayload =
+                self.post_json(&endpoint, &body, cancel, true).await?;
             let results = payload
                 .results
                 .into_iter()
@@ -404,9 +414,8 @@ impl WebFetchProvider for KeenableWebProvider {
                     .map(|max_age_hours| KeenableRetrieval { max_age_hours }),
             };
             let endpoint = self.endpoint("/v1/fetch", "/v1/fetch/public");
-            let payload: KeenableFetchPayload = self
-                .post_json(&endpoint, &body, cancel, false)
-                .await?;
+            let payload: KeenableFetchPayload =
+                self.post_json(&endpoint, &body, cancel, false).await?;
             let item = payload.results.into_iter().next().ok_or_else(|| {
                 WebProviderError::new(
                     &self.id,
@@ -602,7 +611,9 @@ fn normalize_exclude_host(raw: &str) -> String {
         .or_else(|| trimmed.strip_prefix("http://"))
         .unwrap_or(trimmed);
     let host = without_scheme.split('/').next().unwrap_or("");
-    host.trim_start_matches("*.").trim_end_matches('/').to_string()
+    host.trim_start_matches("*.")
+        .trim_end_matches('/')
+        .to_string()
 }
 
 fn host_from_url(raw: &str) -> Option<String> {
@@ -624,7 +635,11 @@ struct ClassifiedKeenableError {
     retry_after_secs: Option<u64>,
 }
 
-fn classify_keenable_http_error(provider: &str, status: u16, raw_body: &str) -> ClassifiedKeenableError {
+fn classify_keenable_http_error(
+    provider: &str,
+    status: u16,
+    raw_body: &str,
+) -> ClassifiedKeenableError {
     let parsed: Option<Value> = serde_json::from_str(raw_body).ok();
     let code = parsed
         .as_ref()
@@ -647,10 +662,7 @@ fn classify_keenable_http_error(provider: &str, status: u16, raw_body: &str) -> 
         .and_then(Value::as_bool);
     let retry_after_secs = parsed
         .as_ref()
-        .and_then(|v| {
-            v.get("retry_after_seconds")
-                .or_else(|| v.get("retryAfter"))
-        })
+        .and_then(|v| v.get("retry_after_seconds").or_else(|| v.get("retryAfter")))
         .and_then(Value::as_u64);
 
     let (kind, hint) = match status {
@@ -731,9 +743,9 @@ fn extra_f64(extra: &std::collections::BTreeMap<String, Value>, keys: &[&str]) -
 
 fn extra_bool(extra: &std::collections::BTreeMap<String, Value>, keys: &[&str]) -> Option<bool> {
     keys.iter().find_map(|k| {
-        extra.get(*k).and_then(|v| {
-            v.as_bool().or_else(|| v.as_str().and_then(parse_bool_str))
-        })
+        extra
+            .get(*k)
+            .and_then(|v| v.as_bool().or_else(|| v.as_str().and_then(parse_bool_str)))
     })
 }
 

@@ -20,10 +20,10 @@ use crate::kernel::agent::runtime_config::SharedRuntimeConfig;
 use crate::kernel::tools::exposure::{ToolMode, ToolPolicyConfig};
 use crate::kernel::tools::router::ToolRouter;
 use crate::kernel::tools::web::{
-    BuiltWebProvider, DEEPSEEK_PROVIDER_ID, DirectHttpFetchProvider, WebConfig, WebFetchTool,
-    WebProviderEntry, WebProviderError, WebProviderFactory, WebProviderKind, WebProviderRegistry,
-    WebRuntime, WebSearchItem, WebSearchProvider, WebSearchRequest, WebSearchResponse,
-    WebSearchTool, KeenableWebProvider, WebFetchRequest,
+    BuiltWebProvider, DEEPSEEK_PROVIDER_ID, DirectHttpFetchProvider, KeenableWebProvider,
+    WebConfig, WebFetchRequest, WebFetchTool, WebProviderEntry, WebProviderError,
+    WebProviderFactory, WebProviderKind, WebProviderRegistry, WebRuntime, WebSearchItem,
+    WebSearchProvider, WebSearchRequest, WebSearchResponse, WebSearchTool,
 };
 use crate::kernel::tools::{BoxFuture, KernelTool, ToolContext, ToolRegistry};
 
@@ -514,7 +514,6 @@ fn models_json_reuses_deepseek_key_and_exposes_web_namespace_in_code_mode() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-
 #[tokio::test]
 async fn keenable_search_fetch_protocol_keyless_public_and_config_roundtrip() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -556,10 +555,7 @@ async fn keenable_search_fetch_protocol_keyless_public_and_config_roundtrip() {
                 .unwrap()
             } else if first.starts_with("POST /v1/fetch ") {
                 assert!(lower_head.contains("x-api-key: keen-test-key"));
-                assert_eq!(
-                    parsed["urls"][0],
-                    "https://docs.rs/tokio/latest/tokio/"
-                );
+                assert_eq!(parsed["urls"][0], "https://docs.rs/tokio/latest/tokio/");
                 assert_eq!(parsed["content"]["max_chars"], 1200);
                 serde_json::to_string(&json!({
                     "results": [
@@ -635,7 +631,10 @@ async fn keenable_search_fetch_protocol_keyless_public_and_config_roundtrip() {
     let routed = registry.search(&req, Some("keenable"), rx).await.unwrap();
     assert_eq!(routed.response.provider, "keenable");
     assert_eq!(routed.response.results[0].title, "Rust Async");
-    assert_eq!(routed.response.results[0].site_name.as_deref(), Some("docs.rs"));
+    assert_eq!(
+        routed.response.results[0].site_name.as_deref(),
+        Some("docs.rs")
+    );
     assert_eq!(
         routed.response.results[0].published_at.as_deref(),
         Some("2026-05-01T00:00:00Z")
@@ -646,7 +645,10 @@ async fn keenable_search_fetch_protocol_keyless_public_and_config_roundtrip() {
         max_chars: 1200,
     };
     let (_tx2, rx2) = watch::channel(false);
-    let fetched = registry.fetch(&fetch_req, Some("keenable"), rx2).await.unwrap();
+    let fetched = registry
+        .fetch(&fetch_req, Some("keenable"), rx2)
+        .await
+        .unwrap();
     assert_eq!(fetched.response.title, "Tokio Docs");
     assert!(fetched.response.content.contains("Async runtime"));
     assert!(!fetched.response.truncated);
@@ -675,8 +677,13 @@ async fn keenable_search_fetch_protocol_keyless_public_and_config_roundtrip() {
     let saved = crate::kernel::config_store::save_web_config(&path, &cfg).unwrap();
     assert_eq!(saved.search_provider, "keenable");
     let loaded = crate::kernel::config_store::load_web_config(Some(&path));
-    assert_eq!(loaded.providers["keenable"].api_key.as_deref(), Some("keen-test-key"));
-    assert_eq!(loaded.providers["keenable"].extra["mode"], json!("realtime"));
+    assert_eq!(
+        loaded.providers["keenable"].api_key.as_deref(),
+        Some("keen-test-key")
+    );
+    assert_eq!(
+        loaded.providers["keenable"].extra["mode"],
+        json!("realtime")
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
-

@@ -609,4 +609,3 @@ pub fn save_web_config(path: &Path, web: &WebConfig) -> Result<WebConfig> {
     update.save()?;
     Ok(web.clone())
 }
-

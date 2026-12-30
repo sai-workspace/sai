@@ -369,7 +369,8 @@ fn deleting_missing_session_reports_error() {
 fn sessions_picker_multiselect_background_is_visible_and_distinct() {
     for paint_bg in [true, false] {
         theme::init(ThemePreset::MiyuLavender, paint_bg);
-        let root = std::env::temp_dir().join(format!("sai-tui-sessions-{:x}", rand::random::<u64>()));
+        let root =
+            std::env::temp_dir().join(format!("sai-tui-sessions-{:x}", rand::random::<u64>()));
         let _guard = TestGuard { root: root.clone() };
         set_test_delete_roots(Some(DiscoveryRoots {
             builtin_sessions: Some(root.clone()),

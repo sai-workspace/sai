@@ -85,7 +85,9 @@ pub(super) fn append_header(lines: &mut Vec<Line<'static>>, data: &SidebarData<'
         let group_label = i18n::t(data.tool_labels, "分组", "Group");
         let mut label_width = model_label.width();
         if provider.is_some() {
-            label_width = label_width.max(provider_label.width()).max(group_label.width());
+            label_width = label_width
+                .max(provider_label.width())
+                .max(group_label.width());
         }
         let label_w = label_width as u16 + 2;
         let room = w.saturating_sub(label_w).max(1);
@@ -112,13 +114,7 @@ pub(super) fn append_header(lines: &mut Vec<Line<'static>>, data: &SidebarData<'
                 Some(group) => (group, theme::text()),
                 None => (default_group, theme::faint()),
             };
-            lines.push(kv_row(
-                group_label,
-                group_value,
-                label_w,
-                room,
-                group_style,
-            ));
+            lines.push(kv_row(group_label, group_value, label_w, room, group_style));
         }
     }
 }

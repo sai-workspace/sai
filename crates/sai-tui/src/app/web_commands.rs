@@ -43,12 +43,8 @@ impl App {
         // 2. status：本地展示当前默认搜索/抓取供应商与密钥状态
         if lower == "status" {
             let cfg = load_web_config(Some(&path));
-            let search_key = cfg
-                .provider_entry(&cfg.search_provider)
-                .api_key
-                .is_some()
-                || (cfg.search_provider == "keenable"
-                    && std::env::var("KEENABLE_API_KEY").is_ok())
+            let search_key = cfg.provider_entry(&cfg.search_provider).api_key.is_some()
+                || (cfg.search_provider == "keenable" && std::env::var("KEENABLE_API_KEY").is_ok())
                 || (cfg.search_provider == "deepseek"
                     && (std::env::var("DEEPSEEK_API_KEY").is_ok()
                         || std::env::var("DEEPSEEK_SEARCH_API_KEY").is_ok()));

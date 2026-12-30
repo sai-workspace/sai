@@ -90,9 +90,8 @@ pub fn draw(frame: &mut Frame, area: Rect, data: &SidebarData<'_>) -> SidebarHit
         } else {
             theme::faint()
         };
-        let sep_lines: Vec<Line<'static>> = (0..sep_h)
-            .map(|_| Line::styled("│", sep_style))
-            .collect();
+        let sep_lines: Vec<Line<'static>> =
+            (0..sep_h).map(|_| Line::styled("│", sep_style)).collect();
         frame.render_widget(
             Paragraph::new(sep_lines),
             Rect::new(area.x, area.y + 1, 1, sep_h),

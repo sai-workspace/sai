@@ -73,7 +73,11 @@ pub(super) fn draw_resume_picker(
         t(lang, " 0 条 ", " 0 ").to_string()
     } else if picker.kind == PickerKind::Sessions && selected_count > 0 {
         if is_en(lang) {
-            format!(" {}/{} · {selected_count} selected ", sel + 1, filtered.len())
+            format!(
+                " {}/{} · {selected_count} selected ",
+                sel + 1,
+                filtered.len()
+            )
         } else {
             format!(" {}/{} · 已选 {selected_count} ", sel + 1, filtered.len())
         }

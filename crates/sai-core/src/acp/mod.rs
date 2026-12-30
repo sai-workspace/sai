@@ -53,11 +53,17 @@ pub(super) enum PendingKind {
         agent_version: String,
     },
     NewSession,
-    LoadSession { session_id: String },
+    LoadSession {
+        session_id: String,
+    },
     ListSessions,
-    Prompt { prompt_id: u64 },
+    Prompt {
+        prompt_id: u64,
+    },
     SetConfigOption,
     QuotaStatus(quota::QuotaReply),
-    SetLegacyModel { model_id: String },
+    SetLegacyModel {
+        model_id: String,
+    },
     SetMode,
 }

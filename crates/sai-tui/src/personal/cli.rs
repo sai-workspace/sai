@@ -9,8 +9,8 @@ use clap::{Args, Subcommand};
 
 use sai_core::kernel::personal::{
     BotConfig, BotPermissionMode, BotRuntimeScheduler, ChannelApproveScope, ChannelInboundAction,
-    execute_bot_import,
-    execute_channel_action, format_needs_you_card, plan_bot_import, short_inbox_id,
+    execute_bot_import, execute_channel_action, format_needs_you_card, plan_bot_import,
+    short_inbox_id,
 };
 
 /// `sai bot ...` 命令行参数。
