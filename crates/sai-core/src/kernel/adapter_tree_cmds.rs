@@ -153,6 +153,7 @@ pub(super) fn navigate_session_tree_in_place(
     // 1. 解析目标节点（支持 `"__before_user_turn__:<idx>"` 自动定位对应用户消息父节点），切换叶指针并持久化 `Leaf`
     let resolved_target = resolve_navigation_target(&guard.tree, target)?;
     let leaf_entry = guard.tree.navigate_to(&resolved_target)?;
+    guard.prediction_cancel = None;
     persist_entry_best_effort(store, guard.file_path.as_deref(), &leaf_entry);
 
     // 2. 按新分支路径恢复冻结提示词、工具可见性、模型、思考等级、压缩与目标状态

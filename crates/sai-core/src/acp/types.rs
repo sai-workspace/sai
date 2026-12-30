@@ -478,6 +478,11 @@ pub enum SessionUpdate {
     ConfigOptions(Vec<ConfigOption>),
     CurrentMode(String),
     SessionTitle(String),
+    /// 【输入预测】【临时建议】仅在对应请求完成后通知本地输入框，不加入历史回放
+    InputPrediction {
+        prompt_id: u64,
+        text: String,
+    },
     /// 当前分支已提交上下文压缩，实时通知与历史回放共用同一标记。
     ContextCompacted,
     /// 替代空标记的本地结果，回放不重发实时预览。

@@ -170,6 +170,7 @@ fn decode(
     config.subagent = settings.subagent;
     config.skills = settings.skills;
     config.title = settings.title;
+    config.prediction = settings.prediction;
     config.memory = settings.memory;
     config.web = settings.web;
     if !sections.acp.is_empty() {

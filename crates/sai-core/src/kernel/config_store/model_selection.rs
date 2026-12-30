@@ -3,18 +3,18 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use crate::kernel::config_store::ModelsFile;
+use super::ModelsFile;
 
 #[derive(Default)]
-pub(super) struct Selection {
+pub struct ModelSelection {
     explicit: bool,
     saved: HashSet<String>,
     discover: HashSet<String>,
 }
 
-impl Selection {
+impl ModelSelection {
     /// 【模型选择】【读取范围】按 path 和已解析的 config 提取完整模型键，返回不含凭据的筛选条件。
-    pub(super) fn from_config(path: &Path, config: &ModelsFile) -> Self {
+    pub fn from_config(path: &Path, config: &ModelsFile) -> Self {
         // 1. 【模型选择】【兼容环境变量】仅保存默认模型时可能没有供应商表，删除最后一项后则保留空表
         if config.providers.is_empty() {
             let explicit = match std::fs::read(path) {
@@ -48,12 +48,12 @@ impl Selection {
     }
 
     /// 【模型选择】【自动发现】按供应商 provider 返回是否可补充在线或缓存目录。
-    pub(super) fn discovers(&self, provider: &str) -> bool {
+    pub fn discovers(&self, provider: &str) -> bool {
         !self.explicit || self.discover.contains(&provider.to_ascii_lowercase())
     }
 
     /// 【模型选择】【检查选项】按完整模型键 id 返回当前是否允许显示和切换。
-    pub(super) fn allows(&self, id: &str) -> bool {
+    pub fn allows(&self, id: &str) -> bool {
         !self.explicit
             || self.saved.contains(&id.to_ascii_lowercase())
             || id

@@ -342,6 +342,7 @@ impl App {
             },
             PickerKind::TitleConfig => self.apply_title_config_choice(&item.id),
             PickerKind::TitleModel => self.apply_title_model_choice(item),
+            PickerKind::Prediction => self.handle_prediction_command(&item.id),
             PickerKind::Wechat => match item.id.as_str() {
                 "session_toggle" => self.set_wechat_session_enabled(!self.wechat.enabled),
                 "default_toggle" => self.set_wechat_default_enabled(!self.wechat.persisted_enabled),

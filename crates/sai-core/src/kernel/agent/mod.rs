@@ -220,6 +220,8 @@ pub struct BuiltinSession {
     pub auto_title_attempted: bool,
     /// 在途旁路标题请求的取消信号发送端（用户手动 `/rename` 或关闭内核时立即取消防竞态）
     pub title_cancel: Option<watch::Sender<bool>>,
+    /// 【输入预测】【取消请求】新回合或分支切换时丢弃发送端，立即结束旧预测
+    pub(super) prediction_cancel: Option<watch::Sender<bool>>,
     /// 在途 `/btw` 旁路追问的 `(btw_id, 取消发送端)`，与主回合完全解耦
     pub btw_cancel: Option<(u64, watch::Sender<bool>)>,
     /// 可选挂载的 Personal Agent 运行时安全守卫（普通交互会话为 `None`，零行为影响）
@@ -324,6 +326,7 @@ impl BuiltinSession {
             pending_disk_context_refresh: false,
             auto_title_attempted,
             title_cancel: None,
+            prediction_cancel: None,
             btw_cancel: None,
             bot_guard: None,
             active_bot_id: None,
@@ -439,6 +442,9 @@ impl BuiltinSession {
 
     /// 取消当前在途回合（如存在）。
     pub fn cancel_active_turn(&self) {
+        if let Some(tx) = &self.prediction_cancel {
+            let _ = tx.send(true);
+        }
         if let Some(turn) = &self.active_turn {
             let _ = turn.cancel_tx.send(true);
         }

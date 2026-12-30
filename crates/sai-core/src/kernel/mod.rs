@@ -23,6 +23,7 @@ pub mod discovery;
 pub mod goal;
 pub mod jev;
 pub mod personal;
+pub mod prediction;
 pub mod session;
 pub mod tools;
 
@@ -70,6 +71,8 @@ mod tests_jev_helpers;
 mod tests_memory_distill;
 #[cfg(test)]
 mod tests_parallel_tools;
+#[cfg(test)]
+mod tests_prediction;
 #[cfg(test)]
 mod tests_prefix_cache;
 #[cfg(test)]
@@ -145,6 +148,8 @@ pub struct BuiltinLaunchConfig {
     pub resume_seed: Option<session::jsonl_store::ResumeSeed>,
     /// 本地时间线需要回放摘要正文和展示无模型压缩的统计信息，默认只发送分割线。
     pub compaction_reports: bool,
+    /// 【输入预测】【宿主能力】只有带交互输入框的宿主才请求下一句建议
+    pub input_predictions: bool,
     /// 可选初始执行模式覆盖（如通过 `--yolo` / `--plan` / `--mode` 指定）
     pub default_mode: Option<agent::hooks::ExecutionMode>,
     /// 可选显式指定的单个指令文件路径（来自 `--instruction-file`，优先级高于配置文件）
@@ -201,6 +206,7 @@ impl std::fmt::Debug for BuiltinLaunchConfig {
             .field("thinking", &self.thinking)
             .field("resume_override", &self.resume_override)
             .field("compaction_reports", &self.compaction_reports)
+            .field("input_predictions", &self.input_predictions)
             .field("default_mode", &self.default_mode)
             .field("instruction_file", &self.instruction_file)
             .field("fallback_instruction_file", &self.fallback_instruction_file)

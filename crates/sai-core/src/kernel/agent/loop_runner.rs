@@ -31,10 +31,9 @@ use super::tool_executor::{BatchCompletion, execute_tool_batch, fail_truncated_t
 use super::{BuiltinSession, QueuedPromptEntry, TurnQueues};
 
 mod inbox;
+mod prediction;
 mod support;
-use support::{
-    StreamTiming, contains_user_images, extract_user_message_text, generated_output_tokens,
-};
+use support::{StreamTiming, contains_user_images, extract_user_message_text};
 pub use support::{persist_entry_best_effort, persist_substantive_entry};
 
 /// 【内置内核】【执行双层 Agent 回合】处理一次用户输入、多轮工具调用、运行中插话与自动压缩，
@@ -75,6 +74,8 @@ pub async fn run_agent_turn_with_options(
     let turn_started_at = std::time::Instant::now();
     let stream_timing = StdArc::new(StdMutex::new(StreamTiming::default()));
     let mut settled_prompt_ids: Vec<u64> = vec![initial_prompt.prompt_id];
+    let mut final_reply = None;
+    let mut prediction = None;
     let mut total_usage = LlmUsage::default();
     let mut final_stop_reason = "end_turn".to_string();
     let mut persist_metrics = true;
@@ -98,6 +99,7 @@ pub async fn run_agent_turn_with_options(
         bot_turn,
     ) = {
         let mut guard = session.lock().await;
+        guard.prediction_cancel = None;
         // 【上下文压缩】【回合衔接】新回合已登记，等手动摘要结算后再改写分支，等待期间释放会话锁
         if let Some(pending) = guard.manual_compaction_cancel.clone() {
             drop(guard);
@@ -541,6 +543,7 @@ pub async fn run_agent_turn_with_options(
             // 4.7 执行工具调用批次（若截断则立刻丢弃预执行缓存并中止未完成任务）
             has_more_tool_calls = false;
             if !tool_calls.is_empty() {
+                final_reply = None;
                 let completion = if assistant_msg.stop_reason == StopReason::Length {
                     drop(prefetcher);
                     fail_truncated_tool_calls(
@@ -590,6 +593,7 @@ pub async fn run_agent_turn_with_options(
             } else {
                 drop(prefetcher);
                 final_stop_reason = assistant_msg.stop_reason.as_acp_str().into();
+                final_reply = Some((model, assistant_msg));
             }
 
             if *cancel.borrow() {
@@ -617,6 +621,15 @@ pub async fn run_agent_turn_with_options(
                 pending_messages = late;
                 continue 'outer;
             }
+        }
+        // 5.1 【输入预测】【绑定回合】收到全部插话后再截取最终回复，在释放会话前登记取消句柄
+        if !is_auto_goal_turn
+            && !*cancel.borrow()
+            && let Some(&prompt_id) = settled_prompt_ids.iter().rev().find(|&&id| id != 0)
+            && let Some((model, reply)) = final_reply.take()
+        {
+            prediction =
+                prediction::Prediction::prepare(&runtime, &mut guard, prompt_id, model, reply);
         }
         guard.touch_activity();
         guard.active_turn = None;
@@ -665,34 +678,14 @@ pub async fn run_agent_turn_with_options(
             gr.notify_idle();
         }
     }
-    let finished_at = std::time::Instant::now();
-    let elapsed = finished_at.saturating_duration_since(turn_started_at);
-    let ttft = stream_timing
-        .lock()
-        .ok()
-        .and_then(|timing| timing.first_token)
-        .map(|first| first.saturating_duration_since(turn_started_at));
-    let generated_tokens = generated_output_tokens(&total_usage);
-    let decode_duration = ttft
-        .map(|latency| elapsed.saturating_sub(latency))
-        .unwrap_or(elapsed);
-    let tokens_per_second = (generated_tokens > 0
-        && decode_duration >= std::time::Duration::from_millis(50))
-    .then_some(generated_tokens as f64 / decode_duration.as_secs_f64());
-    let cache_denominator = total_usage.input.saturating_add(total_usage.cache_read);
-    let cache_hit_percent = (cache_denominator > 0 && total_usage.cache_read > 0)
-        .then(|| total_usage.cache_read.saturating_mul(100) / cache_denominator);
-    let metrics = crate::acp::TurnMetrics {
-        finished_at_ms: chrono::Utc::now().timestamp_millis(),
-        elapsed_ms: elapsed.as_millis() as u64,
-        ttft_ms: ttft.map(|duration| duration.as_millis() as u64),
-        tokens_per_second,
-        output_tokens: generated_tokens,
-        context_tokens: last_context_tokens,
-        cache_hit_percent,
-        model_label: last_model_label,
-        stop_reason: final_stop_reason.clone(),
-    };
+    let metrics = support::turn_metrics(
+        turn_started_at,
+        &stream_timing,
+        &total_usage,
+        last_context_tokens,
+        last_model_label,
+        &final_stop_reason,
+    );
     if persist_metrics {
         let mut guard = session.lock().await;
         let entry = guard.tree.append(SessionEntryKind::TurnMetrics {
@@ -722,12 +715,15 @@ pub async fn run_agent_turn_with_options(
         });
     }
 
-    // 7. 首轮正常结束且存在非空助手正文时，在后台独立旁路任务中异步生成语义会话标题（零污染主 KV Cache）
+    // 7. 【输入预测】【后台生成】所有正文请求已发送完成事件，预测和首轮标题各自独立运行
     if !is_auto_goal_turn
         && final_stop_reason != "cancelled"
         && final_stop_reason != "error"
         && !*cancel.borrow()
     {
+        if let Some(prediction) = prediction {
+            prediction.spawn(&runtime, &session_id);
+        }
         maybe_spawn_auto_title(runtime, session, session_id).await;
     }
 }

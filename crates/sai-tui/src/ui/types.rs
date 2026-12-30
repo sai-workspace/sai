@@ -175,6 +175,7 @@ pub struct ViewState<'a> {
     pub(crate) child_tabs: &'a crate::app::child_tabs::ChildTabs,
     pub transcript: &'a Transcript,
     pub editor: &'a InputEditor,
+    pub prediction: Option<&'a str>,
     pub(crate) shell: Option<&'a crate::app::shell::Shell>,
     pub cwd: &'a str,
     pub git_branch: Option<&'a str>,

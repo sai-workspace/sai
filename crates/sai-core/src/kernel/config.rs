@@ -16,6 +16,7 @@ use super::config_catalog::{builtin_catalog, default_base_url_for};
 use super::config_store::{ModelsFile, ProviderFileEntry, read_models_file};
 use super::context_budget::{CONTEXT_PRESETS, effective_context_tokens, format_context_tokens};
 use super::jev::JevConfig;
+use super::prediction::PredictionConfig;
 use super::session::memory_distill_config::MemoryDistillConfig;
 use super::session::title_config::SessionTitleConfig;
 use super::tools::exposure::ToolPolicyConfig;
@@ -37,6 +38,7 @@ pub struct ModelRegistry {
     pub(crate) agent_shell: ShellSpec,
     skill_policy: SkillPolicyConfig,
     session_title: SessionTitleConfig,
+    pub(crate) prediction: PredictionConfig,
     memory_distill: MemoryDistillConfig,
     web_config: WebConfig,
 }
@@ -72,11 +74,13 @@ impl ModelRegistry {
         let mut shell = None;
         let mut file_skill_policy = SkillPolicyConfig::default();
         let mut file_session_title = SessionTitleConfig::default();
+        let mut prediction = PredictionConfig::default();
         let mut file_memory_distill = MemoryDistillConfig::default();
         let mut file_web_config = WebConfig::default();
 
         // 1. 【内置内核】【应用配置】使用同一份快照加载供应商与行为设置
         if let Some(parsed) = config {
+            prediction = PredictionConfig::from_file(launch, &parsed);
             file_default_provider = parsed.default_provider;
             file_default_model = parsed.default_model;
             shell = parsed.shell;
@@ -150,6 +154,7 @@ impl ModelRegistry {
             agent_shell: shell.unwrap_or_default().agent_shell(),
             skill_policy: file_skill_policy,
             session_title: file_session_title,
+            prediction,
             memory_distill: file_memory_distill,
             web_config: file_web_config,
         }

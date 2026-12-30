@@ -341,8 +341,10 @@ impl SessionSlot {
     /// 参数:
     /// - `update`: ACP 会话流式更新事件
     pub fn apply_update(&mut self, update: SessionUpdate) {
-        self.last_activity_at = Instant::now();
-        self.updated_at = chrono::Utc::now().to_rfc3339();
+        if !matches!(update, SessionUpdate::InputPrediction { .. }) {
+            self.last_activity_at = Instant::now();
+            self.updated_at = chrono::Utc::now().to_rfc3339();
+        }
         match update {
             SessionUpdate::UserMessageChunk {
                 text,
@@ -524,6 +526,12 @@ impl SessionSlot {
                 self.transcript.update_plan(items);
             }
             SessionUpdate::AvailableCommands(_) => {}
+            SessionUpdate::InputPrediction { prompt_id, text } => {
+                if self.editor.is_empty() && self.pending_images.is_empty() && !self.is_generating()
+                {
+                    self.transcript.receive_prediction(prompt_id, text);
+                }
+            }
             SessionUpdate::ConfigOptions(opts) => {
                 if !opts.is_empty() {
                     self.config_options = opts;
@@ -620,7 +628,8 @@ impl SessionSlot {
         self.elicitation = None;
         self.background.on_prompt_finished(stop_reason);
         let label = self.turn_done_model_label();
-        self.transcript.finish_turn(&label, stop_reason, usage);
+        self.transcript
+            .finish_prompt_turn(prompt_id, &label, stop_reason, usage);
         if stop_reason != "cancelled" {
             self.has_unread_done = true;
             return self.queued_messages.pop_front();

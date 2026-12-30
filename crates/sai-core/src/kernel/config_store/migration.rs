@@ -18,6 +18,7 @@ const AGENT_KEYS: &[&str] = &[
     "subagent",
     "skills",
     "title",
+    "prediction",
     "memory",
     "web",
 ];

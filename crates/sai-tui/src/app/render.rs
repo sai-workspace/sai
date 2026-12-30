@@ -153,6 +153,10 @@ impl App {
                 |tab| tab.transcript.as_ref(),
             ),
             editor: child.map_or(&self.editor, |tab| &tab.editor),
+            prediction: self
+                .transcript
+                .input_prediction()
+                .filter(|_| self.can_preview_prediction()),
             shell: self.shell.as_ref().filter(|_| shell_visible),
             cwd: child.map_or(&self.cwd, |tab| &tab.controls.cwd),
             git_branch: git_branch.as_deref().filter(|_| child.is_none()),

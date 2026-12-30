@@ -69,6 +69,7 @@ impl App {
 
     /// 【输入框】【插入内容】将 text 写入对话草稿并识别图片路径，无返回值。
     pub(super) fn insert_pasted_text(&mut self, text: String) {
+        self.transcript.dismiss_prediction();
         if let Some(imgs) = clipboard::try_load_pasted_image_paths(&text) {
             self.attach_images(imgs);
             return;

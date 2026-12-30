@@ -39,6 +39,7 @@ pub(super) struct InputBoxLayout {
 
 /// 输入框边框与占位文案所需的附加上下文状态。
 pub(super) struct InputBoxStatus<'a> {
+    pub prediction: Option<&'a str>,
     pub pending_images: &'a [&'a PendingImage],
     pub allow_native_graphics: bool,
     pub queued_mode: QueuedMode,
@@ -217,6 +218,7 @@ pub(super) fn draw_composer(
         mask.allow_cursor,
         home,
         InputBoxStatus {
+            prediction: view.prediction,
             pending_images: view.pending_images,
             allow_native_graphics: mask.allow_composer_native,
             queued_mode: view.queued_mode,
@@ -443,13 +445,25 @@ pub(super) fn draw_input_box(
             status.busy,
             status.queued_mode == QueuedMode::SendImmediately,
         );
-        frame.render_widget(
-            Paragraph::new(Line::styled(
+        let line = if let Some(text) = status.prediction.filter(|_| show_cursor) {
+            // 1. 【输入预测】【窄屏显示】优先保留按键提示，仅裁剪预览，接受时仍写入完整建议
+            let hint = match text_area.width {
+                0..=8 => "",
+                9..=30 => "  Tab",
+                _ => crate::i18n::t(lang, "  Tab 接受", "  Tab to accept"),
+            };
+            let width = text_area.width.saturating_sub(hint.width() as u16);
+            Line::from(vec![
+                Span::styled(linebreak::clip(text, width), theme::faint()),
+                Span::styled(hint, theme::faint().add_modifier(Modifier::BOLD)),
+            ])
+        } else {
+            Line::styled(
                 linebreak::clip(placeholder, text_area.width),
                 styles.placeholder,
-            )),
-            text_area,
-        );
+            )
+        };
+        frame.render_widget(Paragraph::new(line), text_area);
         let cursor_pos = if show_cursor {
             frame.set_cursor_position((text_area.x, text_area.y));
             Some((text_area.x, text_area.y))

@@ -70,6 +70,7 @@ pub enum PickerKind {
     TodosDisplay,
     TitleConfig,
     TitleModel,
+    Prediction,
     Wechat,
     Resume,
     /// 会话管理面板（列表切换 + 删除历史会话）

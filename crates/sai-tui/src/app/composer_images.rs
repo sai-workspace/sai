@@ -16,6 +16,7 @@ impl App {
         if images.is_empty() {
             return;
         }
+        self.transcript.dismiss_prediction();
         let mut labels = Vec::with_capacity(images.len());
         let mut total_kb = 0usize;
         let mut number = 1usize;

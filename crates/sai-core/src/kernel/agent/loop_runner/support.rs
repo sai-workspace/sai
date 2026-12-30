@@ -39,6 +39,45 @@ pub(super) struct StreamTiming {
     pub(super) first_token: Option<std::time::Instant>,
 }
 
+/// 【内置内核】【回合统计】按起点 started、首字 timing、用量 usage、上下文 context_tokens、
+/// 模型 model_label 和停止原因 reason 返回正文指标，不计入后续预测和标题请求。
+pub(super) fn turn_metrics(
+    started: std::time::Instant,
+    timing: &std::sync::Mutex<StreamTiming>,
+    usage: &LlmUsage,
+    context_tokens: u64,
+    model_label: String,
+    reason: &str,
+) -> crate::acp::TurnMetrics {
+    let elapsed = started.elapsed();
+    let ttft = timing
+        .lock()
+        .ok()
+        .and_then(|timing| timing.first_token)
+        .map(|first| first.saturating_duration_since(started));
+    let generated_tokens = generated_output_tokens(usage);
+    let decode_duration = ttft
+        .map(|latency| elapsed.saturating_sub(latency))
+        .unwrap_or(elapsed);
+    let tokens_per_second = (generated_tokens > 0
+        && decode_duration >= std::time::Duration::from_millis(50))
+    .then_some(generated_tokens as f64 / decode_duration.as_secs_f64());
+    let cache_denominator = usage.input.saturating_add(usage.cache_read);
+    let cache_hit_percent = (cache_denominator > 0 && usage.cache_read > 0)
+        .then(|| usage.cache_read.saturating_mul(100) / cache_denominator);
+    crate::acp::TurnMetrics {
+        finished_at_ms: chrono::Utc::now().timestamp_millis(),
+        elapsed_ms: elapsed.as_millis() as u64,
+        ttft_ms: ttft.map(|duration| duration.as_millis() as u64),
+        tokens_per_second,
+        output_tokens: generated_tokens,
+        context_tokens,
+        cache_hit_percent,
+        model_label,
+        stop_reason: reason.to_owned(),
+    }
+}
+
 /// 【内置内核】【记录回复】持久化助手回复并返回其会话树节点 ID。
 pub(super) fn record_assistant(
     runtime: &super::LoopRuntime,

@@ -48,6 +48,23 @@ fn parked_session_restores_history_and_draft() {
     assert_eq!(app.transcript.entries[2].text, "答复".repeat(4096));
 }
 
+/// 【输入预测】【闲置历史】无参数，验证关闭预测不会立即解压后台会话，切回时旧建议失效，无返回值。
+#[test]
+fn disabling_prediction_leaves_idle_history_compressed() {
+    let mut app = idle_app();
+    app.editor.clear();
+    app.transcript
+        .finish_prompt_turn(17, "chat", "end_turn", None);
+    app.transcript.receive_prediction(17, "继续".into());
+    assert_eq!(app.transcript.input_prediction(), Some("继续"));
+    app.park_foreground_session(true);
+    let slot = app.parallel_sessions.get_mut("old").unwrap();
+    slot.transcript.invalidate_prediction();
+    assert!(slot.transcript.is_packed());
+    app.switch_or_load_session("old".into());
+    assert!(app.transcript.input_prediction().is_none());
+}
+
 /// 【并行会话】【后台更新】无参数，验证后台续写先还原原文，标题更新后不会读到旧标题，无返回值。
 #[test]
 fn late_update_extends_exact_original_text() {

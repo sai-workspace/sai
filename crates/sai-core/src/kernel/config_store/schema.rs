@@ -80,6 +80,9 @@ pub struct ModelsFile {
     /// 可选会话自动命名与独立标题模型配置（`autoEnabled` / `model`）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<SessionTitleConfig>,
+    /// 【输入预测】【共享设置】默认开启并跟随本轮正文模型
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prediction: Option<crate::kernel::prediction::PredictionConfig>,
     /// 可选压缩后跨会话记忆提炼配置（`autoDistillOnCompaction` / `model`）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<MemoryDistillConfig>,

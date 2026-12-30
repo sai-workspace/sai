@@ -14,6 +14,7 @@ mod context_history;
 mod format;
 mod live_rate;
 mod metrics;
+mod prediction;
 mod question;
 pub mod tool_labels;
 #[cfg(test)]
@@ -115,6 +116,7 @@ pub struct Transcript {
     pub session_id: Option<String>,
     pub title: Option<String>,
     pub entries: Vec<Entry>,
+    prediction: prediction::InputPrediction,
     compaction_preview: compaction_preview::CompactionPreview,
     compaction_folds: HashMap<u64, compaction_preview::CompactionFold>,
     user_times: HashMap<u64, i64>,
@@ -171,6 +173,7 @@ impl Transcript {
             session_id: None,
             title: None,
             entries: Vec::new(),
+            prediction: Default::default(),
             compaction_preview: Default::default(),
             compaction_folds: HashMap::new(),
             user_times: HashMap::new(),
@@ -207,6 +210,7 @@ impl Transcript {
 
     #[allow(dead_code)]
     pub fn clear(&mut self) {
+        self.dismiss_prediction();
         self.entries.clear();
         self.clear_compaction_preview();
         self.compaction_folds.clear();
@@ -240,6 +244,7 @@ impl Transcript {
 
     /// 标记新回合开始，重置首字延迟与流式输出块计数。
     pub fn begin_turn(&mut self) {
+        self.dismiss_prediction();
         if let Some(rate) = self.live_rate.last_valid_rate() {
             self.last_turn_speed = Some(rate);
         }

@@ -46,6 +46,7 @@ pub const LOCAL_COMMANDS_ZH: &[(&str, &str)] = &[
         "切换模型（自动联动配置思考等级；内置内核同步配置上下文窗口）",
     ),
     ("effort", "切换思考等级 (low/medium/high/xhigh)"),
+    ("predict", "选择输入预测模型或关闭预测 · Tab 接受灰字建议"),
     (
         "context",
         "查看明细 (/context info) 或设置上下文上限 (200k/自定义/max)",
@@ -195,6 +196,10 @@ pub const LOCAL_COMMANDS_EN: &[(&str, &str)] = &[
     (
         "model",
         "Switch model (auto-configures effort & built-in context window)",
+    ),
+    (
+        "predict",
+        "Select or disable next input suggestions · Tab to accept",
     ),
     ("effort", "Switch reasoning effort (low/medium/high/xhigh)"),
     (
@@ -422,6 +427,10 @@ const HELP_ROWS_ZH: &[(&str, &str)] = &[
         "配置会话自动命名与独立标题模型，或手动/自动重起当前会话标题",
     ),
     (
+        "/predict [auto|off|on|model]",
+        "设置内置会话的输入预测模型，Tab 接受，Esc 收起",
+    ),
+    (
         "/prompt-config · /prompt",
         "配置内置提示词（外部指令文件路径与可编辑开头系统提示词，共享落盘热重载）",
     ),
@@ -558,6 +567,10 @@ const HELP_ROWS_EN: &[(&str, &str)] = &[
     (
         "/title · /rename",
         "Configure session auto-naming and title model, or rename/regenerate title",
+    ),
+    (
+        "/predict [auto|off|on|model]",
+        "Choose a suggestion model for built-in chat. Tab accepts, Esc dismisses.",
     ),
     (
         "/prompt-config · /prompt",

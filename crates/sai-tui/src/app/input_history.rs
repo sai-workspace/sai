@@ -62,6 +62,7 @@ impl App {
             editor.recall_prompt(item.meta);
         }
         if self.child_tabs.active.is_none() {
+            self.transcript.dismiss_prediction();
             self.dismiss_completion();
         }
     }

@@ -212,6 +212,14 @@ pub(super) fn apply_runtime_reload_option(
     runtime: &LoopRuntime,
 ) -> bool {
     match config_id {
+        "__reload_prediction__" => {
+            // 1. 【输入预测】【热更新】终止旧建议，重新加载当前配置组中的预测开关和模型
+            session.prediction_cancel = None;
+            if let Err(err) = runtime.config.reload_from_disk(false) {
+                let _ = runtime.event_tx.send(AcpEvent::Error(err));
+            }
+            true
+        }
         "__reload_shell__" => {
             if let Err(err) = runtime.config.reload_from_disk(false) {
                 let _ = runtime.event_tx.send(AcpEvent::Error(err));

@@ -162,6 +162,10 @@ impl App {
                 }
                 true
             }
+            "predict" => {
+                self.handle_prediction_command(arg);
+                true
+            }
             "title" | "title-config" | "auto-title" => {
                 self.handle_title_command(arg);
                 true

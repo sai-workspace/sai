@@ -349,7 +349,7 @@ impl App {
         self.background.on_prompt_finished(&stop_reason);
         let label = self.turn_done_model_label();
         self.transcript
-            .finish_turn(&label, &stop_reason, usage.as_ref());
+            .finish_prompt_turn(prompt_id, &label, &stop_reason, usage.as_ref());
 
         if stop_reason == "cancelled" {
             self.sync_wechat_state();

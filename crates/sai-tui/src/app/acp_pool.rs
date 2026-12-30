@@ -272,6 +272,7 @@ impl WorkerManager {
         let env = self.build_worker_env(&slot_key, depth);
         let mut launch = self.builtin_launch.clone();
         launch.ephemeral = true;
+        launch.input_predictions = false;
         launch.worker_depth = depth;
         launch.parent_session_id = parent_session_id;
         let client = BackendHandle::spawn_builtin(cwd, env, launch, raw_tx)?;

@@ -46,6 +46,7 @@ pub fn prepare(cli: &mut Cli, prefs: &UserPrefs) -> Result<Startup> {
     // 2. 【命令行】【定位历史】自动路由只在本地确认未命中时沿用默认外部后端
     let mut cwd = cli_resume::directory(cli.cwd.as_deref().unwrap_or(Path::new(".")))?;
     let mut launch = BuiltinLaunchConfig {
+        input_predictions: true,
         fallback_instruction_file: prefs
             .instruction_file
             .as_deref()

@@ -1,6 +1,7 @@
 //! 【共享配置】【设置读写】供内核、终端与 Winc 共用的配置入口。
 
 mod migration;
+mod model_selection;
 mod requests;
 mod schema;
 mod storage;
@@ -8,6 +9,7 @@ mod storage;
 #[cfg(test)]
 mod tests;
 
+pub use model_selection::ModelSelection;
 pub use requests::{ProviderRequests, save_request_config};
 pub use schema::{ModelFileEntry, ModelsFile, ProviderFileEntry, SubagentConfig};
 pub use storage::{

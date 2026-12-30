@@ -377,6 +377,7 @@ impl WorkerActorState {
             | SessionUpdate::AvailableCommands(_)
             | SessionUpdate::CurrentMode(_)
             | SessionUpdate::SessionTitle(_)
+            | SessionUpdate::InputPrediction { .. }
             | SessionUpdate::Usage { .. }
             | SessionUpdate::GoalUpdated(_)
             | SessionUpdate::CompactionProgress { .. } => {}

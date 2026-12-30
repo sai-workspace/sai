@@ -411,9 +411,12 @@ impl App {
                     self.dragging = false;
                 } else if self.is_generating() {
                     self.cancel_turn();
-                } else if !self.editor.is_empty() || !self.pending_images.is_empty() {
-                    self.editor.clear();
-                    self.pending_images.clear();
+                } else {
+                    self.transcript.dismiss_prediction();
+                    if !self.editor.is_empty() || !self.pending_images.is_empty() {
+                        self.editor.clear();
+                        self.pending_images.clear();
+                    }
                 }
                 return;
             }
@@ -443,6 +446,7 @@ impl App {
                     return;
                 }
                 WindowsPasteOutcome::InsertBurstChar(ch) => {
+                    self.transcript.dismiss_prediction();
                     self.editor.insert_char(ch);
                     return;
                 }
@@ -503,6 +507,7 @@ impl App {
         let input_w = self.last_hits.input_text_width.max(16);
         let prev_text = self.editor.text().to_string();
         match (key.code, key.modifiers) {
+            (KeyCode::Tab, KeyModifiers::NONE) => self.accept_prediction(),
             (KeyCode::Enter, m)
                 if m.contains(KeyModifiers::SHIFT)
                     || m.contains(KeyModifiers::ALT)
@@ -577,6 +582,7 @@ impl App {
         if self.editor.text() != prev_text
             || self.editor.text_before_cursor().len() != self.editor.text().len()
         {
+            self.transcript.dismiss_prediction();
             self.reset_completion_selection();
         }
     }
@@ -636,6 +642,7 @@ impl App {
                     .iter()
                     .map(|img| img.label.clone())
                     .collect();
+                self.transcript.dismiss_prediction();
                 self.editor.replace_from_external(edited.clone(), &markers);
                 self.prune_pending_images();
                 if edited == prev {

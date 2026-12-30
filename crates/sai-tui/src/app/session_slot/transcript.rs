@@ -11,6 +11,7 @@ type Restore = Box<dyn FnOnce() -> Transcript + Send + Sync>;
 
 pub(crate) struct SlotTranscript {
     cached_title: Option<String>,
+    discard_prediction: bool,
     inner: LazyLock<Transcript, Restore>,
 }
 
@@ -22,6 +23,7 @@ impl SlotTranscript {
         };
         Self {
             cached_title: transcript.title.clone(),
+            discard_prediction: false,
             inner: LazyLock::new(Box::new(move || {
                 archive.restore(&mut transcript);
                 transcript
@@ -42,6 +44,15 @@ impl SlotTranscript {
         LazyLock::get(&self.inner)
     }
 
+    /// 【输入预测】【取消后台建议】无参数，已压缩的会话在下次写入或切回时清除候选，避免解压全部历史。
+    pub(in crate::app) fn invalidate_prediction(&mut self) {
+        if let Some(transcript) = LazyLock::get_mut(&mut self.inner) {
+            transcript.dismiss_prediction();
+        } else {
+            self.discard_prediction = true;
+        }
+    }
+
     /// 【并行会话】【切回前台】消费后台时间线，返回完整的原会话，不复制正文。
     pub(in crate::app) fn into_transcript(mut self) -> Transcript {
         std::mem::take(&mut *self)
@@ -59,6 +70,7 @@ impl From<Transcript> for SlotTranscript {
     fn from(transcript: Transcript) -> Self {
         Self {
             cached_title: None,
+            discard_prediction: false,
             inner: LazyLock::from(transcript),
         }
     }
@@ -76,6 +88,10 @@ impl Deref for SlotTranscript {
 impl DerefMut for SlotTranscript {
     /// 【并行会话】【更新正文】写入迟到更新前还原所有消息，返回可修改的完整时间线引用。
     fn deref_mut(&mut self) -> &mut Transcript {
-        LazyLock::force_mut(&mut self.inner)
+        let transcript = LazyLock::force_mut(&mut self.inner);
+        if std::mem::take(&mut self.discard_prediction) {
+            transcript.dismiss_prediction();
+        }
+        transcript
     }
 }

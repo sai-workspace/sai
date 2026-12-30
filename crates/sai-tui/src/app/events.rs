@@ -143,6 +143,10 @@ impl App {
                 self.on_wechat_sessions_listed();
             }
             AcpEvent::Update { session_id, update } => {
+                if session_id.is_empty() && matches!(update, SessionUpdate::InputPrediction { .. })
+                {
+                    return;
+                }
                 if matches!(update, SessionUpdate::CompactionProgress { .. })
                     && !self.accepts_compaction_progress(0, &session_id, &session_id)
                 {
@@ -420,6 +424,7 @@ impl App {
                     self.todo_call_ids.clear();
                     self.transcript.clear_preparing_tool_calls();
                     self.transcript.clear_compaction_preview();
+                    self.transcript.dismiss_prediction();
                     self.transcript.push_notice(reason.clone(), true);
                 }
                 for wid in &lost_worker_ids {
@@ -668,6 +673,9 @@ impl App {
                     opt.current_value = mode.clone();
                 }
                 self.current_mode = mode;
+            }
+            SessionUpdate::InputPrediction { prompt_id, text } => {
+                self.receive_prediction(prompt_id, text);
             }
             SessionUpdate::SessionTitle(title) => {
                 if !title.trim().is_empty() {

@@ -335,7 +335,7 @@ fn truncate_middle(text: &str, max_chars: usize) -> String {
 }
 
 /// 剥离推理模型可能混入正文中的 `<think>...</think>` 思考片段。
-fn strip_think_blocks(raw: &str) -> String {
+pub(crate) fn strip_think_blocks(raw: &str) -> String {
     let mut out = raw.to_string();
     while let Some(start) = out.find("<think>") {
         if let Some(rel_end) = out[start..].find("</think>") {

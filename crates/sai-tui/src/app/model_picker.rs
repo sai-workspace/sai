@@ -1,12 +1,11 @@
 //! 【模型选择】【目录合并】按已保存的模型范围显示，未指定模型的供应商独立更新目录。
 
-mod selection;
-
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use crate::acp::ConfigOption;
 use crate::i18n::t;
+use crate::kernel::config_store::ModelSelection as Selection;
 use crate::kernel::config_store::{ConfigUpdate, ProviderFileEntry, read_models_file};
 use crate::kernel::discovery::targets::{ProviderTarget, provider_targets};
 use crate::kernel::discovery::{
@@ -15,7 +14,6 @@ use crate::kernel::discovery::{
 use crate::ui::overlay::{PickerItem, PickerKind, PickerState};
 
 use super::{App, ConnectEvent, model_cache};
-use selection::Selection;
 
 #[derive(Default)]
 pub(super) struct ModelDirectory {

@@ -68,6 +68,7 @@ mod picker;
 mod picker_info;
 mod picker_input;
 mod picker_sessions;
+mod prediction;
 mod pref_store;
 mod prefs;
 mod prefs_commands;
