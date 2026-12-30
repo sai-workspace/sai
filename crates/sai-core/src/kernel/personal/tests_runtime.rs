@@ -231,6 +231,84 @@ fn scheduler_enqueues_suggestions_and_applies_undoable_redacted_upkeep() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// 【个人助手】【目标时钟】启动内核并让已到期的目标先停留在只读模式，恢复后检查真实续行事件。
+#[tokio::test]
+async fn kernel_clock_wakes_sleeping_goal_after_leaving_plan() {
+    use crate::acp::{AcpCommand, AcpEvent, SessionUpdate};
+    use crate::kernel::tests_e2e_helpers::{ScriptedLlm, recv_event};
+    use crate::kernel::{BuiltinBackend, BuiltinLaunchConfig};
+    let dir = temp_rt_dir("goal-clock");
+    let launch = BuiltinLaunchConfig {
+        ephemeral: true,
+        models_path: Some(dir.join("models.json")),
+        personal_root: Some(dir.clone()),
+        default_mode: Some(ExecutionMode::Plan),
+        ..Default::default()
+    };
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let llm = Arc::new(ScriptedLlm::new(vec![ScriptedLlm::text_reply("检查完成")]));
+    let cwd = dir.display().to_string();
+    let backend = BuiltinBackend::spawn_with_client(cwd.clone(), vec![], launch, llm.clone(), tx);
+    backend.send(AcpCommand::NewSession { cwd });
+    let sid = loop {
+        if let AcpEvent::SessionReady { session_id, .. } = recv_event(&mut rx).await {
+            break session_id;
+        }
+    };
+    for (op, status) in [
+        (
+            GoalCommandOp::Set {
+                objective: "检查一次".into(),
+                token_budget: Some(1),
+            },
+            ThreadGoalStatus::Active,
+        ),
+        (
+            GoalCommandOp::Sleep {
+                wake_at: Some(Utc::now().timestamp_millis() - 1),
+                wake_reason: Some("到期".into()),
+            },
+            ThreadGoalStatus::Sleeping,
+        ),
+    ] {
+        backend.send(AcpCommand::GoalOp {
+            session_id: sid.clone(),
+            op,
+        });
+        loop {
+            if let AcpEvent::Update {
+                update: SessionUpdate::GoalUpdated(Some(g)),
+                ..
+            } = recv_event(&mut rx).await
+            {
+                assert_eq!(g.status, status);
+                break;
+            }
+        }
+    }
+    backend.send(AcpCommand::SetMode {
+        session_id: sid,
+        mode_id: "default".into(),
+    });
+    tokio::time::timeout(StdDuration::from_secs(4), async {
+        loop {
+            if let AcpEvent::Update {
+                update: SessionUpdate::GoalUpdated(Some(g)),
+                ..
+            } = recv_event(&mut rx).await
+                && g.status == ThreadGoalStatus::BudgetLimited
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("到期后应自动恢复，且遵守预算");
+    assert_eq!(llm.seen_contexts.lock().unwrap().len(), 1);
+    backend.send(AcpCommand::Shutdown);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[tokio::test]
 async fn goal_sleeping_and_schedule_wake_tool_transition_cleanly() {
     let tools = Arc::new(ToolRegistry::default_coding_tools());
@@ -322,6 +400,16 @@ async fn goal_sleeping_and_schedule_wake_tool_transition_cleanly() {
             .unwrap()
             .is_none()
     );
+    session.lock().await.mode = ExecutionMode::Plan;
+    assert!(
+        runtime
+            .wake_sleeping_goal_if_due(wake_at)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(goal_idle_rx.try_recv().is_err());
+    session.lock().await.mode = ExecutionMode::Default;
     let woken = runtime
         .wake_sleeping_goal_if_due(wake_at + 1000)
         .await
@@ -334,6 +422,32 @@ async fn goal_sleeping_and_schedule_wake_tool_transition_cleanly() {
         goal_idle_rx.try_recv().ok().as_deref(),
         Some("sess-sleep-1")
     );
+    assert!(
+        runtime
+            .wake_sleeping_goal_if_due(wake_at + 2000)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // 4. 【目标管理】【撤销唤醒】关停前登记的计时器不能重新激活暂停或清除的目标
+    for op in [
+        GoalCommandOp::UpdateStatus(ThreadGoalStatus::Paused),
+        GoalCommandOp::Clear,
+    ] {
+        runtime
+            .sleep_goal_from_tool(wake_at, "等待".into())
+            .await
+            .unwrap();
+        runtime.apply_external_goal_op(op).await.unwrap();
+        assert!(
+            runtime
+                .wake_sleeping_goal_if_due(wake_at + 2000)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(goal_idle_rx.try_recv().is_err());
+    }
 }
 
 #[test]

@@ -206,18 +206,47 @@ impl GoalRuntimeHandle {
         &self,
         now_epoch_ms: i64,
     ) -> Result<Option<ThreadGoal>, String> {
-        let due = {
-            let guard = self.session_lock().await?;
-            guard.tree.current_goal().is_some_and(|g| {
-                g.status == ThreadGoalStatus::Sleeping
-                    && g.wake_at.is_some_and(|ms| now_epoch_ms >= ms)
-            })
-        };
-        if !due {
+        // 1. 【目标管理】【到期复核】在同一临界区读取当前分支并更新快照，不能复活已清除或暂停的目标
+        let _permit = self.goal_state_permit().await?;
+        let mut guard = self.session_lock().await?;
+        if guard.active_turn.is_some()
+            || guard.manual_compaction_cancel.is_some()
+            || guard.mode == crate::kernel::agent::hooks::ExecutionMode::Plan
+            || self.accounting().current_turn_id().is_some()
+        {
             return Ok(None);
         }
-        self.apply_external_goal_op(GoalCommandOp::UpdateStatus(ThreadGoalStatus::Active))
-            .await
+        let Some(mut goal) = guard
+            .tree
+            .current_goal()
+            .filter(|goal| crate::kernel::personal::is_sleeping_goal_due(goal, now_epoch_ms))
+        else {
+            return Ok(None);
+        };
+        // 2. 【目标管理】【恢复执行】预算耗尽直接停机，正常目标仍经空闲队列申请执行
+        goal.status = if goal.token_budget.is_some_and(|b| goal.tokens_used >= b) {
+            ThreadGoalStatus::BudgetLimited
+        } else {
+            ThreadGoalStatus::Active
+        };
+        goal.wake_at = None;
+        goal.wake_reason = None;
+        goal.updated_at = now_epoch_ms.div_euclid(1000);
+        let entry = guard.tree.append(SessionEntryKind::GoalSnapshot {
+            goal: Some(goal.clone()),
+        });
+        persist_entry_best_effort(self.store(), guard.file_path.as_deref(), &entry);
+        guard.sync_goal_state(self.tools());
+        if goal.status == ThreadGoalStatus::Active {
+            self.accounting().set_continuation_deferred(false);
+            self.accounting()
+                .mark_idle_goal_active(goal.goal_id.clone());
+        }
+        self.emit_goal_updated(Some(goal.clone()));
+        if goal.status == ThreadGoalStatus::Active {
+            self.notify_idle();
+        }
+        Ok(Some(goal))
     }
 
     /// 执行来自用户或 TUI 的结构化 `/goal` 操作（创建 / 编辑 / 暂停 / 恢复 / 清空）。

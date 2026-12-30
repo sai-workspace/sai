@@ -3,6 +3,7 @@
 //! 双向映射为标准 `AcpEvent`。
 
 mod compaction;
+mod goals;
 mod model_reload;
 mod prompt;
 mod request_export;
@@ -19,7 +20,7 @@ use super::adapter_commands::{handle_kernel_slash_command, is_kernel_slash_comma
 pub use super::adapter_host::AdapterHost;
 use super::adapter_prompt_inspect::{build_user_llm_message, emit_session_ready_bundle};
 use super::agent::hooks::ExecutionMode;
-use super::agent::loop_runner::{persist_entry_best_effort, run_agent_turn_with_options};
+use super::agent::loop_runner::persist_entry_best_effort;
 use super::agent::{BuiltinSession, QueuedPromptEntry};
 use super::ai::{LlmClient, ThinkingLevel};
 use super::config_store::save_model_context_limit;
@@ -93,6 +94,8 @@ pub async fn run_builtin_kernel_with_clients(
 
     let mut sessions: HashMap<String, Arc<AsyncMutex<BuiltinSession>>> = HashMap::new();
     let mut compactions = tokio::task::JoinSet::new();
+    let mut goal_clock = tokio::time::interval(std::time::Duration::from_secs(1));
+    goal_clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     // 1. 启动后立即完成握手通知，前端随即下发 NewSession / LoadSession
     let _ = event_tx.send(AcpEvent::Initialized {
@@ -122,18 +125,12 @@ pub async fn run_builtin_kernel_with_clients(
             },
             Some(idle_sid) = goal_idle_rx.recv() => {
                 if let Some(sess) = sessions.get(&idle_sid).cloned() {
-                    let goal_rt = { sess.lock().await.goal_runtime.clone() };
-                    if let Some(gr) = goal_rt
-                        && let Some((entry, queues, cancel_rx)) =
-                            gr.try_admit_idle_continuation(true).await
-                    {
-                        let rt = runtime.clone();
-                        tokio::spawn(async move {
-                            run_agent_turn_with_options(rt, sess, entry, queues, cancel_rx, true)
-                                .await;
-                        });
-                    }
+                    goals::resume(&runtime, sess).await;
                 }
+                continue;
+            }
+            _ = goal_clock.tick(), if !sessions.is_empty() => {
+                goals::tick(&sessions, &personal_scheduler).await;
                 continue;
             }
         };

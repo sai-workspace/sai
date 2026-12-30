@@ -338,7 +338,7 @@ fn is_same_bot_persona_already_active(
 }
 
 /// 判断当前激活路径上是否存在尚未解绑的 Bot 绑定记录。
-fn has_active_bot_binding_in_tree(tree: &crate::kernel::session::SessionTree) -> bool {
+pub(crate) fn has_active_bot_binding_in_tree(tree: &crate::kernel::session::SessionTree) -> bool {
     let path = tree.path_to_leaf();
     for entry in path.iter().rev() {
         match &entry.kind {
