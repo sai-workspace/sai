@@ -4,7 +4,7 @@
 use super::{ConfigOption, SessionUpdate};
 
 /// 会话分支树中单个可见节点的语义分类。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SessionTreeNodeKind {
     /// 虚拟空根（会话起点，允许从此开启全新对话分支）
     Root,
@@ -52,7 +52,7 @@ impl SessionTreeNodeKind {
 }
 
 /// 会话分支树中的单个可导航节点快照。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SessionTreeNode {
     /// 节点唯一 ID（虚拟根节点固定为 `"root"`）
     pub id: String,
@@ -93,7 +93,7 @@ impl SessionTreeNode {
 }
 
 /// 当前内置会话的完整树状分支只读快照（供 `/tree` 交互视图渲染与跳转）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SessionTreeSnapshot {
     /// 当前会话 ID
     pub session_id: String,
@@ -112,7 +112,7 @@ pub struct SessionTreeSnapshot {
 }
 
 /// 内置内核原地完成分支切换后的前端同步载荷（驱动 TUI 清空旧时间线并回放目标分支）。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SessionTreeNavigated {
     /// 目标会话 ID
     pub session_id: String,

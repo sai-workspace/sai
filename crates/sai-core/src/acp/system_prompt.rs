@@ -2,7 +2,7 @@
 //! 运行期增量上下文以及顶层直连/延迟工具定义快照结构。
 
 /// 单个工具定义的结构化展示快照（用于 `/system-prompt` 离屏阅读器）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ToolDefinitionSnapshot {
     /// 工具名称（与发送给模型或 `invoke_tool` 的名称一致）
     pub name: String,
@@ -21,7 +21,7 @@ pub struct ToolDefinitionSnapshot {
 }
 
 /// 当前会话载入的系统提示词、运行期增量上下文与全部工具定义的完整只读快照。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SystemPromptSnapshot {
     /// 当前会话 ID
     pub session_id: String,

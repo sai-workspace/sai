@@ -109,6 +109,7 @@ impl App {
             || self.current_goal.is_some()
             || self.background.has_running()
             || !self.queued_messages.is_empty()
+            || !self.pending_images.is_empty()
             || self.shell.is_some()
             || !self.editor.text().trim().is_empty();
         if !has_state {
@@ -251,6 +252,13 @@ impl App {
             return;
         }
         self.select_child_tab(None);
+        if self.resume_detached(&session_id) {
+            return;
+        }
+        if self.primary_host.offline && !self.parallel_sessions.contains_key(&session_id) {
+            self.toast("请先用 /acp 重新连接共享服务", true);
+            return;
+        }
         // 2. 已位于目标会话或 Worker 时直接返回
         if self.active_slot_key().as_deref() == Some(session_id.as_str()) {
             return;
@@ -286,6 +294,10 @@ impl App {
     /// 参数:
     /// - `target_cwd`: 新会话工作目录
     pub(super) fn open_new_parallel_session(&mut self, target_cwd: String) {
+        if self.primary_host.offline {
+            self.toast("请先用 /acp 重新连接共享服务", true);
+            return;
+        }
         self.park_foreground_session(false);
         self.clear_foreground_for_new_load(None, target_cwd.clone());
         if let Some(client) = &self.client {
@@ -541,6 +553,37 @@ impl App {
         let Some(sid) = owner_sid else {
             return false;
         };
+        // 1. 共享服务加入的外部回合仅移除占位在途记录，不把空占位消息回退到待发队列
+        let joined_pos = self.parallel_sessions.get(&sid).and_then(|slot| {
+            slot.in_flight_prompts
+                .iter()
+                .position(|p| p.id == prompt_id && super::events::shared::is_joined_prompt(p))
+        });
+        if let Some(pos) = joined_pos {
+            let still_busy = {
+                let Some(slot) = self.parallel_sessions.get_mut(&sid) else {
+                    return false;
+                };
+                slot.in_flight_prompts.remove(pos);
+                slot.busy = !slot.in_flight_prompts.is_empty();
+                slot.busy
+            };
+            if !still_busy {
+                let is_worker = {
+                    let Some(slot) = self.parallel_sessions.get_mut(&sid) else {
+                        return true;
+                    };
+                    let is_worker = slot.worker.is_some();
+                    slot.reject_prompt(prompt_id, message.to_string());
+                    is_worker
+                };
+                if is_worker {
+                    self.on_worker_turn_finished(&sid, "rejected", Some(message));
+                }
+            }
+            self.dispatch_background_queued_prompts();
+            return true;
+        }
         let (is_worker, still_busy) = {
             let Some(slot) = self.parallel_sessions.get_mut(&sid) else {
                 return false;
@@ -566,6 +609,7 @@ impl App {
                     && !slot.is_generating()
                     && !slot.connecting
                     && !slot.session_id.is_empty()
+                    && (slot.backend_id != 0 || !self.queue_held(&slot.session_id))
                     && slot
                         .worker
                         .as_ref()
@@ -593,7 +637,13 @@ impl App {
         else {
             return;
         };
-        if acp_session_id.is_empty() || self.client_for_backend(backend_id).is_none() {
+        if acp_session_id.is_empty()
+            || self.client_for_backend(backend_id).is_none()
+            || (backend_id == 0 && self.queue_held(&acp_session_id))
+        {
+            if let Some(slot) = self.parallel_sessions.get_mut(slot_key) {
+                slot.queued_messages.push_front(msg);
+            }
             return;
         }
         let prompt_id = self.next_prompt_id;

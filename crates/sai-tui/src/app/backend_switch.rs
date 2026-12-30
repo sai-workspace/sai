@@ -19,6 +19,11 @@ use super::backend_prefs::{BackendPrefs, backend_key};
 /// 挂载在 `App` 上的主后端宿主上下文（支持运行期热切换与 `/connect` 热重载）。
 #[derive(Default)]
 pub struct PrimaryBackendHost {
+    /// 【共享服务】【切换后端】保存所属服务的连接凭据，切换时不创建第二个执行宿主
+    pub shared: Option<sai_client::Client>,
+    pub(super) offline: bool,
+    pub(super) detached: std::collections::HashMap<String, String>,
+    pub(super) held: std::collections::HashSet<String>,
     /// 带代际标签的主后端事件聚合发送端 `(epoch, AcpEvent)`
     pub event_tx: Option<mpsc::UnboundedSender<(u64, AcpEvent)>>,
     /// 注入给主后端及内置 `bash` 的本地控制环境变量
@@ -51,6 +56,7 @@ impl App {
             current_spec,
             is_builtin,
             builtin_launch,
+            ..Default::default()
         };
     }
 
@@ -242,6 +248,16 @@ impl App {
             self.toast("当前离线预览模式不支持切换后端", true);
             return false;
         };
+        if self.primary_host.offline {
+            // 【共享服务】【显式重连】重新读取本机实例档案；连接失败禁止回落本地内核
+            match sai_client::Client::from_profile() {
+                Ok(client) => self.primary_host.shared = Some(client),
+                Err(err) => {
+                    self.toast(format!("未发现共享服务，请启动服务后重试：{err}"), true);
+                    return false;
+                }
+            }
+        }
         let resolved = resolve_acp_spec(Some(raw_spec), "builtin");
         let key = backend_key(raw_spec, &resolved);
         let global = super::UserPrefs::load();
@@ -250,12 +266,14 @@ impl App {
         let (raw_tx, mut raw_rx) = mpsc::unbounded_channel::<AcpEvent>();
 
         // 1. 先尝试启动目标后端；若启动失败不破坏现有连接
-        let spawn_res = if resolved.is_builtin {
-            let mut launch = self.primary_host.builtin_launch.clone();
-            launch.default_mode = selected
-                .execution_mode
-                .as_deref()
-                .and_then(crate::kernel::agent::hooks::ExecutionMode::parse);
+        let mut launch = self.primary_host.builtin_launch.clone();
+        launch.default_mode = selected
+            .execution_mode
+            .as_deref()
+            .and_then(crate::kernel::agent::hooks::ExecutionMode::parse);
+        let spawn_res = if let Some(client) = &self.primary_host.shared {
+            client.backend(resolved.clone(), &launch, raw_tx)
+        } else if resolved.is_builtin {
             BackendHandle::spawn_builtin(
                 self.cwd.clone(),
                 self.primary_host.env.clone(),
@@ -299,7 +317,13 @@ impl App {
                 });
             }
         }
-        self.parallel_sessions.retain(|_, s| s.backend_id != 0);
+        if self.primary_host.shared.is_some() {
+            self.park_foreground_session(true);
+            self.suspend_primary_slots();
+            self.primary_host.offline = false;
+        } else {
+            self.parallel_sessions.retain(|_, s| s.backend_id != 0);
+        }
 
         // 4. 更新主后端状态、Worker 默认命令与本地 agy 子代理监视器
         self.sync_global_display(&global);

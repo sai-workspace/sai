@@ -8,7 +8,7 @@ use crate::acp::{ElicitationFieldKind, ElicitationRequest};
 use super::{Entry, EntryKind, Transcript};
 
 /// 单个提问字段的用户回答状态。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum QuestionAnswer {
     /// 等待用户作答中
     Pending,
@@ -25,7 +25,7 @@ pub enum QuestionAnswer {
 }
 
 /// 单道提问及其回答细则。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct QuestionRecordItem {
     pub question: String,
     pub description: String,
@@ -34,7 +34,7 @@ pub struct QuestionRecordItem {
 }
 
 /// 一次完整的代理提问与用户回答记录。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct QuestionRecord {
     pub message: String,
     pub url: Option<String>,

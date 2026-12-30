@@ -35,9 +35,17 @@ pub fn directory(path: &Path) -> Result<String> {
 }
 
 /// 【命令行】【历史查询】按 cwd 过滤可恢复的会话，按 json 选择输出格式并返回写入结果。
-pub fn list(cwd: Option<PathBuf>, json: bool) -> Result<()> {
+pub async fn list(cwd: Option<PathBuf>, json: bool) -> Result<()> {
     let cwd = cwd.as_deref().map(directory).transpose()?;
-    let rows = store(&BuiltinLaunchConfig::default()).list(cwd.as_deref());
+    let launch = BuiltinLaunchConfig::default();
+    let rows = if sai_client::running()? {
+        sai_client::Client::discover()
+            .await?
+            .list(&launch, cwd)
+            .await?
+    } else {
+        store(&launch).list(cwd.as_deref())
+    };
     let mut out = io::stdout().lock();
     if json {
         let data: Vec<_> = rows
@@ -74,6 +82,66 @@ pub fn list(cwd: Option<PathBuf>, json: bool) -> Result<()> {
     Ok(())
 }
 
+/// 【命令行】【定位运行中会话】按 cli 的编号或当前工作目录 cwd 查找已加载会话，命中时更新完整编号和原目录。
+/// 只查询运行中的服务，精确 ID 优先，前缀在内存与历史之间也必须唯一。
+pub async fn loaded(cli: &mut Cli, launch: &BuiltinLaunchConfig, cwd: &mut String) -> Result<bool> {
+    if cli.no_daemon || (cli.resume.is_none() && !cli.continue_last) || !sai_client::running()? {
+        return Ok(false);
+    }
+    let client = sai_client::Client::discover().await?;
+    let live = client.status().await?.sessions;
+    let selected = if let Some(query) = cli.resume.as_deref() {
+        let query = query.trim();
+        if let Some(exact) = live
+            .iter()
+            .find(|s| s.summary.session_id == query && s.summary.backend == "builtin")
+        {
+            Some(&exact.summary)
+        } else {
+            let mut candidates = live.iter().filter(|s| {
+                s.summary.backend == "builtin" && s.summary.session_id.starts_with(query)
+            });
+            let Some(first) = candidates.next() else {
+                return Ok(false);
+            };
+            let disk = store(launch).snapshot_if_found(query, Some(cwd))?;
+            if disk.as_ref().is_some_and(|tree| tree.header().id == query) {
+                return Ok(false);
+            }
+            ensure!(
+                candidates.next().is_none()
+                    && disk.is_none_or(|tree| tree.header().id == first.summary.session_id),
+                "会话前缀匹配多个结果，请提供完整 ID"
+            );
+            Some(&first.summary)
+        }
+    } else {
+        let rows = client.list(launch, Some(cwd.clone())).await?;
+        let Some(row) = rows.into_iter().find(|row| row.parent_session_id.is_none()) else {
+            return Ok(false);
+        };
+        live.iter()
+            .find(|s| s.summary.session_id == row.session_id)
+            .map(|s| &s.summary)
+    };
+    let Some(row) = selected else {
+        return Ok(false);
+    };
+    ensure!(
+        cli.bot.is_none()
+            && cli.instruction_file.is_none()
+            && cli.target.provider.is_none()
+            && cli.target.model.is_none()
+            && cli.thinking.is_none()
+            && !cli.yolo
+            && !cli.plan
+            && cli.mode.is_none(),
+        "接管活动会话时保留原配置，请连接后再显式修改"
+    );
+    *cwd = directory(Path::new(&row.cwd))?;
+    cli.resume = Some(row.session_id.clone());
+    Ok(true)
+}
 /// 【命令行】【解析会话】按 cli 和 launch 查询本地历史，命中时用历史树更新完整 ID 与 cwd。
 ///
 /// require_local 为假时，指定 ID 未命中返回空；歧义、读取错误及无可继续的主会话始终报错。
@@ -129,9 +197,11 @@ pub fn hint(app: &App) -> Option<String> {
         if launch.ephemeral {
             return None;
         }
-        let (_, tree) = store(launch).load(id, Some(&app.cwd)).ok()?;
-        if tree.header.id != id || !tree.has_substantive_content() {
-            return None;
+        if app.primary_host.shared.is_none() {
+            let (_, tree) = store(launch).load(id, Some(&app.cwd)).ok()?;
+            if tree.header.id != id || !tree.has_substantive_content() {
+                return None;
+            }
         }
         "--builtin".to_owned()
     } else {

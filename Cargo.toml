@@ -1,6 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/sai-core", "crates/sai-tui"]
+members = [
+    "crates/sai-core", "crates/sai-tui", "crates/sai-protocol",
+    "crates/sai-client", "crates/sai-bots", "crates/sai-app-server",
+]
 default-members = ["crates/sai-tui"]
 
 [workspace.package]

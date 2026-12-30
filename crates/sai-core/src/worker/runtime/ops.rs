@@ -231,6 +231,7 @@ impl WorkerActorState {
             w.pending_prompt = None;
             w.active_prompt_id = None;
             w.pending_permission = None;
+            w.permission_source = None;
             w.status = "cancelled".into();
             w.exit_reason = Some("cancelled".into());
             w.transcript.push_notice("已取消当前回合", false);
@@ -293,29 +294,34 @@ impl WorkerActorState {
         }
     }
 
-    /// 处理 GUI 人工审批回复并投递给目标 Worker 后端。
+    /// 【子会话】【认领审批】按 worker_id、rpc_id 和选项 option_id 认领待决申请，返回是否已投递。
     pub(super) fn handle_answer_permission(
         &mut self,
         worker_id: &str,
         rpc_id: serde_json::Value,
         option_id: Option<String>,
-    ) {
-        if let Some(w) = self.workers.get_mut(worker_id) {
+    ) -> bool {
+        if let Some(w) = self.workers.get_mut(worker_id)
+            && let Some(handle) = &w.handle
+        {
             // 【子会话】【审批绑定】迟到的点击不得清除下一项审批
             let Some(req) = w
                 .pending_permission
                 .as_ref()
                 .filter(|req| req.rpc_id == rpc_id)
             else {
-                return;
+                return false;
             };
             let choice = req
                 .options
                 .iter()
                 .find(|opt| Some(&opt.option_id) == option_id.as_ref());
             if option_id.is_some() && choice.is_none() {
-                return;
+                return false;
             }
+            let Some(rpc_id) = w.permission_source.take() else {
+                return false;
+            };
             let approved = choice.is_some_and(|opt| opt.kind.starts_with("allow"));
             let label = if approved {
                 "人工已批准权限请求"
@@ -328,11 +334,12 @@ impl WorkerActorState {
             }
             w.transcript.push_notice(label, !approved);
             w.snapshot_dirty = true;
-            if let Some(handle) = &w.handle {
-                handle.send(AcpCommand::AnswerPermission { rpc_id, option_id });
-            }
+            handle.send(AcpCommand::AnswerPermission { rpc_id, option_id });
+        } else {
+            return false;
         }
         self.publish_snapshots();
+        true
     }
 
     /// 退出前优雅关闭全部托管 Worker 与清理隔离 Worktree。

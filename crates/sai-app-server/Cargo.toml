@@ -1,0 +1,21 @@
+[package]
+name = "sai-app-server"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+license = "AGPL-3.0-or-later"
+
+[dependencies]
+sai-core = { path = "../sai-core" }
+anyhow = "1"
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+tokio = { version = "1", features = ["io-util", "net", "rt-multi-thread", "sync", "signal", "time", "macros"] }
+sai-protocol = { path = "../sai-protocol" }
+sai-bots = { path = "../sai-bots" }
+chrono = "0.4"
+rand = "0.8"
+
+[dev-dependencies]
+sai-client = { path = "../sai-client" }
+sai-core = { path = "../sai-core", features = ["test-support"] }

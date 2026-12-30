@@ -117,13 +117,13 @@ pub enum InboxCliAction {
     Dismiss { id: String },
 }
 
-/// `sai schedule` 命令行参数。
+/// `sai schedule` 命令行参数：只读查询本地计划，显式 Run 提交常驻后端执行。
 #[derive(Args, Debug)]
 #[command(args_conflicts_with_subcommands = true)]
 pub struct ScheduleCliArgs {
     #[command(subcommand)]
     pub action: Option<super::host::ScheduleAction>,
-    /// 仅展示已到期或需唤醒补跑的任务
+    /// 仅展示已到期或需唤醒补跑的任务，不领取任何计划
     #[arg(long)]
     pub due_only: bool,
 }
@@ -398,7 +398,7 @@ pub fn execute_inbox_cli(scheduler: &BotRuntimeScheduler, args: InboxCliArgs) ->
     }
 }
 
-/// 执行 `sai schedule` 子命令。
+/// 执行 `sai schedule` 子命令；列表与回执只读，显式 Run 才提交后台服务。
 pub async fn run_schedule_cli(args: ScheduleCliArgs) -> Result<()> {
     let scheduler = BotRuntimeScheduler::default_scheduler();
     if let Some(action) = args.action {

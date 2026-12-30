@@ -3,12 +3,14 @@
 
 use std::time::Instant;
 
-use crate::acp::{AcpCommand, AcpEvent, ConfigOption, ModeInfo, PermissionRequest, SessionUpdate};
+use crate::acp::{AcpCommand, AcpEvent, PermissionRequest, SessionUpdate};
 use crate::worker::policy::{PermissionDecision, evaluate_permission};
 use crate::worker::{WorkerPermissionPolicy, WorkerRpcResponse};
 
 use super::App;
-use super::worker_config_match::{resolve_config_value, resolve_mode_id};
+
+mod session;
+mod shared;
 
 impl App {
     /// 【Worker 编排】【路由 Worker ACP 事件】按 `backend_id` 分发独立后端的 ACP 事件到前台或后台槽位。
@@ -32,21 +34,19 @@ impl App {
 
         match ev {
             AcpEvent::PermissionResolved { session_id, rpc_id } => {
-                self.refresh_review_count();
-                let pending = if is_fg {
-                    &mut self.permission
-                } else if let Some(slot) = self.parallel_sessions.get_mut(&slot_key) {
-                    &mut slot.permission
-                } else {
-                    return;
-                };
-                if pending
-                    .as_ref()
-                    .is_some_and(|(req, _)| req.session_id == session_id && req.rpc_id == rpc_id)
-                {
-                    *pending = None;
-                    self.sync_wechat_state();
-                }
+                self.on_worker_permission_resolved(&slot_key, is_fg, &session_id, &rpc_id);
+            }
+            AcpEvent::TurnJoined {
+                session_id,
+                prompt_id,
+            } => {
+                self.on_worker_turn_joined(&slot_key, is_fg, &session_id, prompt_id);
+            }
+            AcpEvent::WorkerSnapshots {
+                session_id,
+                workers,
+            } => {
+                self.on_worker_worker_snapshots(session_id, workers);
             }
             AcpEvent::Initialized { .. } => {
                 let (cwd, resume_sid) = if is_fg {
@@ -226,7 +226,9 @@ impl App {
             AcpEvent::PromptRejected { prompt_id, message } => {
                 let mut still_busy = false;
                 if is_fg {
-                    self.handle_prompt_rejected(prompt_id, message.clone());
+                    if !self.take_foreground_joined_rejected(prompt_id) {
+                        self.handle_prompt_rejected(prompt_id, message.clone());
+                    }
                     still_busy = self.busy;
                 } else if let Some(slot) = self.parallel_sessions.get_mut(&slot_key) {
                     slot.reject_prompt(prompt_id, message.clone());
@@ -335,188 +337,6 @@ impl App {
             if w.turn_started_at.is_none() && !w.closed {
                 w.turn_started_at = Some(Instant::now());
             }
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn on_worker_session_ready(
-        &mut self,
-        backend_id: u64,
-        slot_key: &str,
-        is_fg: bool,
-        session_id: String,
-        config_options: Vec<ConfigOption>,
-        modes: Vec<ModeInfo>,
-        current_mode: Option<String>,
-        current_model_name: Option<String>,
-        is_load: bool,
-    ) {
-        // 1. 将会话 ID 与能力列表写入前台或后台 Worker/独立后端槽位
-        let (req_model, req_effort, req_mode, opts_ref, modes_ref) = if is_fg {
-            self.connecting = false;
-            self.pending_resume = None;
-            self.transcript.session_id = Some(session_id.clone());
-            self.config_options = config_options;
-            self.modes = modes;
-            self.current_mode = current_mode.unwrap_or_else(|| "default".into());
-            self.fallback_model_name = current_model_name.unwrap_or_else(|| "—".into());
-            if is_load {
-                self.transcript.collapse_completed_turns();
-                self.auto_follow = true;
-            }
-            if self.active_bot.is_some()
-                && let Some(client) = self.client_for_backend(backend_id)
-            {
-                client.send(AcpCommand::ListSessions { cwd: None });
-            }
-            let w = self.active_worker.as_ref();
-            (
-                w.and_then(|x| x.requested_model.clone()),
-                w.and_then(|x| x.requested_effort.clone()),
-                w.and_then(|x| x.requested_mode.clone()),
-                self.config_options.clone(),
-                self.modes.clone(),
-            )
-        } else if let Some(slot) = self.parallel_sessions.get_mut(slot_key) {
-            slot.connecting = false;
-            slot.pending_resume = None;
-            slot.session_id = session_id.clone();
-            slot.transcript.session_id = Some(session_id.clone());
-            slot.config_options = config_options;
-            slot.modes = modes;
-            slot.current_mode = current_mode.unwrap_or_else(|| "default".into());
-            slot.fallback_model_name = current_model_name.unwrap_or_else(|| "—".into());
-            if is_load {
-                slot.transcript.collapse_completed_turns();
-            }
-            let w = slot.worker.as_ref();
-            (
-                w.and_then(|x| x.requested_model.clone()),
-                w.and_then(|x| x.requested_effort.clone()),
-                w.and_then(|x| x.requested_mode.clone()),
-                slot.config_options.clone(),
-                slot.modes.clone(),
-            )
-        } else {
-            return;
-        };
-
-        // 2. 匹配并下发 `--model` / `--effort` / `--mode` 配置
-        let mut acks: usize = 0;
-        let mut config_error: Option<String> = None;
-
-        if let Some(query) = req_model.as_deref() {
-            match resolve_config_value(&opts_ref, "model", query) {
-                Ok((config_id, value, already_set)) => {
-                    if !already_set && let Some(client) = self.client_for_backend(backend_id) {
-                        client.send(AcpCommand::SetConfigOption {
-                            session_id: session_id.clone(),
-                            config_id,
-                            value,
-                        });
-                        acks += 1;
-                    }
-                }
-                Err(err) => {
-                    config_error = Some(err);
-                }
-            }
-        }
-
-        if config_error.is_none()
-            && let Some(query) = req_effort.as_deref()
-        {
-            match resolve_config_value(&opts_ref, "thought_level", query) {
-                Ok((config_id, value, already_set)) => {
-                    if !already_set && let Some(client) = self.client_for_backend(backend_id) {
-                        client.send(AcpCommand::SetConfigOption {
-                            session_id: session_id.clone(),
-                            config_id,
-                            value,
-                        });
-                        acks += 1;
-                    }
-                }
-                Err(err) => {
-                    config_error = Some(err);
-                }
-            }
-        }
-
-        if config_error.is_none()
-            && let Some(query) = req_mode.as_deref()
-            && let Some(mode_id) = resolve_mode_id(&modes_ref, query)
-            && let Some(client) = self.client_for_backend(backend_id)
-        {
-            client.send(AcpCommand::SetMode {
-                session_id: session_id.clone(),
-                mode_id,
-            });
-        }
-
-        // 3. 若模型/思考等级匹配失败，明确报错并通知等待者或创建者，避免用错模型静默执行
-        if let Some(err) = config_error {
-            self.record_worker_notice(slot_key, is_fg, err.clone(), true);
-            if is_fg {
-                self.queued_messages.clear();
-            } else if let Some(slot) = self.parallel_sessions.get_mut(slot_key) {
-                slot.queued_messages.clear();
-            }
-            self.on_worker_turn_finished(slot_key, "config_error", Some(&err));
-            return;
-        }
-
-        if is_fg {
-            if let Some(w) = &mut self.active_worker {
-                w.pending_config_acks = acks;
-            }
-        } else if let Some(slot) = self.parallel_sessions.get_mut(slot_key)
-            && let Some(w) = &mut slot.worker
-        {
-            w.pending_config_acks = acks;
-        }
-
-        // 4. 无需等待配置回执时立即派发排队中的首条任务
-        if acks == 0 {
-            self.dispatch_worker_queued_if_ready(slot_key, is_fg);
-        }
-    }
-
-    fn on_worker_config_updated(&mut self, slot_key: &str, is_fg: bool, opts: Vec<ConfigOption>) {
-        let ready_now = if is_fg {
-            let had_opts = !opts.is_empty();
-            if had_opts {
-                self.config_options = opts;
-            }
-            if had_opts && let Some(followup) = self.pending_model_config_followup.take() {
-                let label = if followup.model_label.trim().is_empty() {
-                    followup.target_model
-                } else {
-                    followup.model_label
-                };
-                self.open_post_model_config(&label);
-            }
-            if let Some(w) = &mut self.active_worker {
-                w.pending_config_acks = w.pending_config_acks.saturating_sub(1);
-                w.pending_config_acks == 0
-            } else {
-                false
-            }
-        } else if let Some(slot) = self.parallel_sessions.get_mut(slot_key) {
-            if !opts.is_empty() {
-                slot.config_options = opts;
-            }
-            if let Some(w) = &mut slot.worker {
-                w.pending_config_acks = w.pending_config_acks.saturating_sub(1);
-                w.pending_config_acks == 0
-            } else {
-                false
-            }
-        } else {
-            false
-        };
-        if ready_now {
-            self.dispatch_worker_queued_if_ready(slot_key, is_fg);
         }
     }
 

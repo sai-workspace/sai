@@ -6,6 +6,12 @@ use crate::ui::overlay::parse_timestamp_secs;
 
 use super::App;
 
+mod disconnect;
+pub(crate) mod shared;
+#[cfg(test)]
+mod shared_tests;
+mod update;
+
 impl App {
     /// 【主后端】【同步选项】用 opts 替换当前连接的能力列表，缓存该连接已经确认的模式和模型。
     fn replace_primary_options(&mut self, opts: Vec<crate::acp::ConfigOption>) {
@@ -69,13 +75,21 @@ impl App {
                     && self.primary_host.builtin_launch.default_bot_id.is_some()
                     && self.transcript.session_id.is_none();
                 if self.active_backend_id != 0
+                    || (self.connecting
+                        && self.using_shared_worker_service()
+                        && self.pending_resume.as_deref().is_some_and(|target| {
+                            target != session_id
+                                && !(self.primary_host.is_builtin
+                                    && !self.primary_host.detached.contains_key(target)
+                                    && session_id.starts_with(target))
+                        }))
                     || (!self.connecting
                         && !local_fallback
                         && self.transcript.session_id.as_deref() != Some(session_id.as_str()))
                 {
                     return;
                 }
-                self.parallel_sessions.remove(&session_id);
+                self.restore_pending_input(&session_id, true);
                 self.connecting = false;
                 // 历史回放完成后重置后台任务与异步续答状态，避免将旧会话记录误判为运行中
                 self.pending_resume = None;
@@ -98,9 +112,10 @@ impl App {
                     .primary_model_label
                     .clone()
                     .unwrap_or_else(|| "—".into());
-                self.preserve_session_config = is_load;
+                let shared_backend = self.using_shared_worker_service();
+                self.preserve_session_config = is_load || shared_backend;
                 self.tier = tier;
-                self.restore_model = !is_load && self.preferred_model.is_some();
+                self.restore_model = !is_load && !shared_backend && self.preferred_model.is_some();
                 if is_load {
                     self.transcript.collapse_completed_turns();
                     if self.primary_host.is_builtin {
@@ -118,8 +133,8 @@ impl App {
                 } else {
                     self.current_goal = None;
                 }
-                // 2. 【会话切换】【恢复偏好】历史会话以自身配置为准
-                if is_load {
+                // 2. 【会话切换】【恢复偏好】历史会话与共享服务接管均以服务端配置为准，禁止重置共享模式与模型
+                if is_load || shared_backend {
                     self.last_auto_applied_mode = Some(session_id.clone());
                     self.last_auto_applied_thought = self.current_session_model_key();
                 } else {
@@ -169,6 +184,7 @@ impl App {
                     && self.primary_host.is_builtin
                     && self.transcript.session_id.is_none()
                     && let Some(target) = &mut self.pending_resume
+                    && !self.primary_host.detached.contains_key(target)
                     && target != &session_id
                     && !target.trim().is_empty()
                     && session_id.starts_with(target.trim())
@@ -196,25 +212,21 @@ impl App {
                 }
                 self.handle_session_update(update);
             }
+            AcpEvent::TurnJoined {
+                session_id,
+                prompt_id,
+            } => {
+                self.handle_turn_joined(session_id, prompt_id);
+            }
+            AcpEvent::WorkerSnapshots {
+                session_id,
+                workers,
+            } => {
+                self.handle_worker_snapshots(session_id, workers);
+            }
             AcpEvent::PermissionResolved { session_id, rpc_id } => {
-                self.refresh_review_count();
-                // 【子会话】【关闭审批】迟到的回执不能关闭下一张卡或其他会话的请求
-                if self
-                    .permission
-                    .as_ref()
-                    .is_some_and(|(req, _)| req.session_id == session_id && req.rpc_id == rpc_id)
-                {
-                    self.permission = None;
-                    self.permission_detail_scroll = 0;
-                    self.sync_wechat_state();
-                }
-                for slot in self.parallel_sessions.values_mut() {
-                    if slot.permission.as_ref().is_some_and(|(req, _)| {
-                        req.session_id == session_id && req.rpc_id == rpc_id
-                    }) {
-                        slot.permission = None;
-                    }
-                }
+                // 【子会话】【关闭审批】迟到的回执不能关闭下一张卡或其他会话的请求，并同步清理已决表单
+                self.handle_primary_permission_resolved(&session_id, &rpc_id);
             }
             AcpEvent::PermissionRequested(req) => {
                 if req.tool_call_id.starts_with("bot_review_") {
@@ -297,7 +309,9 @@ impl App {
                     return;
                 }
                 let err_for_worker = message.clone();
-                self.handle_prompt_rejected(prompt_id, message);
+                if !self.take_foreground_joined_rejected(prompt_id) {
+                    self.handle_prompt_rejected(prompt_id, message);
+                }
                 if self.active_backend_id == 0
                     && !self.busy
                     && self.active_worker.is_some()
@@ -319,7 +333,7 @@ impl App {
                             followup.model_label
                         };
                         self.open_post_model_config(&label);
-                    } else {
+                    } else if !self.using_shared_worker_service() {
                         self.restore_backend_choices();
                     }
                 }
@@ -377,7 +391,7 @@ impl App {
             AcpEvent::Error(msg) => {
                 if self.active_backend_id == 0 {
                     // 【终端启动】【恢复失败】没有就绪事件时仍提供历史列表，方便重新选择会话
-                    let failed_resume = self.connecting && self.pending_resume.take().is_some();
+                    let failed_resume = self.fail_pending_resume();
                     self.connecting = false;
                     if failed_resume
                         && self.primary_host.is_builtin
@@ -404,7 +418,15 @@ impl App {
                 {
                     lost_worker_ids.push(w.worker_id.clone());
                 }
-                self.parallel_sessions.retain(|_, s| s.backend_id != 0);
+                if self.using_shared_worker_service() {
+                    self.fail_pending_resume();
+                    self.client = None;
+                    self.primary_host.offline = true;
+                    self.primary_host.epoch = self.primary_host.epoch.saturating_add(1);
+                    self.suspend_primary_slots();
+                } else {
+                    self.parallel_sessions.retain(|_, s| s.backend_id != 0);
+                }
                 if self.active_backend_id == 0 {
                     self.connecting = false;
                     self.pending_resume = None;
@@ -440,305 +462,6 @@ impl App {
                 }
                 self.toast(reason, true);
                 self.sync_wechat_state();
-            }
-        }
-    }
-
-    pub(super) fn handle_session_update(&mut self, update: SessionUpdate) {
-        match update {
-            SessionUpdate::UserMessageChunk {
-                text,
-                images,
-                sent_at_ms,
-            } => {
-                self.transcript
-                    .append_user_chunk_at(&text, images, sent_at_ms);
-            }
-            SessionUpdate::AgentThoughtChunk(text) => {
-                if !text.is_empty() {
-                    self.mark_async_turn_activity();
-                }
-                self.transcript.append_thought(&text);
-            }
-            SessionUpdate::AgentMessageChunk(text) => {
-                if !text.is_empty() {
-                    self.mark_async_turn_activity();
-                }
-                if !self.connecting {
-                    self.background.on_agent_message_chunk(&text);
-                }
-                self.transcript.append_assistant(&text);
-            }
-            SessionUpdate::ToolCall {
-                call_id,
-                name,
-                title,
-                kind,
-                status,
-                raw_input,
-                output,
-                diffs,
-                images,
-            } => {
-                // 【任务清单】【拦截工具调用】将 agy `update_steps` 及同类 Todo 工具转为结构化任务清单，避免生成空白工具行
-                if crate::todo::is_todo_tool(&name) {
-                    if !call_id.is_empty() {
-                        self.todo_call_ids.insert(call_id);
-                    }
-                    if let Some(items) =
-                        crate::todo::extract_plan_items_from_tool(&name, raw_input.as_ref())
-                    {
-                        if !items.is_empty() {
-                            self.mark_async_turn_activity();
-                        }
-                        self.transcript.update_plan(items);
-                    }
-                    return;
-                }
-                let is_active = !matches!(
-                    status.trim().to_ascii_lowercase().as_str(),
-                    "completed"
-                        | "failed"
-                        | "error"
-                        | "cancelled"
-                        | "canceled"
-                        | "done"
-                        | "succeeded"
-                        | "escalated"
-                        | "degraded"
-                );
-                if is_active {
-                    self.mark_async_turn_activity();
-                }
-                let entry_id = self.transcript.upsert_tool(
-                    call_id.clone(),
-                    Some(name.clone()),
-                    Some(title.clone()),
-                    Some(kind.clone()),
-                    Some(status.clone()),
-                    raw_input.clone(),
-                    output,
-                    diffs,
-                );
-                self.transcript.attach_tool_images(entry_id, images);
-                if let Some(snapshot) = self.transcript.tool_snapshot(&call_id) {
-                    self.subagents.update(snapshot);
-                }
-                if !self.connecting
-                    && let Some(done) = self.background.on_tool_event(
-                        &call_id,
-                        entry_id,
-                        Some(&name),
-                        Some(&title),
-                        Some(&kind),
-                        Some(&status),
-                        raw_input.as_ref(),
-                    )
-                    && !self.busy
-                {
-                    let en = crate::i18n::is_en(self.tool_labels);
-                    let msg = match (done.failed, en) {
-                        (true, true) => format!("Background task failed: {}", done.label),
-                        (true, false) => format!("后台任务失败：{}", done.label),
-                        (false, true) => format!("Background task completed: {}", done.label),
-                        (false, false) => format!("后台任务已完成：{}", done.label),
-                    };
-                    self.toast(msg, done.failed);
-                }
-            }
-            SessionUpdate::ToolCallUpdate {
-                call_id,
-                name,
-                title,
-                kind,
-                status,
-                raw_input,
-                output,
-                diffs,
-                images,
-            } => {
-                let is_terminal = status.as_deref().is_some_and(|st| {
-                    matches!(
-                        st.trim().to_ascii_lowercase().as_str(),
-                        "completed"
-                            | "failed"
-                            | "error"
-                            | "cancelled"
-                            | "canceled"
-                            | "done"
-                            | "succeeded"
-                            | "escalated"
-                            | "degraded"
-                    )
-                });
-                // 【任务清单】【拦截增量更新】处理延迟回传 `rawInput` 的 Todo 工具更新事件
-                let matched_todo = name.as_deref().is_some_and(crate::todo::is_todo_tool)
-                    || (!call_id.is_empty() && self.todo_call_ids.contains(&call_id));
-                if matched_todo {
-                    if !call_id.is_empty() {
-                        self.todo_call_ids.insert(call_id);
-                    }
-                    let tool_name = name.as_deref().unwrap_or("update_steps");
-                    if let Some(items) =
-                        crate::todo::extract_plan_items_from_tool(tool_name, raw_input.as_ref())
-                    {
-                        if !items.is_empty() {
-                            self.mark_async_turn_activity();
-                        }
-                        self.transcript.update_plan(items);
-                    }
-                    return;
-                }
-                if !is_terminal {
-                    self.mark_async_turn_activity();
-                } else {
-                    if !self.busy && self.async_turn_last_event.is_some() {
-                        // 工具刚返回终态时刷新异步计时并清除旧 usage 标记，防止等待模型下一轮 TTFT 时过早收尾
-                        self.async_turn_last_event = Some(std::time::Instant::now());
-                        self.async_turn_saw_usage = false;
-                    }
-                    self.request_git_changes_refresh(false);
-                }
-                let entry_id = self.transcript.upsert_tool(
-                    call_id.clone(),
-                    name.clone(),
-                    title.clone(),
-                    kind.clone(),
-                    status.clone(),
-                    raw_input.clone(),
-                    output,
-                    diffs,
-                );
-                self.transcript.attach_tool_images(entry_id, images);
-                if let Some(snapshot) = self.transcript.tool_snapshot(&call_id) {
-                    self.subagents.update(snapshot);
-                }
-                if !self.connecting
-                    && let Some(done) = self.background.on_tool_event(
-                        &call_id,
-                        entry_id,
-                        name.as_deref(),
-                        title.as_deref(),
-                        kind.as_deref(),
-                        status.as_deref(),
-                        raw_input.as_ref(),
-                    )
-                    && !self.busy
-                {
-                    let en = crate::i18n::is_en(self.tool_labels);
-                    let msg = match (done.failed, en) {
-                        (true, true) => format!("Background task failed: {}", done.label),
-                        (true, false) => format!("后台任务失败：{}", done.label),
-                        (false, true) => format!("Background task completed: {}", done.label),
-                        (false, false) => format!("后台任务已完成：{}", done.label),
-                    };
-                    self.toast(msg, done.failed);
-                }
-            }
-            SessionUpdate::ToolCallOutputDelta { call_id, chunk } => {
-                if self.transcript.append_tool_output_delta(&call_id, &chunk) {
-                    self.mark_async_turn_activity();
-                }
-            }
-            SessionUpdate::ToolCallPreparing { call_id, name } => {
-                self.transcript.mark_tool_call_preparing(&call_id, &name);
-                self.mark_async_turn_activity();
-            }
-            SessionUpdate::ToolCallArgumentDelta { call_id, chunk } => {
-                self.transcript.append_tool_argument_delta(&call_id, &chunk);
-                self.mark_async_turn_activity();
-            }
-            SessionUpdate::Plan(items) => {
-                if !items.is_empty() {
-                    self.mark_async_turn_activity();
-                }
-                self.transcript.update_plan(items);
-            }
-            SessionUpdate::AvailableCommands(cmds) => {
-                self.available_commands = cmds;
-            }
-            SessionUpdate::ConfigOptions(opts) => {
-                if !opts.is_empty() {
-                    self.replace_primary_options(opts);
-                    self.restore_backend_choices();
-                    self.sync_wechat_state();
-                }
-            }
-            SessionUpdate::CurrentMode(mode) => {
-                if let Some(opt) = self
-                    .config_options
-                    .iter_mut()
-                    .find(|opt| opt.id == "mode" || opt.category == "mode")
-                {
-                    opt.current_value = mode.clone();
-                }
-                self.current_mode = mode;
-            }
-            SessionUpdate::InputPrediction { prompt_id, text } => {
-                self.receive_prediction(prompt_id, text);
-            }
-            SessionUpdate::SessionTitle(title) => {
-                if !title.trim().is_empty() {
-                    if let Some(sid) = self.transcript.session_id.clone() {
-                        self.sync_session_title_in_recent(&sid, &title);
-                    }
-                    self.transcript.title = Some(title);
-                    self.sync_wechat_state();
-                }
-            }
-            SessionUpdate::Usage { used, size } => {
-                self.transcript.context_used = used;
-                if size > 0 {
-                    self.transcript.context_window = size;
-                }
-                let window = if size > 0 {
-                    size
-                } else {
-                    self.transcript.context_window
-                };
-                self.transcript.record_context_usage(used, window);
-                if self.async_turn_last_event.is_some() {
-                    self.async_turn_saw_usage = true;
-                    self.async_turn_last_event = Some(std::time::Instant::now());
-                }
-            }
-            SessionUpdate::GoalUpdated(goal) => {
-                self.current_goal = goal.map(super::GoalViewState::new);
-            }
-            SessionUpdate::RequestUsage(usage) => {
-                self.transcript.apply_request_usage(&usage);
-            }
-            SessionUpdate::ContextCompacted | SessionUpdate::CompactionReport(_) => {
-                self.transcript.push_context_compaction();
-            }
-            SessionUpdate::CompactionProgress { id, progress } => {
-                self.transcript.apply_compaction_progress(id, progress);
-            }
-            SessionUpdate::TurnMetrics(metrics) => {
-                self.transcript.apply_turn_metrics(metrics);
-            }
-            SessionUpdate::GoalTurnStarted {
-                round,
-                objective,
-                tokens_used,
-                token_budget,
-                time_used_seconds,
-            } => {
-                // 1. 实时连续推进时若上一轮异步回合尚未到达静默结算窗口，立即封口上一轮，避免相邻两轮混并
-                if !self.connecting && !self.busy && self.async_turn_last_event.is_some() {
-                    self.finish_async_turn();
-                }
-                self.transcript.push_goal_turn(
-                    round,
-                    objective,
-                    tokens_used,
-                    token_budget,
-                    time_used_seconds,
-                );
-                // 2. 立即点亮本轮活动计时与状态行，在首字返回前即给出明确的推进反馈
-                if !self.connecting {
-                    self.mark_async_turn_activity();
-                }
             }
         }
     }

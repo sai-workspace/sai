@@ -21,6 +21,9 @@ pub enum ConfigCommand {
 
 #[derive(Subcommand, Debug)]
 pub enum RootCommand {
+    /// 管理本机常驻服务、已加载会话和浏览器入口
+    #[command(subcommand)]
+    AppServer(crate::app_server::Command),
     /// 列出本地模型目录、配置状态和各模型支持的思考等级
     Models(ModelQuery),
     /// 查看指定模型支持的思考等级，省略模型时查看默认模型
@@ -82,7 +85,7 @@ pub struct ModelQuery {
     group(clap::ArgGroup::new("query").args(["list_models", "list_thinking"]).conflicts_with("interactive")),
     group(clap::ArgGroup::new("interactive").multiple(true).args([
         "thinking", "cwd", "resume", "continue_last", "acp", "bot", "instruction_file", "mode", "plan", "yolo",
-        "theme", "transparent", "no_sidebar", "lang", "wechat", "no_wechat", "demo"
+        "theme", "transparent", "no_sidebar", "lang", "wechat", "no_wechat", "demo", "no_daemon"
     ])),
     about = "启动 sai 交互会话，或查询本地模型与会话目录",
     after_help = "示例\n  sai models --configured\n  sai thinking openai/gpt-5 --json\n  sai -m gpt-5 -t high\n  sai --provider openai --model gpt-5:high\n  sai -C ./project --continue\n  sai sessions -C ./project\n  sai --resume <ID> --thinking low\n\n指定模型、思考等级或指令文件会使用内置内核。模型和等级随消息记入会话，不修改全局偏好。查询不会调用模型。"
@@ -134,7 +137,11 @@ pub struct Cli {
     )]
     pub continue_last: bool,
 
-    /// 强制使用进程内置内核，覆盖配置中的默认后端
+    /// 在当前终端进程独立运行，不启动共享服务
+    #[arg(long, help_heading = "会话")]
+    pub no_daemon: bool,
+
+    /// 强制使用内置内核，覆盖配置中的默认后端
     #[arg(
         long,
         visible_alias = "local",

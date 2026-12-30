@@ -17,6 +17,7 @@ import { commonMessages as m } from "@/i18n/messages";
 import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 import { useContacts } from "./chat-api";
+import { SharedSessions, type SharedSession } from "./shared-sessions";
 import {
   previewText,
   sortedContacts,
@@ -27,6 +28,7 @@ import {
 /** 【网页对话】【联系人】接收机器人、阅读记录与导航操作，按置顶和消息时间显示联系人。 */
 export function ChatSidebar({
   bots,
+  sessions,
   prefs,
   onOpen,
   add,
@@ -34,6 +36,7 @@ export function ChatSidebar({
   drafts,
 }: {
   bots: BotConfig[];
+  sessions: SharedSession[];
   prefs: Preferences;
   onOpen: () => void;
   add: () => void;
@@ -82,6 +85,10 @@ export function ChatSidebar({
         aria-label={t(m.openHistory)}
         className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-0.5"
       >
+        <SharedSessions sessions={sessions} term={term} drafts={drafts} onOpen={onOpen} />
+        {!!sessions.length && !!visible.length && (
+          <h3 className="px-2 pt-2 text-xs font-medium text-app-muted">{t(m.bots)}</h3>
+        )}
         {contacts.isError && (
           <ErrorNotice error={contacts.error} retry={contacts.refetch} />
         )}
@@ -168,7 +175,7 @@ export function ChatSidebar({
             </div>
           );
         })}
-        {!visible.length && (
+        {!visible.length && !sessions.length && (
           <p className="p-2 text-xs text-app-muted">
             {t(contacts.isPending ? m.loading : term ? m.noResults : m.noBots)}
           </p>

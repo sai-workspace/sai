@@ -35,6 +35,9 @@ impl App {
     /// 返回:
     /// - 前台会话对应的 `Option<&BackendHandle>`
     pub(super) fn active_client(&self) -> Option<&crate::backend::BackendHandle> {
+        if self.foreground_detached() {
+            return None;
+        }
         self.client_for_backend(self.active_backend_id)
     }
 
@@ -69,6 +72,11 @@ impl App {
             guard,
             reply,
         } = call;
+        // 1. 【共享服务】【远程转发】共享后端下普通控制请求转交常驻服务，guard 禁止序列化转交
+        if self.using_shared_worker_service() {
+            self.handle_shared_worker_control_call(guard, request, reply);
+            return;
+        }
         let path = self.connect_models_path();
         if let Some(error) =
             crate::worker::parallel::rejection(&request, path.as_deref(), || self.running_workers())

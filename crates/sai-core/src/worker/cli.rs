@@ -17,6 +17,9 @@ use super::{
 /// `agy-tui worker` 顶层子命令参数。
 #[derive(Args, Debug)]
 pub struct WorkerCliArgs {
+    /// 通过共享服务控制指定父会话的子任务，使用完整会话 ID
+    #[arg(long, value_name = "SESSION_ID")]
+    pub session: Option<String>,
     #[command(subcommand)]
     pub action: WorkerSubcommand,
 }
@@ -258,6 +261,17 @@ pub async fn run_cli(args: WorkerCliArgs) -> Result<()> {
         .and_then(|v| v.trim().parse::<usize>().ok())
         .unwrap_or(0);
 
+    let (req, as_json) = build_request(args, env_parent, env_depth)?;
+    let resp = send_rpc(&addr, &token, req).await?;
+    render_response(resp, as_json)
+}
+
+/// 【子任务命令】【构建请求】传入命令行参数、父会话和派发深度，返回请求与 JSON 输出标志。
+pub fn build_request(
+    args: WorkerCliArgs,
+    env_parent: Option<String>,
+    env_depth: usize,
+) -> Result<(WorkerRpcRequest, bool)> {
     let (req, as_json) = match args.action {
         WorkerSubcommand::Spawn {
             cwd,
@@ -432,9 +446,7 @@ pub async fn run_cli(args: WorkerCliArgs) -> Result<()> {
             json,
         ),
     };
-
-    let resp = send_rpc(&addr, &token, req).await?;
-    render_response(resp, as_json)
+    Ok((req, as_json))
 }
 
 fn resolve_cli_cwd(cwd: Option<PathBuf>) -> Result<String> {
@@ -495,7 +507,8 @@ async fn send_rpc(addr: &str, token: &str, request: WorkerRpcRequest) -> Result<
     serde_json::from_str::<WorkerRpcResponse>(line.trim()).context("解析控制服务响应失败")
 }
 
-fn render_response(resp: WorkerRpcResponse, as_json: bool) -> Result<()> {
+/// 【子任务命令】【显示响应】按 as_json 输出响应 resp，业务失败时返回错误。
+pub fn render_response(resp: WorkerRpcResponse, as_json: bool) -> Result<()> {
     if as_json {
         println!("{}", serde_json::to_string_pretty(&resp)?);
         return match resp {

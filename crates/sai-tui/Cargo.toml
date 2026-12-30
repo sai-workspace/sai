@@ -7,6 +7,9 @@ description = "Lightweight high-aesthetics Rust Agent TUI with built-in multi-pr
 license = "AGPL-3.0-or-later"
 
 [dependencies]
+sai-client = { path = "../sai-client" }
+sai-protocol = { path = "../sai-protocol" }
+sai-app-server = { path = "../sai-app-server" }
 sai-core = { path = "../sai-core", features = ["cli", "image-decode"] }
 aes = "0.8"
 alacritty_terminal = { version = "0.26", default-features = false }

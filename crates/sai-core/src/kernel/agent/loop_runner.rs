@@ -73,7 +73,7 @@ pub async fn run_agent_turn_with_options(
 ) {
     let turn_started_at = std::time::Instant::now();
     let stream_timing = StdArc::new(StdMutex::new(StreamTiming::default()));
-    let mut settled_prompt_ids: Vec<u64> = vec![initial_prompt.prompt_id];
+    let mut settled_prompt_ids = vec![initial_prompt.prompt_id];
     let mut final_reply = None;
     let mut prediction = None;
     let mut total_usage = LlmUsage::default();
@@ -97,6 +97,7 @@ pub async fn run_agent_turn_with_options(
         was_idle_expired,
         turn_router,
         bot_turn,
+        background_id,
     ) = {
         let mut guard = session.lock().await;
         guard.prediction_cancel = None;
@@ -114,6 +115,7 @@ pub async fn run_agent_turn_with_options(
         let just_captured = ensure_frozen_system_prompt(&mut guard, &runtime);
         guard.prepare_context(&runtime, !just_captured, false);
         let sid = guard.tree.header.id.clone();
+        let background_id = inbox::report_start(&runtime, &sid, initial_prompt.prompt_id);
         let had_title = !guard.tree.derived_title().is_empty();
         let entry = inbox::record_prompt(&mut guard, initial_prompt);
         let just_materialized = persist_substantive_entry(&runtime.store, &mut guard, &entry);
@@ -166,6 +168,7 @@ pub async fn run_agent_turn_with_options(
             idle_expired,
             Arc::clone(&guard.tool_router),
             guard.bot_guard.is_some(),
+            background_id,
         )
     };
     if let Some(hh) = &history_handle {
@@ -649,7 +652,9 @@ pub async fn run_agent_turn_with_options(
         }
     }
 
-    // 6. Goal 回合收尾与在途 prompt_id 结算
+    // 6. 【共享服务】【插话收尾】只向原提交端退回未消费输入，不在重连时隐式重试
+    inbox::reject_unconsumed(&runtime, &queues, pending_messages);
+    // 7. Goal 回合收尾与在途 prompt_id 结算
     if let Some(gr) = &goal_runtime {
         let accounting = gr.accounting();
         if final_stop_reason == "cancelled" || *cancel.borrow() {
@@ -698,6 +703,9 @@ pub async fn run_agent_turn_with_options(
         update: SessionUpdate::TurnMetrics(metrics),
     });
     let usage_opt = (total_usage.total_tokens > 0).then(|| total_usage.to_turn_usage());
+    if let Some(id) = background_id {
+        settled_prompt_ids[0] = id;
+    }
     let real_prompt_ids: Vec<u64> = settled_prompt_ids
         .into_iter()
         .filter(|&pid| pid > 0)
@@ -715,7 +723,7 @@ pub async fn run_agent_turn_with_options(
         });
     }
 
-    // 7. 【输入预测】【后台生成】所有正文请求已发送完成事件，预测和首轮标题各自独立运行
+    // 8. 【输入预测】【后台生成】所有正文请求已发送完成事件，预测和首轮标题各自独立运行
     if !is_auto_goal_turn
         && final_stop_reason != "cancelled"
         && final_stop_reason != "error"

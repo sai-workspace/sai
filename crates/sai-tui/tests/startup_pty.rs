@@ -20,6 +20,11 @@ struct Terminal {
 impl Terminal {
     /// 【终端启动】【创建会话】可选脚本 shell 作为子进程的 SHELL，返回独立伪终端和输出缓冲区。
     fn open(shell: Option<&str>) -> Self {
+        Self::with_mode(shell, false)
+    }
+
+    /// 【终端启动】【选择宿主】按 shell 和 shared 构建隔离的真实终端，返回可交互实例。
+    fn with_mode(shell: Option<&str>, shared: bool) -> Self {
         let root = std::env::temp_dir().join(format!("sai-startup-{:x}", rand::random::<u64>()));
         fs::create_dir(&root).unwrap();
         let size = libc::winsize {
@@ -50,6 +55,9 @@ impl Terminal {
             (master, slave)
         };
         let mut command = Command::new(env!("CARGO_BIN_EXE_sai"));
+        if !shared {
+            command.arg("--no-daemon");
+        }
         command
             .arg("--builtin")
             .env_clear()
@@ -82,6 +90,29 @@ impl Terminal {
             root,
             output: Vec::new(),
         }
+    }
+
+    /// 【终端启动】【进程状态】仅向测试档案查询，返回命令管理入口。
+    fn service(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_sai"));
+        command
+            .env_clear()
+            .env("HOME", &self.root)
+            .env("PATH", "/usr/bin:/bin")
+            .current_dir(&self.root)
+            .arg("app-server");
+        command
+    }
+
+    /// 【终端启动】【读取进程】返回隔离服务状态，查询本身不启动服务。
+    fn status(&self) -> serde_json::Value {
+        let output = self.service().args(["status", "--json"]).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
     }
 
     /// 【终端启动】【检查输出】按原始字节查找 needle，返回是否出现完整序列。
@@ -119,6 +150,7 @@ impl Drop for Terminal {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        let _ = self.service().arg("stop").output();
         let _ = fs::remove_dir_all(&self.root);
     }
 }
@@ -140,6 +172,30 @@ fn silent_terminal_accepts_input_and_filters_late_graphics_reply() {
         .unwrap();
     tty.until(b"latertext", deadline);
     assert!(!tty.contains(b"314159265;OK"));
+    assert_eq!(tty.status()["running"], false);
+}
+
+/// 【终端启动】【常驻服务】默认终端退出后服务进程仍然运行，手动停止才释放进程锁。
+#[test]
+fn default_terminal_keeps_service_until_explicit_stop() {
+    let mut tty = Terminal::with_mode(None, true);
+    let deadline = Instant::now() + Duration::from_secs(12);
+    tty.until(b"\x1b[?2026l", deadline);
+    let before = loop {
+        let status = tty.status();
+        if status["sessions"][0]["clients"] == 1 {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "{status}");
+        std::thread::sleep(Duration::from_millis(30));
+    };
+    tty.child.kill().unwrap();
+    tty.child.wait().unwrap();
+    let after = tty.status();
+    assert_eq!(after["running"], true);
+    assert_eq!(before["pid"], after["pid"]);
+    assert!(tty.service().arg("stop").output().unwrap().status.success());
+    assert_eq!(tty.status()["running"], false);
 }
 
 /// 【终端启动】【默认 Shell】向真实客户端发送 Ctrl+/，确认使用当前用户的程序并能交互执行命令。

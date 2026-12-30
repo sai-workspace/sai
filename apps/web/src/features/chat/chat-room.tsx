@@ -18,8 +18,9 @@ import { ChatComposer, type Draft } from "./chat-composer";
 import { ChatDecisions } from "./chat-decisions";
 import { ChatTimeline } from "./chat-timeline";
 import { useChatStream } from "./use-chat-stream";
+import type { SharedSession } from "./shared-sessions";
 
-/** 【网页对话】【机器人聊天】按指定机器人加载持续历史，在线时订阅消息并展示可操作的任务与审批。 */
+/** 【网页对话】【会话视图】按联系人类型订阅普通会话或 Bot，隔离草稿、历史和审批。 */
 export function ChatRoom({
   bot,
   runtime,
@@ -28,7 +29,7 @@ export function ChatRoom({
   save,
   onVisible,
 }: {
-  bot: BotConfig;
+  bot: BotConfig | SharedSession;
   runtime?: BotRuntimeStatus;
   nav: ReactNode;
   initial?: Draft;
@@ -53,10 +54,10 @@ export function ChatRoom({
   }, [outboxKey, initial]);
   const [logOpen, setLogOpen] = useState(false);
   const [tasks, setTasks] = useState(false);
-  const online = !!runtime?.online;
-  const { snapshot, phase, send, reconnect } = useChatStream(
-    online ? runtime.session_id : undefined,
-  );
+  const shared = "sessionId" in bot;
+  const sessionId = shared ? bot.sessionId : runtime?.online ? runtime.session_id : undefined;
+  const online = !!sessionId;
+  const { snapshot, phase, send, reconnect } = useChatStream(sessionId, !shared);
   const past = useQuery({
     queryKey: ["bot-history", bot.id],
     enabled: !online,
@@ -81,7 +82,9 @@ export function ChatRoom({
             {bot.name}
           </h1>
           <div className="hidden sm:block">
-            <BotStatusPill runtime={runtime} known={!!runtime} />
+            {shared ? (
+              <span className="text-xs text-app-muted">{bot.backend}</span>
+            ) : <BotStatusPill runtime={runtime} known={!!runtime} />}
           </div>
           <span className="flex-1" />
           {online && (
@@ -94,6 +97,7 @@ export function ChatRoom({
               {t(m.executionLog)}
             </Button>
           )}
+          {!shared && <>
           <Button tone="ghost" size="compact" onClick={() => setTasks(true)}>
             {t(m.tasks)}
             {!!runtime?.active_workers && (
@@ -109,8 +113,9 @@ export function ChatRoom({
           >
             {t(m.profile)}
           </Link>
+          </>}
         </header>
-        {tasks && (
+        {!shared && tasks && (
           <ModalDialog
             size="xl"
             title={bot.name + " · " + t(m.botTasks)}
@@ -163,7 +168,7 @@ export function ChatRoom({
               )}
             </div>
           )}
-          {runtime && !online && (
+          {!shared && runtime && !online && (
             <div className="mb-2 flex items-center justify-between gap-2 text-sm">
               <span>{t(m.botOffline)}</span>
               <BotChatButton bot={bot} runtime={runtime} />
@@ -176,7 +181,7 @@ export function ChatRoom({
               disabled={!online || phase !== "ready"}
             />
           )}
-          {!runtime && (
+          {!shared && !runtime && (
             <div className="mb-1 text-xs text-app-muted">{t(m.loading)}</div>
           )}
           <ChatComposer
@@ -189,10 +194,10 @@ export function ChatRoom({
           />
         </div>
       </section>
-      {logOpen && online && runtime.session_id && (
+      {logOpen && sessionId && (
         <ExecutionPanel
-          key={runtime.session_id}
-          session={runtime.session_id}
+          key={sessionId}
+          session={sessionId}
           running={snapshot?.state === "running"}
           close={() => setLogOpen(false)}
         />

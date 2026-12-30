@@ -29,13 +29,28 @@ impl App {
             }
             "send" => self.worker_send_command(arg),
             "detach" => {
-                let target = tokens.get(1).map(String::as_str);
-                if let WorkerRpcResponse::Err { message } = self.detach_worker_to_session(target) {
+                let target = tokens.get(1).cloned();
+                if self.using_shared_worker_service() {
+                    self.forward_shared_control_with_toast(WorkerRpcRequest::Detach { target });
+                } else if let WorkerRpcResponse::Err { message } =
+                    self.detach_worker_to_session(target.as_deref())
+                {
                     self.toast(message, true);
                 }
             }
             "list" => {
-                let list = self.collect_worker_summaries(false);
+                let mut list = self.collect_worker_summaries(false);
+                if self.using_shared_worker_service() {
+                    for (_, summary) in self.shared_worker_summaries_for_active() {
+                        let duplicate = list.iter().any(|w| {
+                            w.worker_id == summary.worker_id
+                                && w.parent_session_id == summary.parent_session_id
+                        });
+                        if !duplicate {
+                            list.push(summary);
+                        }
+                    }
+                }
                 if list.is_empty() {
                     self.toast("当前暂无 Worker 会话", false);
                 } else {
@@ -60,7 +75,24 @@ impl App {
             }
             "attach" => match parse_tui_attach_args(&tokens[1..], self.active_slot_key()) {
                 Ok(params) => {
-                    if let WorkerRpcResponse::Err { message } =
+                    if self.using_shared_worker_service() {
+                        let request = WorkerRpcRequest::Attach {
+                            session_id: params.target_session,
+                            parent_session_id: params.parent_session_id,
+                            name: params.name,
+                            role: params.role,
+                            group: params.group,
+                            prompt: params.prompt,
+                            permission: params.permission,
+                            readonly: params.readonly,
+                            scope: params.scope,
+                            timeout_secs: params.timeout_secs,
+                            oneshot: params.oneshot,
+                            wait: params.wait,
+                            depth: params.caller_depth,
+                        };
+                        self.forward_shared_control_with_toast(request);
+                    } else if let WorkerRpcResponse::Err { message } =
                         self.handle_worker_attach(params, None)
                     {
                         self.toast(message, true);
@@ -79,7 +111,7 @@ impl App {
         }
     }
 
-    /// 【Worker 编排】【命令发送】从 arg 读取目标与指令原文，按当前会话选择守护进程或本地运行时
+    /// 【Worker 编排】【命令发送】从 arg 读取目标与指令原文，按当前会话选择共享服务或本地运行时
     fn worker_send_command(&mut self, arg: &str) {
         // 1. 【Worker 编排】【解析指令】保留消息中的引号、换行和空格
         let args = arg
@@ -95,48 +127,89 @@ impl App {
         };
         let prompt = prompt.trim_start().to_owned();
         // 2. 【本地 Worker】【限定目标】优先精确编号，名称重复时要求指定编号
-        if self.current_bot_id().is_some() {
+        if !self.using_shared_worker_service() && self.current_bot_id().is_some() {
             self.toast("常驻 Bot 守护进程已移除，仅支持当前会话本地 Worker", true);
             return;
         }
-        let local = self.collect_worker_summaries(false);
-        let workers = &local;
-        let mut owned = workers.iter();
-        let mut names = owned
-            .clone()
-            .filter(|w| w.name.eq_ignore_ascii_case(target));
-        let worker = owned
-            .find(|w| w.worker_id.eq_ignore_ascii_case(target))
-            .or_else(|| {
-                if WorkerSummary::is_reserved_id(target) {
-                    return None;
-                }
-                let first = names.next()?;
-                names.next().is_none().then_some(first)
+        if !self.using_shared_worker_service()
+            && let Some(worker) = find_worker_match(&self.collect_worker_summaries(false), target)
+        {
+            if !worker.is_interactive() {
+                self.toast("请指定当前会话下唯一且未关闭的 Worker 编号", true);
+                return;
+            }
+            let target = worker_slot_key(&worker.worker_id);
+            // 3. 【Worker 编排】【本地发送】复用非阻塞控制请求，不修改主会话正文
+            let (reply, mut rx) = tokio::sync::oneshot::channel();
+            self.handle_worker_control_call(WorkerControlCall {
+                guard: None,
+                request: WorkerRpcRequest::Send {
+                    target,
+                    prompt,
+                    timeout_secs: None,
+                    wait: false,
+                },
+                reply,
             });
-        let Some(worker) = worker.filter(|w| w.is_interactive()) else {
-            self.toast("请指定当前会话下唯一且未关闭的 Worker 编号", true);
+            match rx.try_recv() {
+                Ok(WorkerRpcResponse::Ok { message, .. }) => self.toast(message, false),
+                Ok(WorkerRpcResponse::Err { message }) => self.toast(message, true),
+                _ => self.toast("未收到 Worker 发送结果", true),
+            }
             return;
-        };
-        let target = worker_slot_key(&worker.worker_id);
-        // 3. 【Worker 编排】【本地发送】复用非阻塞控制请求，不修改主会话正文
-        let (reply, mut rx) = tokio::sync::oneshot::channel();
-        self.handle_worker_control_call(WorkerControlCall {
-            guard: None,
-            request: WorkerRpcRequest::Send {
-                target,
-                prompt,
-                timeout_secs: None,
-                wait: false,
-            },
-            reply,
-        });
-        match rx.try_recv() {
-            Ok(WorkerRpcResponse::Ok { message, .. }) => self.toast(message, false),
-            Ok(WorkerRpcResponse::Err { message }) => self.toast(message, true),
-            _ => self.toast("未收到 Worker 发送结果", true),
         }
+        if self.using_shared_worker_service() {
+            let shared = self.shared_worker_summaries_for_active();
+            let summaries: Vec<WorkerSummary> =
+                shared.iter().map(|(_, summary)| summary.clone()).collect();
+            if let Some(worker) = find_worker_match(&summaries, target) {
+                if !worker.is_interactive() {
+                    self.toast("请指定当前会话下唯一且未关闭的 Worker 编号", true);
+                    return;
+                }
+                let parent = shared
+                    .iter()
+                    .find(|(_, summary)| summary.worker_id == worker.worker_id)
+                    .map(|(parent, _)| parent.clone())
+                    .unwrap_or_default();
+                self.forward_shared_control_for_parent_with_toast(
+                    parent,
+                    WorkerRpcRequest::Send {
+                        target: worker.worker_id.clone(),
+                        prompt,
+                        timeout_secs: None,
+                        wait: false,
+                    },
+                );
+                return;
+            }
+        }
+        self.toast("请指定当前会话下唯一且未关闭的 Worker 编号", true);
     }
+}
+
+/// 在候选 Worker 列表中按精确编号优先、唯一名称兜底选择目标。
+///
+/// 参数:
+/// - `workers`: 候选 Worker 摘要
+/// - `target`: 用户输入的目标编号或名称
+///
+/// 返回:
+/// - 命中时返回 `Some(&WorkerSummary)`
+fn find_worker_match<'a>(workers: &'a [WorkerSummary], target: &str) -> Option<&'a WorkerSummary> {
+    let mut owned = workers.iter();
+    let mut names = owned
+        .clone()
+        .filter(|w| w.name.eq_ignore_ascii_case(target));
+    owned
+        .find(|w| w.worker_id.eq_ignore_ascii_case(target))
+        .or_else(|| {
+            if WorkerSummary::is_reserved_id(target) {
+                return None;
+            }
+            let first = names.next()?;
+            names.next().is_none().then_some(first)
+        })
 }
 
 /// 解析 TUI `/worker attach` 参数序列为 `AttachSessionParams`。

@@ -125,10 +125,12 @@ impl WorkerActorState {
             }
             AcpEvent::PermissionResolved { session_id, rpc_id } => {
                 if let Some(w) = self.workers.get_mut(worker_id)
+                    && w.permission_source.as_ref() == Some(&rpc_id)
                     && w.pending_permission
                         .as_ref()
-                        .is_some_and(|p| p.rpc_id == rpc_id && p.session_id == session_id)
+                        .is_some_and(|p| p.session_id == session_id)
                 {
+                    w.permission_source = None;
                     w.pending_permission = None;
                 }
             }
@@ -162,7 +164,12 @@ impl WorkerActorState {
                         }
                     }
                     PermissionDecision::Ask => {
+                        let mut req = req;
                         if let Some(w) = self.workers.get_mut(worker_id) {
+                            // 1. 【子任务】【审批认领】禁止迟到的裁决命中复用相同调用编号的下一项申请
+                            let id = format!("worker_req_{:032x}", rand::random::<u128>());
+                            w.permission_source =
+                                Some(std::mem::replace(&mut req.rpc_id, id.into()));
                             w.status = "waiting_permission".into();
                             w.pending_permission = Some(req.clone());
                             w.transcript
@@ -229,7 +236,9 @@ impl WorkerActorState {
             AcpEvent::ConfigUpdated(opts) => {
                 self.apply_session_update(worker_id, SessionUpdate::ConfigOptions(opts));
             }
-            AcpEvent::SessionsListed(_)
+            AcpEvent::TurnJoined { .. }
+            | AcpEvent::WorkerSnapshots { .. }
+            | AcpEvent::SessionsListed(_)
             | AcpEvent::HostConfigReloaded
             | AcpEvent::SystemPromptSnapshot(_)
             | AcpEvent::RequestExported { .. }
@@ -411,6 +420,7 @@ impl WorkerActorState {
             w.busy = false;
             w.active_prompt_id = None;
             w.pending_permission = None;
+            w.permission_source = None;
             let elapsed_ms = w
                 .turn_started_at
                 .take()

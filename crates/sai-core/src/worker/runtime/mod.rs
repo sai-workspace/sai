@@ -129,6 +129,7 @@ pub(super) enum RuntimeCmd {
         worker_id: String,
         rpc_id: Value,
         option_id: Option<String>,
+        reply: Option<oneshot::Sender<bool>>,
     },
     UpdateLaunch(Box<BuiltinLaunchConfig>),
     Shutdown,
@@ -272,7 +273,33 @@ impl WorkerRuntimeHandle {
             worker_id,
             rpc_id,
             option_id,
+            reply: None,
         });
+    }
+
+    /// 【子会话】【原子审批】核对 worker_id、原始请求 rpc_id 和 option_id，返回执行器是否首次受理，不代表工具执行成功。
+    pub async fn try_answer_permission(
+        &self,
+        worker_id: String,
+        rpc_id: Value,
+        option_id: Option<String>,
+    ) -> bool {
+        let (reply, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(RuntimeCmd::AnswerPermission {
+                worker_id,
+                rpc_id,
+                option_id,
+                reply: Some(reply),
+            })
+            .is_ok()
+            && rx.await.unwrap_or(false)
+    }
+
+    /// 【子会话】【等待关闭】发出停机指令并等待运行时释放子进程及工作树，无返回值。
+    pub async fn shutdown_and_wait(&self) {
+        self.shutdown_all();
+        self.cmd_tx.closed().await;
     }
 
     /// 运行期更新内置内核 Worker 继承的 `BuiltinLaunchConfig`（例如 Winc AI 配置变更后同步）。

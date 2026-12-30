@@ -15,7 +15,7 @@ interface Receipt {
 type Phase = "opening" | "ready" | "retrying" | "offline";
 
 /** 【网页对话】【连接网关】接收会话标识，返回实时快照、连接状态、命令发送和重连方法。 */
-export function useChatStream(sessionId?: string) {
+export function useChatStream(sessionId?: string, botChat = true) {
   const client = useQueryClient();
   const [snapshot, setSnapshot] = useState<ChatSnapshot | null>(null);
   const [phase, setPhase] = useState<Phase>("opening");
@@ -41,7 +41,7 @@ export function useChatStream(sessionId?: string) {
         location.origin,
       );
       url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
-      url.searchParams.set("chat", "true");
+      if (botChat) url.searchParams.set("chat", "true");
       socket = new WebSocket(url);
       timer = window.setTimeout(() => socket.close(), 25000);
       socket.onmessage = ({ data }) => {
@@ -104,7 +104,7 @@ export function useChatStream(sessionId?: string) {
           ].includes(event.type)
         ) {
           void client.invalidateQueries({
-            queryKey: ["bot-chats"],
+            queryKey: [botChat ? "bot-chats" : "shared-sessions"],
           });
         }
       };
@@ -134,7 +134,7 @@ export function useChatStream(sessionId?: string) {
       socket.onclose = null;
       socket.close();
     };
-  }, [sessionId, attempt, client]);
+  }, [sessionId, botChat, attempt, client]);
   const send = useCallback<SendCommand>((command) => {
     if (!channel.current)
       return Promise.reject(new Error(translate(m.disconnected)));

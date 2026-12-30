@@ -22,7 +22,7 @@ pub struct Startup {
 }
 
 /// 【命令行】【准备启动】解析 cli 与 prefs，返回已校验的主后端、工作区、偏好和启动配置。
-pub fn prepare(cli: &mut Cli, prefs: &UserPrefs) -> Result<Startup> {
+pub async fn prepare(cli: &mut Cli, prefs: &UserPrefs) -> Result<Startup> {
     // 1. 【命令行】【确定后端】内置模型参数优先于默认后端，明确选择外部 ACP 时禁止忽略冲突项
     let config = config_store::load_acp_config(None);
     let model = cli.target.model.is_some() || cli.target.provider.is_some();
@@ -56,12 +56,14 @@ pub fn prepare(cli: &mut Cli, prefs: &UserPrefs) -> Result<Startup> {
         default_bot_id: cli.bot.clone(),
         ..Default::default()
     };
-    let history = if !cli.demo && (resolved.is_builtin || requested.is_none()) {
+    let try_builtin = !cli.demo && (resolved.is_builtin || requested.is_none());
+    let loaded = try_builtin && cli_resume::loaded(cli, &launch, &mut cwd).await?;
+    let history = if try_builtin && !loaded {
         cli_resume::resolve(cli, &launch, &mut cwd, resolved.is_builtin)?
     } else {
         None
     };
-    if history.is_some() && !resolved.is_builtin {
+    if (loaded || history.is_some()) && !resolved.is_builtin {
         resolved = resolve_acp_spec_with_config(Some("builtin"), default, &config);
         backend_id = "builtin".into();
     }

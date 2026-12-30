@@ -11,7 +11,7 @@ use super::config::AcpConfig;
 use super::{AcpClient, AcpCommand, AcpEvent};
 
 /// 解析后的 ACP 后端启动规格（可执行程序、参数、环境变量、短标签及是否内置内核）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ResolvedAcpSpec {
     /// 启动程序名或 `"builtin"`
     pub program: String,
@@ -29,6 +29,7 @@ pub struct ResolvedAcpSpec {
 
 /// 自定义异步通道驱动后端（供 `sai daemon` WebSocket 附着后端等跨进程/远端传输复用统一 `BackendHandle`）。
 pub struct ChannelBackend {
+    shared_builtin: Option<bool>,
     cmd_tx: mpsc::UnboundedSender<AcpCommand>,
 }
 
@@ -41,7 +42,10 @@ impl ChannelBackend {
     /// 返回:
     /// - 轻量可转发命令的 [`ChannelBackend`]
     pub fn new(cmd_tx: mpsc::UnboundedSender<AcpCommand>) -> Self {
-        Self { cmd_tx }
+        Self {
+            cmd_tx,
+            shared_builtin: None,
+        }
     }
 
     /// 投递一条 ACP 协议命令（非阻塞）。
@@ -75,6 +79,19 @@ impl BackendHandle {
     /// - 封装后的 `BackendHandle::Channel`
     pub fn from_channel(cmd_tx: mpsc::UnboundedSender<AcpCommand>) -> Self {
         Self::Channel(ChannelBackend::new(cmd_tx))
+    }
+
+    /// 【共享服务】【构造连接】传入命令队列和后端类型，返回只持有订阅的客户端句柄。
+    pub fn shared(cmd_tx: mpsc::UnboundedSender<AcpCommand>, builtin: bool) -> Self {
+        Self::Channel(ChannelBackend {
+            cmd_tx,
+            shared_builtin: Some(builtin),
+        })
+    }
+
+    /// 【共享服务】【连接类型】无参数，返回当前句柄是否指向共享服务。
+    pub fn is_shared(&self) -> bool {
+        matches!(self,Self::Channel(ch) if ch.shared_builtin.is_some())
     }
 
     /// 启动外置 ACP v1 子进程后端。
@@ -128,12 +145,19 @@ impl BackendHandle {
 
     /// 判断当前后端句柄是否为进程内内置内核。
     pub fn is_builtin(&self) -> bool {
-        matches!(self, Self::Builtin(_))
+        matches!(
+            self,
+            Self::Builtin(_)
+                | Self::Channel(ChannelBackend {
+                    shared_builtin: Some(true),
+                    ..
+                })
+        )
     }
 
     /// 判断当前后端句柄是否为自定义通道后端（如 `sai daemon` 附着后端）。
     pub fn is_channel(&self) -> bool {
-        matches!(self, Self::Channel(_))
+        matches!(self, Self::Channel(ch) if ch.shared_builtin.is_none())
     }
 
     /// 构造测试用桩句柄。

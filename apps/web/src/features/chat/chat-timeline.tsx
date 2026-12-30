@@ -9,6 +9,7 @@ import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import type { BotConfig } from "@/features/bots/bot-types";
+import type { SharedSession } from "./shared-sessions";
 import { historyPage } from "./chat-api";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
@@ -122,7 +123,7 @@ export function ChatTimeline({
   activity,
   onVisible,
 }: {
-  bot: BotConfig;
+  bot: BotConfig | SharedSession;
   items?: Message[];
   activity?: ChatPhase;
   onVisible: (id?: string) => void;
@@ -143,7 +144,7 @@ export function ChatTimeline({
       page[0] && page[0].id > 1 ? page[0].id : undefined,
   });
   const older = history.data?.pages;
-  const more = older ? history.hasNextPage : first > 1;
+  const more = !("sessionId" in bot) && (older ? history.hasNextPage : first > 1);
   /** 【网页对话】【向前翻页】无参数，按最早的消息编号加载历史，不重复获取同一页。 */
   function previous() {
     if (!more || history.isFetching) return;

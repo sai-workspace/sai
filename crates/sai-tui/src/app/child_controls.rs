@@ -81,13 +81,74 @@ impl App {
         result
     }
 
-    /// 【子会话】【审批选择】已移除守护进程托管 Worker 的远程审批通道。
-    pub(super) fn submit_child_permission(&mut self, _option: Option<String>) {
-        self.toast("子会话远程审批已移除", true);
+    /// 【共享服务】【审批选择】把选中的 option 绑定到当前共享 Worker 权限请求并转发服务端。
+    ///
+    /// 参数:
+    /// - `option`: 选中的选项 ID，`None` 表示拒绝
+    pub(super) fn submit_child_permission(&mut self, option: Option<String>) {
+        let Some((req, _)) = &self.permission else {
+            return;
+        };
+        let rpc = req.rpc_id.clone();
+        let Some(tab) = self.child_tabs.current() else {
+            return;
+        };
+        let parent = tab.shared_parent.clone();
+        let worker_id = tab.worker_id.clone();
+        let sending = tab.controls.sending.is_some();
+        let Some(parent) = parent else {
+            self.toast("仅共享服务托管的 Worker 支持远程审批", true);
+            return;
+        };
+        let Some(worker_id) = worker_id else {
+            return;
+        };
+        if sending {
+            return;
+        }
+        if self.spawn_shared_answer_permission(parent, worker_id, rpc.clone(), option)
+            && let Some(tab) = self.child_tabs.current_mut()
+        {
+            tab.controls.sending = Some(rpc);
+        }
     }
 
-    /// 【子会话】【配置选择】已移除守护进程托管 Worker 的远程配置通道。
-    pub(super) fn submit_child_option(&mut self, _key: &str, _value: String) {
-        self.toast("子会话远程配置已移除", true);
+    /// 【共享服务】【配置选择】将 key 和 value 发给共享 Worker 的实际子会话，等待新快照确认。
+    ///
+    /// 参数:
+    /// - `key`: 逻辑配置键（`model` / `thought_level`）
+    /// - `value`: 目标配置值
+    pub(super) fn submit_child_option(&mut self, key: &str, value: String) {
+        let Some(tab) = self.child_tabs.current() else {
+            return;
+        };
+        let parent = tab.shared_parent.clone();
+        let worker_id = tab.worker_id.clone();
+        let option = tab.controls.option(key).map(|opt| {
+            (
+                opt.id.clone(),
+                opt.current_value.clone(),
+                opt.options.iter().any(|o| o.value == value),
+            )
+        });
+        let worker_session = tab.transcript.session_id.clone();
+        let Some(parent) = parent else {
+            self.toast("仅共享服务托管的 Worker 支持远程配置", true);
+            return;
+        };
+        let Some(worker_id) = worker_id else {
+            return;
+        };
+        let Some((config_id, current_value, accepts)) = option else {
+            return;
+        };
+        if current_value == value || !accepts {
+            return;
+        }
+        let Some(worker_session) = worker_session else {
+            self.toast("Worker 会话尚未就绪，未发送配置", true);
+            return;
+        };
+        self.spawn_shared_worker_option(parent, worker_id, worker_session, config_id, value);
     }
 }

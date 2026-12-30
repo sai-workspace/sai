@@ -45,7 +45,7 @@ export function ConnectionBanner() {
           {t(m.retry)}
         </Button>
       ) : (
-        <a href="/m/pair" className={buttonClassName({ tone: "primary", className: "mt-2" })}>
+        <a href="/auth/web" className={buttonClassName({ tone: "primary", className: "mt-2" })}>
           {t(m.startPairing)}
         </a>
       )}

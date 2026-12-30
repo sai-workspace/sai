@@ -30,7 +30,7 @@ impl WorkerSummary {
 }
 
 /// 供 GUI 详情视图展示的单条紧凑对话/工具动态行。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WorkerTranscriptLine {
     /// 条目角色分类（`"user"` / `"assistant"` / `"tool"` / `"thought"` / `"notice"` / `"error"`）
     pub kind: String,
@@ -43,7 +43,7 @@ pub struct WorkerTranscriptLine {
 }
 
 /// 面向前端 HUD 与 Worker 详情浮卡的完整只读快照。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct WorkerDetailSnapshot {
     /// 标准化 Worker 摘要（ID、名称、后端、状态、Worktree 与改动统计）
     pub summary: WorkerSummary,
@@ -55,6 +55,7 @@ pub struct WorkerDetailSnapshot {
     /// 最近对话与工具动态记录（按时间正序，最多保留末尾 40 条）
     pub recent_lines: Vec<WorkerTranscriptLine>,
     /// 供 GUI 切换至子 Agent 视图时直接复用的完整结构化对话流快照（`Arc` 共享零拷贝传递）
+    #[serde(with = "crate::transcript::worker_content")]
     pub transcript: Arc<Transcript>,
 }
 
@@ -108,6 +109,8 @@ pub(super) struct ManagedWorker {
     pub pending_effort: Option<String>,
     pub pending_mode: Option<String>,
     pub pending_permission: Option<PermissionRequest>,
+    /// 【子任务】【审批映射】原编号可能在下一轮复用，对外仅展示本次申请的随机编号
+    pub permission_source: Option<serde_json::Value>,
     pub config_options: Vec<crate::acp::ConfigOption>,
     pub turn_started_at: Option<Instant>,
     pub last_duration_ms: Option<u64>,
@@ -181,6 +184,7 @@ impl ManagedWorker {
             pending_effort,
             pending_mode,
             pending_permission: None,
+            permission_source: None,
             config_options: Vec::new(),
             turn_started_at: initial_busy.then(Instant::now),
             last_duration_ms: None,

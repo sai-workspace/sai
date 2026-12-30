@@ -68,6 +68,13 @@ impl App {
         }
 
         if self.connecting || self.transcript.session_id.is_none() {
+            if self.using_shared_worker_service() && self.editor.text().is_empty() {
+                let labels = attached
+                    .iter()
+                    .map(|img| img.label.clone())
+                    .collect::<Vec<_>>();
+                self.editor.replace_from_external(text, &labels);
+            }
             self.pending_images = attached;
             self.toast(
                 crate::i18n::t(

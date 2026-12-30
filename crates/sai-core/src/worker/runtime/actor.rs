@@ -127,8 +127,11 @@ pub(super) async fn run_worker_actor(
                         });
                         let _ = reply.send(ok);
                     }
-                    Some(RuntimeCmd::AnswerPermission { worker_id, rpc_id, option_id }) => {
-                        state.handle_answer_permission(&worker_id, rpc_id, option_id);
+                    Some(RuntimeCmd::AnswerPermission { worker_id, rpc_id, option_id, reply }) => {
+                        let accepted = state.handle_answer_permission(&worker_id, rpc_id, option_id);
+                        if let Some(reply) = reply {
+                            let _ = reply.send(accepted);
+                        }
                     }
                     Some(RuntimeCmd::UpdateLaunch(launch)) => {
                         state.base_launch = *launch;
@@ -478,6 +481,11 @@ impl WorkerActorState {
                 message: format!("未找到 Worker: {wid}"),
             };
         };
+        if existing.pending_permission.is_some() {
+            return WorkerRpcResponse::Err {
+                message: "子任务有待决审批，请先完成裁决再脱离".into(),
+            };
+        }
         if existing.connecting {
             return WorkerRpcResponse::Err {
                 message: format!(

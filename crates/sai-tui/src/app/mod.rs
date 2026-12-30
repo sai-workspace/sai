@@ -141,6 +141,10 @@ mod worker_convert_tests;
 mod worker_events;
 mod worker_lifecycle;
 mod worker_reply;
+mod worker_shared;
+mod worker_shared_actions;
+#[cfg(test)]
+mod worker_shared_tests;
 mod worker_topology;
 mod workers;
 #[cfg(test)]

@@ -348,6 +348,8 @@ impl App {
     pub(super) fn tick_worker_timers(&mut self) -> bool {
         let mut changed = false;
         let now = Instant::now();
+        // 0. 【共享服务】【消费回执】应用远程审批、配置与消息操作的结果
+        changed |= self.drain_shared_worker_actions();
 
         // 1. 扫描所有运行中 Worker 的硬超时与审批阻塞超时
         let mut timed_out_keys: Vec<(String, u64)> = Vec::new();

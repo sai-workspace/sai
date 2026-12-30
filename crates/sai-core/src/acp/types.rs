@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionSummary {
     pub session_id: String,
     pub cwd: String,
@@ -16,20 +16,20 @@ pub struct SessionSummary {
     pub parent_session_id: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SlashCommandInfo {
     pub name: String,
     pub description: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConfigChoice {
     pub value: String,
     pub name: String,
     pub description: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConfigOption {
     pub id: String,
     pub name: String,
@@ -38,14 +38,14 @@ pub struct ConfigOption {
     pub options: Vec<ConfigChoice>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModeInfo {
     pub id: String,
     pub name: String,
     pub description: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PermissionOption {
     pub option_id: String,
     pub name: String,
@@ -53,7 +53,7 @@ pub struct PermissionOption {
 }
 
 /// Jev 自动权限审计未能直接放行/拦截而降级至人工确认的归因类别。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AuditEscalationKind {
     /// 审计请求超过硬超时上限
     Timeout,
@@ -84,13 +84,13 @@ impl AuditEscalationKind {
 }
 
 /// 附着在 `PermissionRequest` 上的 Jev 审计降级说明（用于 TUI 抽屉与微信转发卡片展示）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditEscalation {
     pub kind: AuditEscalationKind,
     pub summary: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PermissionRequest {
     pub rpc_id: Value,
     pub session_id: String,
@@ -104,7 +104,7 @@ pub struct PermissionRequest {
 }
 
 /// Elicitation 表单单选/多选候选项。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ElicitationOption {
     pub value: String,
     pub label: String,
@@ -112,7 +112,7 @@ pub struct ElicitationOption {
 }
 
 /// Elicitation 表单字段类型。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ElicitationFieldKind {
     SingleSelect(Vec<ElicitationOption>),
     MultiSelect {
@@ -133,7 +133,7 @@ pub enum ElicitationFieldKind {
 }
 
 /// 解析后的单个 Elicitation 提问/表单字段。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ElicitationField {
     pub key: String,
     pub title: String,
@@ -146,7 +146,7 @@ pub struct ElicitationField {
 }
 
 /// 服务端发起的 `elicitation/create` 提问/表单交互请求。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ElicitationRequest {
     pub rpc_id: Value,
     pub session_id: String,
@@ -157,7 +157,7 @@ pub struct ElicitationRequest {
     pub fields: Vec<ElicitationField>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TurnUsage {
     pub input_tokens: u64,
     pub output_tokens: u64,
@@ -232,13 +232,13 @@ pub struct TurnMetrics {
     pub stop_reason: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlanItem {
     pub content: String,
     pub status: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolDiff {
     pub path: String,
     pub old_text: String,
@@ -246,7 +246,7 @@ pub struct ToolDiff {
 }
 
 /// 工具调用产出的图片附件（支持本地文件路径与 ACP 内联 Base64 图像块）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolImage {
     pub path: Option<String>,
     pub mime_type: Option<String>,
@@ -374,7 +374,7 @@ impl ThreadGoal {
 }
 
 /// 前端下发给内置内核的结构化 Goal 控制指令。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GoalCommandOp {
     /// 创建新目标或替换已完成/耗尽的旧目标
     Set {
@@ -399,7 +399,7 @@ pub enum GoalCommandOp {
 }
 
 /// 【上下文压缩】【实时预览】按候选编号报告正文与提交结果，不进入历史或跨进程协议。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum CompactionProgress {
     /// 同一请求重试时直接启用新编号，保留原预览直到新正文到达
     Started,
@@ -413,7 +413,7 @@ pub enum CompactionProgress {
 }
 
 /// 【上下文压缩】【已提交结果】供主动请求详情的本地时间线使用，不含未提交草稿或原始工具结果。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CompactionReport {
     Summary(String),
     Micro {
@@ -426,7 +426,7 @@ pub enum CompactionReport {
     },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum SessionUpdate {
     UserMessageChunk {
         /// 发送时间的 Unix 毫秒数，缺少时间的协议或旧会话为空。
@@ -517,13 +517,13 @@ pub enum SessionUpdate {
     TurnMetrics(TurnMetrics),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImagePayload {
     pub mime_type: String,
     pub base64_data: String,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub enum AcpCommand {
     NewSession {
         cwd: String,
@@ -604,7 +604,7 @@ pub enum AcpCommand {
     Shutdown,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub enum AcpEvent {
     Initialized {
         agent_name: String,
@@ -623,6 +623,16 @@ pub enum AcpEvent {
     Update {
         session_id: String,
         update: SessionUpdate,
+    },
+    /// 【共享服务】【接管回合】重连或旁观者登记运行中的回合，不能重新提交输入
+    TurnJoined {
+        session_id: String,
+        prompt_id: u64,
+    },
+    /// 【共享服务】【同步子任务】按父会话隔离短编号和审批请求
+    WorkerSnapshots {
+        session_id: String,
+        workers: Vec<crate::WorkerDetailSnapshot>,
     },
     /// 【子会话】【跨端同步】其他入口已裁决指定会话的原始请求
     PermissionResolved {
@@ -646,6 +656,7 @@ pub enum AcpEvent {
     /// 请求文件导出结果，成功但路径为空表示当前会话尚无可用请求
     RequestExported {
         session_id: String,
+        #[serde(with = "super::export_result")]
         result: std::io::Result<Option<std::path::PathBuf>>,
     },
     /// 内置内核导出当前会话的系统提示词与工具定义完整快照，触发全屏离屏阅读器

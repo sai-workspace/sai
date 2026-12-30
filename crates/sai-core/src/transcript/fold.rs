@@ -3,7 +3,7 @@
 use super::{EntryKind, Transcript};
 
 /// 思考块的展示形态：常态展示末尾 3 行，支持完全收起为单行或展开全文。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum ThoughtDisplay {
     /// 完全收起为单行标题
     Collapsed,

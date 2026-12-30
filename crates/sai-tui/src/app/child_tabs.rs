@@ -23,6 +23,8 @@ pub(crate) enum ChildKind {
 pub(crate) struct ChildTab {
     pub kind: ChildKind,
     pub worker_id: Option<String>,
+    /// 共享服务 Worker 所属父会话 ID（本地日志子标签为 `None`）
+    pub shared_parent: Option<String>,
     log_id: Option<String>,
     pub editor: InputEditor,
     pub controls: super::child_controls::ChildControls,
@@ -39,6 +41,7 @@ pub(crate) struct ChildTab {
 #[derive(Default)]
 pub(crate) struct ChildTabs {
     pub(super) owner: String,
+    pub(super) next_send: u64,
     pub tabs: Vec<ChildTab>,
     pub active: Option<usize>,
     pub(super) generation: u64,
@@ -57,10 +60,20 @@ impl ChildTabs {
 }
 
 impl App {
-    /// 【侧边栏】【检查归属】离开原 Bot 时停止订阅并丢弃该 Bot 的子标签
+    /// 【侧边栏】【当前归属键】Bot 会话返回 Bot ID，普通会话返回当前会话作用域键。
+    fn current_child_scope(&self) -> Option<String> {
+        if let Some(bot) = self.current_bot_id() {
+            return Some(bot);
+        }
+        self.active_slot_key()
+            .filter(|key| !key.trim().is_empty())
+            .map(|key| format!("session:{key}"))
+    }
+
+    /// 【侧边栏】【检查归属】离开原 Bot 或会话时停止订阅并丢弃该作用域的子标签
     pub(super) fn sync_child_owner(&mut self) {
         if !self.child_tabs.tabs.is_empty()
-            && self.current_bot_id().as_deref() != Some(&self.child_tabs.owner)
+            && self.current_child_scope().as_deref() != Some(self.child_tabs.owner.as_str())
         {
             self.select_child_tab(None);
             self.child_tabs.tabs.clear();
@@ -111,6 +124,7 @@ impl App {
         } else {
             tabs.tabs.push(ChildTab {
                 worker_id,
+                shared_parent: None,
                 log_id,
                 kind,
                 editor: InputEditor::new(),
@@ -167,8 +181,102 @@ impl App {
         false
     }
 
+    /// 【侧边栏】【打开共享 Worker】为当前会话打开或复用共享服务 Worker 子标签。
+    ///
+    /// 参数:
+    /// - `parent`: Worker 所属父会话 ID
+    /// - `snapshot`: 共享服务推送的 Worker 详情快照
+    pub(super) fn open_shared_worker_tab(
+        &mut self,
+        parent: String,
+        snapshot: &sai_core::worker::runtime::WorkerDetailSnapshot,
+    ) {
+        let scope_owner = self
+            .current_child_scope()
+            .unwrap_or_else(|| format!("session:{parent}"));
+        self.sync_child_owner();
+        let tabs = &mut self.child_tabs;
+        tabs.owner = scope_owner;
+        let worker_id = snapshot.summary.worker_id.clone();
+        let title = if snapshot.summary.name.trim().is_empty() {
+            worker_id.clone()
+        } else {
+            snapshot.summary.name.clone()
+        };
+        let kind = if snapshot.summary.is_interactive() {
+            ChildKind::Interactive
+        } else {
+            ChildKind::ReadOnly
+        };
+        let status = format!(
+            "{} · {}",
+            snapshot.summary.status,
+            crate::paths::collapse_home_dir(&snapshot.summary.cwd)
+        );
+        let mut controls = super::child_controls::ChildControls {
+            cwd: snapshot.summary.cwd.clone(),
+            model: snapshot.summary.model.clone(),
+            ..Default::default()
+        };
+        let options = if kind == ChildKind::Interactive {
+            snapshot.config_options.clone()
+        } else {
+            Vec::new()
+        };
+        controls.refresh(snapshot.pending_permission.clone(), options);
+        let existing = tabs.tabs.iter().position(|tab| {
+            tab.shared_parent.as_deref() == Some(parent.as_str())
+                && tab.worker_id.as_deref() == Some(worker_id.as_str())
+        });
+        let index = if let Some(i) = existing {
+            let tab = &mut tabs.tabs[i];
+            tab.kind = kind;
+            tab.title = title;
+            tab.busy = snapshot.busy;
+            tab.status = status;
+            tab.controls = controls;
+            let mut next = snapshot.transcript.clone();
+            std::sync::Arc::make_mut(&mut next).restore_worker_folds(&tab.transcript);
+            tab.transcript = next;
+            i
+        } else {
+            tabs.tabs.push(ChildTab {
+                worker_id: Some(worker_id),
+                shared_parent: Some(parent),
+                log_id: None,
+                kind,
+                editor: InputEditor::new(),
+                controls,
+                pending_send: None,
+                title,
+                status,
+                transcript: snapshot.transcript.clone(),
+                busy: snapshot.busy,
+                scroll: 0,
+                follow: true,
+            });
+            tabs.tabs.len() - 1
+        };
+        self.select_child_tab(Some(index));
+    }
+
     /// 【侧边栏】【读取历史子会话】按 sid 查找当前 Bot 已归档的内置子会话，返回是否已打开
     pub(super) fn open_bot_history_child(&mut self, sid: &str) -> bool {
+        // 1. 【共享服务】【点击共享 Worker】优先解析远程槽位键，避免把共享键发给主后端
+        if let Some((parent, worker_id)) = super::worker_shared::parse_shared_worker_slot_key(sid) {
+            let parent = parent.to_owned();
+            let worker_id = worker_id.to_owned();
+            match self
+                .workers
+                .shared
+                .snapshot_for(&parent, &worker_id)
+                .cloned()
+            {
+                Some(snapshot) => self.open_shared_worker_tab(parent, &snapshot),
+                None => self.toast(format!("未找到共享 Worker `{worker_id}` 的最新状态"), true),
+            }
+            return true;
+        }
         let Some(bot) = self.current_bot_id() else {
             return false;
         };

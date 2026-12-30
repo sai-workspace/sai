@@ -18,6 +18,7 @@ import { CreateBotDialog } from "@/features/bots/create-bot-dialog";
 import { commonMessages as m } from "@/i18n/messages";
 import { useT } from "@/i18n/use-translation";
 import { useContacts } from "./chat-api";
+import { sessionPrefix, useSharedSessions } from "./shared-sessions";
 import { preferences, sortedContacts } from "./contact-state";
 import type { Draft } from "./chat-composer";
 import { ChatSidebar } from "./chat-sidebar";
@@ -45,6 +46,11 @@ export function ChatPage() {
     max: 384,
   });
   const list = bots.data ?? [];
+  const shared = useSharedSessions();
+  const sessions = shared.data ?? [];
+  const session = sessions.find((row) => row.id === botId);
+  const hasContacts = !!(list.length || sessions.length);
+  const isSession = botId?.startsWith(sessionPrefix);
   const bot =
     list.find((b) => b.id === botId) ??
     list.find((b) => `bot_${b.id}` === botId);
@@ -106,7 +112,10 @@ export function ChatPage() {
   };
   const loading =
     bots.isPending || (list.length > 0 && !bot && contacts.isPending);
-  if (!loading && list.length && (!botId || botId !== current)) {
+  if (!loading && !list.length && !botId && sessions[0]) {
+    return <Navigate replace to={`/chat/${encodeURIComponent(sessions[0].id)}`} />;
+  }
+  if (!isSession && !loading && list.length && (!botId || botId !== current)) {
     const target =
       current ??
       list.find((b) => b.id === prefs.current)?.id ??
@@ -116,6 +125,7 @@ export function ChatPage() {
   const side = (
     <ChatSidebar
       bots={list}
+      sessions={sessions}
       prefs={prefs}
       drafts={draftIds}
       add={add}
@@ -126,7 +136,7 @@ export function ChatPage() {
   const nav = (
     <>
       <MobileNavigationButton />
-      {!!list.length && (
+      {hasContacts && (
         <>
           <Button
             tone="ghost"
@@ -152,7 +162,7 @@ export function ChatPage() {
   );
   return (
     <div className="flex min-h-0 min-w-0 flex-1">
-      {!!list.length && !collapsed && (
+      {hasContacts && !collapsed && (
         <aside
           ref={sidebar.styleRef}
           style={sidebar.style}
@@ -173,7 +183,16 @@ export function ChatPage() {
         </ModalDialog>
       )}
       {adding && <CreateBotDialog close={() => setAdding(false)} />}
-      {runtimes.isError && !runtime && bot ? (
+      {session ? (
+        <ChatRoom
+          key={session.id}
+          bot={session}
+          nav={nav}
+          initial={drafts.current.get(session.id)}
+          save={save}
+          onVisible={setVisibleBot}
+        />
+      ) : runtimes.isError && !runtime && bot ? (
         <ErrorNotice error={runtimes.error} retry={runtimes.refetch} />
       ) : bot ? (
         <ChatRoom
@@ -192,8 +211,12 @@ export function ChatPage() {
             <h1 className="text-sm font-semibold">{t(m.chat)}</h1>
           </header>
           <div className="flex flex-1 flex-col items-center justify-center gap-3 px-5 pb-12 text-center">
-            {loading ? (
+            {loading || shared.isPending ? (
               <Spinner />
+            ) : shared.isError ? (
+              <ErrorNotice error={shared.error} retry={shared.refetch} />
+            ) : isSession ? (
+              <p className="text-sm text-app-muted">{t(m.sessionUnavailable)}</p>
             ) : bots.isError ? (
               <ErrorNotice error={bots.error} retry={bots.refetch} />
             ) : (

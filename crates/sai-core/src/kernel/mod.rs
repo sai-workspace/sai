@@ -119,7 +119,7 @@ use crate::acp::{AcpCommand, AcpEvent};
 use ai::{HttpLlmClient, LlmClient};
 
 /// 从 Winc 主配置 (`ai.*`) 桥接注入的模型供应商参数。
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct WincAiBridge {
     /// 协议标识（`openai` / `openai-responses` / `anthropic` / `gemini`）
     pub protocol: Option<String>,
@@ -150,6 +150,8 @@ pub struct BuiltinLaunchConfig {
     pub compaction_reports: bool,
     /// 【输入预测】【宿主能力】只有带交互输入框的宿主才请求下一句建议
     pub input_predictions: bool,
+    /// 【共享服务】【后台回合】服务端为内部唤醒生成仅用于订阅跟踪的编号，不改变输入来源或工具授权
+    pub report_background_turns: bool,
     /// 可选初始执行模式覆盖（如通过 `--yolo` / `--plan` / `--mode` 指定）
     pub default_mode: Option<agent::hooks::ExecutionMode>,
     /// 可选显式指定的单个指令文件路径（来自 `--instruction-file`，优先级高于配置文件）
@@ -352,8 +354,13 @@ impl BuiltinBackend {
     /// 优雅通知内核关闭并终止挂起的后台任务。
     pub async fn shutdown(&self) {
         let _ = self.cmd_tx.send(AcpCommand::Shutdown);
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        self.abort_handle.abort();
+        // 1. 【内置内核】【关闭确认】等待协调器完成子进程清理，不以固定的短暂休眠代替退出确认
+        if tokio::time::timeout(std::time::Duration::from_secs(5), self.cmd_tx.closed())
+            .await
+            .is_err()
+        {
+            self.abort_handle.abort();
+        }
     }
 }
 

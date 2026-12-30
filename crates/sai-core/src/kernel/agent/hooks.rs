@@ -16,7 +16,7 @@ use crate::kernel::tools::{InteractiveHost, KernelTool, ToolRisk};
 use super::jev_events::{emit_jev_audit_finish, emit_jev_audit_start};
 
 /// 内置内核支持的四种执行模式（与前端 `Shift+Tab` / `/mode` / `/yolo` 切换完全对齐）。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ExecutionMode {
     /// 只读自动放行；文件编辑、写入与命令执行前请求审批
     #[default]

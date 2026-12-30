@@ -92,6 +92,8 @@ pub struct WorkerManager {
     pub runs_root: PathBuf,
     pub max_workers: usize,
     pub max_depth: usize,
+    /// 【共享服务】【Worker 快照】按父会话分组的共享后端 Worker 状态与远程操作回执
+    pub shared: super::worker_shared::SharedWorkersState,
 }
 
 impl Default for WorkerManager {
@@ -114,6 +116,7 @@ impl Default for WorkerManager {
             runs_root: crate::paths::worker_runs_dir(),
             max_workers: DEFAULT_MAX_WORKERS,
             max_depth: DEFAULT_MAX_DEPTH,
+            shared: Default::default(),
         }
     }
 }

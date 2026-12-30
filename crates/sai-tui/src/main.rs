@@ -1,5 +1,5 @@
 //! sai：内置多协议 Agent 内核与 ACP v1 异构编排的高颜值轻量终端前端。
-//! 默认直连进程内内置内核（通过 `/connect` 接入模型供应商），亦可随时通过 `--acp` 或 `/acp` 切换外部 ACP v1 后端。
+//! 默认订阅本机共享服务，--no-daemon 保留独立运行模式。
 
 pub use sai_core::acp::backend;
 pub use sai_core::{
@@ -8,6 +8,7 @@ pub use sai_core::{
 };
 
 mod app;
+mod app_server;
 mod cli_args;
 mod cli_models;
 mod cli_resume;
@@ -100,10 +101,11 @@ async fn main() -> Result<()> {
         return match cmd {
             RootCommand::Models(query) => query_result(cli_models::run(query, false)),
             RootCommand::Thinking(query) => query_result(cli_models::run(query, true)),
-            RootCommand::Sessions { cwd, json } => query_result(cli_resume::list(cwd, json)),
+            RootCommand::AppServer(command) => app_server::run(command).await,
+            RootCommand::Sessions { cwd, json } => query_result(cli_resume::list(cwd, json).await),
             RootCommand::Config(command) => config_cli::run(command),
             RootCommand::Wechat(wx_args) => wechat::cli::run_cli(wx_args).await,
-            RootCommand::Worker(worker_args) => worker::cli::run_cli(*worker_args).await,
+            RootCommand::Worker(worker_args) => app_server::worker(*worker_args).await,
             RootCommand::Bot(bot_args) => run_bot_cli(bot_args).await,
             RootCommand::Inbox(inbox_args) => run_inbox_cli(inbox_args).await,
             RootCommand::Schedule(sched_args) => run_schedule_cli(sched_args).await,
@@ -119,15 +121,25 @@ async fn main() -> Result<()> {
         backend_id,
         selected,
         mut builtin_launch,
-    } = cli_startup::prepare(&mut cli, &prefs).unwrap_or_else(|error| cli_error(error));
+    } = cli_startup::prepare(&mut cli, &prefs)
+        .await
+        .unwrap_or_else(|error| cli_error(error));
     anyhow::ensure!(
         io::stdout().is_terminal(),
         "交互会话需要终端。查询请使用 `sai models`、`sai thinking` 或 `sai sessions`。"
     );
-    // 2. 启动本实例 Worker 本地控制端口，并将其环境变量注入宿主 ACP 后端子进程
+    // 2. 【终端入口】【选择宿主】连接失败直接报告，避免隐式退回本地执行形成两个并行内核
+    let shared = if cli.demo || cli.no_daemon {
+        None
+    } else {
+        Some(
+            sai_client::Client::ensure(&std::env::current_exe()?, std::path::Path::new(&cwd))
+                .await?,
+        )
+    };
     let (worker_call_tx, mut worker_call_rx) = mpsc::unbounded_channel::<WorkerControlCall>();
     let (worker_event_tx, mut worker_event_rx) = mpsc::unbounded_channel::<(u64, AcpEvent)>();
-    let mut worker_ctl = if cli.demo {
+    let mut worker_ctl = if cli.demo || shared.is_some() {
         None
     } else {
         WorkerControlServer::start(worker_call_tx.clone())
@@ -141,8 +153,8 @@ async fn main() -> Result<()> {
 
     let (primary_ev_tx, mut event_rx) = mpsc::unbounded_channel::<(u64, AcpEvent)>();
     let (connect_tx, mut connect_rx) = mpsc::unbounded_channel::<ConnectEvent>();
-    let tui_worker_bridge: Option<std::sync::Arc<dyn sai_core::WorkerHostBridge>> = (!cli.demo)
-        .then(|| {
+    let tui_worker_bridge: Option<std::sync::Arc<dyn sai_core::WorkerHostBridge>> =
+        (!cli.demo && shared.is_none()).then(|| {
             std::sync::Arc::new(crate::app::worker_bridge::TuiWorkerBridge {
                 tx: worker_call_tx.clone(),
             }) as std::sync::Arc<dyn sai_core::WorkerHostBridge>
@@ -169,7 +181,9 @@ async fn main() -> Result<()> {
                 }
             }
         });
-        if resolved.is_builtin {
+        if let Some(client) = &shared {
+            Some(client.backend(resolved.clone(), &builtin_launch, raw_ev_tx)?)
+        } else if resolved.is_builtin {
             Some(BackendHandle::spawn_builtin(
                 cwd.clone(),
                 primary_env.clone(),
@@ -213,6 +227,7 @@ async fn main() -> Result<()> {
             builtin_launch.clone(),
         );
     }
+    app.primary_host.shared = shared;
     app.workers.builtin_launch = builtin_launch;
     if let Some(srv) = &worker_ctl {
         app.workers.configure(

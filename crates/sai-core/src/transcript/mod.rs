@@ -25,6 +25,7 @@ mod turn_fold;
 #[cfg(test)]
 mod usage_tests;
 mod user;
+pub(crate) mod worker_content;
 pub use changes::{FileChangeKind, FileChangeSummary};
 pub use context_history::{ContextHistoryPoint, MAX_CONTEXT_HISTORY_POINTS};
 pub use fold::{FoldReveal, FoldSection, ThoughtDisplay};
@@ -49,7 +50,7 @@ pub struct ToolSnapshot<'a> {
     pub output: &'a str,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ImageChip {
     pub label: String,
     pub path: Option<String>,
@@ -58,7 +59,7 @@ pub struct ImageChip {
     pub expanded: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum EntryKind {
     User {
         images: Vec<ImageChip>,
@@ -66,6 +67,7 @@ pub enum EntryKind {
         steer: bool,
     },
     Thought {
+        #[serde(skip, default = "Instant::now")]
         started: Instant,
         elapsed: Option<Duration>,
         display: ThoughtDisplay,
@@ -104,7 +106,7 @@ pub enum EntryKind {
     },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Entry {
     pub id: u64,
     pub text: String,

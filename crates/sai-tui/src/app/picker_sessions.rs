@@ -32,6 +32,27 @@ impl App {
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::new();
 
+        // 【共享服务】【离线草稿】空会话可能没有任何历史记录，断开后仍须允许从当前会话重新接管
+        if let Some(id) = cur
+            && self.foreground_detached()
+        {
+            seen.insert(id.to_owned());
+            out.push(PickerItem {
+                id: id.to_owned(),
+                label: self
+                    .recent_sessions
+                    .iter()
+                    .find(|s| s.session_id == id && !s.title.is_empty())
+                    .map(|s| s.title.clone())
+                    .unwrap_or_else(|| {
+                        crate::i18n::ui_copy::untitled_session_with_id(lang, &short_id(id))
+                    }),
+                detail: self.cwd.clone(),
+                meta: t(lang, "已断开", "Disconnected").into(),
+                same_cwd: true,
+                active: true,
+            });
+        }
         // 1. 优先置顶展示并行池中活跃的会话（含新建后尚未被 ListSessions 返回的会话）
         for slot in self.parallel_sessions.values() {
             seen.insert(slot.session_id.clone());

@@ -536,7 +536,7 @@ impl App {
                 },
             ));
         }
-        let _ = (&local_slot_keys, &local_session_ids);
+        items.extend(self.shared_sidebar_workers(&local_slot_keys, &local_session_ids));
         items.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
         items.into_iter().map(|(_, _, item)| item).collect()
     }
