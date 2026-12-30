@@ -117,6 +117,9 @@ impl BotExecutionGuard {
         if matches!(decision, PolicyDecision::Deny { .. }) {
             return decision;
         }
+        if self.unattended && name == "bash" && args["is_daemon"] == true {
+            return deny("本地计划不托管常驻命令，请在交互会话中启动");
+        }
         if self.unattended && matches!(name, "ask_user" | "worker") {
             return deny("无人值守任务不能等待实时输入或控制子代理");
         }

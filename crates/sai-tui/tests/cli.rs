@@ -371,3 +371,117 @@ fn schedule_run_requires_an_explicit_bot_and_workspace() {
     );
     assert!(!profile.dir.join("runtime/runs.json").exists());
 }
+
+/// 【个人助手】【跨进程回执】用本地脚本产生申请，以独立 CLI 进程批准和恢复，核对重启后的结果与单次消费。
+#[tokio::test]
+async fn schedule_approval_survives_process_restart() {
+    use sai_core::kernel::{BuiltinLaunchConfig, ai::*, personal::*};
+    use std::sync::Arc;
+    use tokio::sync::{mpsc, watch};
+
+    struct RequestWrite;
+    impl LlmClient for RequestWrite {
+        /// 【个人助手】【脚本回复】根据上下文先申请写文件再结束回合，不访问真实供应商。
+        fn stream<'a>(
+            &'a self,
+            model: &'a ModelSpec,
+            context: &'a LlmContext,
+            _: &'a StreamOptions,
+            _: Option<mpsc::UnboundedSender<StreamDelta>>,
+            _: watch::Receiver<bool>,
+        ) -> StreamFuture<'a> {
+            let done = context
+                .messages
+                .iter()
+                .any(|m| matches!(m, LlmMessage::ToolResult { .. }));
+            Box::pin(async move {
+                let block = if done {
+                    ContentBlock::Text {
+                        text: "等待处理".into(),
+                    }
+                } else {
+                    ContentBlock::ToolCall {
+                        id: "c1".into(),
+                        name: "write".into(),
+                        arguments: json!({"path":"summary.txt","content":"only-once"}),
+                        raw_arguments: None,
+                    }
+                };
+                AssistantMessage {
+                    content: vec![block],
+                    api: model.api,
+                    provider: model.provider.clone(),
+                    model: model.id.clone(),
+                    usage: Default::default(),
+                    stop_reason: if done {
+                        StopReason::Stop
+                    } else {
+                        StopReason::ToolUse
+                    },
+                    error_message: None,
+                    timestamp: 1,
+                }
+            })
+        }
+    }
+    let f = Fixture::new();
+    let project = f.root.join("project");
+    fs::create_dir_all(&project).unwrap();
+    let file = project.join("summary.txt");
+    let scheduler = BotRuntimeScheduler::new(
+        BotStore::new(f.config.join("bots")),
+        InboxStore::new(f.config.join("inbox.json")),
+        SecretsBroker::new(f.config.join("secrets.vault.json")),
+    );
+    let mut cfg = BotConfig::new_workspace("offline", "offline", "").unwrap();
+    cfg.memory_upkeep.enabled = false;
+    cfg.workspaces = vec![project.clone()];
+    cfg.automations.push(AutomationSpec {
+        id: "report".into(),
+        title: "日报".into(),
+        prompt: "生成摘要".into(),
+        kind: AutomationKind::Routine,
+        schedule: ScheduleSpec::WakeAt {
+            at: chrono::Utc::now(),
+        },
+        enabled: true,
+        catch_up_on_wake: false,
+        use_wake_gate: false,
+        last_run_at: None,
+    });
+    scheduler.bots.create_bot(cfg, "", "").unwrap();
+    let launch = BuiltinLaunchConfig {
+        models_path: Some(f.config.join("models.json")),
+        personal_root: Some(f.config.clone()),
+        ..Default::default()
+    };
+    let runs = scheduler
+        .run_due_once(
+            "offline",
+            project.to_str().unwrap(),
+            Arc::new(RequestWrite),
+            launch,
+        )
+        .await
+        .unwrap();
+    assert_eq!(runs[0].status, RunStatus::AwaitingApproval, "{runs:?}");
+    let item = scheduler.inbox.list_pending_now(None).unwrap().remove(0);
+    assert!(f.ok(&["inbox", "list", "--cards"]).contains("summary.txt"));
+    let ack = f.ok(&["inbox", "approve", short_inbox_id(&item.id)]);
+    assert!(ack.contains("尚未执行"), "{ack}");
+    assert!(!file.exists());
+    let args = ["schedule", "run", "--bot", "offline", "-C", "project"];
+    let output = f.ok(&args);
+    assert!(
+        output.contains("已完成") && output.contains(&item.id),
+        "{output}"
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), "only-once");
+    fs::write(&file, "changed").unwrap();
+    assert!(f.ok(&args).contains("无新增"));
+    assert!(
+        f.ok(&["schedule", "results", "--bot", "offline"])
+            .contains(&item.id)
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), "changed");
+}

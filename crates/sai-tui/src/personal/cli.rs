@@ -100,7 +100,7 @@ pub enum InboxCliAction {
     Approve {
         id: String,
         /// 授权作用域（once / session / routine）
-        #[arg(long, default_value = "once")]
+        #[arg(long, default_value = "once", value_parser = ["once", "session", "routine"])]
         scope: String,
     },
     /// 拒绝一条待处理请求

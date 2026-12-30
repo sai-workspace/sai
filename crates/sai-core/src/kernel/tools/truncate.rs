@@ -174,6 +174,7 @@ pub struct RollingOutputCapture {
     total_bytes: u64,
     total_newlines: usize,
     eager_log: bool,
+    memory_only: bool,
 }
 
 impl RollingOutputCapture {
@@ -191,11 +192,20 @@ impl RollingOutputCapture {
             total_bytes: 0,
             total_newlines: 0,
             eager_log,
+            memory_only: false,
         };
         if eager_log {
             cap.ensure_log_file();
         }
         cap
+    }
+
+    /// 【个人助手】【私有输出】无参数，返回只在内存中保留尾部的采集器，禁止后台移交或截断时落盘。
+    pub(super) fn private() -> Self {
+        Self {
+            memory_only: true,
+            ..Self::new("private", false)
+        }
     }
 
     /// 以自定义尾部内存上限创建采集器（供单元测试验证超限滚动行为）。
@@ -225,6 +235,10 @@ impl RollingOutputCapture {
                 self.tail_bytes.drain(..overflow);
             }
             self.tail_bytes.extend(slice);
+        }
+
+        if self.memory_only {
+            return;
         }
 
         // 2. 小输出暂存内存；一旦超过单次返回上限或启用 eager_log 则切换为流式写盘
@@ -257,6 +271,9 @@ impl RollingOutputCapture {
 
     /// 确保已将现有内容刷入落盘日志文件并返回路径（供转入后台前确保模型拿到可查阅路径）。
     pub fn promote_to_log_file(&mut self) -> Option<PathBuf> {
+        if self.memory_only {
+            return None;
+        }
         self.eager_log = true;
         if self.log_file.is_none() {
             self.ensure_log_file();
@@ -416,4 +433,17 @@ fn slice_utf8_suffix(s: &str, max_bytes: usize) -> &str {
         start += 1;
     }
     &s[start..]
+}
+
+/// 【个人助手】【输出隔离】无参数，验证超限输出、后台移交和摘要渲染均不创建原始日志。
+#[test]
+fn private_capture_never_spills_on_handoff() {
+    let mut capture = RollingOutputCapture::private();
+    capture.push_bytes(&vec![b'x'; DEFAULT_MAX_BYTES + 1]);
+    assert!(capture.promote_to_log_file().is_none());
+    assert!(capture.pending_spill.is_empty());
+    let output =
+        capture.render_tail_output(|bytes| String::from_utf8_lossy(bytes).into_owned(), 4, 80);
+    assert!(!output.contains("Full output:"));
+    assert!(capture.log_path().is_none());
 }

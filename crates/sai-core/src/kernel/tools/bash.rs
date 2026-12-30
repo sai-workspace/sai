@@ -181,7 +181,18 @@ impl BashTool {
             let stderr = child.stderr.take();
 
             // 2. 并发采集 stdout 与 stderr：尾部环形缓冲 + 超限自动流式落盘 + 100ms 节流增量推送
-            let capture = Arc::new(Mutex::new(RollingOutputCapture::new("bash", explicit_bg)));
+            // 【个人助手】【命令回执】私有通道只保留有界内存输出，禁止在守卫脱敏前生成原始日志
+            let capture = Arc::new(Mutex::new(
+                if ctx
+                    .background_tasks
+                    .as_ref()
+                    .is_some_and(|manager| manager.private_output)
+                {
+                    RollingOutputCapture::private()
+                } else {
+                    RollingOutputCapture::new("bash", explicit_bg)
+                },
+            ));
             let pending_delta = Arc::new(Mutex::new(String::new()));
             let last_emit = Arc::new(Mutex::new(Instant::now() - Duration::from_secs(1)));
 

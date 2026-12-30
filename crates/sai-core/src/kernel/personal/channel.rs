@@ -131,6 +131,9 @@ pub fn format_needs_you_card(item: &NeedsYouItem) -> String {
             ));
             lines.push(format!("目标域名: {domain}"));
             lines.push(format!("完整地址: {url}"));
+            if !item.detail.trim().is_empty() {
+                lines.push(format!("操作明细: {}", item.detail.trim()));
+            }
             lines.push(format!(
                 "回复指令: /approve {short_id} 或 /deny {short_id} [原因]"
             ));
@@ -203,7 +206,8 @@ pub fn parse_channel_inbox_command(raw: &str) -> Option<ChannelInboundAction> {
             let scope = match rest.map(|s| s.to_ascii_lowercase()).as_deref() {
                 Some("session") => ChannelApproveScope::Session,
                 Some("routine") => ChannelApproveScope::Routine,
-                _ => ChannelApproveScope::Once,
+                Some("once") | None => ChannelApproveScope::Once,
+                _ => return None,
             };
             Some(ChannelInboundAction::Approve {
                 item_id_prefix: id,
@@ -343,7 +347,11 @@ pub fn execute_channel_action(
                 },
             };
             let resolved = scheduler.inbox.resolve(&target.id, kind, decided_by)?;
-            Ok(format_resolved_ack(&resolved))
+            let mut ack = format_resolved_ack(&resolved);
+            if !resolved.is_worker_review() && resolved.routine_id.is_some() {
+                ack.push_str("\n已记录授权，尚未执行。请由原工作目录的计划执行器处理，并通过 sai schedule results 查看回执。");
+            }
+            Ok(ack)
         }
         ChannelInboundAction::Deny {
             item_id_prefix,
@@ -413,6 +421,9 @@ fn find_pending_by_prefix(
     prefix: &str,
     now: DateTime<Utc>,
 ) -> Result<Option<NeedsYouItem>> {
+    if prefix.trim().is_empty() {
+        return Ok(None);
+    }
     let pending = scheduler.inbox.list_pending(None, now)?;
     let matches: Vec<NeedsYouItem> = pending
         .into_iter()

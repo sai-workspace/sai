@@ -5,6 +5,8 @@ use crate::kernel::tests_e2e_helpers::{ScriptedLlm, temp_workspace};
 use chrono::{Duration, TimeZone, Utc};
 use std::{path::PathBuf, sync::Arc};
 
+mod approval_resume;
+
 struct Fixture {
     root: PathBuf,
     scheduler: BotRuntimeScheduler,

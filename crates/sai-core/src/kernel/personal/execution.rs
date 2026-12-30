@@ -25,6 +25,8 @@ pub struct RunReceipt {
     pub scheduled_at: DateTime<Utc>,
     pub status: RunStatus,
     pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) approval: Option<super::ApprovalBatch>,
 }
 
 type Records = BTreeMap<String, RunReceipt>;
@@ -61,12 +63,31 @@ impl BotRuntimeScheduler {
             .load_bot(bot)?
             .ok_or_else(|| anyhow::anyhow!("未找到 Bot `{bot}`"))?;
         let cwd = workspace(self, &profile, cwd)?;
-        let now = Utc::now();
-        let mut receipts = Vec::new();
-        for due in Self::plans(profile.config, now)
+        // 1. 【个人助手】【恢复优先】审批可能跨越原触发窗口，必须独立于本轮到期列表处理
+        let pending: Vec<_> = self
+            .run_receipts(bot)?
             .into_iter()
-            .filter(|d| d.next_fire_at <= now)
-        {
+            .filter(|run| run.status == RunStatus::AwaitingApproval)
+            .collect();
+        let mut receipts = Vec::new();
+        for run in &pending {
+            if let Some(receipt) = self
+                .resume_slot(
+                    &profile.config.id,
+                    &run.automation_id,
+                    &cwd,
+                    llm.clone(),
+                    launch.clone(),
+                )
+                .await?
+            {
+                receipts.push(receipt);
+            }
+        }
+        let now = Utc::now();
+        for due in Self::plans(profile.config, now).into_iter().filter(|d| {
+            d.next_fire_at <= now && !pending.iter().any(|p| p.automation_id == d.automation_id)
+        }) {
             if let Some((receipt, _)) = self
                 .execute_slot(&due, llm.clone(), launch.clone(), &cwd, None)
                 .await?
@@ -75,6 +96,41 @@ impl BotRuntimeScheduler {
             }
         }
         Ok(receipts)
+    }
+
+    /// 【个人助手】【恢复计划】按 Bot 和计划编号在原锁内重读待审记录；仅返回本轮新增的执行回执。
+    async fn resume_slot(
+        &self,
+        bot: &str,
+        id: &str,
+        cwd: &str,
+        llm: Arc<dyn LlmClient>,
+        launch: BuiltinLaunchConfig,
+    ) -> Result<Option<RunReceipt>> {
+        let dir = self.bots.bot_runtime_dir(bot)?;
+        check_path(&dir, true)?;
+        let _lock = lock_file(&dir.join(".runs.lock"))?;
+        let path = dir.join("runs.json");
+        let mut records = load(&path)?;
+        let Some(run) = records
+            .get_mut(id)
+            .filter(|run| run.status == RunStatus::AwaitingApproval)
+        else {
+            return Ok(None);
+        };
+        let mut batch = run
+            .approval
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("缺少审批上下文，未执行，请重新申请"))?;
+        if !batch.resume(self, bot, run, cwd, llm, launch).await? {
+            return Ok(None);
+        }
+        if run.status == RunStatus::AwaitingApproval {
+            run.approval = Some(batch);
+        }
+        let receipt = run.clone();
+        write_atomic(&path, &serde_json::to_string(&records)?)?;
+        Ok(Some(receipt))
     }
 
     /// 【个人助手】【认领计划】接收候选计划和执行环境，在互斥锁内复核并持久化，再执行并记录结果；重复或失效返回空。
@@ -106,7 +162,11 @@ impl BotRuntimeScheduler {
         let mut records = load(&path)?;
         let id = &current.automation_id;
         let previous = records.get(id).map(|r| r.scheduled_at);
-        if previous.is_some_and(|slot| slot >= current.next_fire_at) {
+        if previous.is_some_and(|slot| slot >= current.next_fire_at)
+            || records
+                .get(id)
+                .is_some_and(|r| r.status == RunStatus::AwaitingApproval)
+        {
             return Ok(None);
         }
         // 2. 先认领再调用模型。异常退出保留未确认标记，按原计划的下一窗口重新判断
@@ -114,6 +174,7 @@ impl BotRuntimeScheduler {
             automation_id: id.clone(),
             scheduled_at: current.next_fire_at,
             status: RunStatus::Started,
+            approval: None,
             detail: "已认领，执行结果尚未确认，勿重复执行".into(),
         };
         records.insert(id.clone(), receipt.clone());
@@ -130,10 +191,10 @@ impl BotRuntimeScheduler {
                 Outcome::LookAroundCompleted { summary, .. }
                 | Outcome::RoutineCompleted { summary },
             ) => (RunStatus::Completed, summary.clone()),
-            Ok(Outcome::AwaitingApproval { ids }) => (
-                RunStatus::AwaitingApproval,
-                format!("等待审批，尚未执行：{}", ids.join(", ")),
-            ),
+            Ok(Outcome::AwaitingApproval { batch }) => {
+                receipt.approval = Some(batch.clone());
+                (RunStatus::AwaitingApproval, batch.summary())
+            }
             Ok(Outcome::MemoryUpkeepCompleted { memory_chars, .. }) => (
                 RunStatus::Completed,
                 format!("已整理记忆，共 {memory_chars} 字符"),

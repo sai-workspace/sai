@@ -147,6 +147,7 @@ struct ManagerInner {
 #[derive(Clone)]
 pub struct BackgroundTaskManager {
     pub(crate) manual_shell: bool,
+    pub(super) private_output: bool,
     inner: Arc<Mutex<ManagerInner>>,
     event_tx: mpsc::UnboundedSender<AcpEvent>,
     completion_tx: mpsc::UnboundedSender<BackgroundTaskCompleted>,
@@ -160,6 +161,7 @@ impl BackgroundTaskManager {
     ) -> Self {
         Self {
             manual_shell: false,
+            private_output: false,
             inner: Arc::new(Mutex::new(ManagerInner::default())),
             event_tx,
             completion_tx,
@@ -172,6 +174,7 @@ impl BackgroundTaskManager {
         (
             Self {
                 completion_tx,
+                private_output: true,
                 ..self.clone()
             },
             rx,

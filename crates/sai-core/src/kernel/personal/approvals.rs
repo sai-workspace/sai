@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 /// 【个人助手】【目标快照】规范路径及可选的文件长度、修改时间戳
 type TargetSnapshot = (PathBuf, Option<(u64, u128)>);
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingAction {
     pub tool: String,
     pub args: Value,
@@ -244,6 +244,10 @@ impl InboxStore {
             if !existing.matches(&action) || prior.expires_at.is_some_and(|d| d <= now) {
                 continue;
             }
+            // 【个人助手】【任务归属】未消费的卡片只属于原任务，不能用上一轮的待审操作代替新申请
+            if !existing.claimed && existing.task != action.task {
+                continue;
+            }
             if prior.status == NeedsYouStatus::Pending {
                 return Ok(Some(prior.id.clone()));
             }
@@ -258,6 +262,7 @@ impl InboxStore {
                 }
                 if let Decision::ApproveScoped { scope } = &r.kind
                     && !action.single
+                    && !existing.single
                     && existing.claimed
                 {
                     let valid = match scope {
@@ -330,7 +335,7 @@ impl InboxStore {
             matches!(
                 r.kind,
                 Decision::ApproveOnce | Decision::ApproveScoped { .. }
-            )
+            ) && action.validate_resolution(&r.kind).is_ok()
         });
         let result = allowed.then(|| action.clone());
         self.save_file(&data)?;

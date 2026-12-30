@@ -19,7 +19,7 @@ pub(super) struct HeadlessSession {
     pub runtime: LoopRuntime,
     pub session: Arc<Mutex<BuiltinSession>>,
     pub sid: String,
-    events: mpsc::UnboundedReceiver<AcpEvent>,
+    pub(super) events: mpsc::UnboundedReceiver<AcpEvent>,
 }
 
 /// 【个人助手】【目录复核】接收调度器、当前档案和显式目录，返回许可范围内的规范工作目录。
@@ -177,15 +177,21 @@ impl HeadlessSession {
             "任务未正常结束：{}",
             finished.as_deref().unwrap_or("未收到结束事件")
         );
-        let last = state
-            .tree
-            .path_to_leaf()
-            .into_iter()
-            .rev()
-            .find_map(|entry| match &entry.kind {
-                SessionEntryKind::Message { message } => Some(message),
-                _ => None,
-            });
+        let path = state.tree.path_to_leaf();
+        // 【个人助手】【工具结算】不得以模型的成功描述覆盖内核拒绝、失败或取消的操作
+        ensure!(
+            !path.iter().any(|entry| matches!(
+                &entry.kind,
+                SessionEntryKind::Message {
+                    message: LlmMessage::ToolResult { is_error: true, .. }
+                }
+            )),
+            "计划包含失败或未获准的工具调用"
+        );
+        let last = path.into_iter().rev().find_map(|entry| match &entry.kind {
+            SessionEntryKind::Message { message } => Some(message),
+            _ => None,
+        });
         let Some(LlmMessage::Assistant(message)) = last else {
             anyhow::bail!("缺少最终回复")
         };

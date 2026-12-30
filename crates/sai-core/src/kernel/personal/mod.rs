@@ -8,6 +8,7 @@
 //! - `guard` / `scheduler` / `runner` / `channel`: 工具级运行时守卫、后台调度与外部通道抽象
 
 mod action_policy;
+mod approval_resume;
 pub mod approvals;
 pub mod automations;
 pub mod bot_import;
@@ -51,6 +52,7 @@ mod tests_self;
 #[cfg(test)]
 mod tests_self_e2e;
 
+pub use approval_resume::ApprovalBatch;
 pub use automations::{
     AutomationKind, AutomationSpec, BotScheduleInput, LookAroundConfig, MemoryUpkeepConfig,
     ScheduleSpec, UpNextItem, WakeGateDecision, compute_next_fire, list_up_next,

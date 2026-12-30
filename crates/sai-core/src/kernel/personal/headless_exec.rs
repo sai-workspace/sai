@@ -26,7 +26,7 @@ pub enum HeadlessBotRunOutcome {
         memory_chars: usize,
     },
     /// 计划已提交审批，用户尚未授权原操作。
-    AwaitingApproval { ids: Vec<String> },
+    AwaitingApproval { batch: super::ApprovalBatch },
     /// 常规例行任务执行完毕
     RoutineCompleted { summary: String },
 }
@@ -110,20 +110,13 @@ pub(super) async fn execute(
         launch,
         cwd,
     )?;
+    let shell = run.runtime.config.agent_shell();
     let sid = run.sid.clone();
     let reply = run.prompt(scheduler.secrets.redact_output(&prompt)).await?;
     let clean = scheduler.secrets.redact_output(&reply);
-    let ids: Vec<_> = scheduler
-        .inbox
-        .bot_actions(bot)?
-        .into_iter()
-        .filter(|(item, action)| {
-            item.session_id.as_deref() == Some(&sid) || action.routine.as_ref() == Some(id)
-        })
-        .map(|(item, _)| item.id)
-        .collect();
-    if !ids.is_empty() {
-        return Ok(HeadlessBotRunOutcome::AwaitingApproval { ids });
+    if let Some(batch) = super::ApprovalBatch::collect(scheduler, profile, due, &sid, cwd, &shell)?
+    {
+        return Ok(HeadlessBotRunOutcome::AwaitingApproval { batch });
     }
     // 3. 校验模型等待期间的配置与记忆；记忆整理和用户的笔记操作共用锁
     let _lock = if due.kind == AutomationKind::MemoryUpkeep {
