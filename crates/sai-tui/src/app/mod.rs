@@ -560,7 +560,8 @@ impl App {
             );
             consider(limit.saturating_sub(last_ev.elapsed()));
         }
-        if let Some(gv) = &self.current_goal
+        if self.is_generating()
+            && let Some(gv) = &self.current_goal
             && gv.goal.status == crate::acp::ThreadGoalStatus::Active
         {
             let elapsed_ms = gv.observed_at.elapsed().as_millis() as u64;

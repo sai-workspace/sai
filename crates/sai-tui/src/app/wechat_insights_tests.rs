@@ -104,6 +104,7 @@ fn sample_goal() -> ThreadGoal {
         updated_at: 1_700_000_185,
         wake_at: None,
         wake_reason: None,
+        continuation: Default::default(),
     }
 }
 

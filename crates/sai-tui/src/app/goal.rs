@@ -1,17 +1,4 @@
-//! 【TUI】【`/goal` 交互状态机与状态条格式化】像素级复刻 `openai/codex` `tui/src/chatwidget/goal_menu.rs`
-//! 与 `goal_status.rs`：
-//! 1. 支持 `/goal`、`/goal <目标> [--budget 500k]`、`/goal edit`、`/goal pause`、`/goal resume`、`/goal clear`；
-//! 2. 活跃目标实时推进墙钟秒数并按预算/耗时格式化紧凑指示徽标；
-//! 3. 提供管理面板（状态/耗时/预算/一键暂停恢复编辑清空）、双字段编辑表单（目标 + 可选预算）与暂停恢复确认弹窗。
-
-use std::path::PathBuf;
-
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-
-use crate::acp::{AcpCommand, GoalCommandOp, ThreadGoalStatus};
-use crate::kernel::context_budget::format_context_tokens;
-use crate::kernel::goal::{parse_positive_goal_budget, split_goal_objective_and_budget};
-use crate::ui::{HoverTarget, OverlayFooterAction};
+//! 【终端】【目标交互】命令、键盘和鼠标共用提交路径，目标与开关均以实际内核事件为准。
 
 use super::goal_files::materialize_goal_draft;
 pub use super::goal_modal_state::{
@@ -20,164 +7,105 @@ pub use super::goal_modal_state::{
 };
 use super::mouse::rect_contains;
 use super::{App, PendingImage};
+use crate::acp::{
+    AcpCommand, GoalCommandOp as Op, GoalDraft, ThreadGoal, ThreadGoalStatus as Status,
+};
+use crate::i18n::t;
+use crate::kernel::goal::{
+    GoalArgs, parse_goal_args, parse_positive_goal_budget, parse_turn_limit, persistent,
+};
+use crate::ui::{HoverTarget, OverlayFooterAction};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
 impl App {
-    /// 处理 `/goal` 本地命令（内置内核走结构化 `GoalOp` + 弹窗，外部 ACP 后端返回 `false` 透传给后端）。
+    /// 【终端】【持续模式】解析 arg 并请求当前会话切换；外部后端返回 false 以透传原始命令。
+    pub(super) fn handle_persistent(&mut self, arg: &str) -> bool {
+        if !self.active_backend_is_builtin() {
+            return false;
+        }
+        let lang = self.tool_labels;
+        let enabled = persistent::enabled(&self.config_options);
+        if arg == "status" {
+            self.toast(
+                if enabled {
+                    t(
+                        lang,
+                        "持续模式已开启，新任务自动建立目标",
+                        "Persistent mode on: new tasks become goals",
+                    )
+                } else {
+                    t(lang, "持续模式已关闭", "Persistent mode off")
+                },
+                false,
+            );
+        } else if let Err(err) = persistent::selection(arg, enabled) {
+            self.toast(err, true);
+        } else if let (Some(session_id), Some(client)) =
+            (self.transcript.session_id.clone(), self.active_client())
+        {
+            let value = if arg.is_empty() { "toggle" } else { arg };
+            client.send(AcpCommand::SetConfigOption {
+                session_id,
+                config_id: persistent::CONFIG_ID.into(),
+                value: value.into(),
+            });
+        } else {
+            self.toast(t(lang, "会话尚未就绪", "Session not ready"), true);
+        }
+        true
+    }
+
+    /// 【终端】【目标命令】解析 arg 与附图 images，内置会话本地处理返回 true，其余后端透传。
     pub(super) fn handle_goal_command(&mut self, arg: &str, images: Vec<PendingImage>) -> bool {
-        if self.active_backend_id == 0 && !self.primary_host.is_builtin {
+        if !self.active_backend_is_builtin() {
             return false;
         }
         if self.transcript.session_id.is_none() {
             self.toast(
-                crate::i18n::t(
-                    self.tool_labels,
-                    "会话尚未就绪，请稍候",
-                    "Session not ready yet",
-                ),
+                t(self.tool_labels, "会话尚未就绪", "Session not ready"),
                 true,
             );
             return true;
         }
-
-        let trimmed = arg.trim();
-        if trimmed.is_empty() && images.is_empty() {
-            self.open_goal_panel();
-            return true;
-        }
-
-        let mut parts = trimmed.splitn(2, char::is_whitespace);
-        let sub = parts.next().unwrap_or("").to_ascii_lowercase();
-        let rest = parts.next().map(str::trim).unwrap_or("");
-
-        match sub.as_str() {
-            "pause" if rest.is_empty() && images.is_empty() => {
-                self.send_goal_op(GoalCommandOp::UpdateStatus(ThreadGoalStatus::Paused));
-                self.toast(
-                    crate::i18n::t(self.tool_labels, "已暂停当前目标", "Goal paused"),
-                    false,
-                );
-            }
-            "resume" if rest.is_empty() && images.is_empty() => {
-                self.send_goal_op(GoalCommandOp::UpdateStatus(ThreadGoalStatus::Active));
-                self.toast(
-                    crate::i18n::t(self.tool_labels, "已恢复目标并继续推进", "Goal resumed"),
-                    false,
-                );
-            }
-            "clear" if rest.is_empty() && images.is_empty() => {
-                self.send_goal_op(GoalCommandOp::Clear);
-                self.toast(
-                    crate::i18n::t(self.tool_labels, "已清空当前目标", "Goal cleared"),
-                    false,
-                );
-            }
-            "edit" if rest.is_empty() && images.is_empty() => {
-                self.picker = None;
-                self.model_config_modal = None;
-                if let Some(state) = &self.current_goal {
-                    self.goal_modal = Some(GoalModalState::edit_form(&state.goal));
-                } else {
-                    self.goal_modal = Some(GoalModalState::new_form());
-                }
-            }
-            "edit" => {
-                let (raw_obj, parsed_budget) = match split_goal_objective_and_budget(rest) {
-                    Ok(v) => v,
-                    Err(err) => {
-                        self.toast(err, true);
-                        return true;
-                    }
-                };
-                let materialized = match self.materialize_goal_text(&raw_obj, &images) {
-                    Ok(s) => s,
-                    Err(err) => {
-                        self.toast(err, true);
-                        return true;
-                    }
-                };
-                let existing = self.current_goal.as_ref().map(|g| &g.goal);
-                let status = existing
-                    .map(|g| match g.status {
-                        ThreadGoalStatus::BudgetLimited | ThreadGoalStatus::Complete => {
-                            ThreadGoalStatus::Active
+        let raw = arg.trim();
+        let (word, rest) = raw.split_once(char::is_whitespace).unwrap_or((raw, ""));
+        let single = rest.is_empty() && images.is_empty();
+        match word.to_ascii_lowercase().as_str() {
+            "" if single => self.open_goal_panel(),
+            "pause" if single => self.control_goal(Some(Status::Paused)),
+            "resume" if single => self.control_goal(Some(Status::Active)),
+            "clear" if single => self.control_goal(None),
+            "edit" if single => self.edit_goal(),
+            sub => {
+                let edit = sub == "edit";
+                match parse_goal_args(if edit { rest } else { raw }) {
+                    Ok(mut args) => {
+                        let existing = self.current_goal.as_ref().map(|v| &v.goal);
+                        if edit && let Some(g) = existing {
+                            args.token_budget = args.token_budget.or(g.token_budget);
+                            args.max_turns = args.max_turns.or(g.continuation.max_turns);
                         }
-                        other => other,
-                    })
-                    .unwrap_or(ThreadGoalStatus::Active);
-                let token_budget = parsed_budget.or_else(|| existing.and_then(|g| g.token_budget));
-                if existing.is_some() {
-                    self.send_goal_op(GoalCommandOp::Edit {
-                        objective: materialized,
-                        token_budget,
-                        status,
-                    });
-                    self.toast(
-                        crate::i18n::t(
-                            self.tool_labels,
-                            "已更新目标（运行中将自动转向）",
-                            "Goal updated (will steer automatically)",
-                        ),
-                        false,
-                    );
-                } else {
-                    self.send_goal_op(GoalCommandOp::Set {
-                        objective: materialized,
-                        token_budget,
-                    });
-                    self.toast(
-                        crate::i18n::t(self.tool_labels, "已启动长程目标", "Goal started"),
-                        false,
-                    );
-                }
-            }
-            _ => {
-                let (raw_obj, token_budget) = match split_goal_objective_and_budget(trimmed) {
-                    Ok(v) => v,
-                    Err(err) => {
-                        self.toast(err, true);
-                        return true;
-                    }
-                };
-                let materialized = match self.materialize_goal_text(&raw_obj, &images) {
-                    Ok(s) => s,
-                    Err(err) => {
-                        self.toast(err, true);
-                        return true;
-                    }
-                };
-                self.send_goal_op(GoalCommandOp::Set {
-                    objective: materialized,
-                    token_budget,
-                });
-                let en = crate::i18n::is_en(self.tool_labels);
-                let budget_note = token_budget
-                    .map(|b| {
-                        if en {
-                            format!(" · budget {}", format_context_tokens(b))
-                        } else {
-                            format!(" · 预算 {}", format_context_tokens(b))
+                        if let Err(err) =
+                            self.submit_draft(args, &images, !edit || existing.is_none())
+                        {
+                            self.toast(err, true);
                         }
-                    })
-                    .unwrap_or_default();
-                let prefix = if en {
-                    "Goal started"
-                } else {
-                    "已启动长程目标"
-                };
-                self.toast(format!("{prefix}{budget_note}"), false);
+                    }
+                    Err(err) => self.toast(err, true),
+                }
             }
         }
         true
     }
 
-    /// 打开 `/goal` 管理或新建弹窗（由 `/goal` 命令、底栏徽标或侧栏卡片触发）。
+    /// 【终端】【面板入口】打开当前会话的详情或空白表单，不隐式开启持续模式。
     pub(super) fn open_goal_panel(&mut self) {
-        if self.active_backend_id == 0 && !self.primary_host.is_builtin {
+        if !self.active_backend_is_builtin() {
             self.toast(
-                crate::i18n::t(
+                t(
                     self.tool_labels,
-                    "外部 ACP 后端请直接输入 `/goal <目标>`",
-                    "On external ACP backends, enter `/goal <objective>` directly",
+                    "外部后端请使用 /goal 命令",
+                    "Use /goal on the external backend",
                 ),
                 false,
             );
@@ -185,14 +113,35 @@ impl App {
         }
         self.picker = None;
         self.model_config_modal = None;
-        if let Some(state) = &self.current_goal {
-            self.goal_modal = Some(GoalModalState::manage_for(&state.goal));
-        } else {
-            self.goal_modal = Some(GoalModalState::new_form());
+        self.goal_modal = Some(self.current_goal.as_ref().map_or_else(
+            || GoalModalState::form(None),
+            |v| GoalModalState::manage_for(&v.goal, persistent::enabled(&self.config_options)),
+        ));
+    }
+
+    /// 【终端】【刷新目标】由 goal 事件更新快照，只刷新管理菜单，避免每次计费覆盖编辑中的正文。
+    pub(super) fn apply_goal_snapshot(&mut self, goal: Option<ThreadGoal>) {
+        let changed = self
+            .current_goal
+            .as_ref()
+            .map(|v| (&v.goal.goal_id, v.goal.status))
+            != goal.as_ref().map(|g| (&g.goal_id, g.status));
+        self.current_goal = goal.map(GoalViewState::new);
+        if !changed {
+            return;
+        }
+        if let Some(modal) = &self.goal_modal {
+            match modal.mode {
+                GoalModalMode::Manage { .. } if self.current_goal.is_some() => {
+                    self.open_goal_panel()
+                }
+                GoalModalMode::EditForm { .. } => {}
+                _ => self.goal_modal = None,
+            }
         }
     }
 
-    /// 会话恢复后若存在已暂停的 Goal，主动弹出恢复确认框（对齐 Codex UX）。
+    /// 【终端】【恢复选择】历史会话中暂停、配额受限与阻塞的目标必须经用户确认才能恢复。
     pub(super) fn maybe_prompt_resume_paused_goal(&mut self) {
         if self.goal_modal.is_some()
             || self.picker.is_some()
@@ -201,172 +150,233 @@ impl App {
         {
             return;
         }
-        if let Some(state) = &self.current_goal
-            && state.goal.status == ThreadGoalStatus::Paused
+        if let Some(v) = &self.current_goal
+            && matches!(
+                v.goal.status,
+                Status::Paused | Status::Blocked | Status::UsageLimited
+            )
         {
-            self.goal_modal = Some(GoalModalState::resume_prompt(state.goal.objective.clone()));
-        }
-    }
-
-    fn goal_attachments_root(&self) -> PathBuf {
-        self.primary_host
-            .builtin_launch
-            .sessions_dir
-            .clone()
-            .unwrap_or_else(crate::paths::kernel_sessions_dir)
-            .join("goal-attachments")
-    }
-
-    fn materialize_goal_text(&self, raw: &str, images: &[PendingImage]) -> Result<String, String> {
-        let root = self.goal_attachments_root();
-        materialize_goal_draft(&root, raw, images)
-    }
-
-    fn send_goal_op(&self, op: GoalCommandOp) {
-        let Some(sid) = self.transcript.session_id.clone() else {
-            return;
-        };
-        if let Some(client) = self.active_client() {
-            client.send(AcpCommand::GoalOp {
-                session_id: sid,
-                op,
+            self.goal_modal = Some(GoalModalState {
+                expected: Some(v.goal.goal_id.clone()),
+                mode: GoalModalMode::ResumePrompt { selected: 0 },
             });
         }
     }
 
-    /// 处理 `/goal` 模态弹窗键盘输入。
+    /// 【终端】【目标编辑】从当前快照还原表单，保留材料文件引用的原始正文。
+    fn edit_goal(&mut self) {
+        self.goal_modal = Some(GoalModalState::form(
+            self.current_goal.as_ref().map(|v| &v.goal),
+        ));
+    }
+
+    /// 【终端】【发送目标】提交 op，不在收到内核快照前修改展示状态。
+    fn send_goal_op(&mut self, op: Op) {
+        if let (Some(session_id), Some(client)) =
+            (self.transcript.session_id.clone(), self.active_client())
+        {
+            client.send(AcpCommand::GoalOp { session_id, op });
+            self.goal_modal = None;
+        } else {
+            self.toast(
+                t(self.tool_labels, "会话未连接", "Session disconnected"),
+                true,
+            );
+        }
+    }
+
+    /// 【终端】【控制目标】将 status 绑定当前快照编号，空状态表示清除。
+    fn control_goal(&mut self, status: Option<Status>) {
+        if let Some(view) = &self.current_goal {
+            self.send_goal_op(Op::Control {
+                goal_id: view.goal.goal_id.clone(),
+                status,
+            });
+        } else {
+            self.toast(
+                t(
+                    self.tool_labels,
+                    "当前会话暂无目标",
+                    "No goal in this session",
+                ),
+                true,
+            );
+        }
+    }
+
+    /// 【终端】【保存草稿】物化 args 和 images，replace 指示新建；覆盖未完成目标时先确认，失败返回原因。
+    fn submit_draft(
+        &mut self,
+        args: GoalArgs,
+        images: &[PendingImage],
+        replace: bool,
+    ) -> Result<(), String> {
+        let root = self
+            .primary_host
+            .builtin_launch
+            .sessions_dir
+            .clone()
+            .unwrap_or_else(crate::paths::kernel_sessions_dir)
+            .join("goal-attachments");
+        let objective = materialize_goal_draft(&root, &args.objective, images)?;
+        let current = self.current_goal.as_ref().map(|v| &v.goal);
+        let status = current
+            .filter(|g| !replace && !g.status.is_terminal())
+            .map_or(Status::Active, |g| g.status);
+        let draft = GoalDraft {
+            expected_goal_id: current.map(|g| g.goal_id.clone()),
+            replace,
+            objective,
+            token_budget: args.token_budget,
+            max_turns: args.max_turns,
+            status,
+        };
+        if replace && current.is_some_and(|g| g.status != Status::Complete) {
+            self.goal_modal = Some(GoalModalState {
+                expected: draft.expected_goal_id.clone(),
+                mode: GoalModalMode::Replace { selected: 1, draft },
+            });
+        } else {
+            self.send_goal_op(Op::Configure(draft));
+        }
+        Ok(())
+    }
+
+    /// 【终端】【表单校验】解析 fields 的正文、预算和上限，返回规范参数或输入错误。
+    fn parse_form(fields: &[String; 3]) -> Result<GoalArgs, String> {
+        let [objective, budget, turns] = fields;
+        Ok(GoalArgs {
+            objective: objective.clone(),
+            token_budget: (!budget.trim().is_empty())
+                .then(|| parse_positive_goal_budget(budget))
+                .transpose()?,
+            max_turns: (!turns.trim().is_empty())
+                .then(|| parse_turn_limit(turns))
+                .transpose()?,
+        })
+    }
+
+    /// 【终端】【统一确认】提交选中项或表单；操作前复核打开弹窗时的目标编号。
+    fn confirm_goal_modal(&mut self) {
+        let Some(modal) = &self.goal_modal else {
+            return;
+        };
+        if modal.expected.as_ref() != self.current_goal.as_ref().map(|v| &v.goal.goal_id) {
+            self.toast(
+                t(
+                    self.tool_labels,
+                    "目标已更换，请重新打开 /goal",
+                    "Goal changed. Reopen /goal.",
+                ),
+                true,
+            );
+            return;
+        }
+        match &modal.mode {
+            GoalModalMode::Manage { selected, actions } => match actions[*selected] {
+                GoalManageAction::Pause => self.control_goal(Some(Status::Paused)),
+                GoalManageAction::Resume => self.control_goal(Some(Status::Active)),
+                GoalManageAction::Clear => self.control_goal(None),
+                GoalManageAction::Edit => self.edit_goal(),
+                GoalManageAction::Persistent(on) => {
+                    self.goal_modal = None;
+                    self.handle_persistent(if on { "off" } else { "on" });
+                }
+            },
+            GoalModalMode::ResumePrompt { selected: 0 } => self.control_goal(Some(Status::Active)),
+            GoalModalMode::Replace { selected: 0, draft } => {
+                self.send_goal_op(Op::Configure(draft.clone()))
+            }
+            GoalModalMode::EditForm { is_new, fields, .. } => {
+                let new = *is_new;
+                if let Err(err) =
+                    Self::parse_form(fields).and_then(|args| self.submit_draft(args, &[], new))
+                    && let Some(GoalModalState {
+                        mode: GoalModalMode::EditForm { error, .. },
+                        ..
+                    }) = &mut self.goal_modal
+                {
+                    *error = Some(err);
+                }
+            }
+            _ => self.goal_modal = None,
+        }
+    }
+
+    /// 【终端】【键盘操作】按 key 移动焦点、修改字段或明确确认选择。
     pub(super) fn handle_goal_modal_key(&mut self, key: KeyEvent) {
         let Some(modal) = &mut self.goal_modal else {
             return;
         };
-        if key.code == KeyCode::Esc
-            || (matches!(key.code, KeyCode::Char('c' | 'C'))
-                && key.modifiers.contains(KeyModifiers::CONTROL))
-        {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if key.code == KeyCode::Esc || (ctrl && matches!(key.code, KeyCode::Char('c' | 'C'))) {
             self.goal_modal = None;
             return;
         }
-
+        let newline = key.modifiers.contains(KeyModifiers::SHIFT)
+            && matches!(modal.mode, GoalModalMode::EditForm { focused: 0, .. });
+        if key.code == KeyCode::Enter && !newline {
+            self.confirm_goal_modal();
+            return;
+        }
         match &mut modal.mode {
-            GoalModalMode::Manage { selected, actions } => match key.code {
-                KeyCode::Up => *selected = selected.saturating_sub(1),
-                KeyCode::Down => {
-                    if !actions.is_empty() {
-                        *selected = (*selected + 1).min(actions.len() - 1);
-                    }
-                }
-                KeyCode::Enter => {
-                    if let Some(&act) = actions.get(*selected) {
-                        self.execute_goal_manage_action(act);
-                    }
-                }
-                _ => {}
-            },
-            GoalModalMode::ResumePrompt { selected, .. } => match key.code {
-                KeyCode::Up => *selected = 0,
-                KeyCode::Down => *selected = 1,
-                KeyCode::Enter => {
-                    let resume = *selected == 0;
-                    self.goal_modal = None;
-                    if resume {
-                        self.send_goal_op(GoalCommandOp::UpdateStatus(ThreadGoalStatus::Active));
-                        self.toast("已恢复目标并继续推进", false);
-                    }
-                }
-                _ => {}
-            },
             GoalModalMode::EditForm {
                 focused,
-                objective,
-                budget,
+                fields,
                 error,
                 ..
-            } => match key.code {
-                KeyCode::Tab | KeyCode::BackTab => {
-                    *focused = if *focused == 0 { 1 } else { 0 };
-                    *error = None;
-                }
-                KeyCode::Up => {
-                    *focused = 0;
-                    *error = None;
-                }
-                KeyCode::Down => {
-                    *focused = 1;
-                    *error = None;
-                }
-                KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) && *focused == 0 => {
-                    objective.push('\n');
-                    *error = None;
-                }
-                KeyCode::Enter => {
-                    self.submit_goal_edit_form();
-                }
-                KeyCode::Backspace => {
-                    if *focused == 0 {
-                        objective.pop();
-                    } else {
-                        budget.pop();
+            } => {
+                let field = &mut fields[*focused];
+                match key.code {
+                    KeyCode::Tab => *focused = (*focused + 1) % 3,
+                    KeyCode::BackTab => *focused = (*focused + 2) % 3,
+                    KeyCode::Up => *focused = focused.saturating_sub(1),
+                    KeyCode::Down => *focused = (*focused + 1).min(2),
+                    KeyCode::Enter => field.push('\n'),
+                    KeyCode::Backspace => {
+                        field.pop();
                     }
-                    *error = None;
-                }
-                KeyCode::Char('u' | 'U') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    if *focused == 0 {
-                        objective.clear();
-                    } else {
-                        budget.clear();
+                    KeyCode::Char('u' | 'U') if ctrl => field.clear(),
+                    KeyCode::Char(c) if !ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
+                        field.push(c)
                     }
-                    *error = None;
+                    _ => return,
                 }
-                KeyCode::Char(ch)
-                    if !key
-                        .modifiers
-                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-                {
-                    if *focused == 0 {
-                        objective.push(ch);
-                    } else if (ch.is_ascii_digit()
-                        || matches!(ch, '.' | 'k' | 'K' | 'm' | 'M' | '_'))
-                        && budget.len() < 24
-                    {
-                        budget.push(ch);
-                    }
-                    *error = None;
+                *error = None;
+            }
+            mode => {
+                let (selected, last) = match mode {
+                    GoalModalMode::Manage { selected, actions } => (selected, actions.len() - 1),
+                    GoalModalMode::Replace { selected, .. }
+                    | GoalModalMode::ResumePrompt { selected } => (selected, 1),
+                    _ => return,
+                };
+                match key.code {
+                    KeyCode::Up => *selected = selected.saturating_sub(1),
+                    KeyCode::Down => *selected = (*selected + 1).min(last),
+                    _ => {}
                 }
-                _ => {}
-            },
+            }
         }
     }
 
-    /// 处理 `/goal` 表单内的终端粘贴事件。
+    /// 【终端】【粘贴字段】保留 text 原始输入，非法限制在提交时提示，返回弹窗是否接管输入。
     pub(super) fn handle_goal_modal_paste(&mut self, text: &str) -> bool {
         let Some(modal) = &mut self.goal_modal else {
             return false;
         };
         if let GoalModalMode::EditForm {
             focused,
-            objective,
-            budget,
+            fields,
             error,
             ..
         } = &mut modal.mode
         {
-            if *focused == 0 {
-                objective.push_str(text);
-            } else {
-                let cleaned: String = text
-                    .chars()
-                    .filter(|ch| {
-                        ch.is_ascii_digit() || matches!(ch, '.' | 'k' | 'K' | 'm' | 'M' | '_')
-                    })
-                    .take(24usize.saturating_sub(budget.len()))
-                    .collect();
-                budget.push_str(&cleaned);
-            }
+            fields[*focused].push_str(text);
             *error = None;
         }
         true
     }
-
     /// 处理 `/goal` 模态弹窗的鼠标悬停、滚轮与点击事件。
     pub(super) fn handle_goal_modal_mouse(&mut self, mouse: MouseEvent) -> bool {
         let had_selection = self.selection.is_some();
@@ -400,31 +410,7 @@ impl App {
                 self.hover = HoverTarget::None;
                 if let Some(action) = footer_hit {
                     match action {
-                        OverlayFooterAction::Confirm => {
-                            let mode_kind = self.goal_modal.as_ref().map(|m| match &m.mode {
-                                GoalModalMode::Manage { selected, actions } => {
-                                    (0u8, *selected, actions.get(*selected).copied())
-                                }
-                                GoalModalMode::EditForm { .. } => (1u8, 0, None),
-                                GoalModalMode::ResumePrompt { selected, .. } => {
-                                    (2u8, *selected, None)
-                                }
-                            });
-                            match mode_kind {
-                                Some((0, _, Some(act))) => self.execute_goal_manage_action(act),
-                                Some((1, _, _)) => self.submit_goal_edit_form(),
-                                Some((2, sel, _)) => {
-                                    self.goal_modal = None;
-                                    if sel == 0 {
-                                        self.send_goal_op(GoalCommandOp::UpdateStatus(
-                                            ThreadGoalStatus::Active,
-                                        ));
-                                        self.toast("已恢复目标并继续推进", false);
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
+                        OverlayFooterAction::Confirm => self.confirm_goal_modal(),
                         OverlayFooterAction::Close => self.goal_modal = None,
                         _ => {}
                     }
@@ -435,44 +421,20 @@ impl App {
                     .iter()
                     .find(|(rect, _)| rect_contains(*rect, col, row))
                 {
-                    let action_to_run = if let Some(modal) = &mut self.goal_modal {
+                    if let Some(modal) = &mut self.goal_modal {
                         match &mut modal.mode {
-                            GoalModalMode::Manage { selected, actions } => {
-                                *selected = *idx;
-                                actions.get(*idx).copied().map(Ok)
-                            }
                             GoalModalMode::EditForm { focused, error, .. } => {
-                                *focused = (*idx).min(1);
+                                *focused = (*idx).min(2);
                                 *error = None;
-                                None
+                                return true;
                             }
-                            GoalModalMode::ResumePrompt { selected, .. } => {
-                                *selected = (*idx).min(1);
-                                Some(Err(*selected == 0))
+                            GoalModalMode::Manage { selected, actions } => {
+                                *selected = (*idx).min(actions.len() - 1)
                             }
+                            GoalModalMode::ResumePrompt { selected }
+                            | GoalModalMode::Replace { selected, .. } => *selected = (*idx).min(1),
                         }
-                    } else {
-                        None
-                    };
-                    match action_to_run {
-                        Some(Ok(act)) => self.execute_goal_manage_action(act),
-                        Some(Err(resume)) => {
-                            self.goal_modal = None;
-                            if resume {
-                                self.send_goal_op(GoalCommandOp::UpdateStatus(
-                                    ThreadGoalStatus::Active,
-                                ));
-                                self.toast(
-                                    crate::i18n::t(
-                                        self.tool_labels,
-                                        "已恢复目标并继续推进",
-                                        "Goal resumed",
-                                    ),
-                                    false,
-                                );
-                            }
-                        }
-                        None => {}
+                        self.confirm_goal_modal();
                     }
                     return true;
                 }
@@ -483,128 +445,6 @@ impl App {
                 had_selection
             }
             _ => had_selection,
-        }
-    }
-
-    fn execute_goal_manage_action(&mut self, action: GoalManageAction) {
-        match action {
-            GoalManageAction::Resume => {
-                self.goal_modal = None;
-                self.send_goal_op(GoalCommandOp::UpdateStatus(ThreadGoalStatus::Active));
-                self.toast(
-                    crate::i18n::t(self.tool_labels, "已恢复目标并继续推进", "Goal resumed"),
-                    false,
-                );
-            }
-            GoalManageAction::Pause => {
-                self.goal_modal = None;
-                self.send_goal_op(GoalCommandOp::UpdateStatus(ThreadGoalStatus::Paused));
-                self.toast(
-                    crate::i18n::t(self.tool_labels, "已暂停当前目标", "Goal paused"),
-                    false,
-                );
-            }
-            GoalManageAction::Edit => {
-                if let Some(state) = &self.current_goal {
-                    self.goal_modal = Some(GoalModalState::edit_form(&state.goal));
-                } else {
-                    self.goal_modal = Some(GoalModalState::new_form());
-                }
-            }
-            GoalManageAction::Clear => {
-                self.goal_modal = None;
-                self.send_goal_op(GoalCommandOp::Clear);
-                self.toast(
-                    crate::i18n::t(self.tool_labels, "已清空当前目标", "Goal cleared"),
-                    false,
-                );
-            }
-        }
-    }
-
-    fn submit_goal_edit_form(&mut self) {
-        let lang = self.tool_labels;
-        let Some(modal) = &mut self.goal_modal else {
-            return;
-        };
-        let GoalModalMode::EditForm {
-            is_new,
-            objective,
-            budget,
-            error,
-            ..
-        } = &mut modal.mode
-        else {
-            return;
-        };
-
-        let raw_obj = objective.trim().to_string();
-        if raw_obj.is_empty() {
-            *error = Some(
-                crate::i18n::t(lang, "目标内容不能为空", "Goal objective cannot be empty").into(),
-            );
-            return;
-        }
-        let budget_raw = budget.trim();
-        let parsed_budget = if budget_raw.is_empty() {
-            None
-        } else {
-            match parse_positive_goal_budget(budget_raw) {
-                Ok(v) => Some(v),
-                Err(err) => {
-                    *error = Some(err);
-                    return;
-                }
-            }
-        };
-        let is_new_goal = *is_new;
-        let materialized = match self.materialize_goal_text(&raw_obj, &[]) {
-            Ok(s) => s,
-            Err(err) => {
-                if let Some(GoalModalState {
-                    mode: GoalModalMode::EditForm { error, .. },
-                }) = &mut self.goal_modal
-                {
-                    *error = Some(err);
-                }
-                return;
-            }
-        };
-
-        self.goal_modal = None;
-        if is_new_goal || self.current_goal.is_none() {
-            self.send_goal_op(GoalCommandOp::Set {
-                objective: materialized,
-                token_budget: parsed_budget,
-            });
-            self.toast(
-                crate::i18n::t(lang, "已启动长程目标", "Goal started"),
-                false,
-            );
-        } else {
-            let status = self
-                .current_goal
-                .as_ref()
-                .map(|g| match g.goal.status {
-                    ThreadGoalStatus::BudgetLimited | ThreadGoalStatus::Complete => {
-                        ThreadGoalStatus::Active
-                    }
-                    other => other,
-                })
-                .unwrap_or(ThreadGoalStatus::Active);
-            self.send_goal_op(GoalCommandOp::Edit {
-                objective: materialized,
-                token_budget: parsed_budget,
-                status,
-            });
-            self.toast(
-                crate::i18n::t(
-                    lang,
-                    "已更新目标（运行中将自动转向）",
-                    "Goal updated (will steer automatically)",
-                ),
-                false,
-            );
         }
     }
 }

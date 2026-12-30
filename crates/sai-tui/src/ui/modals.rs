@@ -49,7 +49,9 @@ pub(super) fn draw_blocking_modal(
             full,
             gm,
             view.current_goal,
-            view.busy,
+            view.transcript
+                .turn_started
+                .filter(|_| view.busy && !view.mode_label.eq_ignore_ascii_case("plan")),
             view.hover,
             lang,
         );

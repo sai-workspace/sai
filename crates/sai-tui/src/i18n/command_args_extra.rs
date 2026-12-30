@@ -3,6 +3,35 @@
 
 use super::command_args::SlashArgSpec;
 
+pub(super) const GOAL_ARGS: &[SlashArgSpec] = &[
+    SlashArgSpec::leaf(
+        "edit",
+        "编辑或新建长程自主目标",
+        "Edit or create autonomous goal",
+    ),
+    SlashArgSpec::leaf("pause", "暂停当前目标", "Pause the current goal"),
+    SlashArgSpec::leaf(
+        "resume",
+        "恢复当前目标并继续推进",
+        "Resume the current goal",
+    ),
+    SlashArgSpec::leaf("clear", "清除当前目标", "Clear the current goal"),
+];
+
+pub(super) const PERSISTENT_ARGS: &[SlashArgSpec] = &[
+    SlashArgSpec::leaf("on", "新任务自动建立目标", "Turn new tasks into goals"),
+    SlashArgSpec::leaf(
+        "off",
+        "关闭自动创建，保留现有目标",
+        "Disable automatic creation, keep the current goal",
+    ),
+    SlashArgSpec::leaf(
+        "status",
+        "查看当前会话的持续模式",
+        "Show persistent mode status",
+    ),
+];
+
 pub(super) const TITLE_ARGS: &[SlashArgSpec] = &[
     SlashArgSpec::leaf(
         "on",

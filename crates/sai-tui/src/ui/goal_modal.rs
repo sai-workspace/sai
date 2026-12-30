@@ -1,4 +1,4 @@
-//! 【TUI】【`/goal` 模态弹窗渲染】绘制目标状态管理面板、新建/编辑双字段表单与暂停恢复确认弹窗。
+//! 【终端】【目标面板】展示状态、用量、轮次与目标操作，按可用高度调整表单布局。
 
 use std::time::Instant;
 
@@ -11,6 +11,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::app::goal::{GoalModalMode, GoalModalState, GoalViewState, format_goal_elapsed_seconds};
 use crate::kernel::context_budget::format_context_tokens;
+use crate::kernel::goal::display;
 use crate::linebreak;
 use crate::theme;
 
@@ -23,7 +24,7 @@ pub fn draw(
     area: Rect,
     modal: &GoalModalState,
     current_goal: Option<&GoalViewState>,
-    busy: bool,
+    started: Option<Instant>,
     hover: &HoverTarget,
     lang: crate::i18n::UiLang,
 ) -> (GoalModalHits, Option<(u16, u16)>) {
@@ -37,7 +38,7 @@ pub fn draw(
     let desired_h: u16 = match &modal.mode {
         GoalModalMode::Manage { actions, .. } => (actions.len() as u16 + 10).clamp(11, 18),
         GoalModalMode::EditForm { .. } => 12,
-        GoalModalMode::ResumePrompt { .. } => 10,
+        GoalModalMode::ResumePrompt { .. } | GoalModalMode::Replace { .. } => 8,
     };
     let h = desired_h
         .min(area.height.saturating_sub(2).max(1))
@@ -66,8 +67,9 @@ pub fn draw(
             " 编辑长程目标 (/goal edit) ",
             " Edit Goal (/goal edit) ",
         ),
-        GoalModalMode::ResumePrompt { .. } => {
-            t(lang, " 恢复已暂停目标？ ", " Resume Paused Goal? ")
+        GoalModalMode::ResumePrompt { .. } => t(lang, " 恢复目标？ ", " Resume goal? "),
+        GoalModalMode::Replace { .. } => {
+            t(lang, " 替换未完成的目标？ ", " Replace unfinished goal? ")
         }
     };
     let bottom_y = popup.bottom().saturating_sub(1);
@@ -129,10 +131,10 @@ pub fn draw(
             let mut y_cur = inner.y;
             if let Some(gv) = current_goal {
                 let g = &gv.goal;
-                let elapsed = gv.live_time_used_seconds(Instant::now(), busy);
+                let elapsed = gv.live_time_used_seconds(Instant::now(), started);
                 let status_line = Line::from(vec![
                     Span::styled(t(lang, " 状态：", " Status: "), theme::dim()),
-                    Span::styled(g.status.display_label().to_string(), theme::accent_bold()),
+                    Span::styled(display::status_label(g, is_en(lang)), theme::accent_bold()),
                     Span::styled(t(lang, "  ·  已耗时：", "  ·  Elapsed: "), theme::dim()),
                     Span::styled(format_goal_elapsed_seconds(elapsed), theme::text()),
                 ]);
@@ -183,8 +185,35 @@ pub fn draw(
                     Rect::new(inner.x, y_cur, inner.width, 1),
                 );
                 y_cur += 1;
+                if inner.height >= 7 {
+                    let c = g.continuation;
+                    let rounds = match c.max_turns {
+                        Some(max) => format!(
+                            "{} / {max} · {} {}",
+                            c.run_turns,
+                            t(lang, "累计", "total"),
+                            c.round
+                        ),
+                        None => format!("{} · {}", c.round, t(lang, "不限轮次", "unlimited")),
+                    };
+                    let line = format!("{}{}", t(lang, " 自动轮次：", " Auto turns: "), rounds);
+                    frame.render_widget(
+                        Paragraph::new(Line::styled(line, theme::text())),
+                        Rect::new(inner.x, y_cur, inner.width, 1),
+                    );
+                    y_cur += 1;
+                    let mut hint = display::hint(g, is_en(lang)).to_owned();
+                    if let Some(reason) = &g.wake_reason {
+                        hint = crate::sanitize::sanitize_inline(reason);
+                    }
+                    frame.render_widget(
+                        Paragraph::new(Line::styled(format!(" {hint}"), theme::dim())),
+                        Rect::new(inner.x, y_cur, inner.width, 1),
+                    );
+                    y_cur += 1;
+                }
             }
-            if y_cur < inner.bottom() {
+            if y_cur + 1 < inner.bottom() {
                 frame.render_widget(
                     Paragraph::new(Line::styled(
                         "─".repeat(usize::from(inner.width)),
@@ -210,217 +239,148 @@ pub fn draw(
                 y_cur += 1;
             }
         }
-        GoalModalMode::ResumePrompt {
-            selected,
-            objective,
-        } => {
-            let preview =
-                linebreak::clip(&objective.replace('\n', " "), inner.width.saturating_sub(9));
-            frame.render_widget(
-                Paragraph::new(Line::from(vec![
-                    Span::styled(t(lang, " 目标：", " Goal: "), theme::dim()),
-                    Span::styled(preview, theme::text()),
-                ])),
-                Rect::new(inner.x, inner.y, inner.width, 1),
-            );
-            frame.render_widget(
-                Paragraph::new(Line::styled(
-                    "─".repeat(usize::from(inner.width)),
-                    theme::faint(),
-                )),
-                Rect::new(inner.x, inner.y + 1, inner.width, 1),
-            );
-            let choices = [
-                t(
-                    lang,
-                    "恢复目标 · 标记为 active 并在空闲时自动推进",
-                    "Resume goal · mark active and auto-continue on idle",
-                ),
-                t(
-                    lang,
-                    "保持暂停 · 稍后手动执行 /goal resume",
-                    "Keep paused · run /goal resume manually later",
-                ),
-            ];
-            for (idx, label) in choices.iter().enumerate() {
-                let row_y = inner.y + 2 + idx as u16;
-                if row_y >= inner.bottom() {
-                    break;
+        GoalModalMode::ResumePrompt { selected } | GoalModalMode::Replace { selected, .. } => {
+            let replace = matches!(modal.mode, GoalModalMode::Replace { .. });
+            let goal = current_goal.map(|gv| &gv.goal);
+            let old = goal.map_or("", |g| g.objective.as_str());
+            let prompt = match &modal.mode {
+                GoalModalMode::Replace { draft, .. } => {
+                    format!("{}{}", t(lang, "新目标：", "New: "), draft.objective)
                 }
-                let row = Rect::new(inner.x, row_y, inner.width, 1);
-                hits.items.push((row, idx));
-                let line = render_select_row(label, inner.width, idx == *selected);
-                frame.render_widget(Paragraph::new(line), row);
-            }
-        }
-        GoalModalMode::EditForm {
-            focused,
-            objective,
-            budget,
-            error,
-            ..
-        } => {
-            // 字段 0：目标正文
-            let f0_hdr = Rect::new(inner.x, inner.y, inner.width, 1);
-            let f0_val = Rect::new(inner.x, inner.y + 1, inner.width, 1);
-            hits.items
-                .push((Rect::new(inner.x, inner.y, inner.width, 2), 0));
-            frame.render_widget(
-                Paragraph::new(Line::styled(
-                    if *focused == 0 {
-                        t(
-                            lang,
-                            " ▸ 目标内容（必填，超长将自动落盘引用）",
-                            " ▸ Objective (required; long text auto-saved to file)",
+                _ => goal
+                    .map(|g| {
+                        format!(
+                            "{} · {}",
+                            display::status_label(g, is_en(lang)),
+                            display::hint(g, is_en(lang))
                         )
-                    } else {
-                        t(lang, "   目标内容", "   Objective")
-                    },
-                    if *focused == 0 {
-                        theme::accent_bold()
-                    } else {
-                        theme::dim()
-                    },
-                )),
-                f0_hdr,
-            );
-            let obj_single = objective.replace('\n', " ↵ ");
-            let obj_shown = if obj_single.is_empty() {
-                t(
-                    lang,
-                    "输入具体可验证的最终目标…",
-                    "Enter a concrete, verifiable final goal…",
-                )
-                .to_string()
-            } else {
-                tail_clip(&obj_single, inner.width.saturating_sub(5))
+                    })
+                    .unwrap_or_default(),
             };
-            let obj_style = if obj_single.is_empty() {
-                theme::faint()
+            let choices = if replace {
+                [
+                    t(lang, "替换并重新计量", "Replace and reset usage"),
+                    t(lang, "保留原目标", "Keep current goal"),
+                ]
             } else {
-                theme::text()
+                [
+                    t(lang, "恢复目标", "Resume goal"),
+                    t(lang, "暂不恢复", "Not now"),
+                ]
             };
-            frame.render_widget(
-                Paragraph::new(Line::from(vec![
-                    Span::styled(
-                        if *focused == 0 { " ❯ " } else { "   " },
-                        if *focused == 0 {
-                            theme::accent()
-                        } else {
-                            theme::faint()
-                        },
-                    ),
-                    Span::styled(obj_shown.clone(), obj_style),
-                ])),
-                f0_val,
-            );
-            if *focused == 0 {
-                let text_w = if obj_single.is_empty() {
-                    0
-                } else {
-                    obj_shown.width()
-                };
-                let cx = inner
-                    .x
-                    .saturating_add(3)
-                    .saturating_add(u16::try_from(text_w).unwrap_or(0))
-                    .min(inner.right().saturating_sub(1));
-                cursor_pos = Some((cx, f0_val.y));
-            }
-
-            // 字段 1：可选 Token 预算
-            let mut last_field_y = f0_val.y;
-            let f1_y = inner.y + 3;
-            if f1_y + 1 < inner.bottom() {
-                let f1_hdr = Rect::new(inner.x, f1_y, inner.width, 1);
-                let f1_val = Rect::new(inner.x, f1_y + 1, inner.width, 1);
-                last_field_y = f1_val.y;
-                hits.items
-                    .push((Rect::new(inner.x, f1_y, inner.width, 2), 1));
+            for (idx, label) in [old, &prompt].iter().enumerate() {
+                let row = Rect::new(inner.x, inner.y + idx as u16, inner.width, 1);
+                let value = linebreak::clip(&crate::sanitize::sanitize_inline(label), inner.width);
                 frame.render_widget(
                     Paragraph::new(Line::styled(
-                        if *focused == 1 {
-                            t(
-                                lang,
-                                " ▸ Token 预算（可选，如 500k / 2m，留空表示不限）",
-                                " ▸ Token Budget (optional, e.g. 500k / 2m; empty = unlimited)",
-                            )
-                        } else {
-                            t(lang, "   Token 预算（可选）", "   Token Budget (optional)")
-                        },
-                        if *focused == 1 {
-                            theme::accent_bold()
+                        value,
+                        if idx == 0 {
+                            theme::text()
                         } else {
                             theme::dim()
                         },
                     )),
-                    f1_hdr,
+                    row,
                 );
-                let bud_shown = if budget.is_empty() {
-                    t(lang, "不限（留空）", "Unlimited (leave empty)").to_string()
+            }
+            for (idx, label) in choices.iter().enumerate() {
+                let row = Rect::new(inner.x, inner.y + 2 + idx as u16, inner.width, 1);
+                hits.items.push((row, idx));
+                frame.render_widget(
+                    Paragraph::new(render_select_row(label, inner.width, idx == *selected)),
+                    row,
+                );
+            }
+        }
+        GoalModalMode::EditForm {
+            focused,
+            fields,
+            error,
+            ..
+        } => {
+            // 1. 【终端】【紧凑表单】矮终端折叠为单行字段，始终保留三个可点击区域与错误行
+            let labels = [
+                t(lang, "目标内容", "Objective"),
+                t(lang, "Token 预算", "Token budget"),
+                t(lang, "连续轮次上限", "Automatic turns"),
+            ];
+            let prompts = [
+                t(lang, "输入具体验收条件", "Enter a verifiable objective"),
+                t(
+                    lang,
+                    "不限 · 例如 500k 或 2m",
+                    "Unlimited · e.g. 500k or 2m",
+                ),
+                t(lang, "不限 · 仅计算自动回合", "Unlimited · auto turns only"),
+            ];
+            let step = if inner.height >= 7 { 2 } else { 1 };
+            for (i, field) in fields.iter().enumerate() {
+                let y = inner.y + step * i as u16;
+                hits.items
+                    .push((Rect::new(inner.x, y, inner.width, step), i));
+                let style = if *focused == i {
+                    theme::accent_bold()
                 } else {
-                    tail_clip(budget, inner.width.saturating_sub(5))
+                    theme::dim()
                 };
+                let prefix = if step == 2 {
+                    frame.render_widget(
+                        Paragraph::new(Line::styled(labels[i], style)),
+                        Rect::new(inner.x, y, inner.width, 1),
+                    );
+                    "  ".to_owned()
+                } else {
+                    format!("{} ", linebreak::clip(labels[i], inner.width / 2))
+                };
+                let space = inner.width.saturating_sub(prefix.width() as u16 + 1);
+                let value = if field.is_empty() {
+                    linebreak::clip(prompts[i], space)
+                } else {
+                    tail_clip(
+                        &crate::sanitize::sanitize_inline(&field.replace('\n', " / ")),
+                        space,
+                    )
+                };
+                let row = Rect::new(inner.x, y + step - 1, inner.width, 1);
+                if *focused == i {
+                    let w = if field.is_empty() { 0 } else { value.width() };
+                    cursor_pos = Some((
+                        (inner.x + (prefix.width() + w) as u16).min(inner.right() - 1),
+                        row.y,
+                    ));
+                }
                 frame.render_widget(
                     Paragraph::new(Line::from(vec![
+                        Span::styled(prefix, style),
                         Span::styled(
-                            if *focused == 1 { " ❯ " } else { "   " },
-                            if *focused == 1 {
-                                theme::accent()
-                            } else {
-                                theme::faint()
-                            },
-                        ),
-                        Span::styled(
-                            bud_shown.clone(),
-                            if budget.is_empty() {
+                            value,
+                            if field.is_empty() {
                                 theme::faint()
                             } else {
                                 theme::text()
                             },
                         ),
                     ])),
-                    f1_val,
-                );
-                if *focused == 1 {
-                    let bw = if budget.is_empty() {
-                        0
-                    } else {
-                        bud_shown.width()
-                    };
-                    let cx = inner
-                        .x
-                        .saturating_add(3)
-                        .saturating_add(u16::try_from(bw).unwrap_or(0))
-                        .min(inner.right().saturating_sub(1));
-                    cursor_pos = Some((cx, f1_val.y));
-                }
-            }
-
-            // 底部校验错误或引导提示（矮终端下确保不覆写最后一个输入字段）
-            let status_y = inner.bottom().saturating_sub(1);
-            if status_y > last_field_y {
-                let (msg, style) = if let Some(err) = error {
-                    (format!(" ✕ {err}"), theme::error())
-                } else {
-                    (
-                        t(
-                            lang,
-                            " 提示：开启后将在每轮空闲自动推进，需逐项验证后才标记完成",
-                            " Tip: auto-continues on idle until every requirement is verified",
-                        )
-                        .into(),
-                        theme::faint(),
-                    )
-                };
-                frame.render_widget(
-                    Paragraph::new(Line::styled(
-                        linebreak::clip(&msg, inner.width.saturating_sub(1)),
-                        style,
-                    )),
-                    Rect::new(inner.x, status_y, inner.width, 1),
+                    row,
                 );
             }
+            // 2. 【终端】【操作提示】编辑不改变暂停状态，避免暗示保存即恢复
+            let msg = error.as_deref().unwrap_or_else(|| {
+                t(
+                    lang,
+                    "留空不设上限 · 暂停或受阻的目标需单独恢复",
+                    "Blank means unlimited · resume paused goals separately",
+                )
+            });
+            let style = if error.is_some() {
+                theme::error()
+            } else {
+                theme::dim()
+            };
+            frame.render_widget(
+                Paragraph::new(Line::styled(linebreak::clip(msg, inner.width), style)),
+                Rect::new(inner.x, inner.bottom() - 1, inner.width, 1),
+            );
         }
     }
 

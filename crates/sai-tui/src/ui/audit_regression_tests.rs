@@ -194,11 +194,11 @@ fn narrow_and_short_modals_keep_cursor_within_terminal_bounds() {
     {
         let mut app = App::new(None, "/tmp".into(), None, false, true);
         app.goal_modal = Some(GoalModalState {
+            expected: None,
             mode: GoalModalMode::EditForm {
                 is_new: true,
                 focused: 1,
-                objective: "完成评审".into(),
-                budget: "500k".into(),
+                fields: ["完成评审".into(), "500k".into(), "3".into()],
                 error: None,
             },
         });

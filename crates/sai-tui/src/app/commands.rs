@@ -106,6 +106,7 @@ impl App {
 
     fn try_local_command(&mut self, cmd: &str, arg: &str) -> bool {
         match cmd {
+            "persistent" => self.handle_persistent(arg),
             "quit" | "exit" | "q" => {
                 self.request_quit();
                 true

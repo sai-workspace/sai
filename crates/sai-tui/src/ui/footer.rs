@@ -1,8 +1,6 @@
 //! 底部状态栏渲染模块：左侧展示模型/思考等级/模式/队列与后台计数，
 //! 右侧对上下文用量、累计 Token 与缓存命中、当前工作目录及 Git 分支进行分层语义着色。
 
-use std::time::Instant;
-
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -171,7 +169,12 @@ fn build_left_spans(
         let shown = if text.width() > avail {
             if matches!(
                 chip,
-                Some(FooterChip::Model | FooterChip::PersonalInbox | FooterChip::PersonalBots)
+                Some(
+                    FooterChip::Goal
+                        | FooterChip::Model
+                        | FooterChip::PersonalInbox
+                        | FooterChip::PersonalBots
+                )
             ) {
                 linebreak::clip(text, avail as u16)
             } else {
@@ -278,6 +281,24 @@ fn build_left_spans(
         let label = format!("Bot {}", linebreak::clip(bot_name, 18));
         push_item(&label, theme::accent_bold(), Some(FooterChip::PersonalBots));
     }
+    // 1. 【终端】【目标优先】在模型名称之前分配目标热区，窄屏时保留状态与上下文余量
+    if let Some(gv) = view.current_goal {
+        let started = view
+            .transcript
+            .turn_started
+            .filter(|_| view.busy && !view.mode_label.eq_ignore_ascii_case("plan"));
+        let (label, tone) = gv.footer_badge(started, lang, view.persistent);
+        let style = match tone {
+            GoalBadgeTone::Active => theme::accent_bold(),
+            GoalBadgeTone::Paused => theme::dim(),
+            GoalBadgeTone::Warning => theme::warn().add_modifier(Modifier::BOLD),
+            GoalBadgeTone::Complete => theme::good().add_modifier(Modifier::BOLD),
+        };
+        push_item(&label, style, Some(FooterChip::Goal));
+    } else if view.persistent {
+        let label = crate::i18n::t(lang, "持续 · 待命", "Persistent · idle");
+        push_item(label, theme::accent_bold(), Some(FooterChip::Goal));
+    }
     let model_shown = crate::i18n::localize_banner(view.model_label, lang);
     push_item(&model_shown, theme::model(), Some(FooterChip::Model));
     push_item(view.effort_label, theme::dim(), Some(FooterChip::Effort));
@@ -289,16 +310,6 @@ fn build_left_spans(
         theme::faint()
     };
     push_item(view.mode_label, mode_style, Some(FooterChip::Mode));
-    if let Some(gv) = view.current_goal {
-        let (label, tone) = gv.footer_badge(Instant::now(), view.busy);
-        let style = match tone {
-            GoalBadgeTone::Active => theme::accent_bold(),
-            GoalBadgeTone::Paused => theme::dim(),
-            GoalBadgeTone::Warning => theme::warn().add_modifier(Modifier::BOLD),
-            GoalBadgeTone::Complete => theme::good().add_modifier(Modifier::BOLD),
-        };
-        push_item(&label, style, Some(FooterChip::Goal));
-    }
     if view.queued_mode == QueuedMode::SendImmediately {
         push_item(
             view.queued_mode.short_label_styled(lang),

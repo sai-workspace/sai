@@ -130,21 +130,6 @@ const WORKER_ARGS: &[SlashArgSpec] = &[
     SlashArgSpec::leaf("help", "查看 /worker 完整用法", "Show full /worker usage"),
 ];
 
-const GOAL_ARGS: &[SlashArgSpec] = &[
-    SlashArgSpec::leaf(
-        "edit",
-        "编辑或新建长程自主目标",
-        "Edit or create autonomous goal",
-    ),
-    SlashArgSpec::leaf("pause", "暂停当前目标", "Pause the current goal"),
-    SlashArgSpec::leaf(
-        "resume",
-        "恢复当前目标并继续推进",
-        "Resume the current goal",
-    ),
-    SlashArgSpec::leaf("clear", "清除当前目标", "Clear the current goal"),
-];
-
 const CONTEXT_ARGS: &[SlashArgSpec] = &[
     SlashArgSpec::leaf(
         "200k",
@@ -602,7 +587,8 @@ pub fn command_subcommands(cmd: &str) -> &'static [SlashArgSpec] {
         "acp" => ACP_ARGS,
         "acp-config" => ACP_CONFIG_ARGS,
         "worker" => WORKER_ARGS,
-        "goal" => GOAL_ARGS,
+        "goal" => super::command_args_extra::GOAL_ARGS,
+        "persistent" => super::command_args_extra::PERSISTENT_ARGS,
         "context" => CONTEXT_ARGS,
         "prompt-config" => PROMPT_CONFIG_ARGS,
         "tree" => TREE_ARGS,
@@ -686,7 +672,9 @@ pub fn command_category_badge(cmd: &str, lang: UiLang) -> Option<&'static str> {
         }
         "connect" | "acp" | "model" | "effort" | "title" => t(lang, "模型", "model"),
         "mode" | "yolo" | "plan" | "queue" | "codemode" | "tools" => t(lang, "模式", "mode"),
-        "worker" | "goal" | "skills" | "memory" | "bg-tools" => t(lang, "任务", "agent"),
+        "worker" | "goal" | "persistent" | "skills" | "memory" | "bg-tools" => {
+            t(lang, "任务", "agent")
+        }
         "context" | "system-prompt" | "image" | "theme" | "lang" | "thought" | "todos" | "bg"
         | "sidebar" | "width" | "overview" | "copy" => t(lang, "视图", "view"),
         "acp-config" | "prompt-config" | "jev" | "web" | "wechat" | "mouse" | "usage" | "stats"
@@ -714,6 +702,7 @@ pub const ALL_SUBCOMMAND_OWNERS: &[&str] = &[
     "acp-config",
     "worker",
     "goal",
+    "persistent",
     "context",
     "prompt-config",
     "tree",

@@ -19,7 +19,11 @@ pub const LOCAL_COMMANDS_ZH: &[(&str, &str)] = &[
     ),
     (
         "goal",
-        "长程自主目标管理 (/goal [目标 [--budget 500k]|edit|pause|resume|clear])",
+        "长程自主目标管理 (/goal <目标> [--budget 500k] [--max-turns 12])",
+    ),
+    (
+        "persistent",
+        "持续模式：自动为新任务建立目标 (/persistent [on|off|status])",
     ),
     (
         "bots",
@@ -171,7 +175,11 @@ pub const LOCAL_COMMANDS_EN: &[(&str, &str)] = &[
     ),
     (
         "goal",
-        "Long-running autonomous goal (/goal [objective [--budget 500k]|edit|pause|resume|clear])",
+        "Long-running autonomous goal (/goal <objective> [--budget 500k] [--max-turns 12])",
+    ),
+    (
+        "persistent",
+        "Turn new tasks into goals (/persistent [on|off|status])",
     ),
     (
         "bots",

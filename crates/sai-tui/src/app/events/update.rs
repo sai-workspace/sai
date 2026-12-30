@@ -270,7 +270,7 @@ impl App {
                 }
             }
             SessionUpdate::GoalUpdated(goal) => {
-                self.current_goal = goal.map(super::super::GoalViewState::new);
+                self.apply_goal_snapshot(goal);
             }
             SessionUpdate::RequestUsage(usage) => {
                 self.transcript.apply_request_usage(&usage);

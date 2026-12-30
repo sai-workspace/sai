@@ -121,28 +121,9 @@ fn format_goal_meta(tokens_used: u64, token_budget: Option<u64>, time_used_secon
         (false, None) => {}
     }
     if time_used_seconds > 0 {
-        parts.push(format_goal_elapsed(time_used_seconds));
+        parts.push(crate::kernel::goal::display::elapsed(time_used_seconds));
     }
     parts.join(" · ")
-}
-
-/// 将累计秒数格式化为紧凑时长文案（如 `45s`、`1m 24s`、`2h 05m`）。
-fn format_goal_elapsed(secs: u64) -> String {
-    if secs >= 3600 {
-        let h = secs / 3600;
-        let m = (secs % 3600) / 60;
-        format!("{h}h {m:02}m")
-    } else if secs >= 60 {
-        let m = secs / 60;
-        let s = secs % 60;
-        if s == 0 {
-            format!("{m}m")
-        } else {
-            format!("{m}m {s}s")
-        }
-    } else {
-        format!("{secs}s")
-    }
 }
 
 #[cfg(test)]

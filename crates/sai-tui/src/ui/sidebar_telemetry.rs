@@ -295,7 +295,12 @@ pub(super) fn append_goal_section(
 ) -> Option<(usize, usize)> {
     let gv = data.current_goal?;
     let g = &gv.goal;
-    let elapsed = gv.live_time_used_seconds(std::time::Instant::now(), data.busy);
+    let elapsed = gv.live_time_used_seconds(
+        std::time::Instant::now(),
+        data.transcript
+            .turn_started
+            .filter(|_| data.busy && !data.mode_label.eq_ignore_ascii_case("plan")),
+    );
     lines.push(Line::default());
     let start = lines.len();
     let hovered = matches!(data.hover, HoverTarget::SidebarGoal);
@@ -325,10 +330,10 @@ pub(super) fn append_goal_section(
         }
     };
     lines.push(build_section_header(
-        "Goal",
+        crate::i18n::t(data.tool_labels, "目标", "Goal"),
         title_style,
         vec![Span::styled(
-            g.status.display_label().to_string(),
+            crate::kernel::goal::display::status_label(g, crate::i18n::is_en(data.tool_labels)),
             status_style,
         )],
         w,
@@ -369,9 +374,8 @@ pub(super) fn append_goal_section(
         hover_bg,
     ));
 
-    if let Some(budget) = g.token_budget.filter(|&b| b > 0) {
-        let pct = ((g.tokens_used as f64 / budget as f64) * 100.0).min(100.0);
-        let bar_w = usize::from(w.saturating_sub(2)).clamp(8, 22);
+    if let Some(pct) = crate::kernel::goal::display::budget_percent(g).map(f64::from) {
+        let bar_w = usize::from(w.saturating_sub(8)).min(22);
         let raw_filled = ((pct / 100.0) * bar_w as f64).round() as usize;
         let filled = if g.tokens_used > 0 {
             raw_filled.max(1)
@@ -392,6 +396,7 @@ pub(super) fn append_goal_section(
                 Span::styled("  ", row_bg),
                 Span::styled("▰".repeat(filled), fill_style.patch(row_bg)),
                 Span::styled("▱".repeat(empty), theme::faint().patch(row_bg)),
+                Span::styled(format!(" {pct:.0}%"), fill_style.patch(row_bg)),
             ],
             w,
             hovered,

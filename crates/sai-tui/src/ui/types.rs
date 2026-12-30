@@ -236,6 +236,7 @@ pub struct ViewState<'a> {
     pub prompt_config_modal: Option<&'a PromptConfigModalState>,
     pub usage_modal: Option<(&'a UsageModalState, &'a UsageCacheState)>,
     pub btw_modal: Option<&'a BtwModalState>,
+    pub persistent: bool,
     pub current_goal: Option<&'a GoalViewState>,
     pub goal_modal: Option<&'a GoalModalState>,
     pub permission: Option<(&'a PermissionRequest, usize)>,

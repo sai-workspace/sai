@@ -180,7 +180,12 @@ impl App {
             objective: gv.goal.objective.clone(),
             tokens_used: gv.goal.tokens_used,
             token_budget: gv.goal.token_budget,
-            elapsed_secs: gv.live_time_used_seconds(Instant::now(), self.is_generating()),
+            elapsed_secs: gv.live_time_used_seconds(
+                Instant::now(),
+                self.transcript.turn_started.filter(|_| {
+                    self.is_generating() && !self.mode_label().eq_ignore_ascii_case("plan")
+                }),
+            ),
         })
     }
 
