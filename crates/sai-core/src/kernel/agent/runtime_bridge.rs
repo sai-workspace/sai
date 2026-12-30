@@ -592,7 +592,7 @@ impl NestedToolDispatcher for CellNestedDispatcher {
     }
 }
 
-/// 【内置内核】【嵌套回传】将嵌套工具成功产出转换为 JS 可消费值：含图片时返回信封，多文本分节时保留完整正文。
+/// 【内置内核】【嵌套回传】将嵌套工具结果 `out` 转为 JS 值，保留多段正文及每张图片的预览状态。
 fn nested_tool_value(out: &ToolOutput) -> Value {
     let texts: Vec<&str> = out
         .content
@@ -607,11 +607,20 @@ fn nested_tool_value(out: &ToolOutput) -> Value {
         .content
         .iter()
         .filter_map(|block| match block {
-            ContentBlock::Image { mime_type, data } => Some(json!({
-                "type": "image",
-                "mimeType": mime_type,
-                "data": data,
-            })),
+            ContentBlock::Image { mime_type, data } => {
+                // 【内置内核】【图片预览】只匹配本次工具完成事件已携带的附件，未发终态的工具仍由外层展示
+                let previewed = !out.keep_open
+                    && out
+                        .images
+                        .iter()
+                        .any(|img| img.base64_data.as_ref() == Some(data));
+                Some(json!({
+                    "type": "image",
+                    "mimeType": mime_type,
+                    "data": data,
+                    "previewed": previewed,
+                }))
+            }
             _ => None,
         })
         .collect();

@@ -37,8 +37,13 @@ pub struct CellLaunchPayload {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum WorkerEvent {
-    /// 文本或控制台输出项
-    Output { kind: String, value: String },
+    /// 文本或图片输出项，已随嵌套工具发送的图片只需继续传给模型
+    Output {
+        kind: String,
+        value: String,
+        #[serde(default)]
+        previewed: bool,
+    },
     /// 立即透传给前端的实时通知片段
     Notify { value: String },
     /// 脚本主动调用 `yield_control()` 请求立刻向模型回传已缓冲输出
@@ -78,7 +83,7 @@ pub struct HostToolReply {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CellOutputItem {
     Text(String),
-    ImageDataUrl(String),
+    ImageDataUrl { url: String, previewed: bool },
 }
 
 /// 对标 Codex `RuntimeResponse` 的单次 `exec` / `wait` 观测响应。

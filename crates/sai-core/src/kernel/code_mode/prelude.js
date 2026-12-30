@@ -45,7 +45,8 @@
         }
     }
 
-    function pushOutput(kind, value) {
+    /** 【内置内核】【脚本输出】按类型 kind 校验并发送 value，previewed 标记已有预览，无返回值。 */
+    function pushOutput(kind, value, previewed) {
         const formatted = formatValue(value);
         if (kind === "image") {
             imageBytes += formatted.length;
@@ -58,10 +59,11 @@
                 throw new Error("Code Mode output exceeds safety limit");
             }
         }
-        emit(stringify({ type: "output", kind, value: formatted }));
+        emit(stringify({ type: "output", kind, value: formatted, previewed }));
     }
 
-    function emitImageValue(value) {
+    /** 【内置内核】【图片输出】将图片块或地址 value 转成数据地址，previewed 仅用于嵌套回传，无返回值。 */
+    function emitImageValue(value, previewed = false) {
         let url = typeof value === "string" ? value : value?.image_url;
         if (!url && value?.type === "image" && value?.data && value?.mimeType) {
             url = `data:${value.mimeType};base64,${value.data}`;
@@ -69,16 +71,17 @@
         if (typeof url !== "string" || !/^data:image\/(png|jpeg|jpg|gif|webp|bmp);base64,[A-Za-z0-9+/=\r\n]+$/i.test(url)) {
             throw new Error("image() requires a base64 data:image/... URL or ImageContent block");
         }
-        pushOutput("image", url);
+        pushOutput("image", url, previewed);
     }
 
+    /** 【内置内核】【嵌套回传】自动转发 value 中的图片，向脚本返回正文或原始结果。 */
     function unwrapNestedResult(value) {
         if (!value || typeof value !== "object" || value.__sai_multimodal__ !== true) {
             return value;
         }
         const images = Array.isArray(value.images) ? value.images : [];
         for (const item of images) {
-            emitImageValue(item);
+            emitImageValue(item, item?.previewed === true);
         }
         const text = typeof value.text === "string" ? value.text : "";
         return text || `[${images.length} image(s) attached]`;
@@ -213,7 +216,7 @@
 
     // 3. 暴露对标 Codex 的全局输出、通知、主动 yield、定时器与会话持久化存储原语
     exposeGlobal("text", (value) => pushOutput("text", value));
-    exposeGlobal("image", emitImageValue);
+    exposeGlobal("image", (value) => emitImageValue(value));
     exposeGlobal("notify", (value) => {
         emit(stringify({ type: "notify", value: formatValue(value) }));
     });

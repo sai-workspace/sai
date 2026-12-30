@@ -157,9 +157,16 @@ impl CodeModeService {
         tokio::spawn(async move {
             while let Some(ev) = event_rx.recv().await {
                 match ev {
-                    WorkerEvent::Output { kind, value } => {
+                    WorkerEvent::Output {
+                        kind,
+                        value,
+                        previewed,
+                    } => {
                         let item = if kind == "image" {
-                            CellOutputItem::ImageDataUrl(value)
+                            CellOutputItem::ImageDataUrl {
+                                url: value,
+                                previewed,
+                            }
                         } else {
                             CellOutputItem::Text(value)
                         };
@@ -507,11 +514,13 @@ pub fn format_cell_observation(obs: CellObservation, max_tokens: usize) -> ToolO
     for item in items {
         match item {
             CellOutputItem::Text(t) => text_lines.push(t),
-            CellOutputItem::ImageDataUrl(url) => {
+            CellOutputItem::ImageDataUrl { url, previewed } => {
                 if let Some((mime, b64)) = parse_image_data_url(&url) {
-                    if base64::engine::general_purpose::STANDARD
-                        .decode(&b64)
-                        .is_ok()
+                    // 【内置内核】【图片预览】exec 和 wait 只补充尚未展示的附件，模型始终接收图片块
+                    if !previewed
+                        && base64::engine::general_purpose::STANDARD
+                            .decode(&b64)
+                            .is_ok()
                     {
                         images.push(ToolImage {
                             path: None,
