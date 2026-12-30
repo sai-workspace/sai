@@ -329,11 +329,7 @@ impl KernelRuntimeBridge for SessionRuntimeBridge {
                         },
                     });
                 }
-                let opts = next_state.registry.build_config_options(
-                    &guard.model,
-                    guard.thinking,
-                    guard.mode.as_str(),
-                );
+                let opts = guard.config_options(&next_state.registry);
                 let _ = self.runtime.event_tx.send(AcpEvent::ConfigUpdated(opts));
                 let _ = self.runtime.event_tx.send(AcpEvent::HostConfigReloaded);
 

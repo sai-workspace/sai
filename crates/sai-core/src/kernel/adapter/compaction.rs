@@ -74,6 +74,11 @@ async fn run(
     }
     drop(progress);
     guard.manual_compaction_cancel = None;
+    if guard.has_goal
+        && let Some(gr) = &guard.goal_runtime
+    {
+        gr.notify_idle();
+    }
     match result {
         Ok(reply) => finish_kernel_slash(&runtime, prompt_id, session_id, reply),
         Err(_) if *cancel.borrow() => {

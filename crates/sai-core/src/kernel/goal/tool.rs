@@ -13,8 +13,6 @@ use crate::kernel::tools::{
     BoxFuture, KernelTool, ToolContext, ToolExecutionMode, ToolOutput, ToolRisk,
 };
 
-use super::accounting::BudgetLimitedGoalDisposition;
-
 pub const GET_GOAL_TOOL_NAME: &str = "get_goal";
 pub const CREATE_GOAL_TOOL_NAME: &str = "create_goal";
 pub const UPDATE_GOAL_TOOL_NAME: &str = "update_goal";
@@ -133,15 +131,6 @@ impl KernelTool for GetGoalTool {
             let Some(runtime) = ctx.goal_runtime else {
                 return ok_goal_json(None, false);
             };
-            // 先刷新截至此刻的增量 Token 与耗时，确保模型读到实时准确的剩余预算
-            if let Some(turn_id) = runtime.accounting().current_turn_id() {
-                let _ = runtime
-                    .account_active_goal_progress(
-                        &turn_id,
-                        BudgetLimitedGoalDisposition::KeepActive,
-                    )
-                    .await;
-            }
             let goal = runtime.current_goal().await;
             ok_goal_json(goal, false)
         })

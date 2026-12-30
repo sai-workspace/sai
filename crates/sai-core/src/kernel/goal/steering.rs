@@ -1,9 +1,4 @@
-//! 【内置内核】【Goal 续跑与转向模板】像素级复刻 `openai/codex` `ext/goal/templates/goals/*`
-//! 与 `steering.rs`：
-//! 1. `continuation.md`：反缩小目标（Fidelity）、权威证据优先、无进展自检与真实等待判定、
-//!    逐项完成审计（Completion audit）及 3 轮阻塞门槛；
-//! 2. `budget_limit.md`：工具结束后命中预算上限时的运行中优雅收尾 steering；
-//! 3. `objective_updated.md`：运行中 `/goal edit` 实时转向 steering（`<untrusted_objective>` 隔离防注入）。
+//! 【目标管理】【目标上下文】组织续行、预算提醒及用户变更消息，隔离不受信任的目标正文。
 
 use crate::acp::ThreadGoal;
 use crate::kernel::ai::{ContentBlock, LlmMessage};
@@ -98,6 +93,10 @@ pub fn build_continuation_message(goal: &ThreadGoal, update_plan_enabled: bool) 
     };
 
     let objective_escaped = escape_xml_text(&goal.objective);
+    let limit = goal.continuation.max_turns.map(|max| {
+        let turn=goal.continuation.run_turns.saturating_add(1);
+        format!("- Automatic turn: {turn} of {max}. At the limit, leave a precise handoff if unfinished; never claim success to avoid a pause.\n")
+    }).unwrap_or_default();
     let text = format!(
         "<goal-context kind=\"continuation\">\n\
          Continue working toward the active thread goal.\n\n\
@@ -113,7 +112,7 @@ pub fn build_continuation_message(goal: &ThreadGoal, update_plan_enabled: bool) 
          - Tokens used: {tokens_used}\n\
          - Token budget: {token_budget}\n\
          - Tokens remaining: {remaining_tokens}\n\
-         - Elapsed time: {} seconds\n\n\
+         - Elapsed time: {} seconds\n{limit}\n\
          Work from evidence:\n\
          Use the current worktree and external state as authoritative. Previous conversation context can help locate relevant work, but inspect the current state before relying on it. Improve, replace, or remove existing work as needed to satisfy the actual objective.\n\n\
          No-progress check:\n\
@@ -135,6 +134,9 @@ pub fn build_continuation_message(goal: &ThreadGoal, update_plan_enabled: bool) 
          - Treat uncertain or indirect evidence as not achieved; gather stronger evidence or continue the work.\n\
          - The audit must prove completion, not merely fail to find obvious remaining work.\n\n\
          Do not rely on intent, partial progress, memory of earlier work, or a plausible final answer as proof of completion. Marking the goal complete is a claim that the full objective has been finished and can withstand requirement-by-requirement scrutiny. Only mark the goal achieved when current evidence proves every requirement has been satisfied and no required work remains. If the evidence is incomplete, weak, indirect, merely consistent with completion, or leaves any requirement missing, incomplete, or unverified, keep working instead.\n\n\
+         When verified, call update_goal with status 'complete'. For a budgeted goal, report final token usage from the successful tool result.\n\n\
+         Blocked audit:\n\
+         Only call update_goal with status 'blocked' after the same genuine obstacle persists for at least three consecutive goal turns, including the original turn. Resuming starts a fresh audit. Verify the obstacle on each turn, try safe alternatives and keep working if progress is possible. Once this threshold is met and input or an external change is required, mark the goal blocked rather than repeating status messages.\n\n\
          Call `update_goal` only after the completion or blocked audit passes, or when the user explicitly requests pausing this goal. For a requested pause, use status \"paused\", report the returned status, and stop goal work; never pause on your own initiative. Do not mark a goal complete merely because the budget is nearly exhausted or because you are stopping work.\n\
          </goal-context>",
         goal.time_used_seconds
@@ -202,7 +204,7 @@ pub fn build_user_goal_event_message(goal: Option<&ThreadGoal>) -> LlmMessage {
     const MAX_EVIDENCE_BYTES: usize = 3072;
     let body = match goal {
         Some(g) => {
-            let quoted = serde_json::json!(g.objective).to_string();
+            let quoted = escape_xml_text(&serde_json::json!(g.objective).to_string());
             let obj_line = if quoted.len() <= MAX_EVIDENCE_BYTES {
                 format!("User set the goal: {quoted}")
             } else {
@@ -282,6 +284,7 @@ mod tests {
             updated_at: 1_700_000_000 + secs as i64,
             wake_at: None,
             wake_reason: None,
+            continuation: Default::default(),
         }
     }
 

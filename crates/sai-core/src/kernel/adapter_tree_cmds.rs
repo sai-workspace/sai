@@ -182,6 +182,7 @@ pub(super) fn navigate_session_tree_in_place(
     }
     guard.sync_compaction_state(&runtime.tools);
     guard.sync_goal_state(&runtime.tools);
+    guard.defer_restored_goal(store);
     guard.runtime_context.initialized = false;
 
     // 3. 计算新分支上下文占用、配置选项快照与完整时间线回放序列
@@ -197,9 +198,9 @@ pub(super) fn navigate_session_tree_in_place(
             .estimate_context_tokens_with_overhead(fixed_prefix)
     };
     let context_window = guard.model.effective_context_window();
-    let config_options = runtime.config.with_registry(|reg| {
-        reg.build_config_options(&guard.model, guard.thinking, guard.mode.as_str())
-    });
+    let config_options = runtime
+        .config
+        .with_registry(|reg| guard.config_options(reg));
 
     Ok(SessionTreeNavigated {
         session_id: session_id.to_string(),

@@ -47,9 +47,9 @@ pub(super) fn reload(
         );
     }
     if !activate {
-        let options = runtime.config.with_registry(|registry| {
-            registry.build_config_options(&session.model, session.thinking, session.mode.as_str())
-        });
+        let options = runtime
+            .config
+            .with_registry(|registry| session.config_options(registry));
         let _ = runtime.event_tx.send(AcpEvent::Update {
             session_id: session_id.to_owned(),
             update: SessionUpdate::ConfigOptions(options),

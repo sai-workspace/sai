@@ -306,6 +306,7 @@ fn goal_accounting_circuit_breakers_descendant_tokens_and_steering_templates() {
         updated_at: 2,
         wake_at: None,
         wake_reason: None,
+        continuation: Default::default(),
     };
     for msg in [
         build_continuation_message(&goal, true),
@@ -669,6 +670,7 @@ fn v2_compaction_goal_aware_verbatim_anchors_a1_audit_incremental_and_snip() {
         updated_at: 2,
         wake_at: None,
         wake_reason: None,
+        continuation: Default::default(),
     };
     let snip = build_emergency_snip_compaction(&snip_tree, Some(&goal), 100)
         .expect("Snip 应成功生成确定性检查点");

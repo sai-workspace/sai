@@ -239,6 +239,7 @@ async fn compaction_checkpoint_preserves_active_goal_and_todo_state() {
         updated_at: 2,
         wake_at: None,
         wake_reason: None,
+        continuation: Default::default(),
     };
     let plan = vec![
         PlanItem {
@@ -351,6 +352,7 @@ fn emergency_snip_preserves_active_goal_and_todo_state() {
         updated_at: 2,
         wake_at: None,
         wake_reason: None,
+        continuation: Default::default(),
     };
     let snip =
         build_emergency_snip_compaction(&tree, Some(&goal), 100).expect("snip checkpoint succeeds");

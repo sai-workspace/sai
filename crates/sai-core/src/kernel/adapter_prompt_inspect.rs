@@ -495,25 +495,22 @@ pub(super) fn format_session_slash_summary(
 /// - `event_tx`: 协议事件发送通道
 /// - `registry`: 模型注册表
 /// - `session_id`: 会话标识
-/// - `model`: 当前激活模型
-/// - `thinking`: 当前思考等级
-/// - `mode_str`: 当前执行模式字符串
+/// - `state`: 包含模型、执行模式与持续开关的会话状态
 /// - `is_load`: 是否为恢复历史会话
 pub(super) fn emit_session_ready_bundle(
     event_tx: &tokio::sync::mpsc::UnboundedSender<AcpEvent>,
     registry: &super::config::ModelRegistry,
     session_id: &str,
-    model: &super::ai::ModelSpec,
-    thinking: super::ai::ThinkingLevel,
-    mode_str: &str,
+    state: &BuiltinSession,
     is_load: bool,
 ) {
-    let config_options = registry.build_config_options(model, thinking, mode_str);
+    let config_options = state.config_options(registry);
+    let model = &state.model;
     let _ = event_tx.send(AcpEvent::SessionReady {
         session_id: session_id.to_string(),
         config_options,
         modes: super::agent::hooks::ExecutionMode::all_mode_infos(),
-        current_mode: Some(mode_str.to_string()),
+        current_mode: Some(state.mode.as_str().to_string()),
         current_model_name: Some(model.name.clone()),
         tier: Some(model.provider.clone()),
         is_load,

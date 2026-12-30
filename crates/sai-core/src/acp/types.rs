@@ -328,6 +328,33 @@ impl ThreadGoalStatus {
     }
 }
 
+/// 【目标管理】【续行记录】只统计实际开始的自动回合，手动恢复重置本段计数，历史总轮次不回退。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GoalContinuation {
+    pub round: u32,
+    pub run_turns: u32,
+    pub max_turns: Option<u32>,
+}
+
+impl GoalContinuation {
+    /// 【目标管理】【检查轮次】返回本段自动执行是否已达到用户设置的上限。
+    pub fn at_limit(self) -> bool {
+        self.max_turns.is_some_and(|max| self.run_turns >= max)
+    }
+}
+
+/// 【目标管理】【提交草稿】以打开编辑器时的目标编号校验归属，明确区分替换和保留用量的编辑。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalDraft {
+    pub expected_goal_id: Option<String>,
+    pub replace: bool,
+    pub objective: String,
+    pub token_budget: Option<u64>,
+    pub max_turns: Option<u32>,
+    pub status: ThreadGoalStatus,
+}
+
 /// 单个会话的持久化目标快照（含目标正文、状态、Token 预算/已耗与墙钟秒数）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -349,6 +376,8 @@ pub struct ThreadGoal {
     /// `Sleeping` 态下的休眠等待原因说明
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wake_reason: Option<String>,
+    #[serde(default)]
+    pub continuation: GoalContinuation,
 }
 
 impl ThreadGoal {
@@ -376,7 +405,14 @@ impl ThreadGoal {
 /// 前端下发给内置内核的结构化 Goal 控制指令。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GoalCommandOp {
-    /// 创建新目标或替换已完成/耗尽的旧目标
+    /// 校验当前目标后一次提交正文、预算、轮次和初始状态。
+    Configure(GoalDraft),
+    /// 只操作界面实际展示的目标，status 为空表示清除。
+    Control {
+        goal_id: String,
+        status: Option<ThreadGoalStatus>,
+    },
+    /// 创建新目标或替换已完成的旧目标
     Set {
         objective: String,
         token_budget: Option<u64>,

@@ -55,7 +55,7 @@ enum BatchSegment {
     Sequential(ScheduledCall),
 }
 
-/// 当输出因 `max_tokens` 截断时，拒绝执行所有参数可能残缺的工具调用并回传错误结果。
+/// 【目标管理】【跳过调用】响应截断或目标已变更时，按原序配对所有工具结果，不执行过期操作。
 ///
 /// 参数:
 /// - `runtime`: 共享内核运行依赖
@@ -63,14 +63,20 @@ enum BatchSegment {
 /// - `session_id`: 当前会话 ID
 /// - `assistant_entry_id`: 本轮结果所属助手节点
 /// - `tool_calls`: 本轮解析出的工具调用三元组 `(call_id, name, args)`
-pub(super) async fn fail_truncated_tool_calls(
+/// - `stale`: 请求发出后目标是否变化
+pub(super) async fn skip_assistant_tools(
     runtime: &LoopRuntime,
     session: &Arc<AsyncMutex<BuiltinSession>>,
     session_id: &str,
     assistant_entry_id: &str,
     tool_calls: &[(String, String, Value)],
+    stale: bool,
 ) {
-    let reason = "Tool call skipped because the assistant response was truncated by max_tokens. Retry with smaller tool arguments.";
+    let reason = if stale {
+        "Tool skipped because the goal changed. Review the latest user instruction before continuing."
+    } else {
+        "Tool call skipped because the assistant response was truncated by max_tokens. Retry with smaller tool arguments."
+    };
     let now = chrono::Utc::now().timestamp_millis();
     let mut guard = session.lock().await;
     for (call_id, name, args) in tool_calls {

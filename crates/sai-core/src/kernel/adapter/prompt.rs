@@ -40,7 +40,21 @@ pub(super) async fn dispatch(
         return;
     }
 
-    // 2. 【内置内核】【空闲启动】登记控制句柄后释放会话锁，交给独立任务执行
+    // 2. 【目标管理】【持续任务】必须先接纳真实输入，内部零编号通知和插话不创建独立目标
+    if entry.prompt_id != 0
+        && runtime.worker_depth == 0
+        && let crate::kernel::ai::LlmMessage::User { content, .. } = &entry.message
+        && let Some(crate::kernel::ai::ContentBlock::Text { text }) = content.first()
+        && let Err(message) = guard.accept_persistent_task(text)
+    {
+        let _ = runtime.event_tx.send(crate::acp::AcpEvent::PromptRejected {
+            prompt_id: entry.prompt_id,
+            message,
+        });
+        return;
+    }
+
+    // 3. 【内置内核】【空闲启动】登记控制句柄后释放会话锁，交给独立任务执行
     let (cancel_tx, cancel_rx) = watch::channel(false);
     let queues = Arc::new(TurnQueues::default());
     guard.active_turn = Some(ActiveTurnHandle {

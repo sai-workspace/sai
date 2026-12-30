@@ -216,36 +216,22 @@ pub async fn run_builtin_kernel_with_clients(
                         )));
                     }
                 }
-                let effective_mode = sess.lock().await.mode.as_str().to_owned();
                 if let Some(bridge) = &runtime.worker_bridge {
                     bridge.bind_parent(&sid, reply_tx.clone());
                 }
-                sessions.insert(sid.clone(), sess);
+                let guard = sess.lock().await;
                 runtime.config.with_registry(|reg| {
-                    emit_session_ready_bundle(
-                        &event_tx,
-                        reg,
-                        &sid,
-                        &model,
-                        thinking,
-                        &effective_mode,
-                        false,
-                    );
+                    emit_session_ready_bundle(&event_tx, reg, &sid, &guard, false)
                 });
+                drop(guard);
+                sessions.insert(sid.clone(), sess);
             }
             AcpCommand::LoadSession { session_id, cwd } => {
                 if let Some(existing) = sessions.get(&session_id).cloned() {
-                    let (model, thinking, mode_str, updates) = {
-                        let guard = existing.lock().await;
-                        (
-                            guard.model.clone(),
-                            guard.thinking,
-                            guard.mode.as_str().to_string(),
-                            guard.tree.replay_updates_with_compaction(
-                                runtime.config.launch().compaction_reports,
-                            ),
-                        )
-                    };
+                    let guard = existing.lock().await;
+                    let updates = guard
+                        .tree
+                        .replay_updates_with_compaction(runtime.config.launch().compaction_reports);
                     for update in updates {
                         let _ = event_tx.send(AcpEvent::Update {
                             session_id: session_id.clone(),
@@ -253,15 +239,7 @@ pub async fn run_builtin_kernel_with_clients(
                         });
                     }
                     runtime.config.with_registry(|reg| {
-                        emit_session_ready_bundle(
-                            &event_tx,
-                            reg,
-                            &session_id,
-                            &model,
-                            thinking,
-                            &mode_str,
-                            true,
-                        );
+                        emit_session_ready_bundle(&event_tx, reg, &session_id, &guard, true)
                     });
                     continue;
                 }
@@ -286,8 +264,6 @@ pub async fn run_builtin_kernel_with_clients(
                         let (model, thinking) = runtime.config.with_registry(|reg| {
                             reg.restore_selection(&prior, launch, override_start)
                         });
-                        let updates =
-                            tree.replay_updates_with_compaction(launch.compaction_reports);
                         let est_used = tree.estimate_context_tokens();
                         let jev_cfg = runtime.jev_config();
                         let sess = Arc::new(AsyncMutex::new(BuiltinSession::with_runtime_policy(
@@ -314,18 +290,19 @@ pub async fn run_builtin_kernel_with_clients(
                         );
                         let hist_handle =
                             super::tools::history::SessionHistoryHandle::new(Arc::clone(&sess));
-                        {
+                        let updates = {
                             let mut g = sess.lock().await;
                             g.pending_launch_selection = override_start;
-                            g.goal_runtime = Some(goal_rt.clone());
+                            g.goal_runtime = Some(goal_rt);
                             g.history_handle = Some(hist_handle);
                             g.bot_guard = worker_guard.clone();
-                        }
-                        goal_rt.restore_after_resume().await;
+                            g.defer_restored_goal(&store);
+                            g.tree
+                                .replay_updates_with_compaction(launch.compaction_reports)
+                        };
                         if let Some(bridge) = &runtime.worker_bridge {
                             bridge.bind_parent(&real_sid, reply_tx.clone());
                         }
-                        sessions.insert(real_sid.clone(), sess);
                         for update in updates {
                             let _ = event_tx.send(AcpEvent::Update {
                                 session_id: real_sid.clone(),
@@ -341,17 +318,12 @@ pub async fn run_builtin_kernel_with_clients(
                                 },
                             });
                         }
+                        let guard = sess.lock().await;
                         runtime.config.with_registry(|reg| {
-                            emit_session_ready_bundle(
-                                &event_tx,
-                                reg,
-                                &real_sid,
-                                &model,
-                                thinking,
-                                default_mode.as_str(),
-                                true,
-                            );
+                            emit_session_ready_bundle(&event_tx, reg, &real_sid, &guard, true)
                         });
+                        drop(guard);
+                        sessions.insert(real_sid.clone(), sess);
                     }
                     Err(err) => {
                         let _ = event_tx.send(AcpEvent::Error(format!("恢复会话失败: {err}")));
@@ -400,9 +372,16 @@ pub async fn run_builtin_kernel_with_clients(
                     let rt = runtime.clone();
                     let sid = session_id.clone();
                     let store_c = store.clone();
-                    tokio::spawn(async move {
-                        handle_kernel_slash_command(rt, sess, store_c, sid, prompt_id, text).await;
-                    });
+                    let ordered = matches!(
+                        text.split_whitespace().next(),
+                        Some("/goal" | "/persistent")
+                    );
+                    let task = handle_kernel_slash_command(rt, sess, store_c, sid, prompt_id, text);
+                    if ordered {
+                        task.await;
+                    } else {
+                        tokio::spawn(task);
+                    }
                     continue;
                 }
 
@@ -411,9 +390,9 @@ pub async fn run_builtin_kernel_with_clients(
             }
             AcpCommand::Cancel { session_id } => {
                 if let Some(sess) = sessions.get(&session_id) {
-                    let guard = sess.lock().await;
-                    if let Some(gr) = &guard.goal_runtime {
-                        gr.accounting().set_continuation_deferred(true);
+                    let mut guard = sess.lock().await;
+                    if let Some(gr) = guard.goal_runtime.clone() {
+                        gr.interrupt(&mut guard);
                     }
                     guard.cancel_active_turn();
                     guard.cancel_manual_compaction();
@@ -421,15 +400,12 @@ pub async fn run_builtin_kernel_with_clients(
                 host.cancel_session_waiters(&session_id);
             }
             AcpCommand::GoalOp { session_id, op } => {
-                if let Some(sess) = sessions.get(&session_id).cloned() {
-                    let goal_rt = { sess.lock().await.goal_runtime.clone() };
-                    if let Some(gr) = goal_rt {
-                        let tx = event_tx.clone();
-                        tokio::spawn(async move {
-                            if let Err(err) = gr.apply_external_goal_op(op).await {
-                                let _ = tx.send(AcpEvent::Error(err));
-                            }
-                        });
+                if let Some(sess) = sessions.get(&session_id) {
+                    let goal_rt = sess.lock().await.goal_runtime.clone();
+                    if let Some(gr) = goal_rt
+                        && let Err(err) = gr.apply_external_goal_op(op).await
+                    {
+                        let _ = event_tx.send(AcpEvent::Error(err));
                     }
                 }
             }
@@ -574,7 +550,22 @@ pub async fn run_builtin_kernel_with_clients(
                 }
                 let mut guard = sess.lock().await;
                 let mut updated = false;
-                if config_id == "__bind_bot__" {
+                if config_id == super::goal::persistent::CONFIG_ID {
+                    match guard.set_persistent(&value) {
+                        Ok(()) => {
+                            let opts = runtime
+                                .config
+                                .with_registry(|reg| guard.config_options(reg));
+                            let _ = event_tx.send(AcpEvent::Update {
+                                session_id: session_id.clone(),
+                                update: SessionUpdate::ConfigOptions(opts),
+                            });
+                        }
+                        Err(err) => {
+                            let _ = event_tx.send(AcpEvent::Error(err));
+                        }
+                    }
+                } else if config_id == "__bind_bot__" {
                     let req_bot = value.trim();
                     let target = (!req_bot.is_empty()).then_some(req_bot);
                     match super::personal::apply_bot_to_session_with_tools(
@@ -691,7 +682,7 @@ pub async fn run_builtin_kernel_with_clients(
                 } else if config_id == "mode"
                     && let Some(m) = ExecutionMode::parse(&value)
                 {
-                    guard.mode = m;
+                    goals::change_mode(&mut guard, m);
                     let _ = event_tx.send(AcpEvent::Update {
                         session_id: session_id.clone(),
                         update: SessionUpdate::CurrentMode(m.as_str().into()),
@@ -699,9 +690,9 @@ pub async fn run_builtin_kernel_with_clients(
                     updated = true;
                 }
                 if updated {
-                    let opts = runtime.config.with_registry(|reg| {
-                        reg.build_config_options(&guard.model, guard.thinking, guard.mode.as_str())
-                    });
+                    let opts = runtime
+                        .config
+                        .with_registry(|reg| guard.config_options(reg));
                     let _ = event_tx.send(AcpEvent::ConfigUpdated(opts));
                 }
             }
@@ -713,14 +704,14 @@ pub async fn run_builtin_kernel_with_clients(
                     && let Some(m) = ExecutionMode::parse(&mode_id)
                 {
                     let mut guard = sess.lock().await;
-                    guard.mode = m;
+                    goals::change_mode(&mut guard, m);
                     let _ = event_tx.send(AcpEvent::Update {
                         session_id: session_id.clone(),
                         update: SessionUpdate::CurrentMode(m.as_str().into()),
                     });
-                    let opts = runtime.config.with_registry(|reg| {
-                        reg.build_config_options(&guard.model, guard.thinking, guard.mode.as_str())
-                    });
+                    let opts = runtime
+                        .config
+                        .with_registry(|reg| guard.config_options(reg));
                     let _ = event_tx.send(AcpEvent::ConfigUpdated(opts));
                 }
             }

@@ -434,6 +434,20 @@ async fn goal_sleeping_and_schedule_wake_tool_transition_cleanly() {
         GoalCommandOp::UpdateStatus(ThreadGoalStatus::Paused),
         GoalCommandOp::Clear,
     ] {
+        if matches!(op, GoalCommandOp::Clear) {
+            // 1. 【目标管理】【暂停保护】已暂停目标不得由旧工具改为休眠，清空场景需先明确恢复
+            assert!(
+                runtime
+                    .sleep_goal_from_tool(wake_at, "等待".into())
+                    .await
+                    .is_err()
+            );
+            runtime
+                .apply_external_goal_op(GoalCommandOp::UpdateStatus(ThreadGoalStatus::Active))
+                .await
+                .unwrap();
+            assert!(goal_idle_rx.try_recv().is_ok());
+        }
         runtime
             .sleep_goal_from_tool(wake_at, "等待".into())
             .await

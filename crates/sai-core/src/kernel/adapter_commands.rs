@@ -11,7 +11,7 @@ use super::agent::BuiltinSession;
 use super::agent::loop_runner::LoopRuntime;
 use super::agent::title_driver::handle_rename_slash;
 use super::context_budget::format_context_tokens;
-use super::goal::split_goal_objective_and_budget;
+use super::goal::parse_goal_args;
 use super::session::jsonl_store::JsonlSessionStore;
 use super::tools::exposure::ToolMode;
 
@@ -20,8 +20,10 @@ pub(super) fn kernel_slash_commands() -> Vec<SlashCommandInfo> {
     vec![
         SlashCommandInfo {
             name: "goal".into(),
-            description: "长程自主目标管理 (/goal [目标 [--budget 500k]|edit|pause|resume|clear])"
-                .into(),
+            description:"管理目标：/goal <正文> [--budget 500k] [--max-turns 12]".into(),
+        },
+        SlashCommandInfo {
+            name:"persistent".into(),description:"为当前会话的新任务自动创建目标：/persistent [on|off|status]".into(),
         },
         SlashCommandInfo {
             name: "compact".into(),
@@ -82,6 +84,7 @@ pub(super) fn is_kernel_slash_command(text: &str) -> bool {
     matches!(
         cmd,
         "goal"
+            | "persistent"
             | "tree"
             | "fork"
             | "session"
@@ -126,6 +129,28 @@ pub(super) async fn handle_kernel_slash_command(
         }
         "/memory" => {
             super::adapter_knowledge_cmds::handle_memory_slash(&runtime, &session, arg).await
+        }
+        "/persistent" => {
+            let mut state = session.lock().await;
+            if arg != "status"
+                && let Err(err) = state.set_persistent(arg)
+            {
+                err
+            } else {
+                let config = runtime
+                    .config
+                    .with_registry(|reg| state.config_options(reg));
+                let _ = runtime.event_tx.send(AcpEvent::Update {
+                    session_id: session_id.clone(),
+                    update: SessionUpdate::ConfigOptions(config),
+                });
+                if state.persistent {
+                    "持续模式已开启。新的普通任务将自动建立目标。"
+                } else {
+                    "持续模式已关闭。已有目标不受影响。"
+                }
+                .into()
+            }
         }
         "/goal" => {
             let goal_rt = { session.lock().await.goal_runtime.clone() };
@@ -263,7 +288,7 @@ async fn handle_kernel_goal_slash(
             if rest.is_empty() {
                 return "用法：`/goal edit <新目标正文> [--budget 500k]`".into();
             }
-            let (objective, parsed_budget) = match split_goal_objective_and_budget(rest) {
+            let args = match parse_goal_args(rest) {
                 Ok(v) => v,
                 Err(err) => return format!("解析目标参数失败：{err}"),
             };
@@ -277,13 +302,20 @@ async fn handle_kernel_goal_slash(
                     other => other,
                 })
                 .unwrap_or(ThreadGoalStatus::Active);
-            let token_budget = parsed_budget.or_else(|| existing.and_then(|g| g.token_budget));
+            let token_budget = args
+                .token_budget
+                .or_else(|| existing.as_ref().and_then(|g| g.token_budget));
             match gr
-                .apply_external_goal_op(GoalCommandOp::Edit {
-                    objective,
+                .apply_external_goal_op(GoalCommandOp::Configure(crate::acp::GoalDraft {
+                    expected_goal_id: existing.as_ref().map(|g| g.goal_id.clone()),
+                    replace: false,
+                    objective: args.objective,
                     token_budget,
+                    max_turns: args
+                        .max_turns
+                        .or_else(|| existing.and_then(|g| g.continuation.max_turns)),
                     status,
-                })
+                }))
                 .await
             {
                 Ok(Some(g)) => format!("目标已更新。\n\n{}", format_goal_summary_markdown(&g)),
@@ -292,15 +324,26 @@ async fn handle_kernel_goal_slash(
             }
         }
         _ => {
-            let (objective, token_budget) = match split_goal_objective_and_budget(trimmed) {
+            let args = match parse_goal_args(trimmed) {
                 Ok(v) => v,
                 Err(err) => return format!("解析目标参数失败：{err}"),
             };
+            let current = gr.current_goal().await;
+            if current
+                .as_ref()
+                .is_some_and(|g| g.status != ThreadGoalStatus::Complete)
+            {
+                return "已有未完成目标，请先编辑或清除目标".into();
+            }
             match gr
-                .apply_external_goal_op(GoalCommandOp::Set {
-                    objective,
-                    token_budget,
-                })
+                .apply_external_goal_op(GoalCommandOp::Configure(crate::acp::GoalDraft {
+                    expected_goal_id: current.map(|g| g.goal_id),
+                    replace: true,
+                    objective: args.objective,
+                    token_budget: args.token_budget,
+                    max_turns: args.max_turns,
+                    status: ThreadGoalStatus::Active,
+                }))
                 .await
             {
                 Ok(Some(g)) => format!("已启动长程目标。\n\n{}", format_goal_summary_markdown(&g)),
@@ -315,8 +358,12 @@ fn format_goal_summary_markdown(g: &crate::acp::ThreadGoal) -> String {
     let mut lines = vec![
         "**Goal**".to_string(),
         format!("- Status: `{}`", g.status.display_label()),
+        format!(
+            "- Time used: {}",
+            super::goal::display::elapsed(g.time_used_seconds)
+        ),
+        format!("- Automatic turns: {}", g.continuation.round),
         format!("- Objective: {}", g.objective),
-        format!("- Time used: {}s", g.time_used_seconds),
         format!("- Tokens used: {}", format_context_tokens(g.tokens_used)),
     ];
     if let Some(budget) = g.token_budget {

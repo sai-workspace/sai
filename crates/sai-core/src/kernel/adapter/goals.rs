@@ -62,6 +62,22 @@ pub(super) async fn tick(
     }
 }
 
+/// 【目标管理】【切换执行模式】按 mode 更新会话 state，计划模式不推进目标，退出后重新申请空闲回合。
+pub(super) fn change_mode(state: &mut BuiltinSession, mode: super::ExecutionMode) {
+    let previous = state.mode;
+    state.mode = mode;
+    if previous == mode || !state.has_goal {
+        return;
+    }
+    if let Some(gr) = state.goal_runtime.clone() {
+        if mode == super::ExecutionMode::Plan {
+            gr.suspend_for_plan(state);
+        } else if previous == super::ExecutionMode::Plan {
+            gr.notify_idle();
+        }
+    }
+}
+
 /// 【目标管理】【空闲续行】按内核运行环境和会话执行已有的准入检查，成功时启动一个回合，无返回值。
 pub(super) async fn resume(runtime: &LoopRuntime, session: Arc<AsyncMutex<BuiltinSession>>) {
     let goal = session.lock().await.goal_runtime.clone();

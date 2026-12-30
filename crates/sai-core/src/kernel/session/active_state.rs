@@ -305,6 +305,7 @@ mod tests {
             updated_at: 2,
             wake_at: None,
             wake_reason: None,
+            continuation: Default::default(),
         };
         let plan = vec![
             PlanItem {

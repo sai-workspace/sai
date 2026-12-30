@@ -68,6 +68,8 @@ impl QueuedPromptEntry {
 
 /// 运行中回合共享的 `steer`（回合间插话）与 `follow_up`（停机前续跑）双队列。
 pub struct TurnQueues {
+    pub(crate) automatic_goal: bool,
+    pub(crate) goal_epoch: u64,
     steering: Mutex<VecDeque<QueuedPromptEntry>>,
     follow_up: Mutex<VecDeque<QueuedPromptEntry>>,
     /// 仅在真实用户主动插话（`prompt_id > 0`，如 `Ctrl+S`）时递增代数，用于即时唤醒阻塞中的前台工具
@@ -78,6 +80,8 @@ impl Default for TurnQueues {
     fn default() -> Self {
         let (user_steer_tx, _) = watch::channel(0u64);
         Self {
+            automatic_goal: false,
+            goal_epoch: 0,
             steering: Mutex::new(VecDeque::new()),
             follow_up: Mutex::new(VecDeque::new()),
             user_steer_tx,
@@ -86,6 +90,15 @@ impl Default for TurnQueues {
 }
 
 impl TurnQueues {
+    /// 【目标管理】【自动回合】为版本 goal_epoch 创建独立队列，区分主动续行与普通对话。
+    pub(crate) fn for_goal(goal_epoch: u64) -> Self {
+        Self {
+            automatic_goal: true,
+            goal_epoch,
+            ..Self::default()
+        }
+    }
+
     /// 压入一条运行中插话消息（真实用户插话将同步触发前台阻塞工具的即时让出信号）。
     pub fn push_steer(&self, entry: QueuedPromptEntry) {
         let is_user_steer = entry.prompt_id > 0;
@@ -214,6 +227,8 @@ pub struct BuiltinSession {
     pub has_compacted: bool,
     /// 当前激活分支路径是否存在用户或工具启用的长程 Goal（控制 Goal 工具的自动注入）
     pub has_goal: bool,
+    pub(crate) persistent: bool,
+    pub(crate) goal_epoch: u64,
     /// `reload_config` 触发后的待刷新标记：通知下一次内层 LLM 步立即检测指令文件与技能盘面变化
     pub pending_disk_context_refresh: bool,
     /// 当前会话是否已尝试过自动标题命名（新建默认 `false`，恢复已有 `Auto`/`Manual` 标题时为 `true`）
@@ -323,6 +338,8 @@ impl BuiltinSession {
             code_mode: CodeModeService::new(),
             has_compacted,
             has_goal,
+            persistent: false,
+            goal_epoch: 0,
             pending_disk_context_refresh: false,
             auto_title_attempted,
             title_cancel: None,

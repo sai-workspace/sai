@@ -6,11 +6,9 @@ use std::sync::Arc;
 use std::sync::{Arc as StdArc, Mutex as StdMutex};
 use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
 
-use crate::acp::{AcpEvent, SessionUpdate, ThreadGoalStatus};
-use crate::kernel::ai::{ContentBlock, LlmUsage, StopReason, StreamDelta, StreamOptions};
-use crate::kernel::goal::accounting::{
-    ActiveGoalStopReason, BudgetLimitedGoalDisposition, is_usage_limit_error,
-};
+use crate::acp::{AcpEvent, SessionUpdate};
+use crate::kernel::ai::{LlmUsage, StopReason, StreamDelta, StreamOptions};
+use crate::kernel::goal::accounting::is_usage_limit_error;
 use crate::kernel::session::compaction::is_context_overflow_error;
 use crate::kernel::session::microcompact::is_image_request_error;
 use crate::kernel::session::title::build_fallback_title;
@@ -27,7 +25,7 @@ use super::jev_bridge::run_turn_jev_preselect;
 pub use super::loop_runtime::LoopRuntime;
 use super::streamed_tools::StreamedReadPrefetcher;
 use super::title_driver::maybe_spawn_auto_title;
-use super::tool_executor::{BatchCompletion, execute_tool_batch, fail_truncated_tool_calls};
+use super::tool_executor::{BatchCompletion, execute_tool_batch, skip_assistant_tools};
 use super::{BuiltinSession, QueuedPromptEntry, TurnQueues};
 
 mod inbox;
@@ -79,6 +77,7 @@ pub async fn run_agent_turn_with_options(
     let mut total_usage = LlmUsage::default();
     let mut final_stop_reason = "end_turn".to_string();
     let mut persist_metrics = true;
+    let mut usage_limited = false;
     let mut last_model_label = String::new();
     let mut last_context_tokens = 0u64;
     let turn_id = format!("turn-{}", generate_entry_id());
@@ -92,8 +91,6 @@ pub async fn run_agent_turn_with_options(
         last_request,
         goal_runtime,
         history_handle,
-        initial_mode,
-        initial_goal,
         was_idle_expired,
         turn_router,
         bot_turn,
@@ -106,6 +103,19 @@ pub async fn run_agent_turn_with_options(
             drop(guard);
             pending.closed().await;
             guard = session.lock().await;
+        }
+        // 1. 【目标管理】【准入复核】占位后若已被暂停或切换计划模式，不写入伪造的自动回合
+        if is_auto_goal_turn
+            && (*cancel.borrow()
+                || guard.mode == super::hooks::ExecutionMode::Plan
+                || guard.goal_epoch != queues.goal_epoch)
+        {
+            guard.active_turn = None;
+            inbox::reject_unconsumed(&runtime, &queues, Vec::new());
+            if let Some(gr) = &guard.goal_runtime {
+                gr.notify_idle();
+            }
+            return;
         }
         let idle_threshold = idle_microcompact_threshold(guard.model.cache_retention);
         let idle_expired = guard.idle_elapsed() >= idle_threshold;
@@ -143,28 +153,14 @@ pub async fn run_agent_turn_with_options(
                 .event_tx
                 .send(AcpEvent::SessionsListed(st.list(None)));
         }
-        let goal_snap = guard.tree.current_goal();
-        // 1.1 若本回合为 Goal 自动续跑，立即向前端广播带轮次号与进度的起点标记，避免多轮执行混成一团
-        if is_auto_goal_turn && let Some(goal) = goal_snap.as_ref() {
-            let round = guard.tree.active_goal_continuation_round().max(1);
-            let _ = runtime.event_tx.send(AcpEvent::Update {
-                session_id: sid.clone(),
-                update: SessionUpdate::GoalTurnStarted {
-                    round,
-                    objective: goal.objective.clone(),
-                    tokens_used: goal.tokens_used,
-                    token_budget: goal.token_budget,
-                    time_used_seconds: goal.time_used_seconds,
-                },
-            });
+        if let Some(gr) = guard.goal_runtime.clone() {
+            gr.begin_turn(&mut guard, &turn_id, is_auto_goal_turn);
         }
         (
             sid,
             guard.last_request.clone(),
             guard.goal_runtime.clone(),
             guard.history_handle.clone(),
-            guard.mode,
-            goal_snap,
             idle_expired,
             Arc::clone(&guard.tool_router),
             guard.bot_guard.is_some(),
@@ -202,28 +198,10 @@ pub async fn run_agent_turn_with_options(
         persist_entry_best_effort(&runtime.store, guard.file_path.as_deref(), &pre_entry);
     }
 
-    // 2. Goal 回合开始钩子（Plan 模式暂停计费，Active/BudgetLimited 绑定本回合）
-    if let Some(gr) = &goal_runtime {
-        let accounting = gr.accounting();
-        if let Ok(_permit) = accounting.turn_start_permit().await {
-            accounting.start_turn(&turn_id, initial_mode, &total_usage, is_auto_goal_turn);
-            if initial_mode == super::hooks::ExecutionMode::Plan {
-                accounting.clear_current_turn_goal();
-            } else if let Some(goal) = initial_goal
-                && matches!(
-                    goal.status,
-                    ThreadGoalStatus::Active | ThreadGoalStatus::BudgetLimited
-                )
-            {
-                accounting.mark_turn_goal_active(&turn_id, goal.goal_id);
-            }
-        }
-    }
-
     let mut pending_messages: Vec<QueuedPromptEntry> = queues.drain_steering();
 
     // 3. 外层循环：无工具调用且无插话时检查 follow-up 队列，支持无缝续跑
-    'outer: loop {
+    let finished = 'outer: loop {
         let mut has_more_tool_calls = true;
         let mut overflow_compacted = false;
         let mut image_recovery_attempted = false;
@@ -232,7 +210,7 @@ pub async fn run_agent_turn_with_options(
         while has_more_tool_calls || !pending_messages.is_empty() {
             if *cancel.borrow() {
                 final_stop_reason = "cancelled".into();
-                break 'outer;
+                break 'outer None;
             }
 
             // 4.1 注入中途插话或后续消息至会话历史尾部
@@ -256,7 +234,7 @@ pub async fn run_agent_turn_with_options(
             .await;
             if *cancel.borrow() {
                 final_stop_reason = "cancelled".into();
-                break 'outer;
+                break 'outer None;
             }
 
             // 4.3 拍取本轮只读快照（冻结 system_prompt 与顶层 direct_schemas 恒定；仅在尾部追加差异）
@@ -269,6 +247,7 @@ pub async fn run_agent_turn_with_options(
                 router,
                 visibility_snap,
                 bot_run_profile,
+                request_goal,
             ) = {
                 let mut guard = session.lock().await;
                 // 【内置内核】【请求前收件】在同一把会话锁内接收准备期间到达的回报并构建上下文
@@ -291,6 +270,9 @@ pub async fn run_agent_turn_with_options(
                     Arc::clone(&guard.tool_router),
                     guard.tool_visibility.clone(),
                     guard.bot_guard.as_ref().map(|g| g.run_profile()),
+                    goal_runtime
+                        .as_ref()
+                        .map(|g| g.for_request(guard.goal_epoch)),
                 )
             };
             last_model_label = if model.name.trim().is_empty() {
@@ -305,7 +287,7 @@ pub async fn run_agent_turn_with_options(
                     "模型 {} 当前配置仅支持文字。请切换到支持图片输入的模型后重新发送图片。",
                     model.full_key()
                 )));
-                break 'outer;
+                break 'outer None;
             }
             let fixed_prefix_tokens =
                 estimate_fixed_prefix_tokens(&llm_ctx.system_prompt, &llm_ctx.tools);
@@ -325,7 +307,7 @@ pub async fn run_agent_turn_with_options(
             let fwd_router = Arc::clone(&router);
             let fwd_sid = session_id.clone();
             let fwd_cwd = cwd.clone();
-            let fwd_goal = goal_runtime.clone();
+            let fwd_goal = request_goal.clone();
             let fwd_hist = history_handle.clone();
             let fwd_steer = UserSteerSignal::new(
                 queues.subscribe_user_steer(),
@@ -415,7 +397,7 @@ pub async fn run_agent_turn_with_options(
                         fwd_task.abort();
                         if *cancel.borrow() {
                             final_stop_reason = "cancelled".into();
-                            break 'outer;
+                            break 'outer None;
                         }
                         pending_messages = queues.drain_steering();
                         if !pending_messages.is_empty() {
@@ -423,7 +405,7 @@ pub async fn run_agent_turn_with_options(
                         }
                         final_stop_reason = "error".into();
                         let _ = runtime.event_tx.send(AcpEvent::Error(reason.into()));
-                        break 'outer;
+                        break 'outer None;
                     }
                 }
             } else {
@@ -456,25 +438,26 @@ pub async fn run_agent_turn_with_options(
                     update: SessionUpdate::RequestUsage(request_usage),
                 });
             }
-            if let Some(gr) = &goal_runtime {
-                let accounting = gr.accounting();
-                let _ = accounting.record_token_usage(&turn_id, &total_usage);
-                let has_non_empty = !assistant_msg.joined_text().trim().is_empty()
-                    || assistant_msg.content.iter().any(|b| {
-                        matches!(b, ContentBlock::Thinking { thinking, .. } if !thinking.trim().is_empty())
-                            || matches!(b, ContentBlock::OpaqueReasoning { data, .. } if !data.is_empty())
-                    });
-                accounting.record_assistant_step(
-                    &turn_id,
-                    has_non_empty,
-                    !assistant_msg.tool_calls().is_empty(),
-                );
-            }
+
             let used_ctx = assistant_msg.usage.context_tokens();
             let tool_calls = assistant_msg.tool_calls();
-            let collector = {
+            let (collector, stale) = {
                 let mut guard = session.lock().await;
                 guard.touch_activity();
+                // 1. 【目标管理】【延迟响应】切换目标后只推进用量基线，不把旧请求的消耗计入新目标
+                if let Some(gr) = &request_goal {
+                    let accounting = gr.accounting();
+                    accounting.record_token_usage(&turn_id, &total_usage);
+                    if gr.is_current(&guard) {
+                        accounting.record_assistant_step(
+                            &turn_id,
+                            !assistant_msg.joined_text().trim().is_empty(),
+                            !tool_calls.is_empty(),
+                        );
+                    } else {
+                        accounting.skip_obsolete_request(&turn_id);
+                    }
+                }
                 let collector = support::record_assistant(&runtime, &mut guard, &assistant_msg);
                 let reported_used = if used_ctx > 0 {
                     used_ctx
@@ -491,13 +474,16 @@ pub async fn run_agent_turn_with_options(
                         size: context_window,
                     },
                 });
-                collector
+                (
+                    collector,
+                    request_goal.as_ref().is_some_and(|g| !g.is_current(&guard)),
+                )
             };
 
             // 4.6 处理错误或取消终止（上下文超限时自动触发一次紧急压缩并重试）
             if assistant_msg.stop_reason == StopReason::Aborted || *cancel.borrow() {
                 final_stop_reason = "cancelled".into();
-                break 'outer;
+                break 'outer None;
             }
             if assistant_msg.stop_reason == StopReason::Error {
                 let err_text = assistant_msg
@@ -529,16 +515,9 @@ pub async fn run_agent_turn_with_options(
                     continue;
                 }
                 final_stop_reason = "error".into();
-                if let Some(gr) = &goal_runtime {
-                    let stop_reason = if is_usage_limit_error(&err_text) {
-                        ActiveGoalStopReason::UsageLimit
-                    } else {
-                        ActiveGoalStopReason::TurnError
-                    };
-                    let _ = gr.stop_active_goal_for_turn(&turn_id, stop_reason).await;
-                }
+                usage_limited = is_usage_limit_error(&err_text);
                 let _ = runtime.event_tx.send(AcpEvent::Error(err_text));
-                break 'outer;
+                break 'outer None;
             }
             overflow_compacted = false;
             image_recovery_attempted = false;
@@ -547,14 +526,15 @@ pub async fn run_agent_turn_with_options(
             has_more_tool_calls = false;
             if !tool_calls.is_empty() {
                 final_reply = None;
-                let completion = if assistant_msg.stop_reason == StopReason::Length {
+                let completion = if stale || assistant_msg.stop_reason == StopReason::Length {
                     drop(prefetcher);
-                    fail_truncated_tool_calls(
+                    skip_assistant_tools(
                         &runtime,
                         &session,
                         &session_id,
                         &collector,
                         &tool_calls,
+                        stale,
                     )
                     .await;
                     Ok(BatchCompletion::Continue)
@@ -569,7 +549,7 @@ pub async fn run_agent_turn_with_options(
                         &cwd,
                         &collector,
                         &tool_calls,
-                        goal_runtime.as_ref(),
+                        request_goal.as_ref(),
                         history_handle.as_ref(),
                         &queues,
                         cancel.clone(),
@@ -584,13 +564,13 @@ pub async fn run_agent_turn_with_options(
                         persist_metrics = false;
                         if *cancel.borrow() {
                             final_stop_reason = "cancelled".into();
-                            break 'outer;
+                            break 'outer None;
                         }
                         final_stop_reason = "error".into();
                         let _ = runtime.event_tx.send(AcpEvent::Error(format!(
                             "【上下文自管理】【回合未提交】{reason}"
                         )));
-                        break 'outer;
+                        break 'outer None;
                     }
                 }
             } else {
@@ -601,7 +581,7 @@ pub async fn run_agent_turn_with_options(
 
             if *cancel.borrow() {
                 final_stop_reason = "cancelled".into();
-                break 'outer;
+                break 'outer None;
             }
 
             // 4.8 提取本轮工具执行期间到达的 steer 插话
@@ -634,55 +614,30 @@ pub async fn run_agent_turn_with_options(
             prediction =
                 prediction::Prediction::prepare(&runtime, &mut guard, prompt_id, model, reply);
         }
-        guard.touch_activity();
-        guard.active_turn = None;
-        break 'outer;
-    }
-
-    // 兜底确保非正常跳出外层循环（取消/错误）时也清理在途句柄并刷新时间戳
+        break 'outer Some(guard);
+    };
+    // 6. 【目标管理】【统一结算】正常结束沿用检查队列的会话锁，中断时只清理当前队列
+    let mut guard = match finished {
+        Some(guard) => guard,
+        None => session.lock().await,
+    };
+    if !guard
+        .active_turn
+        .as_ref()
+        .is_some_and(|t| Arc::ptr_eq(&t.queues, &queues))
     {
-        let mut guard = session.lock().await;
-        if guard
-            .active_turn
-            .as_ref()
-            .is_some_and(|t| Arc::ptr_eq(&t.queues, &queues))
-        {
-            guard.touch_activity();
-            guard.active_turn = None;
-        }
+        return;
     }
-
-    // 6. 【共享服务】【插话收尾】只向原提交端退回未消费输入，不在重连时隐式重试
     inbox::reject_unconsumed(&runtime, &queues, pending_messages);
-    // 7. Goal 回合收尾与在途 prompt_id 结算
-    if let Some(gr) = &goal_runtime {
-        let accounting = gr.accounting();
-        if final_stop_reason == "cancelled" || *cancel.borrow() {
-            let _ = gr
-                .account_active_goal_progress(&turn_id, BudgetLimitedGoalDisposition::ClearActive)
-                .await;
-            accounting.interrupt_turn(&turn_id);
-        } else if final_stop_reason == "error" {
-            accounting.finish_turn(&turn_id);
-        } else {
-            if let Some(expected_goal_id) = accounting.execution_failure_goal(&turn_id) {
-                let _ = gr
-                    .stop_active_goal_for_turn(
-                        &turn_id,
-                        ActiveGoalStopReason::ExecutionUnavailable { expected_goal_id },
-                    )
-                    .await;
-            }
-            let _ = gr
-                .stop_active_goal_for_turn(&turn_id, ActiveGoalStopReason::EmptyResponse)
-                .await;
-            let _ = gr
-                .account_active_goal_progress(&turn_id, BudgetLimitedGoalDisposition::ClearActive)
-                .await;
-            accounting.finish_turn(&turn_id);
-            gr.notify_idle();
-        }
+    if *cancel.borrow() {
+        final_stop_reason = "cancelled".into();
     }
+    let resume = goal_runtime
+        .as_ref()
+        .is_some_and(|gr| gr.finish_turn(&mut guard, &turn_id, &final_stop_reason, usage_limited));
+    guard.touch_activity();
+    guard.active_turn = None;
+
     let metrics = support::turn_metrics(
         turn_started_at,
         &stream_timing,
@@ -692,7 +647,6 @@ pub async fn run_agent_turn_with_options(
         &final_stop_reason,
     );
     if persist_metrics {
-        let mut guard = session.lock().await;
         let entry = guard.tree.append(SessionEntryKind::TurnMetrics {
             metrics: metrics.clone(),
         });
@@ -722,6 +676,10 @@ pub async fn run_agent_turn_with_options(
             },
         });
     }
+    drop(guard);
+    if resume && let Some(gr) = goal_runtime {
+        gr.notify_idle();
+    }
 
     // 8. 【输入预测】【后台生成】所有正文请求已发送完成事件，预测和首轮标题各自独立运行
     if !is_auto_goal_turn
@@ -732,6 +690,6 @@ pub async fn run_agent_turn_with_options(
         if let Some(prediction) = prediction {
             prediction.spawn(&runtime, &session_id);
         }
-        maybe_spawn_auto_title(runtime, session, session_id).await;
+        maybe_spawn_auto_title(runtime, session.clone(), session_id).await;
     }
 }

@@ -1,33 +1,13 @@
-//! 【内置内核】【Goal 计费与硬熔断引擎】像素级复刻 `openai/codex` 的 `ext/goal/src/accounting.rs`：
-//! 1. 去缓存增量 Token 计费 + 子代理（descendant）Token 实时汇总；
-//! 2. 单调推进的墙钟计时（避免碎片秒截断漂移）；
-//! 3. 4 层硬熔断：连续 3 轮执行失败（ExecutionUnavailable）、连续 3 轮空续跑（EmptyResponse）、
-//!    配额限流（UsageLimit）、不可重试错误（TurnError）与工具级预算截断（BudgetLimited）；
-//! 4. Plan 协作模式隔离与人工中断防反弹延后标记。
+//! 【内置内核】【目标计费】按实际回合结算非缓存 Token 和有效时长，跟踪连续空回复及执行失败。
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use tokio::sync::{Semaphore, SemaphorePermit};
-
 use crate::acp::ThreadGoalStatus;
 use crate::kernel::agent::hooks::ExecutionMode;
 use crate::kernel::ai::LlmUsage;
-
-/// 工具或回合触发的目标终止/熔断原因。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ActiveGoalStopReason {
-    /// 不可重试错误或重试耗尽（直接置 `Blocked`，防止自动续跑死循环烧钱）
-    TurnError,
-    /// 配额 / 速率限制（置 `UsageLimited`，等用户恢复）
-    UsageLimit,
-    /// 连续 3 个回合仅出现 `bash` 执行失败且无任何成功工具调用（置 `Blocked`）
-    ExecutionUnavailable { expected_goal_id: String },
-    /// 自动续跑连续 3 个回合均产出空回复且无任何活动（置 `Blocked`）
-    EmptyResponse,
-}
 
 /// 达到 `BudgetLimited` 后的内存活跃态处置策略：
 /// - 工具结束时保留 `KeepActive`（让当前回合优雅收尾，但只注入一次 steering）；
@@ -58,29 +38,16 @@ pub struct IdleGoalProgressSnapshot {
 }
 
 /// 单会话的 Goal 计费与熔断状态机（线程安全，供主循环、工具与后台子代理共享）。
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct GoalAccountingState {
     inner: Mutex<GoalAccountingInner>,
-    progress_accounting_lock: Semaphore,
-    turn_start_lock: Semaphore,
     descendant_token_usage: AtomicU64,
 }
 
-impl Default for GoalAccountingState {
-    fn default() -> Self {
-        Self {
-            inner: Mutex::new(GoalAccountingInner::default()),
-            progress_accounting_lock: Semaphore::new(1),
-            turn_start_lock: Semaphore::new(1),
-            descendant_token_usage: AtomicU64::new(0),
-        }
-    }
-}
-
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct GoalAccountingInner {
     current_turn_id: Option<String>,
-    interrupted_turn_id: Option<String>,
+    audit_turns: u32,
     turns: HashMap<String, GoalTurnAccounting>,
     wall_clock: GoalWallClockAccounting,
     budget_limit_reported_goal_id: Option<String>,
@@ -90,24 +57,6 @@ struct GoalAccountingInner {
     consecutive_empty_turns: u8,
     last_accounted_descendant_token_usage: u64,
     continuation_deferred: bool,
-}
-
-impl Default for GoalAccountingInner {
-    fn default() -> Self {
-        Self {
-            current_turn_id: None,
-            interrupted_turn_id: None,
-            turns: HashMap::new(),
-            wall_clock: GoalWallClockAccounting::new(),
-            budget_limit_reported_goal_id: None,
-            execution_failure_goal_id: None,
-            consecutive_execution_failure_turns: 0,
-            automatic_goal_turn_id: None,
-            consecutive_empty_turns: 0,
-            last_accounted_descendant_token_usage: 0,
-            continuation_deferred: false,
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -148,50 +97,56 @@ impl GoalTurnAccounting {
     }
 }
 
-#[derive(Debug)]
+/// 【目标管理】【有效时钟】仅在回合内累计时间，保留不足一秒的余量，不跨目标结转。
+#[derive(Default, Debug)]
 struct GoalWallClockAccounting {
-    last_accounted_at: Instant,
     active_goal_id: Option<String>,
+    start: Option<Instant>,
+    pending: Duration,
 }
 
 impl GoalWallClockAccounting {
-    fn new() -> Self {
-        Self {
-            last_accounted_at: Instant::now(),
-            active_goal_id: None,
-        }
+    /// 【目标管理】【未结算时间】返回已累计时间与当前连续工作时长之和。
+    fn elapsed(&self) -> Duration {
+        self.pending
+            .saturating_add(self.start.map_or(Duration::ZERO, |t| t.elapsed()))
     }
 
+    /// 【目标管理】【进度计时】返回尚未提交的完整秒数。
     fn time_delta_since_last_accounting(&self) -> u64 {
-        self.last_accounted_at.elapsed().as_secs()
+        self.elapsed().as_secs()
     }
 
-    fn mark_accounted(&mut self, accounted_seconds: u64) {
-        if accounted_seconds == 0 {
-            return;
+    /// 【目标管理】【结算时间】从累计工作时长扣除已保存的 seconds，保留余量。
+    fn mark_accounted(&mut self, seconds: u64) {
+        self.pending = self.elapsed().saturating_sub(Duration::from_secs(seconds));
+        if self.start.is_some() {
+            self.start = Some(Instant::now());
         }
-        let advance = Duration::from_secs(accounted_seconds);
-        self.last_accounted_at = self
-            .last_accounted_at
-            .checked_add(advance)
-            .unwrap_or_else(Instant::now);
     }
 
-    fn reset_baseline(&mut self) {
-        self.last_accounted_at = Instant::now();
-    }
-
-    fn mark_active_goal(&mut self, goal_id: impl Into<String>) {
-        let goal_id = goal_id.into();
-        if self.active_goal_id.as_deref() != Some(goal_id.as_str()) {
-            self.reset_baseline();
+    /// 【目标管理】【计时起点】切换到 goal_id，running 为真时开始或继续本段计时。
+    fn bind(&mut self, goal_id: String, running: bool) {
+        if self.active_goal_id.as_ref() != Some(&goal_id) {
+            self.clear_active_goal();
             self.active_goal_id = Some(goal_id);
         }
+        if running {
+            self.start.get_or_insert_with(Instant::now);
+        } else {
+            self.freeze();
+        }
     }
 
+    /// 【目标管理】【停止计时】在回合结束时保存精确余量，等待下次开始。
+    fn freeze(&mut self) {
+        self.pending = self.elapsed();
+        self.start = None;
+    }
+
+    /// 【目标管理】【重置时间】清除当前目标及剩余时间。
     fn clear_active_goal(&mut self) {
-        self.active_goal_id = None;
-        self.reset_baseline();
+        *self = Self::default();
     }
 }
 
@@ -251,20 +206,6 @@ impl GoalAccountingState {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// 串行化并发工具结束钩子与回合收尾的进度入账，防止同一 Token 增量被重复扣费。
-    pub async fn progress_accounting_permit(
-        &self,
-    ) -> Result<SemaphorePermit<'_>, tokio::sync::AcquireError> {
-        self.progress_accounting_lock.acquire().await
-    }
-
-    /// 串行化新回合开始与中断延后清理。
-    pub async fn turn_start_permit(
-        &self,
-    ) -> Result<SemaphorePermit<'_>, tokio::sync::AcquireError> {
-        self.turn_start_lock.acquire().await
-    }
-
     /// 记录新回合开始（`Plan` 模式下禁用 Goal 计费与续跑）。
     pub fn start_turn(
         &self,
@@ -275,17 +216,7 @@ impl GoalAccountingState {
     ) {
         let turn_id = turn_id.into();
         let mut inner = self.inner();
-        if let Some(interrupted) = inner.interrupted_turn_id.take() {
-            inner.turns.remove(&interrupted);
-            inner.consecutive_empty_turns = 0;
-        }
-        if !is_automatic_continuation {
-            // 用户主动发起的新消息自动解除人工中断导致的续跑延后标记
-            inner.continuation_deferred = false;
-            inner.automatic_goal_turn_id = None;
-        } else {
-            inner.automatic_goal_turn_id = Some(turn_id.clone());
-        }
+        inner.automatic_goal_turn_id = is_automatic_continuation.then(|| turn_id.clone());
         inner.current_turn_id = Some(turn_id.clone());
         inner.turns.insert(
             turn_id,
@@ -300,8 +231,9 @@ impl GoalAccountingState {
         self.inner().current_turn_id.clone()
     }
 
-    pub fn interrupted_turn_id(&self) -> Option<String> {
-        self.inner().interrupted_turn_id.clone()
+    /// 【目标管理】【阻塞审计】返回当前目标自上次明确恢复以来参与的执行轮数。
+    pub fn audit_turns(&self) -> u32 {
+        self.inner().audit_turns
     }
 
     pub fn set_continuation_deferred(&self, deferred: bool) {
@@ -327,7 +259,8 @@ impl GoalAccountingState {
                     inner.last_accounted_descendant_token_usage =
                         self.descendant_token_usage.load(Ordering::Relaxed);
                 }
-                inner.wall_clock.mark_active_goal(goal_id);
+                inner.wall_clock.bind(goal_id, true);
+                inner.audit_turns = inner.audit_turns.saturating_add(1);
             }
         }
     }
@@ -342,6 +275,9 @@ impl GoalAccountingState {
         }
         let mut goal_changed = false;
         if let Some(turn) = inner.turns.get_mut(&turn_id) {
+            if !turn.account_tokens {
+                return None;
+            }
             if turn.active_goal_id.as_deref() != Some(goal_id.as_str()) {
                 turn.reset_baseline_to_current();
                 goal_changed = true;
@@ -355,7 +291,8 @@ impl GoalAccountingState {
             inner.last_accounted_descendant_token_usage =
                 self.descendant_token_usage.load(Ordering::Relaxed);
         }
-        inner.wall_clock.mark_active_goal(goal_id);
+        inner.wall_clock.bind(goal_id, true);
+        inner.audit_turns = inner.audit_turns.max(1);
         Some(turn_id)
     }
 
@@ -373,7 +310,7 @@ impl GoalAccountingState {
             inner.last_accounted_descendant_token_usage =
                 self.descendant_token_usage.load(Ordering::Relaxed);
         }
-        inner.wall_clock.mark_active_goal(goal_id);
+        inner.wall_clock.bind(goal_id, false);
     }
 
     /// 在 `Plan` 模式下解除当前回合的 Goal 绑定，不计费也不续跑。
@@ -398,7 +335,7 @@ impl GoalAccountingState {
         inner.execution_failure_goal_id = None;
         inner.consecutive_execution_failure_turns = 0;
         inner.consecutive_empty_turns = 0;
-        inner.automatic_goal_turn_id = None;
+        inner.audit_turns = 0;
         inner.last_accounted_descendant_token_usage =
             self.descendant_token_usage.load(Ordering::Relaxed);
     }
@@ -406,12 +343,7 @@ impl GoalAccountingState {
     /// 返回指定回合当前绑定的活跃 Goal ID（`Plan` 模式下返回 `None`）。
     pub fn current_active_goal_id_for_turn(&self, turn_id: &str) -> Option<String> {
         let inner = self.inner();
-        if inner
-            .current_turn_id
-            .as_deref()
-            .or(inner.interrupted_turn_id.as_deref())
-            != Some(turn_id)
-        {
+        if inner.current_turn_id.as_deref() != Some(turn_id) {
             return None;
         }
         let turn = inner.turns.get(turn_id)?;
@@ -434,6 +366,13 @@ impl GoalAccountingState {
         turn.token_delta_since_last_accounting()
     }
 
+    /// 【目标管理】【忽略旧请求】按 id 对齐当前 Token 基线，不累计切换目标前发出的模型请求。
+    pub(crate) fn skip_obsolete_request(&self, id: &str) {
+        if let Some(turn) = self.inner().turns.get_mut(id) {
+            turn.reset_baseline_to_current();
+        }
+    }
+
     /// 将子代理消耗的增量 Token 原子汇总到根会话 Goal 预算。
     #[allow(dead_code)]
     pub fn record_descendant_token_usage(&self, usage: &LlmUsage) {
@@ -447,7 +386,7 @@ impl GoalAccountingState {
     /// 记录单次工具执行结果，维护连续 `bash` 执行失败熔断状态。
     pub fn record_tool_outcome(&self, turn_id: &str, tool_name: &str, is_error: bool) {
         let mut inner = self.inner();
-        inner.consecutive_empty_turns = 0;
+
         let Some(turn) = inner.turns.get_mut(turn_id) else {
             return;
         };
@@ -459,7 +398,7 @@ impl GoalAccountingState {
             turn.successful_tool = true;
             inner.execution_failure_goal_id = None;
             inner.consecutive_execution_failure_turns = 0;
-        } else if tool_name == "bash" {
+        } else if matches!(tool_name, "bash" | "exec") {
             turn.failed_execution = true;
         }
     }
@@ -489,6 +428,8 @@ impl GoalAccountingState {
         let turn = inner.turns.get(turn_id)?;
         let goal_id = turn.active_goal_id.clone()?;
         if turn.successful_tool || !turn.failed_execution {
+            inner.consecutive_execution_failure_turns = 0;
+            inner.execution_failure_goal_id = None;
             return None;
         }
         if inner.execution_failure_goal_id.as_deref() != Some(goal_id.as_str()) {
@@ -503,14 +444,10 @@ impl GoalAccountingState {
     /// 回合结束时评估是否触发「自动续跑连续 3 轮空回复」硬熔断。
     pub fn empty_response_goal(&self, turn_id: &str) -> Option<String> {
         let mut inner = self.inner();
-        let interrupted = inner.interrupted_turn_id.as_deref() == Some(turn_id);
-        if interrupted {
-            inner.interrupted_turn_id = None;
-        }
         let automatic = inner.automatic_goal_turn_id.as_deref() == Some(turn_id);
         let turn = inner.turns.get_mut(turn_id)?;
         let goal_id = turn.active_goal_id.clone()?;
-        let empty = automatic && !turn.has_activity && (turn.empty_final || interrupted);
+        let empty = automatic && !turn.has_activity && turn.empty_final;
         turn.empty_final = false;
         if !empty {
             inner.consecutive_empty_turns = 0;
@@ -523,7 +460,7 @@ impl GoalAccountingState {
     /// 重置连续空回复与执行失败审计计数（用户手动恢复或外部修改目标时调用）。
     pub fn reset_audit_counters(&self) {
         let mut inner = self.inner();
-        inner.automatic_goal_turn_id = None;
+        inner.audit_turns = 0;
         inner.consecutive_empty_turns = 0;
         inner.execution_failure_goal_id = None;
         inner.consecutive_execution_failure_turns = 0;
@@ -623,24 +560,13 @@ impl GoalAccountingState {
         }
     }
 
-    /// 标记回合被用户手动打断（记录 `interrupted_turn_id` 并延迟自动续跑防反弹）。
-    pub fn interrupt_turn(&self, turn_id: &str) {
-        let mut inner = self.inner();
-        inner.continuation_deferred = true;
-        if inner.current_turn_id.as_deref() == Some(turn_id) {
-            inner.current_turn_id = None;
-            inner.interrupted_turn_id = Some(turn_id.to_string());
-        }
-    }
-
-    /// 回合完全结束时清理回合级临时账本。
+    /// 【目标管理】【结束回合】按 turn_id 解绑已结算的回合并冻结时钟。
     pub fn finish_turn(&self, turn_id: &str) {
         let mut inner = self.inner();
         if inner.current_turn_id.as_deref() == Some(turn_id) {
+            inner.wall_clock.freeze();
             inner.current_turn_id = None;
-        }
-        if inner.interrupted_turn_id.as_deref() == Some(turn_id) {
-            inner.interrupted_turn_id = None;
+            inner.automatic_goal_turn_id = None;
         }
         inner.turns.remove(turn_id);
     }

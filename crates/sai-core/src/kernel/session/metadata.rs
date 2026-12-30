@@ -115,6 +115,7 @@ mod tests {
             updated_at: 0,
             wake_at: None,
             wake_reason: None,
+            continuation: Default::default(),
         };
         let start = tree.append(SessionEntryKind::GoalSnapshot { goal: Some(goal) });
         tree.append(SessionEntryKind::GoalSnapshot { goal: None });
