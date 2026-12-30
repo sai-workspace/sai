@@ -60,6 +60,27 @@ impl Fixture {
     }
 }
 
+/// 【个人助手】【回执关联】无参数，验证持久化回执只关联原目录、计划、任务和完整申请编号，不消费申请。
+#[tokio::test]
+async fn receipt_references_only_the_original_approval() {
+    let f = Fixture::due();
+    let (id, _) = f.request_write().await;
+    let run = f.scheduler.run_receipts("test").unwrap().remove(0);
+    let item = f.scheduler.inbox.get(&id).unwrap().unwrap();
+    assert_eq!(run.approval_directory(), Some(std::path::Path::new(&f.cwd)));
+    assert!(run.references_approval(&item));
+    let mut other = item.clone();
+    other.id.push_str("-other");
+    assert!(!run.references_approval(&other));
+    let mut other = item.clone();
+    other.session_id = Some("another-task".into());
+    assert!(!run.references_approval(&other));
+    let mut other = item;
+    other.routine_id = None;
+    assert!(!run.references_approval(&other));
+    assert_eq!(f.scheduler.inbox.list_pending_now(None).unwrap().len(), 1);
+}
+
 /// 【个人助手】【重启交付】只接受结构化决议，在正确的工作目录复用原始参数，重启不能重放。
 #[tokio::test]
 async fn approved_schedule_resumes_without_model_or_replay() {
@@ -81,6 +102,7 @@ async fn approved_schedule_resumes_without_model_or_replay() {
     let runs = f.restart().await;
     assert_eq!(runs.len(), 1, "批准之后应恢复原始操作");
     assert_eq!(runs[0].status, RunStatus::Completed, "{runs:?}");
+    assert_eq!(runs[0].approval_directory(), None);
     assert_eq!(fs::read_to_string(&path).unwrap(), "原始参数");
     assert!(f.config().automations[0].last_run_at.is_some());
     fs::write(&path, "其他更新").unwrap();

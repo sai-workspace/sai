@@ -26,6 +26,26 @@ pub struct ApprovalBatch {
     failed: bool,
 }
 
+impl RunReceipt {
+    /// 【个人助手】【恢复目录】无参数，仅对尚未结算的审批返回原工作目录，不授予目录访问权限。
+    pub fn approval_directory(&self) -> Option<&Path> {
+        match (&self.status, &self.approval) {
+            (RunStatus::AwaitingApproval, Some(batch)) => Some(Path::new(&batch.cwd)),
+            _ => None,
+        }
+    }
+
+    /// 【个人助手】【核对申请】按计划、任务和完整编号判断同一 Bot 的 item 是否属于本批未结算申请，仅供界面定位。
+    pub fn references_approval(&self, item: &NeedsYouItem) -> bool {
+        self.status == RunStatus::AwaitingApproval
+            && item.routine_id.as_ref() == Some(&self.automation_id)
+            && self.approval.as_ref().is_some_and(|batch| {
+                item.session_id.as_ref() == Some(&batch.task)
+                    && batch.pending.iter().any(|(id, _)| id == &item.id)
+            })
+    }
+}
+
 /// 【个人助手】【任务快照】接收原始配置、计划编号和命令解释器，返回独立于其他计划完成时间的配置指纹。
 fn scope(config: &BotConfig, id: &str, shell: &ShellSpec) -> Result<String> {
     let mut plans = config.automations.iter().filter(|plan| plan.id == id);
