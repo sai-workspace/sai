@@ -14,8 +14,10 @@ pub mod bot_import;
 pub mod bot_store;
 pub mod channel;
 pub mod coordinator;
+pub mod execution;
 pub mod guard;
 pub mod headless_exec;
+mod headless_session;
 pub mod inbox;
 pub mod items;
 pub mod policy;
@@ -40,6 +42,8 @@ mod tests_bash;
 mod tests_coordinator;
 #[cfg(test)]
 mod tests_e2e_bot;
+#[cfg(test)]
+mod tests_execution;
 #[cfg(test)]
 mod tests_runtime;
 #[cfg(test)]
@@ -67,6 +71,7 @@ pub use coordinator::{
     build_coordinator_tool_policy, effective_coordinator_self_deny, format_active_workers_ledger,
     format_pre_compaction_memory_note, format_worker_event_wakeup,
 };
+pub use execution::{RunReceipt, RunStatus};
 pub use guard::{BotExecutionGuard, BotPreflightOutcome};
 pub use headless_exec::{
     HeadlessBotRunOutcome, run_headless_bot_automation, run_headless_bot_prompt,

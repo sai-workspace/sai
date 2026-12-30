@@ -119,7 +119,10 @@ pub enum InboxCliAction {
 
 /// `sai schedule` 命令行参数。
 #[derive(Args, Debug)]
+#[command(args_conflicts_with_subcommands = true)]
 pub struct ScheduleCliArgs {
+    #[command(subcommand)]
+    pub action: Option<super::host::ScheduleAction>,
     /// 仅展示已到期或需唤醒补跑的任务
     #[arg(long)]
     pub due_only: bool,
@@ -398,6 +401,9 @@ pub fn execute_inbox_cli(scheduler: &BotRuntimeScheduler, args: InboxCliArgs) ->
 /// 执行 `sai schedule` 子命令。
 pub async fn run_schedule_cli(args: ScheduleCliArgs) -> Result<()> {
     let scheduler = BotRuntimeScheduler::default_scheduler();
+    if let Some(action) = args.action {
+        return super::host::run(&scheduler, action).await;
+    }
     let out = execute_schedule_cli(&scheduler, args)?;
     println!("{out}");
     Ok(())

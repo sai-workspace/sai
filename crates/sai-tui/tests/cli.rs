@@ -326,3 +326,48 @@ fn help_and_conflicts_cover_interactive_and_management_modes() {
         f.rejects(args, "error:");
     }
 }
+
+/// 【个人助手】【本地宿主】使用隔离的真实 CLI 验证只读查询、显式启动、目录限制和空轮次，无模型访问。
+#[test]
+fn schedule_run_requires_an_explicit_bot_and_workspace() {
+    use sai_core::kernel::personal::{BotConfig, BotStore};
+    let f = Fixture::new();
+    let mut cfg = BotConfig::new_safe("offline", "离线测试", "").unwrap();
+    cfg.memory_upkeep.enabled = false;
+    let project = f.root.join("project");
+    fs::create_dir_all(&project).unwrap();
+    cfg.workspaces = vec![project];
+    let profile = BotStore::new(f.config.join("bots"))
+        .create_bot(cfg, "", "")
+        .unwrap();
+    f.ok(&["schedule", "--due-only"]);
+    f.rejects(&["schedule", "run", "--bot", "offline"], "--cwd");
+    f.rejects(&["schedule", "run", "-C", "project"], "--bot");
+    f.rejects(
+        &[
+            "schedule",
+            "--due-only",
+            "run",
+            "--bot",
+            "offline",
+            "-C",
+            "project",
+        ],
+        "error:",
+    );
+    assert!(!profile.dir.join("runtime").exists());
+    assert!(
+        !f.run(&["schedule", "run", "--bot", "offline", "-C", "."])
+            .status
+            .success()
+    );
+    assert!(
+        f.ok(&["schedule", "run", "--bot", "offline", "-C", "project"])
+            .contains("无新增")
+    );
+    assert!(
+        f.ok(&["schedule", "results", "--bot", "offline"])
+            .contains("暂无")
+    );
+    assert!(!profile.dir.join("runtime/runs.json").exists());
+}

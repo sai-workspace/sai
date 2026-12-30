@@ -164,26 +164,43 @@ impl BotRuntimeScheduler {
 
     /// 计算全机全部已启用 Bot 的 `Up Next` 计划列表（升序）。
     pub fn list_up_next(&self, now: DateTime<Utc>) -> Result<Vec<UpNextItem>> {
-        let mut profiles = self.bots.list_bots()?;
-        // 【个人助手】【兼容旧档案】仅在内存中为旧配置补上首次巡检的固定起点
-        for profile in &mut profiles {
-            let cfg = &mut profile.config;
-            if cfg.look_around.last_run_at.is_none() {
-                cfg.look_around.enabled_at.get_or_insert(cfg.created_at);
+        let mut items = self
+            .bots
+            .list_bots()?
+            .into_iter()
+            .flat_map(|p| Self::plans(p.config, now))
+            .collect::<Vec<_>>();
+        items.sort_by(|a, b| {
+            (a.next_fire_at, &a.bot_id, &a.automation_id).cmp(&(
+                b.next_fire_at,
+                &b.bot_id,
+                &b.automation_id,
+            ))
+        });
+        Ok(items)
+    }
+
+    /// 【个人助手】【计划投影】按档案副本和当前时间计算单个助手的计划，不将首次间隔起点写成完成时间。
+    pub(super) fn plans(mut cfg: super::BotConfig, now: DateTime<Utc>) -> Vec<UpNextItem> {
+        if cfg.look_around.last_run_at.is_none() {
+            cfg.look_around.enabled_at.get_or_insert(cfg.created_at);
+        }
+        for item in &mut cfg.automations {
+            if matches!(item.schedule, super::ScheduleSpec::IntervalMinutes { .. }) {
+                item.last_run_at.get_or_insert(cfg.created_at);
             }
         }
-        let inputs: Vec<BotScheduleInput<'_>> = profiles
-            .iter()
-            .map(|p| BotScheduleInput {
-                bot_id: &p.config.id,
-                bot_name: &p.config.name,
-                enabled: p.config.enabled,
-                automations: &p.config.automations,
-                look_around: &p.config.look_around,
-                memory_upkeep: &p.config.memory_upkeep,
-            })
-            .collect();
-        Ok(list_up_next(&inputs, now))
+        list_up_next(
+            &[BotScheduleInput {
+                bot_id: &cfg.id,
+                bot_name: &cfg.name,
+                enabled: cfg.enabled,
+                automations: &cfg.automations,
+                look_around: &cfg.look_around,
+                memory_upkeep: &cfg.memory_upkeep,
+            }],
+            now,
+        )
     }
 
     /// 使用当前 UTC 时刻计算全机全部已启用 Bot 的 `Up Next` 计划列表（升序）。
@@ -248,28 +265,33 @@ impl BotRuntimeScheduler {
         automation_id: &str,
         completed_at: DateTime<Utc>,
     ) -> Result<()> {
-        let Some(mut profile) = self.bots.load_bot(bot_id)? else {
+        let Some(profile) = self.bots.load_bot(bot_id)? else {
             anyhow::bail!("Bot `{bot_id}` 不存在");
         };
-        match automation_id {
-            "__look_around__" => {
-                profile.config.look_around.last_run_at = Some(completed_at);
-            }
-            "__memory_upkeep__" => {
-                profile.config.memory_upkeep.last_run_at = Some(completed_at);
-            }
+        self.complete_plan(profile.config, automation_id, completed_at)
+    }
+
+    /// 【个人助手】【提交结果】按原始配置版本、任务编号和完成时间更新计划，版本不符时拒绝覆盖。
+    pub(super) fn complete_plan(
+        &self,
+        mut config: super::BotConfig,
+        automation_id: &str,
+        completed_at: DateTime<Utc>,
+    ) -> Result<()> {
+        let last = match automation_id {
+            "__look_around__" => &mut config.look_around.last_run_at,
+            "__memory_upkeep__" => &mut config.memory_upkeep.last_run_at,
             other => {
-                if let Some(auto) = profile
-                    .config
+                &mut config
                     .automations
                     .iter_mut()
                     .find(|a| a.id == other)
-                {
-                    auto.last_run_at = Some(completed_at);
-                }
+                    .ok_or_else(|| anyhow::anyhow!("计划已移除"))?
+                    .last_run_at
             }
-        }
-        self.bots.save_config(&mut profile.config)
+        };
+        *last = Some(completed_at);
+        self.bots.save_config(&mut config)
     }
 
     /// 将 `Look around` 只读巡检产出的可执行建议投递到全局 `Needs You` 收件箱。

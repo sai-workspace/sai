@@ -1,7 +1,7 @@
 //! 【Personal Agent】【调度触发与硬隔离运行配置】支撑 `Up Next` 计划队列、
 //! `Look around` 只读巡检、`Memory upkeep` 零工具夜间整理以及两级唤醒闸门（`Jev` 预筛）。
 
-use chrono::{DateTime, Datelike, Duration, NaiveTime, TimeZone, Timelike, Utc, Weekday};
+use chrono::{DateTime, Datelike, Duration, NaiveTime, TimeZone, Utc, Weekday};
 use serde::{Deserialize, Serialize};
 
 use super::policy::BotRunProfile;
@@ -184,14 +184,7 @@ pub fn compute_next_fire(
 ) -> Option<DateTime<Utc>> {
     match spec {
         ScheduleSpec::IntervalMinutes { minutes } => {
-            let step = Duration::minutes(i64::from((*minutes).max(5)));
-            match last_run_at {
-                Some(last) => {
-                    let candidate = last + step;
-                    Some(if candidate <= now { now } else { candidate })
-                }
-                None => Some(now + step),
-            }
+            interval_slot(*minutes, last_run_at, now, false)
         }
         ScheduleSpec::DailyAt {
             hour,
@@ -268,6 +261,50 @@ pub fn is_catch_up_due(
     }
 }
 
+/// 【个人助手】【触发窗口】按规则、固定起点、当前时刻和补做开关返回稳定的计划时间及补做标记。
+fn scheduled_slot(
+    schedule: &ScheduleSpec,
+    last: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+    catch_up: bool,
+) -> Option<(DateTime<Utc>, bool)> {
+    let slot = match schedule {
+        ScheduleSpec::DailyAt { hour, minute, .. } if is_catch_up_due(schedule, last, now) => {
+            let today = now
+                .date_naive()
+                .and_hms_opt(u32::from(*hour), u32::from(*minute), 0)?
+                .and_utc();
+            if catch_up || now - today < Duration::minutes(1) {
+                today
+            } else {
+                compute_next_fire(schedule, last, now)?
+            }
+        }
+        ScheduleSpec::IntervalMinutes { minutes } => interval_slot(*minutes, last, now, catch_up)?,
+        _ => compute_next_fire(schedule, last, now)?,
+    };
+    Some((slot, catch_up && now - slot >= Duration::minutes(1)))
+}
+
+/// 【个人助手】【间隔窗口】接收间隔、固定起点、当前时间与补做开关，返回最近到期或下一次计划时间。
+fn interval_slot(
+    minutes: u32,
+    anchor: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+    catch_up: bool,
+) -> Option<DateTime<Utc>> {
+    // 1. 只取最近一个周期，缺少档案时间的独立调用统一按 UTC 整点对齐
+    let step = i64::from(minutes.max(5));
+    let start = anchor.unwrap_or(DateTime::UNIX_EPOCH);
+    let elapsed = (now - start).num_minutes().div_euclid(step).max(1);
+    let slot = start.checked_add_signed(Duration::minutes(step * elapsed))?;
+    if !catch_up && now - slot >= Duration::minutes(1) {
+        slot.checked_add_signed(Duration::minutes(step))
+    } else {
+        Some(slot)
+    }
+}
+
 /// 传给 [`list_up_next`] 的单个 Bot 调度汇总视图（避免冗长元组入参）。
 #[derive(Debug, Clone, Copy)]
 pub struct BotScheduleInput<'a> {
@@ -303,13 +340,9 @@ pub fn list_up_next(bots: &[BotScheduleInput<'_>], now: DateTime<Utc>) -> Vec<Up
             if !auto.enabled {
                 continue;
             }
-            let catch_up_due =
-                auto.catch_up_on_wake && is_catch_up_due(&auto.schedule, auto.last_run_at, now);
-            let next_fire_at = if catch_up_due {
-                now
-            } else if let Some(ts) = compute_next_fire(&auto.schedule, auto.last_run_at, now) {
-                ts
-            } else {
+            let Some((next_fire_at, catch_up_due)) =
+                scheduled_slot(&auto.schedule, auto.last_run_at, now, auto.catch_up_on_wake)
+            else {
                 continue;
             };
             items.push(UpNextItem {
@@ -328,10 +361,13 @@ pub fn list_up_next(bots: &[BotScheduleInput<'_>], now: DateTime<Utc>) -> Vec<Up
             let spec = ScheduleSpec::IntervalMinutes {
                 minutes: u32::from(look_around.interval_hours.max(1)) * 60,
             };
-            let anchor = look_around.last_run_at.max(look_around.enabled_at);
-            if let Some(mut next_fire_at) = compute_next_fire(&spec, anchor, now) {
-                // 【个人助手】【工作日巡检】周末已到期的巡检统一顺延至周一零点
+            let start = look_around.last_run_at.max(look_around.enabled_at);
+            if let Some((mut next_fire_at, _)) = scheduled_slot(&spec, start, now, true) {
+                // 【个人助手】【工作日巡检】周末不执行，周末首次到期的巡检顺延至周一零点
                 if look_around.weekdays_only {
+                    if matches!(now.weekday(), Weekday::Sat | Weekday::Sun) && next_fire_at < now {
+                        next_fire_at = now;
+                    }
                     while matches!(next_fire_at.weekday(), Weekday::Sat | Weekday::Sun) {
                         next_fire_at = (next_fire_at.date_naive() + Duration::days(1))
                             .and_time(NaiveTime::MIN)
@@ -357,17 +393,12 @@ pub fn list_up_next(bots: &[BotScheduleInput<'_>], now: DateTime<Utc>) -> Vec<Up
                 minute: 0,
                 weekdays_only: false,
             };
-            // 【个人助手】【记忆整理】正常触发窗口独立于补做开关，完成记录防止同一分钟重复执行
-            let due = is_catch_up_due(&spec, memory_upkeep.last_run_at, now);
-            let on_time = due
-                && now.time().minute() == 0
-                && now.time().hour() == u32::from(memory_upkeep.hour_utc);
-            let catch_up_due = memory_upkeep.catch_up_on_wake && due && !on_time;
-            let next_fire_at = if on_time || catch_up_due {
-                now
-            } else if let Some(ts) = compute_next_fire(&spec, memory_upkeep.last_run_at, now) {
-                ts
-            } else {
+            let Some((next_fire_at, catch_up_due)) = scheduled_slot(
+                &spec,
+                memory_upkeep.last_run_at,
+                now,
+                memory_upkeep.catch_up_on_wake,
+            ) else {
                 continue;
             };
             items.push(UpNextItem {

@@ -46,7 +46,7 @@ pub enum RootCommand {
     Bot(BotCliArgs),
     /// 管理待处理的审批、提问与交付
     Inbox(InboxCliArgs),
-    /// 查看全机自动化与巡检计划队列
+    /// 查看计划，或显式启动指定 Bot 的本地执行器
     Schedule(ScheduleCliArgs),
 }
 

@@ -450,7 +450,10 @@ fn first_inspection_and_upkeep_keep_their_scheduled_time() {
             .find(|p| p.kind == AutomationKind::MemoryUpkeep)
             .unwrap()
     };
-    assert_eq!(item(tick, &upkeep).next_fire_at, tick);
+    assert_eq!(
+        item(tick, &upkeep).next_fire_at,
+        monday + chrono::Duration::hours(3)
+    );
     assert!(
         item(tick + chrono::Duration::hours(1), &upkeep).next_fire_at
             > tick + chrono::Duration::hours(1)

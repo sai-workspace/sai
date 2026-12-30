@@ -7,6 +7,7 @@ pub mod bot_chat;
 pub mod cli;
 mod detail;
 pub(crate) mod hits;
+mod host;
 pub mod input;
 pub mod live_sync;
 pub(crate) mod mouse;

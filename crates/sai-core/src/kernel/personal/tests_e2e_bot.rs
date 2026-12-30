@@ -133,6 +133,8 @@ async fn headless_automation_enforces_readonly_look_around_and_toolfree_memory_u
     );
     let mut cfg = BotConfig::new_safe("nightly-bot", "Nightly Bot", "夜间巡检与记忆整理").unwrap();
     cfg.look_around.enabled = true;
+    cfg.look_around.weekdays_only = false;
+    cfg.memory_upkeep.hour_utc = 0;
     cfg.look_around.interval_hours = 1;
     cfg.look_around.last_run_at = Some(Utc::now() - chrono::Duration::hours(3));
     cfg.memory_upkeep.enabled = true;
@@ -145,15 +147,12 @@ async fn headless_automation_enforces_readonly_look_around_and_toolfree_memory_u
     let look_llm = Arc::new(ScriptedLlm::new(vec![ScriptedLlm::text_reply(
         "发现 Cargo.toml 存在未使用的特性标志，建议人工核对后清理。",
     )]));
-    let look_due = UpNextItem {
-        bot_id: "nightly-bot".into(),
-        bot_name: "Nightly Bot".into(),
-        automation_id: "__look_around__".into(),
-        title: "Look around 只读巡检".into(),
-        kind: AutomationKind::LookAround,
-        next_fire_at: Utc::now() - chrono::Duration::minutes(5),
-        catch_up_due: true,
-    };
+    let due = sched.collect_due_runs(Utc::now()).unwrap();
+    let look_due = due
+        .iter()
+        .find(|d| d.kind == AutomationKind::LookAround)
+        .unwrap()
+        .clone();
     let launch = BuiltinLaunchConfig {
         ephemeral: true,
         models_path: Some(dir.join("models.json")),
@@ -199,15 +198,10 @@ async fn headless_automation_enforces_readonly_look_around_and_toolfree_memory_u
     let mem_llm = Arc::new(ScriptedLlm::new(vec![ScriptedLlm::text_reply(
         "整理后的记忆 v2（顺便测试脱敏 sk-live-secret1234567890abcdef）",
     )]));
-    let mem_due = UpNextItem {
-        bot_id: "nightly-bot".into(),
-        bot_name: "Nightly Bot".into(),
-        automation_id: "__memory_upkeep__".into(),
-        title: "Memory upkeep 记忆整理".into(),
-        kind: AutomationKind::MemoryUpkeep,
-        next_fire_at: Utc::now() - chrono::Duration::minutes(5),
-        catch_up_due: true,
-    };
+    let mem_due = due
+        .into_iter()
+        .find(|d| d.kind == AutomationKind::MemoryUpkeep)
+        .unwrap();
     let mem_res = run_headless_bot_automation(
         &sched,
         &mem_due,
