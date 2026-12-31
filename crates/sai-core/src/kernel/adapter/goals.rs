@@ -78,13 +78,18 @@ pub(super) fn change_mode(state: &mut BuiltinSession, mode: super::ExecutionMode
     }
 }
 
-/// 【目标管理】【空闲续行】按内核运行环境和会话执行已有的准入检查，成功时启动一个回合，无返回值。
-pub(super) async fn resume(runtime: &LoopRuntime, session: Arc<AsyncMutex<BuiltinSession>>) {
+/// 【目标管理】【空闲续行】按 runtime 和 session 检查准入，使用 host 为自动回合单独绑定交互取消信号。
+pub(super) async fn resume(
+    runtime: &LoopRuntime,
+    host: &super::AdapterHost,
+    session: Arc<AsyncMutex<BuiltinSession>>,
+) {
     let goal = session.lock().await.goal_runtime.clone();
     if let Some(goal) = goal
         && let Some((entry, queues, cancel)) = goal.try_admit_idle_continuation(true).await
     {
-        let runtime = runtime.clone();
+        let mut runtime = runtime.clone();
+        runtime.host = Arc::new(host.for_turn(cancel.clone()));
         tokio::spawn(run_agent_turn_with_options(
             runtime, session, entry, queues, cancel, true,
         ));

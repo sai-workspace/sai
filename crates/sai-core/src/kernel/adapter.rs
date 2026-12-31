@@ -125,7 +125,7 @@ pub async fn run_builtin_kernel_with_clients(
             },
             Some(idle_sid) = goal_idle_rx.recv() => {
                 if let Some(sess) = sessions.get(&idle_sid).cloned() {
-                    goals::resume(&runtime, sess).await;
+                    goals::resume(&runtime, &host, sess).await;
                 }
                 continue;
             }

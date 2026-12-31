@@ -145,3 +145,113 @@ fn persistent_goal_survives_client_handoff_without_replaying_work() {
         assert!(Client::stop().await.unwrap());
     });
 }
+
+/// 【共享服务】【撤销交互】暂停、清除或切换计划模式都必须结束自动回合，不代答也不影响其他会话。
+#[test]
+fn stopping_goal_withdraws_only_its_own_pending_interaction() {
+    isolated(async {
+        let model = Model::bind().await;
+        let client = start().await;
+        // 1. 【共享服务】【会话隔离】另一会话使用相同的模型工具编号，等待独立审批
+        let mut other = Session::open(&client, None).await;
+        other.prompt(1, "ordinary");
+        let command = super::json!({"command":"printf x >> unexpected"});
+        model.receive().await.tool("bash", command.clone()).await;
+        let keep = super::permission(&mut other).await;
+        for operation in ["pause", "clear", "plan"] {
+            let mut session = Session::open(&client, None).await;
+            let id = session.id.clone();
+            session.handle.send(C::GoalOp {
+                session_id: id.clone(),
+                op: Op::Set {
+                    objective: format!("check {operation}"),
+                    token_budget: None,
+                },
+            });
+            let goal = observe(&mut session, Status::Active).await;
+            // 2. 【共享服务】【等待交互】从真实的审批或提问卡片中取得本轮唯一编号
+            let request = model.receive().await;
+            let rpc = if operation == "clear" {
+                request
+                    .tool(
+                        "ask_user",
+                        super::json!({"questions":[{"question":"Choose"}]}),
+                    )
+                    .await;
+                session
+                    .until(|ev| match ev {
+                        E::ElicitationRequested(req) if req.session_id == id => Some(req.rpc_id),
+                        _ => None,
+                    })
+                    .await
+            } else {
+                request.tool("bash", command.clone()).await;
+                super::permission(&mut session).await
+            };
+            assert_ne!(rpc, keep);
+            let mut controller = Session::open(&client, Some(&id)).await;
+            controller.handle.send(if operation == "plan" {
+                C::SetMode {
+                    session_id: id.clone(),
+                    mode_id: "plan".into(),
+                }
+            } else {
+                C::GoalOp {
+                    session_id: id.clone(),
+                    op: Op::Control {
+                        goal_id: goal.goal_id,
+                        status: (operation == "pause").then_some(Status::Paused),
+                    },
+                }
+            });
+            // 3. 【共享服务】【真实结束】必须撤销对应卡片，不能仅把目标显示为已暂停
+            let mut removed = false;
+            loop {
+                let event = tokio::time::timeout(std::time::Duration::from_secs(5), session.next())
+                    .await
+                    .unwrap_or_else(|_| panic!("{operation}: 回合未结束，卡片已撤销: {removed}"));
+                match event {
+                    E::PermissionResolved { session_id, rpc_id } => {
+                        assert_eq!((session_id, rpc_id), (id.clone(), rpc.clone()));
+                        assert!(!removed);
+                        removed = true;
+                    }
+                    E::PromptFinished { stop_reason, .. } => {
+                        assert_eq!(stop_reason, "cancelled", "{operation}");
+                        assert!(removed, "{operation}");
+                        break;
+                    }
+                    E::Error(message) => panic!("{operation}: {message}"),
+                    _ => {}
+                }
+            }
+            wait_for(&client, &id, |s| !s.running && s.pending == 0).await;
+            let observer = Session::open(&client, Some(&id)).await;
+            assert_eq!(
+                observer.goal.map(|g| g.status),
+                match operation {
+                    "pause" => Some(Status::Paused),
+                    "plan" => Some(Status::Active),
+                    _ => None,
+                }
+            );
+            if operation != "clear" {
+                controller.handle.send(C::AnswerPermission {
+                    rpc_id: rpc,
+                    option_id: Some("allow_once".into()),
+                });
+                super::rejection(&mut controller).await;
+            }
+            model.quiet().await;
+        }
+        // 4. 【共享服务】【原请求保留】只有原会话仍然在等待，取消前后没有文件写入
+        let mut attached = Session::open(&client, Some(&other.id)).await;
+        assert_eq!(super::permission(&mut attached).await, keep);
+        other.handle.send(C::Cancel {
+            session_id: other.id.clone(),
+        });
+        wait_for(&client, &other.id, |s| !s.running && s.pending == 0).await;
+        assert!(!Path::new("unexpected").exists());
+        assert!(Client::stop().await.unwrap());
+    });
+}
