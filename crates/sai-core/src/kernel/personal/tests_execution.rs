@@ -21,6 +21,7 @@ impl Fixture {
         let state = root.join("state");
         let project = root.join("project");
         std::fs::create_dir_all(&project).unwrap();
+        let project = crate::paths::canonicalize_clean(&project).unwrap();
         let scheduler = BotRuntimeScheduler::new(
             BotStore::new(state.join("bots")),
             InboxStore::new(state.join("inbox.json")),

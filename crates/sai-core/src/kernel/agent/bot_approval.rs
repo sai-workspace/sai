@@ -123,7 +123,8 @@ pub async fn resume_approved_action(
         );
     }
     ensure!(
-        std::path::Path::new(&cwd).canonicalize()? == action.cwd && action.unchanged(),
+        crate::paths::canonicalize_clean(std::path::Path::new(&cwd))? == action.cwd
+            && action.unchanged(),
         "工作目录或目标文件已变化，请重新申请"
     );
     if let PolicyDecision::Deny { reason } =

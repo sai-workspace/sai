@@ -43,7 +43,7 @@ impl PendingAction {
             guard.secrets.redact_output(&raw) == raw,
             "参数包含敏感信息，未保存本次请求"
         );
-        let cwd = cwd.canonicalize()?;
+        let cwd = crate::paths::canonicalize_clean(cwd)?;
         let mut action = Self {
             tool: tool.into(),
             args: args.clone(),
@@ -115,7 +115,7 @@ impl PendingAction {
 
     /// 【个人助手】【目标复核】无参数，返回审批生效时工作区与文件是否仍对应原来的目标。
     pub fn unchanged(&self) -> bool {
-        self.cwd.canonicalize().is_ok_and(|p| p == self.cwd)
+        crate::paths::canonicalize_clean(&self.cwd).is_ok_and(|p| p == self.cwd)
             && self.snapshot().is_ok_and(|s| s == self.targets)
     }
 
