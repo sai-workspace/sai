@@ -102,6 +102,13 @@ async fn builtin_kernel_emits_jev_tui_events_and_navigates_tree_with_branch_repl
         rand::random::<u32>()
     ));
     let _ = std::fs::create_dir_all(&ws);
+    let models = json!({
+        "defaultProvider": "mock", "defaultModel": "mock-model",
+        "providers": {"mock": {"api": "openai-completions", "baseUrl": "http://127.0.0.1/v1",
+            "models": [{"id":"mock-model"}, {"id":"next", "name":"Next", "contextWindow":256000}]
+        }}
+    });
+    std::fs::write(ws.join("models.json"), models.to_string()).unwrap();
 
     let llm = Arc::new(MockLlm {
         steps: Mutex::new(VecDeque::from([
@@ -314,6 +321,24 @@ async fn builtin_kernel_emits_jev_tui_events_and_navigates_tree_with_branch_repl
     tree.set_filter(super::TreeFilterMode::UsersOnly);
     assert!(tree.visible_rows.is_empty());
 
+    // 3. 【会话树】【模型显示】选择新模型后切回第一条分支，历史回复仍由原模型生成
+    backend.send(AcpCommand::SetConfigOption {
+        session_id: sid.clone(),
+        config_id: "model".into(),
+        value: "mock/next".into(),
+    });
+    loop {
+        let event = tokio::time::timeout(Duration::from_secs(5), ev_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        if matches!(&event, AcpEvent::ConfigUpdated(options) if options.iter().any(|o| o.id == "model" && o.current_value == "mock/next"))
+        {
+            app.handle_acp_event(event);
+            break;
+        }
+    }
+    assert_eq!(app.model_label(), "Next");
     backend.send(AcpCommand::NavigateSessionTree {
         session_id: sid,
         target_id: branch1_leaf_id,
@@ -329,7 +354,10 @@ async fn builtin_kernel_emits_jev_tui_events_and_navigates_tree_with_branch_repl
         }
     };
 
-    app.apply_session_tree_navigated(nav2);
+    app.handle_acp_event(AcpEvent::SessionTreeNavigated(nav2));
+    assert_eq!(app.model_label(), "Next");
+    assert_eq!(app.fallback_model_name, "Next");
+    assert_eq!(app.transcript.context_window, 256_000);
     let joined: String = app
         .transcript
         .entries

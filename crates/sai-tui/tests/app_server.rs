@@ -6,6 +6,8 @@ mod fixture;
 mod goal;
 #[path = "app_server/model.rs"]
 mod model;
+#[path = "app_server/tree.rs"]
+mod tree;
 
 use fixture::{BIN, Session, isolated, start, wait_for};
 use model::Model;

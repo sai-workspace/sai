@@ -141,6 +141,7 @@ pub struct Session {
     pub handle: BackendHandle,
     pub history: Vec<String>,
     pub persistent: bool,
+    pub options: Vec<sai_core::acp::ConfigOption>,
     pub goal: Option<sai_core::acp::ThreadGoal>,
     rx: mpsc::UnboundedReceiver<E>,
 }
@@ -164,6 +165,7 @@ impl Session {
             rx,
             history: vec![],
             persistent: false,
+            options: vec![],
             goal: None,
         };
         assert!(matches!(result.next().await, E::Initialized { .. }));
@@ -194,6 +196,7 @@ impl Session {
                     result.id = session_id;
                     result.persistent =
                         sai_core::kernel::goal::persistent::enabled(&config_options);
+                    result.options = config_options;
                     return result;
                 }
                 E::Update {

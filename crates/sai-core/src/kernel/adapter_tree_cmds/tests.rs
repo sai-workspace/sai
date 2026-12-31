@@ -157,6 +157,75 @@ fn branch_ends_follow_children_independently_of_navigation() {
     assert_eq!(tips, ends.each_ref());
 }
 
+/// 【会话树】【选择边界】保存和恢复跳转记录时保留原节点，并验证后续模型变更及旧格式兼容性。
+#[test]
+fn navigation_restores_selection_without_rewriting_branch_history() {
+    let mut session = tree_session();
+    let tree = &mut session.tree;
+    tree.append(SessionEntryKind::ThinkingLevelChange {
+        level: ThinkingLevel::Low,
+    });
+    let answer = tree.append(asst_msg("旧回复"));
+    let saved = SessionModelSelection {
+        model: Some(("relay".into(), "next".into())),
+        thinking: Some(ThinkingLevel::High),
+    };
+    // 1. 【会话树】【保存选择】跳转不生成可见分支，根节点与旧消息都可恢复当前选择
+    for target in ["root", &answer.id] {
+        let marker = tree
+            .navigate_with_selection(target, Some(saved.clone()))
+            .unwrap();
+        assert_eq!(marker.parent_id, tree.leaf_id);
+        assert_eq!(tree.model_selection(), saved);
+        let context = tree.build_context();
+        assert_eq!(context.model, saved.model);
+        assert_eq!(context.thinking, saved.thinking);
+        assert_eq!(context.messages.len(), usize::from(target != "root"));
+    }
+    let before = tree.entries.len();
+    assert!(
+        tree.navigate_with_selection("missing", Some(saved.clone()))
+            .is_err()
+    );
+    assert_eq!(tree.entries.len(), before);
+    assert_eq!(tree.leaf_id.as_ref(), Some(&answer.id));
+    assert_eq!(tree.path_to_leaf().last().copied(), Some(&answer));
+    // 2. 【会话树】【后续变更】回复中记录的别名不覆盖用户选择，明确切换仍应生效
+    tree.append(asst_msg("另一回复"));
+    assert_eq!(tree.model_selection(), saved);
+    tree.append(SessionEntryKind::ModelChange {
+        provider: "another".into(),
+        model_id: "later".into(),
+    });
+    tree.append(SessionEntryKind::ThinkingLevelChange {
+        level: ThinkingLevel::Medium,
+    });
+    let selected = tree.model_selection();
+    assert_eq!(selected.model, Some(("another".into(), "later".into())));
+    assert_eq!(selected.thinking, Some(ThinkingLevel::Medium));
+    // 3. 【会话树】【旧版兼容】旧跳转记录不携带选择，按原分支推断且不借用之前的快照
+    let legacy = tree.navigate_to(&answer.id).unwrap();
+    assert!(
+        serde_json::to_value(legacy)
+            .unwrap()
+            .get("selection")
+            .is_none()
+    );
+    let entries = serde_json::from_slice(&serde_json::to_vec(&tree.entries).unwrap()).unwrap();
+    let restored = SessionTree::from_parts(tree.header.clone(), entries);
+    assert_eq!(
+        restored.model_selection().model,
+        Some(("test".into(), "test-model".into()))
+    );
+    assert_eq!(
+        restored.model_selection().thinking,
+        Some(ThinkingLevel::Low)
+    );
+    let snap = build_session_tree_snapshot(&session);
+    assert_eq!(snap.branch_count, 1);
+    assert_eq!(snap.active_leaf_id, Some(answer.id));
+}
+
 /// 【会话树】【初始化测试】无参数，返回仅含空根的内存会话。
 fn tree_session() -> BuiltinSession {
     BuiltinSession::with_mode(

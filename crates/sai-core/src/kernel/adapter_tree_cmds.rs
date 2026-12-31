@@ -17,7 +17,7 @@ use super::agent::runtime_context::restore_frozen_system_prompt;
 use super::ai::{ContentBlock, LlmMessage};
 use super::session::jsonl_store::JsonlSessionStore;
 use super::session::render::is_tree_internal_entry;
-use super::session::{SessionEntry, SessionEntryKind, SessionTree};
+use super::session::{SessionEntry, SessionEntryKind, SessionModelSelection, SessionTree};
 
 /// 【内置内核】【构建会话分支树快照】对 `Leaf`、`SessionInfo` 与内部上下文节点透明穿透父指针，
 /// 返回以虚拟 `root` 为首项、按 DFS 先序排列的完整可导航树快照。
@@ -124,7 +124,7 @@ pub(super) fn build_session_tree_snapshot(guard: &BuiltinSession) -> SessionTree
 }
 
 /// 【内置内核】【原地切换会话分支并生成回放】校验目标节点、落盘 `Leaf` 指针、
-/// 同步恢复冻结系统提示词/工具可见性/模型与思考等级/压缩与目标状态，并生成新分支完整回放事件。
+/// 保留当前模型和思考等级，恢复目标分支的上下文、工具可见性与目标状态，生成完整回放事件。
 ///
 /// 参数:
 /// - `guard`: 目标内置会话可变锁守卫
@@ -150,13 +150,19 @@ pub(super) fn navigate_session_tree_in_place(
         return Err("当前会话正在压缩，请先等待结束或取消后再切换分支".into());
     }
 
-    // 1. 解析目标节点（支持 `"__before_user_turn__:<idx>"` 自动定位对应用户消息父节点），切换叶指针并持久化 `Leaf`
+    // 1. 【会话树】【切换分支】随叶指针保存当前会话的选择，避免重新打开时沿用历史回复的模型
     let resolved_target = resolve_navigation_target(&guard.tree, target)?;
-    let leaf_entry = guard.tree.navigate_to(&resolved_target)?;
+    let selection = SessionModelSelection {
+        model: Some((guard.model.provider.clone(), guard.model.id.clone())),
+        thinking: Some(guard.thinking),
+    };
+    let leaf_entry = guard
+        .tree
+        .navigate_with_selection(&resolved_target, Some(selection))?;
     guard.prediction_cancel = None;
     persist_entry_best_effort(store, guard.file_path.as_deref(), &leaf_entry);
 
-    // 2. 按新分支路径恢复冻结提示词、工具可见性、模型、思考等级、压缩与目标状态
+    // 2. 【会话树】【恢复上下文】仅恢复属于目标分支的状态，保留会话正在使用的完整模型规格
     let (restored_sp, restored_vis) = {
         let path = guard.tree.path_to_leaf();
         (
@@ -167,25 +173,12 @@ pub(super) fn navigate_session_tree_in_place(
     guard.frozen_system_prompt = restored_sp;
     guard.tool_visibility = restored_vis;
 
-    let ctx = guard.tree.model_selection();
-    if let Some((provider, model_id)) = ctx.model {
-        let full_key = format!("{provider}/{model_id}");
-        let found = runtime
-            .config
-            .with_registry(|reg| reg.find_or_derive(&full_key));
-        if let Some(m) = found {
-            guard.model = m;
-        }
-    }
-    if let Some(lvl) = ctx.thinking {
-        guard.thinking = guard.model.clamp_thinking(lvl);
-    }
     guard.sync_compaction_state(&runtime.tools);
     guard.sync_goal_state(&runtime.tools);
     guard.defer_restored_goal(store);
     guard.runtime_context.initialized = false;
 
-    // 3. 计算新分支上下文占用、配置选项快照与完整时间线回放序列
+    // 3. 【会话树】【同步回放】用当前模型的窗口容量计算占用，并向客户端发送一致的配置与时间线
     let updates = guard
         .tree
         .replay_updates_with_compaction(runtime.config.launch().compaction_reports);

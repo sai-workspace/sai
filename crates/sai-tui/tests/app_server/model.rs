@@ -18,13 +18,20 @@ impl Model {
         let config = json!({
             "defaultProvider":"local", "defaultModel":"tester", "title":{"autoEnabled":false},
             "providers":{"local":{"baseUrl":format!("http://{}/v1",listener.local_addr().unwrap()),
-            "api":"openai-completions", "apiKey":"test", "models":[{"id":"tester","name":"Tester"}]}}
+            "api":"openai-completions", "apiKey":"test", "models":[
+                {"id":"tester","name":"Tester"},
+                {"id":"next","name":"Next","contextWindow":256000,"reasoning":true}
+            ]}}
         });
         fs::write(models, config.to_string()).unwrap();
         Self(listener)
     }
     /// 【共享服务】【接收模型输入】读取完整请求并校验模型和路径，返回暂未回复的连接及请求体。
     pub async fn receive(&self) -> Request {
+        self.receive_for("tester").await
+    }
+    /// 【共享服务】【模型路由】核对请求使用 expected 对应的模型编号，返回请求连接和完整正文。
+    pub async fn receive_for(&self, expected: &str) -> Request {
         timeout(LIMIT, async {
             let (stream, _) = self.0.accept().await.unwrap();
             let mut reader = BufReader::new(stream);
@@ -45,7 +52,7 @@ impl Model {
             let mut body = vec![0; size.unwrap()];
             reader.read_exact(&mut body).await.unwrap();
             let body: Value = serde_json::from_slice(&body).unwrap();
-            assert_eq!(body["model"], "tester");
+            assert_eq!(body["model"], expected);
             Request(reader.into_inner(), body)
         })
         .await

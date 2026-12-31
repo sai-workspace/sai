@@ -14,6 +14,7 @@ pub mod memory_distill_config;
 mod metadata;
 pub mod microcompact;
 mod model_context;
+mod model_selection;
 pub mod projection;
 pub mod render;
 pub mod snip;
@@ -22,6 +23,7 @@ pub mod title;
 pub mod title_config;
 pub mod tool_preview;
 
+pub use model_selection::SessionModelSelection;
 #[cfg(test)]
 pub use render::COMPACTION_CHECKPOINT_PREFIX;
 pub use render::{
@@ -205,6 +207,8 @@ pub enum SessionEntryKind {
     Leaf {
         #[serde(rename = "targetId")]
         target_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selection: Option<SessionModelSelection>,
     },
     /// 会话级长程目标（Goal）状态快照（支持 `/tree` 回溯与 `/fork` 继承）
     GoalSnapshot {
@@ -220,42 +224,6 @@ pub enum SessionEntryKind {
         #[serde(default)]
         visibility: SessionToolVisibility,
     },
-}
-
-/// 【会话管理】【模型与等级】当前分支中最后一次记录的供应商、模型 ID 和思考等级。
-#[derive(Default)]
-pub struct SessionModelSelection {
-    pub model: Option<(String, String)>,
-    pub thinking: Option<ThinkingLevel>,
-}
-
-impl SessionModelSelection {
-    /// 【会话管理】【读取选择】沿 path 逆序查找模型和思考等级，返回分支选择，跳过无关正文。
-    fn from_path(path: &[&SessionEntry]) -> Self {
-        let mut selection = Self::default();
-        for entry in path.iter().rev() {
-            match &entry.kind {
-                SessionEntryKind::ModelChange { provider, model_id }
-                    if selection.model.is_none() =>
-                {
-                    selection.model = Some((provider.clone(), model_id.clone()));
-                }
-                SessionEntryKind::Message {
-                    message: LlmMessage::Assistant(asst),
-                } if selection.model.is_none() => {
-                    selection.model = Some((asst.provider.clone(), asst.model.clone()));
-                }
-                SessionEntryKind::ThinkingLevelChange { level } if selection.thinking.is_none() => {
-                    selection.thinking = Some(*level);
-                }
-                _ => continue,
-            }
-            if selection.model.is_some() && selection.thinking.is_some() {
-                break;
-            }
-        }
-        selection
-    }
 }
 
 /// 从根到当前激活叶节点投影出的 LLM 上下文快照。
@@ -276,6 +244,8 @@ pub struct SessionTree {
     pub header: SessionHeader,
     pub entries: Vec<SessionEntry>,
     index_by_id: HashMap<String, usize>,
+    /// 【会话树】【跳转索引】最近一次叶指针在日志中的位置，避免恢复模型时遍历其他分支
+    last_navigation: Option<usize>,
     pub leaf_id: Option<String>,
 }
 
@@ -301,6 +271,7 @@ impl SessionTree {
             header,
             entries: Vec::new(),
             index_by_id: HashMap::new(),
+            last_navigation: None,
             leaf_id: None,
         }
     }
@@ -316,11 +287,13 @@ impl SessionTree {
     pub fn from_parts(header: SessionHeader, entries: Vec<SessionEntry>) -> Self {
         let mut index_by_id = HashMap::with_capacity(entries.len());
         let mut leaf_id: Option<String> = None;
+        let mut last_navigation = None;
         for (idx, entry) in entries.iter().enumerate() {
             index_by_id.insert(entry.id.clone(), idx);
             match &entry.kind {
-                SessionEntryKind::Leaf { target_id } => {
+                SessionEntryKind::Leaf { target_id, .. } => {
                     leaf_id = target_id.clone();
+                    last_navigation = Some(idx);
                 }
                 SessionEntryKind::SessionInfo { .. } => {}
                 _ => {
@@ -332,6 +305,7 @@ impl SessionTree {
             header,
             entries,
             index_by_id,
+            last_navigation,
             leaf_id,
         }
     }
@@ -363,14 +337,12 @@ impl SessionTree {
             timestamp: chrono::Utc::now().to_rfc3339(),
             kind,
         };
-        let advances_leaf = !matches!(
-            entry.kind,
-            SessionEntryKind::SessionInfo { .. } | SessionEntryKind::Leaf { .. }
-        );
         let idx = self.entries.len();
         self.index_by_id.insert(entry.id.clone(), idx);
-        if advances_leaf {
-            self.leaf_id = Some(entry.id.clone());
+        match &entry.kind {
+            SessionEntryKind::Leaf { .. } => self.last_navigation = Some(idx),
+            SessionEntryKind::SessionInfo { .. } => {}
+            _ => self.leaf_id = Some(entry.id.clone()),
         }
         self.entries.push(entry.clone());
         entry
@@ -384,15 +356,24 @@ impl SessionTree {
     /// 返回:
     /// - 成功时返回新追加的 `Leaf` 记录
     pub fn navigate_to(&mut self, target_prefix: &str) -> Result<SessionEntry, String> {
+        self.navigate_with_selection(target_prefix, None)
+    }
+
+    /// 【会话树】【保存跳转】解析 target_prefix，把可选的会话选择 selection 随叶指针写入同一条记录并返回。
+    pub(crate) fn navigate_with_selection(
+        &mut self,
+        target_prefix: &str,
+        selection: Option<SessionModelSelection>,
+    ) -> Result<SessionEntry, String> {
         let trimmed = target_prefix.trim();
-        if trimmed.eq_ignore_ascii_case("root") {
-            self.leaf_id = None;
-            return Ok(self.append(SessionEntryKind::Leaf { target_id: None }));
-        }
-        let target_id = self.resolve_entry_id(trimmed)?;
-        self.leaf_id = Some(target_id.clone());
+        self.leaf_id = if trimmed.eq_ignore_ascii_case("root") {
+            None
+        } else {
+            Some(self.resolve_entry_id(trimmed)?)
+        };
         Ok(self.append(SessionEntryKind::Leaf {
-            target_id: Some(target_id),
+            target_id: self.leaf_id.clone(),
+            selection,
         }))
     }
 
@@ -453,16 +434,11 @@ impl SessionTree {
         chain
     }
 
-    /// 【会话管理】【读取选择】返回当前分支的模型和思考等级，无需重建模型消息或解码图片。
-    pub fn model_selection(&self) -> SessionModelSelection {
-        SessionModelSelection::from_path(&self.path_to_leaf())
-    }
-
     /// 按当前路径投影出可供 LLM 直接消费的上下文（自动尊重最新一次 `Compaction` 检查点，
     /// 并对齐 `first_kept_entry_id` 起点收集 `MicroCompact` 叠加层，杜绝已折叠输出与大图复活）。
     pub fn build_context(&self) -> BuiltSessionContext {
         let path = self.path_to_leaf();
-        let SessionModelSelection { model, thinking } = SessionModelSelection::from_path(&path);
+        let SessionModelSelection { model, thinking } = self.model_selection_for_path(&path);
         let mut title: Option<String> = None;
         let mut goal: Option<ThreadGoal> = None;
         let mut total_cost_usd = 0.0;
